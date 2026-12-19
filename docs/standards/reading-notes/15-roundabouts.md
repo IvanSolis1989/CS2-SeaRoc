@@ -383,4 +383,4 @@ Exhibit 1-7/1-8 的四类圆形交叉口辨识要点：
 - 标志标线：Ch7 §7.2–7.6（P263–P299，Exhibit 7-1–7-33）。
 - 照明/景观/施工：Ch8（P304–P309）、Ch9（P315–P327）、Ch10（P330–P342）。
 - 术语/附录：Glossary P344–P354；Appendix A P376–P392；B P393–P398；C P399–P403；D P404–P406。
-- 项目接口：`docs/standards/CS2_CONVERSION_MAP.md`（转换卡登记，待主控/授权更新）；`docs/manual/15-traffic-control-and-lanes.md`、`docs/manual/01-highway-and-grid.md`、`docs/manual/03-active-and-parking.md`（仅建议，未改）；`docs/research/cs2-traffic-mechanics.md` §2/§8（CS2 交通/环岛机制核对）。
+- 项目接口：`docs/standards/CS2_CONVERSION_MAP.md`（转换卡已登记）；`docs/manual/15-traffic-control-and-lanes.md`、`docs/manual/01-highway-and-grid.md`、`docs/manual/03-active-and-parking.md`（相关分册已按建议修订并于 2026-12-20 封板 AUDITED）；`docs/research/cs2-traffic-mechanics.md` §2/§8（CS2 交通/环岛机制核对）。

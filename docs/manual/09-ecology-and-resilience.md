@@ -1,6 +1,6 @@
 # 09 生态、气候与防灾韧性（eco-resilience-agent）
 
-> 审核状态：**CS2 适配版（DRAFT / PENDING_REAUDIT）**。本稿只保留 CS2 原版真正模拟、可落到游戏面板/快照字段/`scripts/` 工具的机制与经转换卡登记的概念/空间换算；CS2 不模拟的现实工程与无字段物理量（dB(A) 限值直判、人均避难面积/容量公式、结构设防、消防水压/车道、管渠水力、绿化工程构造等）全部列入 §5 `excluded_non_cs2`。独立 `redteam-auditor` 五维复核 P0 清零前保持 DRAFT；`docs/manual/INDEX.md` 审核状态由主控维护。
+> 状态：**AUDITED / 已封板**（2026-12-20 经独立 `redteam-auditor` 五维复核 P0=0/P1=0 并由人类市长验收批准封板；后续任何标准/脚本/分册变更须按 `AGENTS.md` §7 重新触发五维审计）。
 > 范围与边界：本册管**空气/地面/水/噪声/土地（地下含水层·沃土·渔场）五维污染、蓝绿与通风、气候季节与灾害风险源、空间韧性（避让/缓冲/冗余/地形水文 T0）**。**灾害致险归 09，应急响应服务（消防/警察/医疗覆盖、避难设施与响应）归 13**；公园/休闲服务容量归 08，电力/给排水/垃圾/污水生命线归 07，机场/港口/船舶及滨水岸线工程归 14，事故/养护/除雪/可动桥的交通运行组织归 15，区划/地价/住房/TIA 归 05，产业/资源/供应链归 11。
 > 尺度：**1 格 = 8 m；1 格² = 64 m²；1 hm² = 156.25 格²；1 km = 125 格；1 km² = 15,625 格²**；距离一律 `m ÷ 8 = 格`（不取整，旧稿取整的 7/4/3/38 格统一改为 6.25/3.75/2.5/37.5）。
 > 标签：`[机制]` = 游戏真实机制/字段；`[工具/T4]` = 本仓脚本常量（非国标）；`[标准参考]` = 经转换卡的国标/论文概念与空间换算，非游戏硬判据；`[人工接管]` = 需人工审批/截图复核；`UNOBSERVABLE_MANUAL_CHECK` = 无快照字段，必须人工看面板/截图，禁止按 0 或绿灯上报。
@@ -188,7 +188,7 @@
   - 高温/干旱：联动 07 关注电力峰值预警与 `winter_peak_status=UNOBSERVABLE`（07 工具 T4），绿地养护节水与灌溉压力仅作概念评估。
 - **人机接力与数据门禁**：人类市长/操作者只提目标或手改地形/道路/设施（不要求在提示词里写脚本名/参数）；手改后递增 `revision` 按新 `save_id`/`run_id`/`synthetic`/`revision` 全量重扫，旧 revision 的 audit/地图/`spatial-registry` 作废；模式画像按 `save_id`+`synthetic` 跨 revision 复用；仅 `--profile full` 且 19 个 `FULL_REQUIRED_BLOCKS` 齐全且计数一致可输出 `build_allowed`，缺块/自报 full 判 `MISSING_REQUIRED_BLOCK`/`COVERAGE_INCOMPLETE`，任一专项 `health_ok=false` 阻断施工；`service_coverage` 无需求点仅人口 0–5000 且确无需求点为 `BOOTSTRAP`，人口缺失或 >5000（如 26000）为 `DATA_MISSING`、`health_ok=false`，不得伪造 100% 覆盖。
 
-## 9. 来源与待独立复核
+## 9. 来源与复核记录
 
 - **标准与转换依据**（全本阅读台账见 `docs/standards/READING_LEDGER.json`，转换卡见 `docs/standards/CS2_CONVERSION_MAP.md`）：GB 3096-2008（4、表1、3.9–3.10、6、附录 A）；GB 50318-2017（4.4.2、4.4.4 表、3.6、5.1.2）；GB 50282-2016（6.1.6、6.2.2–6.2.4）；GB/T 51327-2018（5.3.3、5.4.1、6.2.3）；GB/T 51346-2019（4.3.1–4.3.4、5.1.8、5.2）；CJJ/T 85-2017（2.0.1–2.0.4）；GB 55014-2021（1.0.3、2.1、2.2.5-5、2.3.4、10、11）；GB 51143-2015（2021 年版 + 2021 局部修订：3.1.4、3.3、4.1.1、4.1.3、5.4.3）；GB 51080-2015（3.0.2、3.0.6–3.0.8）。
 - **论文来源**（阅读笔记：`docs/papers/reading-notes/07-ecology-climate-energy.md`）：03（DOI 10.3390/su10061814）、19（10.3389/fpubh.2025.1505292）、21（10.1016/j.epsr.2015.06.012）、33（10.1038/s42949-025-00219-7）、43（10.1016/j.ijepes.2017.11.047）、52（10.3390/buildings16040873）、58（10.1038/s41598-025-89842-z）；绿地/环境接口见 `docs/standards/reading-notes/11-12-14-industry-tourism-transport.md`（CJJ/T 85、GB 55014、GB 51192 等）；噪声/污染/防灾笔记见 `docs/standards/reading-notes/07-09-13-municipal-eco-safety.md`。
@@ -199,4 +199,4 @@
   - 噪声源曲线几何（b/c 控制点）、真实水流方向、动态洪水位与海岸线变化非快照可读 → `ENDPOINTS_ONLY` 人工截图复核 + `--manual-check-confirm road_centerline_geometry`；水流/洪水/海岸由人类市长按地形/水文人工审定。
   - 通风廊道/视线通廊/滨水天际线/绿地连续性属形态视觉判断 → `carto-visual-inspector` 2D 专题图 + 人工视觉复核，不能仅凭坐标距离报绿。
   - 树冠覆盖率、绿地率/人均公园绿地/服务半径覆盖率法定统计、避难容量/责任区人口、dB(A)/温度/积水深度等无字段 → `UNOBSERVABLE_MANUAL_CHECK`，不按 0 报正常。
-- **待独立复核与未完成项**：①本册来源已全本阅读并登记 `READING_LEDGER.json`（`full_read=complete`），转换卡见 `CS2_CONVERSION_MAP.md` §3/§6；须由独立 `redteam-auditor` 完成五维审计 P0 清零、`python scripts/sync_agents.py --check` 与全量 `unittest` 后，主控才可更新 INDEX 审核状态。②GB/T 51327/GB/T 51346/GB 55014/GB 51143 的 HTML 图片表仅关键表经 `verified_transcription` 复核，其余 `visual_reviewed=false` 项 OCR 初稿不得直接引入（本稿仅用原则/格数换算，数值型指标已列 §5；全本阅读见 `reading-notes/09-13-disaster-green-html.md` 与 `READING_LEDGER.json`）。③旧稿取整差异已统一为 `m ÷ 8` 精确格数（50 m=6.25 格、100 m=12.5 格、100 m 通风绿廊仅项目参考/T0、非脚本 T4），转换卡见 `CS2_CONVERSION_MAP.md` §6.3；请红队确认所有跨册引用同步。④通风廊道 100 m（12.5 格）已登记为项目参考/T0 口径（非脚本 T4、非国标），论文 03 的下限 30/50 m 仅研究参考、30% 树冠仅参考概念，见 `CS2_CONVERSION_MAP.md` §6.3。⑤上述标准均已在 `READING_LEDGER.json` 登记 `full_read=complete`；HTML 关键表 `verified_transcription` 与 `sources.json` OCR 抽查指针已留证；未视觉复核图/页的 OCR 初稿不直接引用。
+- **封板复核与残余缺口记录**：①本册来源已全本阅读并登记 `READING_LEDGER.json`（`full_read=complete`），转换卡见 `CS2_CONVERSION_MAP.md` §3/§6；已通过独立 `redteam-auditor` 五维复核（P0=0/P1=0）并于 2026-12-20 随 INDEX 封板为 `AUDITED`；后续修订须重新触发五维审计。②GB/T 51327/GB/T 51346/GB 55014/GB 51143 的 HTML 图片表仅关键表经 `verified_transcription` 复核，其余 `visual_reviewed=false` 项 OCR 初稿不得直接引入（本稿仅用原则/格数换算，数值型指标已列 §5；全本阅读见 `reading-notes/09-13-disaster-green-html.md` 与 `READING_LEDGER.json`）。③旧稿取整差异已统一为 `m ÷ 8` 精确格数（50 m=6.25 格、100 m=12.5 格、100 m 通风绿廊仅项目参考/T0、非脚本 T4），转换卡见 `CS2_CONVERSION_MAP.md` §6.3；跨册引用已按封板版本同步。④通风廊道 100 m（12.5 格）已登记为项目参考/T0 口径（非脚本 T4、非国标），论文 03 的下限 30/50 m 仅研究参考、30% 树冠仅参考概念，见 `CS2_CONVERSION_MAP.md` §6.3。⑤上述标准均已在 `READING_LEDGER.json` 登记 `full_read=complete`；HTML 关键表 `verified_transcription` 与 `sources.json` OCR 抽查指针已留证；未视觉复核图/页的 OCR 初稿不直接引用。

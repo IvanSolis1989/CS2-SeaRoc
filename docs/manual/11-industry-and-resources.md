@@ -1,6 +1,6 @@
 # 11 产业、资源与供应链（industry-resources-agent）
 
-> 状态：**DRAFT / PENDING_REAUDIT**（按 CS2 实际模拟系统重组；相关标准/论文经 `docs/standards/reading-notes/11-12-14-industry-tourism-transport.md` 全本阅读并转成概念/工具口径；`READING_LEDGER.json` `full_read=complete`、转换卡见 `CS2_CONVERSION_MAP.md` §3.3/§6；独立 `redteam-auditor` 复核完成前保持 DRAFT，P0 清零前不得改为 AUDITED）
+> 状态：**AUDITED / 已封板**（2026-12-20 经独立 `redteam-auditor` 五维复核 P0=0/P1=0 并由人类市长验收批准封板；后续任何标准/脚本/分册变更须按 `AGENTS.md` §7 重新触发五维审计）。
 > 加载纪律：仅引用本册 + `docs/manual/INDEX.md` 仲裁金字塔；标准/论文入册前必须经 `docs/standards/COLLATION_RULES.md` 与 `docs/standards/CS2_CONVERSION_MAP.md` 转换。1 格 = 8 m；1 格² = 64 m²。
 
 ## 0. 核心思想与概念框架（先概念、后转换）
@@ -205,8 +205,8 @@
   - 游戏机制：`cities2-kb` 页面 Natural_resources、Zoning、Economy、Pollution、Policies、Supply_Chains（2025-12-03 Content Creator Pack）、Bridges_and_Ports（DLC，渔区/渔场/海上石油按“若拥有”标注）。
   - 工具与字段：`scripts/audit_city_systems.py`（POLLUTION_BUFFER/NOISE_BUFFER/资源敏感性/NONRENEWABLE_DEPLETION_WARNING）、`scripts/source_contract.py`（production_resources/natural_resource_maps/labor_market/tax_rates）、`scripts/city_growth_check.py`（RCI/进口依赖/失业/技能）、`scripts/validate_snapshot_schema.py`（production.resources 覆盖校验）、`scripts/find_buildable_zone.py`、`scripts/check_service_coverage.py`。
 - **待办/缺口**：
-  1. 本分册来源已全本阅读并登记 `READING_LEDGER.json`（`full_read=complete`）；`CS2_CONVERSION_MAP.md` §6 已登记 HJ 131、2023 指标、产业集聚/资源枯竭论文、供应链概念等转换卡；保持 DRAFT 待独立复核。
+  1. 本分册来源已全本阅读并登记 `READING_LEDGER.json`（`full_read=complete`）；`CS2_CONVERSION_MAP.md` §6 已登记 HJ 131、2023 指标、产业集聚/资源枯竭论文、供应链概念等转换卡；已于 2026-12-20 随 INDEX 封板为 AUDITED。
   2. 2023 工业用地控制指标 OCR 表 1–4 的 `>`/`≥` 与数字需回看 PDF 原图核验后再决定是否补充概念层引用（不入游戏硬阈值）。
   3. Bridges & Ports 渔业/海上石油详细解锁、污染/噪声/枯竭与税收口径，以及 Supply Chains 内容包解锁与增益数值随补丁变动；需实机/最新文档复核，不把内容包数值当基线。
   4. 快照字段实测：`resources` 中 `coal` 与五类资源的映射、`production.resources[]` 实际资源清单与 `imports`/企业利润缺失口径；真实企业利润/投资强度/税收强度/进口精确占比/资源剩余%与枯竭速率需人工面板留证，缺失标 `UNOBSERVABLE_MANUAL_CHECK`。
-  5. 需独立只读 `redteam-auditor` 五维复核（溯源防幻觉、引擎/MCP 能力边界、跨分册冲突、Doc-Code Parity、轻量模型可执行性）；P0 清零前本册与 `INDEX.md` 保持 `DRAFT / PENDING_REAUDIT`，状态变更由主控执行 `sync_agents.py --check` 与全量 unittest 后决定。
+  5. 已通过独立只读 `redteam-auditor` 五维复核（P0=0/P1=0）并于 2026-12-20 随 `INDEX.md` 封板为 `AUDITED`；后续修订须重新触发五维审计与回归。

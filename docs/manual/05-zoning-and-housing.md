@@ -1,6 +1,6 @@
 # 05 用地、住房与增长时序（landuse-housing-agent）
 
-> 审核状态：**DRAFT / PENDING_REAUDIT**（CS2 适配精炼版；全本阅读笔记与转换卡已衔接，待独立 `redteam-auditor` 五维复核，P0 清零前不得变更审核状态）。
+> 状态：**AUDITED / 已封板**（2026-12-20 经独立 `redteam-auditor` 五维复核 P0=0/P1=0 并由人类市长验收批准封板；后续任何标准/脚本/分册变更须按 `AGENTS.md` §7 重新触发五维审计）。
 > 目标：以 CS2 真实模拟的区划、需求、地价/租金、住房阶梯、生活圈设施覆盖、TIA 与增长时序为核心，服务职住平衡、可负担小地块、防无家可归与分期平滑人口。
 > 前置：先锁定 `finite`/`unlimited` 经济模式并绑定 `save_id`/`run_id`/`synthetic`/`revision`；模式画像按 `save_id`+`synthetic` 跨 revision 复用，current 审计/地图/时序/决策必须同 revision，旧 revision 产物失效。 [工具: detect_game_mode.py][工具: run_audit.py]
 > 空间尺：1 格 = 8 m；1 格² = 64 m²；1 hm² = 156.25 格²；半径格数 = 米 ÷ 8；最大可生长地块 6×6 格。
@@ -95,7 +95,7 @@
 - 原文条款只证明“思想/概念出处”，不自动等于 CS2 硬规则：表格“定性”列为“参考概念”或“概念参考”的内容只能进入提案卡定性检查、联审触发或规划说明；只有“工具 T4”项可进入 `audit_city_systems.py`/`check_service_coverage.py`/`find_buildable_zone.py`/`forecast_trends.py`/`city_growth_check.py` 的硬判定。
 - 原文用词为“不宜大于/宜/不应大于”的间距/半径/规模，在手册中必须按转换卡定性标注；本册只有 `check_service_coverage.py RULES_M` 的覆盖半径、`audit_city_systems.py` 的 TIA 常量与阈值、`find_buildable_zone.py` 的坡度/过滤阈值、`forecast_trends.py`/`city_growth_check.py` 的阈值属于工具 T4 硬口径，不得把工具阈值回写成国标条文。
 - OCR 未完成补图核验或仍有串行/缺值的标准表格不得作为数值依据；GB 50180-2018 表 4.0.4/4.0.5 仅以“已有页面图人工核对”的公园最小规模作空间换算，且面积门槛仍需人工/2D 核验，不能由脚本“画圈覆盖”替代。
-- 任何新增/修订标准、论文、脚本常量或手册条款，必须先更新阅读笔记与 `CS2_CONVERSION_MAP.md` 转换卡，再由独立 `redteam-auditor` 五维复核；未复核内容保持在 DRAFT，不得用于正式施工放行。
+- 任何新增/修订标准、论文、脚本常量或手册条款，必须先更新阅读笔记与 `CS2_CONVERSION_MAP.md` 转换卡，再由独立 `redteam-auditor` 五维复核；变更未重新复核前不得恢复施工放行（须重新五维审计并封板）。
 
 ## 3. TIA 与增长时序
 
@@ -217,7 +217,7 @@
 - 转换与整理规则：`docs/standards/COLLATION_RULES.md` §7–§8、`docs/standards/CS2_CONVERSION_MAP.md` §1–§4、`docs/standards/TAXONOMY_REVIEW.md`、`docs/manual/INDEX.md`；标准/论文进入本册前均按“原文 → CS2 机制/字段 → 换算/落地动作 → 定性”转换，无法对应字段者标 `excluded_non_cs2` 或 `参考概念`。
 - 工具依据：`scripts/audit_city_systems.py`、`scripts/check_service_coverage.py`、`scripts/find_buildable_zone.py`、`scripts/forecast_trends.py`、`scripts/city_growth_check.py`、`scripts/source_contract.py`、`scripts/run_audit.py`、`scripts/validate_snapshot_schema.py`；所有工具常量以当前脚本为准，若不一致立即回写本册。
 - 盲区与人工校核：v/c/排队/车道/限速仅能人工读游戏内道路面板并显式确认；风向/污染源不可见时保持 `UNOBSERVABLE_MANUAL_CHECK` 并按保守缓冲处理；地块多边形、逐户入住/租金/利润、企业租金/利润/投诉、地价栅格来源标注、经济模式/全解锁、道路端点弦线几何均不得猜测或按 0 报正常。
-### 8.1 待独立红队五维复核要点
+### 8.1 红队五维复核与封板记录
 
 - ① 溯源防幻觉：逐条核对标准条款/表号与阅读笔记、`sources.json` 证据；确认 GB 50180 表 4.0.4/4.0.5“已有核验”与其他 OCR 待补图表格的边界；确认 #5 为 2021 UCLA ITS capstone 报告而非期刊量化论文、#24 年份口径，以及旧版职住比数值区间与误挂比例已移除或改挂正确来源。
 - ② 引擎/MCP 能力边界：核对本册机制/字段名与 `scripts/source_contract.py`、`cities2-kb` 机制一致；确认未把非 CS2 工程参数、无字段准确比例写成游戏规则；确认盲区项全部保留 `UNOBSERVABLE_MANUAL_CHECK` 且无按 0 报正常。
@@ -227,6 +227,6 @@
 
 ### 8.2 复核状态
 
-- 复核状态：本册当前为 **DRAFT / PENDING_REAUDIT**；本次仅重写 `docs/manual/05-zoning-and-housing.md`，未改动其他文件、配置、脚本、台账或 git。待独立 `redteam-auditor` 五维复核（溯源防幻觉、引擎/MCP 能力边界、跨分册冲突压测、Doc-Code Parity、轻量模型可执行性）P0 清零，并按项目流程完成同步与回归后，才可由主控变更审核状态；复核前不得将任何本册规则用于实战放行。
+- 复核状态：本册已于 2026-12-20 随 INDEX 封板为 **AUDITED / 已封板**（独立 `redteam-auditor` 五维复核 P0=0/P1=0，人类市长批准；同步与全量回归均通过）；后续任何修订须重新触发五维审计并更新 INDEX 状态。
 
 - **数据边界补充（`cs2_inspect`）**：逐实体 `cs2_inspect` 可读取部分租户/住户摘要（`renterCount`/`renters[]`/`employees`），但 list/快照仍无完整入住容量、入住率、总户数/总岗位；需同 revision 实体索引与人工核验，不得据此推断全城入住率/就业或报绿灯。

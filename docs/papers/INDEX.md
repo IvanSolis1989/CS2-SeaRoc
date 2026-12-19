@@ -3,7 +3,7 @@
 - 数量：**65 篇完整 PDF**（既有归档 45 篇 + 2026-12-19 缺口审计新增 20 篇：15分钟/绿地健康/热岛/停车/固废/活力/产业/旅游/治安/应急公平 + 交通信号/车道/环岛/标线/宁静化）。
 - 全部 PDF 为本地完整原文（本地忽略入库），清单/哈希/DOI/页数/验证证据见 `docs/papers/sources.json`；全本阅读概念笔记见 `docs/papers/reading-notes/`；阅读状态见 `docs/standards/READING_LEDGER.json`。
 - CS2 转换遵循 `docs/standards/COLLATION_RULES.md` 与 `docs/standards/CS2_CONVERSION_MAP.md`：论文只提供概念/机制/证据，不得把回归系数、问卷/模型数值直接写成游戏硬阈值；不可映射项标 `excluded_non_cs2`/`参考概念`。
-- 已知档案错配：`Freight_Macroscopic_Fundamental_Diagram_1.pdf` 实际为 Fuad et al. 2022 DQN 信号控制论文（DOI 10.3390/su142114590），**不能作为 04 货运 MFD 依据**，已在 sources.json 标注 mismatch 并待补采正确货运 MFD 原文。
+- 档案错配已清理（2026-12-20）：原误名 `Freight_Macroscopic_Fundamental_Diagram_1.pdf` 实为 Fuad et al. 2022 DQN 信号控制论文，已按实际题名 `Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf` 归档；选题 16「Freight MFD」正确原文未取得合法公开全文，登记为来源缺口（`sources.json` `known_gaps`），04 不引用 Freight MFD。
 
 | # | PDF 文件 | 题名（年份/期刊/DOI） | CS2 机制/主题 | 状态 |
 |---|---|---|---|---|
@@ -22,7 +22,7 @@
 | 13 | `Empirical_evidence_on_cruising_for_parking_2011.pdf` | Empirical evidence on cruising for parking 2011（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
 | 14 | `Existence_of_urban_scale_MFD_2008_TRB.pdf` | Existence of urban scale MFD 2008 TRB（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
 | 15 | `Framework_robustness_analysis_road_networks_short_term_variations_2012.pdf` | Framework robustness analysis road networks short term variations 2012（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
-| 16 | `Freight_Macroscopic_Fundamental_Diagram_1.pdf` | Deep Q-Network-Based Traffic Signal Control (misfiled source; not Freight MFD)（2022；Sustainability 14:14590；DOI 10.3390/su142114590） | 本地文件名误标为 Freight_Macroscopic_Fundamental_Diagram_1，实际 PDF 为 Fuad et al. 2022 DQN 信号控制论文；不得作为 04 货运 MFD 依据，需另补采正确货运 MFD 原 | existing_full |
+| 16 | `Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf` | Adaptive Deep Q-Network Algorithm with Exponential Reward Mechanism for Traffic Control in Urban Intersection Networks（2022；Sustainability 14:14590；DOI 10.3390/su142114590） | Fuad et al. 2022 DQN 信号控制论文（2026-12-20 由误名 `Freight_Macroscopic_Fundamental_Diagram_1.pdf` 改名归档）：MFD L1–L4 / 防网格锁死仅作 15 概念参考，操作/数值 excluded；NOT Freight MFD，04 不引用；Freight MFD 原文列来源缺口 | existing_full |
 | 17 | `From_axial_to_road_centre_lines_space_syntax_2007.pdf` | From axial to road centre lines space syntax 2007（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
 | 18 | `Geometric_design_turbo_roundabouts_2017.pdf` | Geometric design turbo roundabouts 2017（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
 | 19 | `Green_spaces_blue_spaces_human_health_umbrella_review_2025_Frontiers.pdf` | Green spaces, blue spaces and human health: an updated umbrella review of epidemiological meta-analyses（2025；Frontiers in Public Health；DOI 10.3389/fpubh.2025.1505292） | 绿地/蓝水空间与居民健康：公园、绿地与水体对全因/心血管死亡率、代谢与心理健康的影响，支撑公园休闲、医疗健康与居民幸福度机制。 | full |

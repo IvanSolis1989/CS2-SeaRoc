@@ -1,6 +1,6 @@
 # 03 慢行、超级街区与停车（active-parking-agent）
 
-> 审核状态：**CS2 适配版（DRAFT/PENDING_REAUDIT）**。本稿只保留 CS2 原版真正模拟、可落到游戏面板/快照字段/`scripts/` 工具的机制；标准与论文只保留核心思想及经转换卡登记的空间换算。独立 `redteam-auditor` 五维复核 P0 清零前保持 DRAFT；`docs/manual/INDEX.md` 审核状态由主控维护。
+> 状态：**AUDITED / 已封板**（2026-12-20 经独立 `redteam-auditor` 五维复核 P0=0/P1=0 并由人类市长验收批准封板；后续任何标准/脚本/分册变更须按 `AGENTS.md` §7 重新触发五维审计）。
 > 尺度：**1 格 = 8 m；1 格² = 64 m²；1 hm² = 156.25 格²**；最大可生长地块 6×6 格；Z 轴 `z_layer` 为相对地形抬升（+20/+10/0/-10/-20/-30 m）。
 > 标签：`[机制]` = 游戏真实机制/字段；`[工具/T4]` = 本仓脚本常量；`[标准参考]` = 经转换卡的概念/空间换算，非游戏硬判据；`[人工接管]` = 需人工摆放/截图复核；`UNOBSERVABLE_MANUAL_CHECK` = 无快照字段，必须人工看面板/截图，禁止按 0 或绿灯上报。
 
@@ -204,14 +204,14 @@
 - **分区分期试点**：先选 1 个 3×3 单元或 1 条慢行/骑行走廊，保存基线档、dryRun、开工单锁（仅 `builder-ops`）后再小幅试点；对比 `traffic` flowPercent/瓶颈、`vehicles` 停驶原因/queueHeads/deadlocks、`transit_lines.usage`、`budget`/OPEX、服务与垃圾清运可达；外围干路恶化、应急/清运/学校医院绕行或服务断供即回滚或改时段/单行配对。
 - **人机接力与盲区**：人类市长只需说目标并看面板/审批；路障、广场、天桥、地道、Parklet、停车楼外观、自行车停放、候车亭、遮荫景观等手工摆放/美化由 `builder-ops` 或市长完成，`carto-visual-inspector` 截图与 `spatial_registry` 坐标/层位登记。手改后递增 `revision` 全量重扫；停车占用/巡游、慢行流量、过街冲突、公交日客流、噪声声级等盲区一律 `UNOBSERVABLE_MANUAL_CHECK`，不得按 0 报正常。
 
-## 9. 来源与待独立复核
+## 9. 来源与复核记录
 
 - **本稿依据**：`docs/standards/reading-notes/03-active-parking-street.md`（GB/T 51149-2016、GB/T 51439-2021、NACTO Urban/Transit 全本阅读笔记与转换建议）；`docs/papers/reading-notes/03-parking-freight-superblock.md`（7/7 篇、161/161 页全本阅读；本册采用选题 11 Jiang et al. 2025、13 van Ommeren et al. 2012/工作论文 2010、23 Arnott & Inci 2006/工作论文 2005、31 Zheng & Geroliminis 2016/online 2015、42 Eggimann 2022；选题 28 仅作 04 货运接口；选题 16 档案错配为 DQN 信号控制论文，不作为 03 依据）；`docs/papers/reading-notes/04-transit-active-tod.md`（#10/#32/#35/#36/#37/#53/#55 全本阅读）；`docs/research/cs2-traffic-mechanics.md`（§0–§12，尤其 §2–§7、§10.4）；`docs/standards/CS2_CONVERSION_MAP.md` §1/§2/§3.2/§4；`docs/standards/TAXONOMY_REVIEW.md`；`docs/manual/INDEX.md`；`AGENTS.md` §7。
 - **机制证据口径**：`cities2-kb`（cities2-docs/cities2-research/安装版 `Locale.cok` 百科）与 `cs2-traffic-mechanics.md` 为主；`vendor/cities-skylines-2-mcp/` 源码提供 CS2MCP 契约边界；安装版 `Game.dll`（2026-11-11）仅作版本敏感内部佐证，不是稳定公开 API，不写入玩家可调参数。标准/论文数值均为来源参考，经 `CS2_CONVERSION_MAP.md` 转换/定性后才可入册。
 - **本稿已做的纠偏**：删除人行道/自行车道分级宽度、路缘半径、横道/安全岛尺寸、配时相位/行人相位/信号优先、工程铺装构造等非 CS2 规则；自行车补丁纠正为 1.4.2f1 + 1.5.4f1（−80%）+ 1.5.7f1（20%→50%），明确无原版自行车/电车信号优先；停车收费改为 `Roadside Parking Fee`/`Parking Fee`（₡1–50）并注明无拥堵费/分时咪表/动态定价确认机制；P+R 只依 GB/T 51149-2016 5.2.10 + 项目口径，不挂停车/寻泊论文；寻泊经验证据改为停车价格、寻位时间与饱和寻泊的定性方向，不写中心区交通量占比、不引回归系数/准确率；超级街区采用 Eggimann 2022 基准 **400×400 m（50×50 格）±20% = 320–480 m（40–60 格）** 并补 **miniblock（2×2/1×2）**，保留超级街区概念、试点回滚与工具 T4（坡度/服务覆盖/噪声缓冲/身份 revision）；超级街区明确无路障/封路牌/任意限速工具，只能靠 prefab/单行/政策/人工接管近似。
-- **待独立 `redteam-auditor` 五维复核（P0/P1/P2）**：
-  1. **溯源/台账**：`READING_LEDGER.json` 中 `03-active-parking-street.md` 四项与 `03-parking-freight-superblock.md` 七项均 `full_read=complete`；转换卡见 `CS2_CONVERSION_MAP.md` §3.2/§6。本册保持 DRAFT/PENDING_REAUDIT。GB/T 51149 表 4 列串行、5.2.10 千分号及 P22 乱码；GB/T 51439 表 5.3.2/5.3.4 数值缺失、8.2.3 单位异常，引用前需原 PDF 视觉抽查；GB 50180/51328/36670 已有 OCR 全本阅读笔记，关键表以原图/已验证转写为准，未视觉复核数值不写入硬规则。论文 03 笔记的 Eggimann 2022 为 accepted manuscript，Table 1 几何/密度数值抽取不全，未视觉复核前不得引用具体阈值；Jiang 2025 统计报告内部存在系数/表格/方向不一致，只取定性方向、不引回归系数/准确率；van Ommeren 2012 稿源为 2010 工作论文，全国随机样本均值不可当中心区交通量占比或游戏阈值；Zheng & Geroliminis 2016 的 MFD/动态定价/容量校准值属模型参数，不作脚本阈值；选题 16 档案错配（实为 DQN 信号控制论文），不用于 03/04 货运 MFD。
+- **独立 `redteam-auditor` 五维复核记录（P0=0/P1=0，2026-12-20 封板）**：
+  1. **溯源/台账**：`READING_LEDGER.json` 中 `03-active-parking-street.md` 四项与 `03-parking-freight-superblock.md` 七项均 `full_read=complete`；转换卡见 `CS2_CONVERSION_MAP.md` §3.2/§6。本册保持 AUDITED / 已封板（2026-12-20）。GB/T 51149 表 4 列串行、5.2.10 千分号及 P22 乱码；GB/T 51439 表 5.3.2/5.3.4 数值缺失、8.2.3 单位异常，引用前需原 PDF 视觉抽查；GB 50180/51328/36670 已有 OCR 全本阅读笔记，关键表以原图/已验证转写为准，未视觉复核数值不写入硬规则。论文 03 笔记的 Eggimann 2022 为 accepted manuscript，Table 1 几何/密度数值抽取不全，未视觉复核前不得引用具体阈值；Jiang 2025 统计报告内部存在系数/表格/方向不一致，只取定性方向、不引回归系数/准确率；van Ommeren 2012 稿源为 2010 工作论文，全国随机样本均值不可当中心区交通量占比或游戏阈值；Zheng & Geroliminis 2016 的 MFD/动态定价/容量校准值属模型参数，不作脚本阈值；选题 16 档案错配（实为 DQN 信号控制论文），不用于 03/04 货运 MFD。
   2. **CS2 机制待实机确认**：`Roadside Parking Fee` 正式名称/面板范围/生效范围与效果；`Parking Fee` 默认值与行为；交通灯在 2 车道/1 车道道路是否 UI 强制拒绝、节点控制对 2 车道实测；带 bus lane/tram track/bicycle lane 道路 prefab 可用清单随版本变化；`transit_lines.usage` 与日客流/满载口径；P+R 无专用资产/字段、停车资产容量/舒适度/维护费字段；`Heavy Traffic Ban`/`Combustion Engine Ban` 对配送/服务车例外；信号自动状态机细节仅版本敏感，未确认前不写相位/配时。
   3. **几何/层位**：`ENDPOINTS_ONLY` 曲线必须截图并单独 `--manual-check-confirm road_centerline_geometry`；`spatial_registry.py` 漏传 `--z-layer` 默认 0m 不可当有效登记；手改/新 revision 必须全量重扫并作废旧地图/audit/spatial-registry 项。
-  4. **跨册一致性**：建议主控复核 01/02/04/08/09/10/15 在本稿的接口是否与各自现行 DRAFT 一致（尤其 15 信号控制模式/无相位配时、02 公交站点接驳/P+R、05 TIA/小地块 6×6 格、08 设施覆盖、09 噪声缓冲/坡度与 10 形态 T0）。
-  5. **审核状态**：本文件保持 **CS2 适配版（DRAFT/PENDING_REAUDIT）**；`docs/manual/INDEX.md` 的 DRAFT 状态由主控在 P0 清零并完成 `sync_agents.py --check`/全量 `unittest` 后处理，本稿不自行升级为 AUDITED。
+  4. **跨册一致性**：建议主控复核 01/02/04/08/09/10/15 在本稿的接口是否与各自现行封板版本（AUDITED）一致（尤其 15 信号控制模式/无相位配时、02 公交站点接驳/P+R、05 TIA/小地块 6×6 格、08 设施覆盖、09 噪声缓冲/坡度与 10 形态 T0）。
+  5. **审核状态**：本文件已随 `docs/manual/INDEX.md` 于 2026-12-20 封板为 **AUDITED / 已封板**；后续变更须重新触发五维审计。

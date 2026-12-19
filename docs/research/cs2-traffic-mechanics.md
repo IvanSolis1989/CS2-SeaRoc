@@ -232,7 +232,7 @@
 
 ### 10.2 对 `15-traffic-control-and-lanes.md` 的具体补正
 
-当前草稿（DRAFT）已把“是否可自定义相位/配时”列为未确认；本次调研可回填为：
+15 册封板稿（AUDITED，2026-12-20）已把“是否可自定义相位/配时”回填为：
 
 - §1 表格“红绿灯”行改为确定口径：**玩家可选每路口控制模式（开灯/无灯/全向停车/恢复自动），不可编辑相位/周期/绿信比/黄灯/绿波；信号由游戏自动按车道组运行；可通过 `road_graph` 看是否 has trafficLights，通过 `vehicles` 看红灯等待、通过 `traffic` 看瓶颈/流量。** 附上道路表“≥3 车道资产标 Can have traffic lights”和节点需 ≥3 条道路的限制。
 - §1 “环岛/让行”行补上：进入环岛通常让行，但会抢行；成文让行优先顺序未确认；Stop Sign/全向停车是节点控制，不是可编程优先规则；无 Yield 标志玩家工具证据。
@@ -337,7 +337,7 @@
 
 ### 12.4 本仓文档
 
-- `docs/manual/15-traffic-control-and-lanes.md`（当前 DRAFT / PENDING_FULLTEXT_REVIEW，引用本笔记待回填）。
+- `docs/manual/15-traffic-control-and-lanes.md`（已随 INDEX 于 2026-12-20 封板为 AUDITED；本笔记已纳入其来源与转换卡）。
 - `docs/agents/traffic-control-agent.md`（只读工具/权限）。
 - `docs/standards/CS2_CONVERSION_MAP.md` §3.1、§3.2、§4（标准转换卡与排除清单）。
 - `docs/manual/01-highway-and-grid.md`、`03-active-and-parking.md`、`04-freight-and-ports.md`（本笔记 §10 对照对象；行号引用以 2026-12-19 当前稿为准）。

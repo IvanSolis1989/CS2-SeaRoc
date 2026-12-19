@@ -11,7 +11,7 @@
 - **扫描 PDF 旋转对齐/纠偏/精细 OCR：37 份完成并通过 `scripts/archive_ocr.py verify`（逐页轴转/拼版拆分/deskew/置信度/页覆盖/标准号核验）；结果本地在 `docs/standards/_ocr/`。**
 - **HTML 内嵌/外链图片：5 份 HTML 共 231 张图片已提取并 OCR（含 GB51143 外链 40 张）；关键表格经多模态逐格核对写入 `assets_manifest.json` 的 `verified_transcription`；本地在 `docs/standards/_html_assets/`。**
 - **OCR 独立视觉抽查（本地 `_ocr/spot_check_report.json`）**：13 个指定页 3 页完全一致、9 页部分一致（正文骨架与多数关键值可用）、1 页不一致（CJJ37-2016 p18 表4.2.3 数值/符号错）；补充抽查 GB50180 p15 表4.0.4 亦发现 OCR 漏列（原图核实值为十分钟最小宽度 50 m、五分钟最小规模 0.4 hm²，注意报告文字中“0.3”系误读）；这些页的表格/公式不得直接写入手册，关键值均回原图/已验证转写核对。
-- 全本阅读台账与概念/转换笔记：`READING_LEDGER.json` 已登记 80 条非缺口标准条目 + 65 篇论文的全文阅读笔记（100% 覆盖笔记见 `reading-notes/`、`docs/papers/reading-notes/`）；CS2 转换卡：`CS2_CONVERSION_MAP.md`；独立红队复核前手册保持 `DRAFT/PENDING_REAUDIT`。
+- 全本阅读台账与概念/转换笔记：`READING_LEDGER.json` 已登记 80 条非缺口标准条目 + 65 篇论文的全文阅读笔记（100% 覆盖笔记见 `reading-notes/`、`docs/papers/reading-notes/`）；CS2 转换卡：`CS2_CONVERSION_MAP.md`；手册已于 2026-12-20 经独立红队复核 P0=0/P1=0 与人类市长验收批准封板为 `AUDITED / 已封板`。
 - **CS2 适配铁律**：手册只写 CS2 真实模拟机制/字段与概念；不模拟工程细节不进入手册；所有标准/论文数据先转换为 CS2 游戏内机制/字段/阈值或标注参考/排除。
 
 ## 中国标准、规程与法规（CJJ、GB、GB/T、TD、HJ、MH、JTS、TB、LB、建标等）

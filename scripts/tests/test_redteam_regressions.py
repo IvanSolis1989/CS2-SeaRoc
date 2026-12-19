@@ -1139,7 +1139,8 @@ class P1RegressionTests(unittest.TestCase):
         self.assertFalse(re.search(r"(?<!\d)120(?!\d)", t05))
         self.assertIn("TIA_DEFAULT_MAX_VC=0.85", t05)
         t10 = (REPO / "docs/manual/10-aesthetics-policy-perf.md").read_text(encoding="utf-8")
-        self.assertIn("DRAFT", t10)
+        self.assertIn("AUDITED", t10)
+        self.assertNotIn("DRAFT", t10)
 
     def test_index_is_audited_after_human_release_approval(self) -> None:
         idx = (REPO / "docs/manual/INDEX.md").read_text(encoding="utf-8")

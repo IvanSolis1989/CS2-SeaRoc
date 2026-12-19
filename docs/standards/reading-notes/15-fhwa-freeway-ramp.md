@@ -206,7 +206,7 @@
 
 ### 对 15《交通组织、信号与车道管理》
 
-1. **状态与来源标签**：15 目前 `DRAFT / PENDING_FULLTEXT_REVIEW`，其“待回填”列出 FHWA Signal Timing Manual / Signalized Intersections Guide / 环岛导则（gap5 采集中）；本次读完的是 **Freeway Management and Operations Handbook（2003）与 Ramp Management and Control Handbook（2006）**，不能把这两本冒充 Signal Timing Manual/环岛导则；Signal Timing/环岛来源仍待回填。建议在 15 来源节新增一条本阅读笔记引用，并把 FHWA 两手册内容都标 `[概念参考: FHWA-OP-04-003/FHWA-HOP-06-001]`，不标国标。
+1. **状态与来源标签**：15 已于 2026-12-20 封板为 AUDITED，其来源已补齐 FHWA Signal Timing Manual / Signalized Intersections Guide / 环岛导则等；本次读完的是 **Freeway Management and Operations Handbook（2003）与 Ramp Management and Control Handbook（2006）**，不能把这两本冒充 Signal Timing Manual/环岛导则。建议在 15 来源节保留本阅读笔记引用，并把 FHWA 两手册内容都标 `[概念参考: FHWA-OP-04-003/FHWA-HOP-06-001]`，不标国标。
 2. **15 可吸收的运营概念（写入概念层，不写死参数）**：
    - **高速运营目标与性能观**：拥堵/安全/机动性/可靠性并重；常发拥堵靠路网与需求管理、偶发拥堵靠事件/应急/信息与冗余；扩容与运营改善要前后同口径对比。对应到 15：保留“评价用 `traffic` 瓶颈/流量，不照搬现实公式”，并明确可靠性/95 百分位/Buffer Index 在 CS2 无字段，不伪造。
    - **交织/汇入/匝道端组织**：在 15 的“路口控制、车道管理、单行、限速”章节补一条“匝道与立交端部组织”：保持匝道端与主线/主线合流区净空；匝道端交叉口预留排队与转向分离（展宽/右转专用/环岛或信号选型，以实际游戏 UI 为准）；禁止在交织区/匝道排队段设路内停车或沿街开口。引用 F §5.6、§7.2.6 与 R §5.6。
@@ -369,7 +369,7 @@
    - 先问题/基线→指标与目标对应→筛选策略→预测对匝道/主线/地面道路的转移影响→实施→同口径前后评估→持续监测（§6、§9）。对应 15 提案卡与验收：基线快照 + `traffic` 瓶颈/流量 + Q/L 排队溢出 + 时序复测；可靠性（Buffer Index/95 百分位、行程时间变异）在 CS2 无字段 → `UNOBSERVABLE_MANUAL_CHECK`，不得用 FHWA 的“可靠性占总效益 40%”或碰撞减少 15%–50% 当游戏 KPI 阈值。
    - 公平/公众接受：在 15 的 T0/T5 与提案风险栏加“避免把拥堵/排队转移到居住区或弱势片区、保证服务车辆可达”，不写宣传/执法流程。
 3. **15 来源与待办的更新口径**：
-   - 15 当前写“FHWA Traffic Signal Timing Manual / Signalized Intersections Guide / 环岛导则（gap5 采集中）”“FHWA MUTCD”等——这些不是本次读的两本手册，不能因本次笔记把它们标为已全读；R/F 两手册新增为已读概念来源（本笔记），待主控回填 READING_LEDGER 与转换卡后再在手册引用。
+   - 15 来源节所列 FHWA Signal Timing Manual / Signalized Intersections Guide / 环岛导则 / FHWA MUTCD 等均已另行全本阅读并登记台账（2026-12-20 封板）；R/F 两手册作为已读概念来源（本笔记）已由主控回填 READING_LEDGER 与转换卡并在手册引用。
    - 15 现有“不写信号相位配时秒数/绿波/灯具/标线宽度/视距三角几何/车道宽度构造”等边界与 F/R 全文一致（R 第 10 章、F 第 6/7 章大量此类参数，均 `excluded_non_cs2`）。
    - 15 的“环岛 2000–3000 pcu/h”等旧值不属这两本 FHWA 手册范围，不据本笔记改动；继续以对应国标/原文与脚本口径复核。
 

@@ -1,6 +1,6 @@
 # 06 经济、财政与地价税概念（economy-fiscal-agent）
 
-> 审核状态：**DRAFT / PENDING_REAUDIT**（CS2 适配精炼版；全本阅读台账 `READING_LEDGER.json` 已登记 full_read=complete、转换卡已登记 `CS2_CONVERSION_MAP.md` §3.3/§6；待独立 `redteam-auditor` 五维复核；P0 清零前不得变更审核状态）。
+> 状态：**AUDITED / 已封板**（2026-12-20 经独立 `redteam-auditor` 五维复核 P0=0/P1=0 并由人类市长验收批准封板；后续任何标准/脚本/分册变更须按 `AGENTS.md` §7 重新触发五维审计）。
 > 主责边界：本册主责**预算/OPEX/CAPEX、贷款、税费/服务费/补贴/线路票价、公司经济、需求与就业、财政可持续、地价税（LVT/ELVT）概念**。产业资源/供应链/枯竭归 11；旅游/酒店/景点/Park Adventures 归 12；住房/租金/无家可归/地价防火墙归 05；税率外的具体工程数值不写。
 > 前置：先锁定 `finite`/`unlimited` 经济模式并绑定 `save_id`/`run_id`/`synthetic`/`revision`；模式画像按 `save_id`+`synthetic` 跨 revision 复用，`profile.revision` 仅记录最近一次确认；current 审计/地图/时序/决策必须同 revision，旧 revision 产物失效。 [工具: detect_game_mode.py][工具: run_audit.py]
 > 定性标签：`[机制: cities2-kb]` 游戏真实机制；`[工具:T4]` 脚本/项目常量（不得冒充国标）；`[论文概念]` 仅核心思想/转换后概念；`[人工接管]` 人类市长或面板确认；`[规划纪律]` 项目双轨/分期规则。
@@ -194,15 +194,15 @@
 
 - **人机手操接力（不对人类提脚本名）**：触发暂停 = 模式未知、关键字段 `UNOBSERVABLE_MANUAL_CHECK`、桥接离线、T0 人类审批（拆改/主干路立交/滨水/水坝海岸/地形平整/新片区总规）或 CS2MCP 不支持的复杂操作；人类只需自然语言说明目标或报读面板数值/截图，不需输入脚本名或技术参数；人类财政/就业侧核对面板：①选项/难度确认 `finite/unlimited`；②预算/服务预算维护费分项；③税率/服务费面板当前值与可调范围；④贷款面板；⑤企业与生产/进口统计。回传格式：“面板名 + 读数/截图 + 游戏内日期 + 是否改动存档”，主控按 `save_id/run_id/synthetic/revision` 绑定，旧 revision 读数不复用；人工补数后只清对应 UNOBSERVABLE 并重跑体检，若仍有未清盲区或 T0 未批保持 `build_allowed=false`；每次只推进一个可逆小步并复测现金/OPEX/失业/覆盖 KPI。 [工具: run_audit.py][人工接管]
 
-## 10. 来源与待独立复核
+## 10. 来源与复核记录
 
 - **来源与阅读状态**：本册依据 `AGENTS.md` §7、`docs/manual/INDEX.md`、`docs/standards/COLLATION_RULES.md`、`docs/standards/CS2_CONVERSION_MAP.md`、`docs/standards/TAXONOMY_REVIEW.md`、`docs/research/cs2-simulation-inventory.md`、`docs/capability-truth-matrix.md`；论文阅读笔记为 `docs/papers/reading-notes/06-industry-tourism-economy.md`（选题 08/20/27/51/56，笔记记录 121/121 页覆盖）、`docs/papers/reading-notes/05-landuse-housing-commuting.md`（用地/地价/住房接口）、`docs/papers/reading-notes/04-transit-active-tod.md`（#10/#35 D-T 与公交补贴，186/186 页覆盖）；标准阅读笔记 `docs/standards/reading-notes/05-landuse-housing-tia.md`。本册不直接引用 GB 国标税率条文。
 - **机制/工具依据**：`scripts/source_contract.py`、`scripts/detect_game_mode.py`、`scripts/city_growth_check.py`、`scripts/audit_city_systems.py`、`scripts/forecast_trends.py`、`scripts/run_audit.py`、`scripts/validate_snapshot_schema.py`、`scripts/work_order_lock.py`、`scripts/render_dashboard.py`；所有阈值、阻断码与字段名以当前脚本为准，不一致立即回写本册并重跑回归。
 - **台账与转换卡**：`READING_LEDGER.json` 论文 #27/#51/#56/#20 与 D-T #10/#35 等 `full_read=complete`；转换卡已登记于 `docs/standards/CS2_CONVERSION_MAP.md` §3.3/§6（LVT/ELVT、旅游—住房—土地、产业集聚、资源型城市、D-T/补贴概念），不移植模型系数/税率/回归数值。
-- **待独立 `redteam-auditor` 五维复核要点**：
+- **独立 `redteam-auditor` 五维复核与封板记录**：
   1. **溯源防幻觉**：核对每条机制/阈值与 `cities2-kb`、`cs2-simulation-inventory.md`、阅读笔记一致；确认未把旧 Wiki 快照数值（政府补贴、服务费弹性、贷款利息/上限、City Hall/Central Bank 百分比、地图格 5%→25%）写成当前硬规则；确认 LVT/ELVT/旅游/D-T/集聚/资源城市仅作概念且数值已列入 §6。
   2. **引擎/MCP 能力边界**：核对字段名（`cs2_budget`、`cs2_get_taxes`、`cs2_get_fees`、`cs2_get_loan`、`cs2_tiles_info`、`cs2_service_budgets`、`cs2_demand`、`cs2_labor`、`cs2_production`）与盲区分类；确认无 CS2 原生 LVT/ELVT/空置税/短租税/分离税率/自动政府补贴被写成游戏机制；确认盲区全部 `UNOBSERVABLE_MANUAL_CHECK`、无按 0 报正常。
   3. **跨分册冲突压测**：检查本册与 05（住房/租金/无家可归/地价防火墙/TIA）、11（供应链/资源/枯竭）、12（旅游/酒店/Park Adventures/承载）、02（轨道财政/票价）、07（市政容量/服务费）、08（教育/医疗/福祉 OPEX）、01/04/09/10/14 的边界是否一致；确认高租金两套阈值（≥40%/利润≤0 集群 vs ≥35%/投诉≥5）未混改、D-T 未越界写成 02 服务硬阈值。
   4. **Doc-Code Parity**：逐项比对 `city_growth_check.py`（reserve=100000、cash_ok、OPEX 70/85/100、维护费 35/50、RCI ≥60、utility 80/85/95、高租金 ≥35% 或投诉 ≥5、失业 ≥10%）、`audit_city_systems.py`（OPEX >85/>100、维护费 >35、进口 >50/>75、高租金集群 ≥40%/利润≤0/同片区 ≥3 家/前 4 片区）、`forecast_trends.py`（DEFAULT_TH: land_value_index>150、high_rent_pct>35、cash<0 等；冷却 2/3/6 月与 `IN_COOLDOWN`/`T1_REDLINE_OVERRIDE`）以及 `source_contract.py` 盲区 id/字段名，任何漂移须回写手册并重测。
   5. **轻量模型可执行性**：验证 20 行提案卡字段、§3.4 复核顺序、§7.2 联动表、§8 Anti-Patterns、§9 冷启动表在只读摘要下可执行且无歧义；确认日常无需通读 `docs/standards/`/`docs/papers/` 原文即可依据静态分册与 `cities2-kb` 单次精准查询工作。
-- **复核状态**：本册当前为 **DRAFT / PENDING_REAUDIT**；本次仅重写 `docs/manual/06-economy-and-fiscal.md`，未改动其他文件、脚本、台账、配置或 git。待独立 `redteam-auditor` 五维复核 P0 清零并按项目流程完成同步与回归后，才可由主控变更审核状态；复核前不得将本册规则用于实战放行。
+- **复核状态**：本册已于 2026-12-20 随 INDEX 封板为 **AUDITED / 已封板**（独立 `redteam-auditor` 五维复核 P0=0/P1=0，人类市长批准；同步与全量回归均通过）；后续任何修订须重新触发五维审计并更新 INDEX 状态。

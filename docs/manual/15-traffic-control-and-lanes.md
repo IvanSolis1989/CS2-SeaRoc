@@ -1,6 +1,6 @@
 # 15 交通组织、信号与车道管理（traffic-control-agent）
 
-> 状态：**DRAFT / PENDING_REAUDIT**（交通机制底稿：`docs/research/cs2-traffic-mechanics.md`；全本阅读笔记与 `CS2_CONVERSION_MAP.md` §6 转换卡已衔接，待独立红队五维复核）
+> 状态：**AUDITED / 已封板**（2026-12-20 经独立 `redteam-auditor` 五维复核 P0=0/P1=0 并由人类市长验收批准封板；后续任何标准/脚本/分册变更须按 `AGENTS.md` §7 重新触发五维审计）。
 > 加载纪律：仅引用本册 + `INDEX.md` 仲裁金字塔；1 格 = 8 m；标准/论文须经 `docs/standards/CS2_CONVERSION_MAP.md` 转换。**只写 CS2 原版真实存在/可操作机制；没有工具支持的现实配时/标线/构造细节一律 excluded_non_cs2。**
 
 ## 0. 核心思想（概念层优先）
@@ -139,5 +139,5 @@
 ## 7. 来源与待办
 
 - 完整原文入口：`docs/standards/sources.json`；转换卡：`docs/standards/CS2_CONVERSION_MAP.md`；研究底稿：`docs/research/cs2-traffic-mechanics.md`；标准笔记：`docs/standards/reading-notes/15-intersections-traffic-org.md`、`15-gb-signals-markings.md`、`15-mutcd.md`、`15-fhwa-signal-control.md`、`15-roundabouts.md`；论文笔记：`docs/papers/reading-notes/01-traffic-flow-networks.md`、`02-network-form-geometry.md`、`09-traffic-signals-lanes-papers.md`。
-- 待红队复核项：原版信号自动状态机随版本变化；未确认项 Q1–Q12 见研究底稿 §11；本册只保留游戏内真实操作与概念，现实工程/配时/算法细节列 excluded_non_cs2。
+- 持续复核关注项：原版信号自动状态机随版本变化；未确认项 Q1–Q12 见研究底稿 §11；本册只保留游戏内真实操作与概念，现实工程/配时/算法细节列 excluded_non_cs2。
 

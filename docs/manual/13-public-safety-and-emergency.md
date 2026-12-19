@@ -1,6 +1,6 @@
 # 13 公共安全与应急（public-safety-agent）
 
-> 状态：**DRAFT / PENDING_REAUDIT**（CS2 适配精炼版；标准/论文已按全本阅读笔记与 `CS2_CONVERSION_MAP.md` 转换，独立 `redteam-auditor` 五维复核 P0 清零前保持 DRAFT）
+> 状态：**AUDITED / 已封板**（2026-12-20 经独立 `redteam-auditor` 五维复核 P0=0/P1=0 并由人类市长验收批准封板；后续任何标准/脚本/分册变更须按 `AGENTS.md` §7 重新触发五维审计）。
 > 加载纪律：仅引用本册 + `INDEX.md` 仲裁金字塔；1 格 = 8 m；标准/论文须经转换卡；日常建城不主动检索 `docs/standards/` 与 `docs/papers/` 原文档案库。
 > 主责边界：本册管**警察/犯罪/行政、消防与救援响应、事故应急派遣、应急避难/响应设施覆盖与公共安全公平**；09 管自然灾害与污染风险源、蓝绿与空间韧性；08 管教育/医疗/福祉/殡葬本体容量；15 管信号/车道/事故清障运营；01 管路网几何。
 
@@ -212,7 +212,7 @@
 - **道路与事故**：尽早配置道路养护（清事故残骸/冬季除雪/修路）与路灯条件良好的道路；重大路口避免全城红绿灯一刀切；事故/拥堵上升先查 `traffic` 瓶颈与 `vehicles` deadlocks，再微调信号/单行成对/限速，不拆改建成区。[机制: cities2-kb:Traffic; Roads][工具: T4]
 - **升级触发**：人口接近 5000、服务面板出现覆盖缺口/火险/CrimeRate 上升/预算效率偏低，或准备新增住宅/工业/医院/学校时，交 snapshot-analyst 全量体检并按本册 + 09/08 联动补点；住宅新增前过 TIA，任何新增大医院/枢纽/放大型地标商业走 System 2 与审批。[机制: 本手册 INDEX/05/08]
 
-## 9. 来源与待独立复核
+## 9. 来源与复核记录
 
 - **全本阅读来源（已登记离线笔记）**：`docs/standards/reading-notes/07-09-13-municipal-eco-safety.md`——GB 51080-2015（37/37 页）、GB 51143-2015（2021 年版 HTML 文本 + 2021 局部修订 9/9 逻辑页，两者已互核一致；40 张 HTML 表格图 OCR 初稿未视觉复核、表值不引用）、建标 152-2017（77/77 逻辑页，OCR 未原图复核）、建标 130-2010（22/22 逻辑页，OCR 未原图复核，适用不含派出所/办公用房）；`docs/papers/reading-notes/08-services-safety-waste.md`——#29 伦敦光照与犯罪（2024 IJGI，通读）、#57 上海洪涝养老急救公平（2025 Land，通读）；工具常量以 `scripts/audit_city_systems.py`、`scripts/check_service_coverage.py`、`scripts/source_contract.py`、`scripts/city_growth_check.py` 当前源码为准；机制以 `cities2-kb`（Services、Service buildings、Citizens、Traffic、Climate、Info views）与 `docs/research/cs2-traffic-mechanics.md`（Iceflake 2026-05 AMA）为准；转换卡见 `docs/standards/CS2_CONVERSION_MAP.md`。
-- **待独立复核项（P0/P1 清零前保持 DRAFT / PENDING_REAUDIT）**：①标准归因与概念边界（GB 51080 5 min/7 km² 仅概念不换算；建标 152 与 GB 51080 危险品距离口径差异不合并为硬阈值；建标 130 不得作派出所覆盖依据；GB 51143 表 3.1.10 等未视觉复核表值及工程参数全部 excluded）；②论文纠偏（#29 不得写成“照明已证实降犯罪”，不移植论文统计系数；#57 响应分钟/Gini/GWR 等不入脚本，仅公平概念）；③Doc-Code Parity（`SCHOOL_RADIUS` fire/police/healthcare 1500 m、clinic 800 m、garbage 1200 m；`RULES_M` 300/500/1000 m；`POLLUTION_BUFFER`/`NOISE_BUFFER`；`EMERGENCY_SERVICE_COVERAGE_GAP` 仅住宅全服务、学校/医院仅 fire/healthcare；`LOW_WELLBEING_CRIME_LINK` crime_rate≥40；工具触发与字段命名一致）；④CS2 机制时效（服务建筑表部分 v1.6 outdated，预算/升级/覆盖/避难/事故机制数值需当前版本游戏面板复核；应急车辆行为成熟度有限；First Response 未发布）；⑤门禁与复核：`sync_agents.py --check`、`archive_extract.py --verify`、`archive_ocr.py verify-all` 与全量 `unittest` 由主控执行并留证；独立 `redteam-auditor` 五维复核无 P0/P1，本册保持 `DRAFT / PENDING_REAUDIT` 待主控收口。
+- **已封板复核记录（AUDITED，2026-12-20）**：①标准归因与概念边界（GB 51080 5 min/7 km² 仅概念不换算；建标 152 与 GB 51080 危险品距离口径差异不合并为硬阈值；建标 130 不得作派出所覆盖依据；GB 51143 表 3.1.10 等未视觉复核表值及工程参数全部 excluded）；②论文纠偏（#29 不得写成“照明已证实降犯罪”，不移植论文统计系数；#57 响应分钟/Gini/GWR 等不入脚本，仅公平概念）；③Doc-Code Parity（`SCHOOL_RADIUS` fire/police/healthcare 1500 m、clinic 800 m、garbage 1200 m；`RULES_M` 300/500/1000 m；`POLLUTION_BUFFER`/`NOISE_BUFFER`；`EMERGENCY_SERVICE_COVERAGE_GAP` 仅住宅全服务、学校/医院仅 fire/healthcare；`LOW_WELLBEING_CRIME_LINK` crime_rate≥40；工具触发与字段命名一致）；④CS2 机制时效（服务建筑表部分 v1.6 outdated，预算/升级/覆盖/避难/事故机制数值需当前版本游戏面板复核；应急车辆行为成熟度有限；First Response 未发布）；⑤门禁与复核：`sync_agents.py --check`、`archive_extract.py --verify`、`archive_ocr.py verify-all` 与全量 `unittest` 由主控执行并留证；独立 `redteam-auditor` 五维复核无 P0/P1，本册已于 2026-12-20 随 INDEX 封板为 `AUDITED / 已封板`。

@@ -1,6 +1,6 @@
 # 15 FHWA 两本信号控制手册阅读笔记（Signal Timing Manual 2008 + Signalized Intersections Informational Guide 2004）
 
-> 文件：`docs/standards/reading-notes/15-fhwa-signal-control.md`（本任务只写本文件；未修改 `docs/manual/`、`READING_LEDGER.json`、脚本、配置或 git）。
+> 文件：`docs/standards/reading-notes/15-fhwa-signal-control.md`（最初只写本文件；后续由主控回填 `READING_LEDGER.json`/转换卡并随 15 册于 2026-12-20 封板）。
 > 阅读日期：2026-12-19 至 2026-12-20。
 > 用途：为 `docs/manual/15-traffic-control-and-lanes.md`（并辐射 01/09/13）提供两份 FHWA 原手册的全文阅读证据、概念框架、CS2 转换卡与 `excluded_non_cs2` 清单。
 > 定位声明：两份都是美国 FHWA 的**参考性指南/手册（非强制标准、非中国国标）**，分别以 2003 版 MUTCD、HCM 2000、NEMA/ATC 控制器、美国州法为背景；不自动等于 CS2 机制。进入手册前必须按 `docs/standards/CS2_CONVERSION_MAP.md` 完成转换卡，只吸收概念/诊断顺序，不把美国配时秒数、服务水平阈值、几何尺寸写成 CS2 操作或硬阈值。
@@ -302,4 +302,4 @@
 - 台账：`docs/standards/READING_LEDGER.json` → standards 中 `FHWA-HOP-08-024`（274 pages，`extraction.output`=`docs/standards/_extracted/FHWA_Traffic_Signal_Timing_Manual_FHWA-HOP-08-024_2008.txt`）与 `FHWA-HRT-04-091`（372 pages，`extraction.output`=`docs/standards/_extracted/FHWA_Signalized_Intersections_Informational_Guide_FHWA-HRT-04-091_2004.txt`）。
 - 本笔记所有条款定位均以 PDF 页（`===== [PAGE n/N] =====`）给出；A 章节印刷页与 PDF 页基本对齐（A 正文 26–273 对应 Chapters 1–9），B 章节页因前置目录较长，正文 PDF 页从 19 起，引用时以 PDF 页为准。
 - 关联底稿/规则：`docs/research/cs2-traffic-mechanics.md`、`docs/standards/COLLATION_RULES.md`、`docs/standards/CS2_CONVERSION_MAP.md`、`docs/standards/READING_LEDGER.json`。
-- 本次只新增/写入本阅读笔记文件；未回填台账（等待主会话/台账流程处理）、未修改 01/09/13/15 手册、未改脚本/配置/git。
+- 本笔记已由主控纳入 `READING_LEDGER.json` 与 `CS2_CONVERSION_MAP.md`；相关分册已于 2026-12-20 封板为 AUDITED，无未回填事项。

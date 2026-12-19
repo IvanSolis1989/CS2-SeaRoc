@@ -230,18 +230,18 @@
       "source_note": "legacy local archive (pre-gap audit)"
     },
     {
-      "target_file": "docs/papers/Freight_Macroscopic_Fundamental_Diagram_1.pdf",
-      "title": "Deep Q-Network-Based Traffic Signal Control (misfiled source; not Freight MFD)",
+      "target_file": "docs/papers/Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf",
+      "title": "Adaptive Deep Q-Network Algorithm with Exponential Reward Mechanism for Traffic Control in Urban Intersection Networks",
       "format": "pdf",
       "bytes": 4389822,
       "sha256": "fb4606536c33fe5dc7c5bcb7e4933f977dabf49dc994047b49687366b7ea33de",
       "page_count": 20,
       "status": "existing_full",
-      "source_note": "legacy local archive (pre-gap audit)",
+      "source_note": "legacy local archive (pre-gap audit); renamed 2026-12-20 from misfiled Freight_Macroscopic_Fundamental_Diagram_1.pdf to actual paper title",
       "year": 2022,
       "doi": "10.3390/su142114590",
       "venue": "Sustainability 14:14590",
-      "mismatch_note": "本地文件名误标为 Freight_Macroscopic_Fundamental_Diagram_1，实际 PDF 为 Fuad et al. 2022 DQN 信号控制论文；不得作为 04 货运 MFD 依据，需另补采正确货运 MFD 原文。"
+      "archive_note": "原文件名 Freight_Macroscopic_Fundamental_Diagram_1.pdf 系误标；2026-12-20 已按实际论文（Fuad et al. 2022, Sustainability 14:14590, DOI 10.3390/su142114590）题名归档。不得作为 Freight MFD 依据。"
     },
     {
       "target_file": "docs/papers/From_axial_to_road_centre_lines_space_syntax_2007.pdf",
@@ -1242,6 +1242,13 @@
       },
       "cs2_mechanism": "30 km/h宁静化区（Zone 30）交通宁静化措施评估方法SPEIR（速度剖面、有效性指标、结果）及案例：限速合规、速度均匀性、不同宁静化设施（减速带/抬升交叉口等）的安全绩效比较；可映射CS2交通宁静化/道路限速/路口减速/慢行优先与安全评估概念。CS2不模拟具体设施几何尺寸、GNSS测速与事故统计计量模型。",
       "status": "full"
+    }
+  ],
+  "known_gaps": [
+    {
+      "topic": "Freight Macroscopic Fundamental Diagram（原选题 16「Freight MFD」）",
+      "status": "gap",
+      "note": "未取得合法公开完整原文；原误名 PDF 实为 Fuad et al. (2022) DQN 信号控制论文，已按实际题名归档。04 不引用 Freight MFD 模型/数据；取得正确原文并全本阅读后再评估。"
     }
   ]
 }

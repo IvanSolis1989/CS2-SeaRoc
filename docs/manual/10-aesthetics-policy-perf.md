@@ -1,6 +1,6 @@
 # 10 城市设计、治理与平台性能红线（urban-design-perf-agent）
 
-> 状态：**DRAFT / PENDING_REAUDIT**（横向治理分册；标准/论文概念与转换卡待独立 `redteam-auditor` 五维复核，P0 清零前不得改 `AUDITED`）
+> 状态：**AUDITED / 已封板**（2026-12-20 经独立 `redteam-auditor` 五维复核 P0=0/P1=0 并由人类市长验收批准封板；后续任何标准/脚本/分册变更须按 `AGENTS.md` §7 重新触发五维审计）。
 > 定位：只做**跨领域横向治理**：滨水/天际线/城市设计的人类市长 T0 决策与设计审查、政策组合跨册复核、20 万+ 人口 CPU/寻路与平台数据/可视化性能红线。区划/住房/TIA 硬规则归 05，税费/预算/补贴归 06，旅游/酒店/地标吸引力归 12，信号/车道归 15，路网几何归 01，慢行/停车归 03，市政/生态/公共安全归 07/09/13/14；本册只写接口与复核，不重复设硬阈值。
 > 加载纪律：仅读本册 + `INDEX.md` 仲裁金字塔；1 格 = 8 m，最大可生长地块 6×6 格。施工前置先按 `INDEX.md` 锁定 finite/unlimited 并绑定 `save_id`/`run_id`/`synthetic`/`revision`；未锁模式不得派发 `builder-ops`。
 > 来源边界：CS2 真正模拟的只有区划/建筑/道路/地形/服务/政策/预算/交通/污染等字段；本册引用 TD/T 1065-2021、GB/T 51346-2019、NACTO、生态/视觉/噪声/绿化论文时只取概念与定性原则，数值默认不写死；可执行阈值只认脚本工具常量（标 `[工具:T4]`）与人类市长 T0 签批（标 `[人工接管/人工审定]`）。
@@ -187,9 +187,9 @@
 - **审批与性能护栏**：0–5000 人也按每批 `builder-ops` 工单 ≤20 个道路/分区步骤、每 2–3 批存档+KPI 采样；保留基准档/回滚点，任何大型公建/地标/滨水/拆改先 TIA（按 05/`tia_admission`）+ T0；性能采样发现卡顿立即降级小步/降画面/串行，不因人口少就跳过采样。
 - **人机接力**：人类只需用自然语言给目标或手改道路/分区/政策/地形，禁止要求人类写 `.py` 脚本名或技术参数；主控把目标映射为角色与脚本工具。人类手改后递增 `revision`、按新四元组全量重扫，`economy_mode` 画像可跨 revision 复用，旧 revision 产物与空间注册项作废；不可模拟/不支持的操作标 `[人工接管]` 并回报缺口。
 
-## 10. 来源与待独立复核
+## 10. 来源与复核记录
 
-- **状态**：本册为 **DRAFT / PENDING_REAUDIT**；本次仅精炼改写本 manual（不修改其他分册/脚本/ledger/git）。进入 `AUDITED` 前须完成独立只读 `redteam-auditor` 五维复核（溯源防幻觉、引擎/MCP 能力边界、跨分册冲突压力测试、Doc-Code Parity、轻量模型可执行性）并清零 P0。
+- **状态**：本册为 **AUDITED / 已封板（2026-12-20）**；本次仅精炼改写本 manual（不修改其他分册/脚本/ledger/git）。进入 `AUDITED` 前须完成独立只读 `redteam-auditor` 五维复核（溯源防幻觉、引擎/MCP 能力边界、跨分册冲突压力测试、Doc-Code Parity、轻量模型可执行性）并清零 P0。
 - **标准/指南概念来源**：
   - TD/T 1065-2021《国土空间规划城市设计指南》（3.1、4.1–4.3、5.3–5.4、6.1–6.3、7、8.2/8.4、附录 A.5–A.8、附录 B）：原则性/导向性、**无定量阈值**，本册只取城市设计治理/舒适空间/重点控制区/滨水山前历史保护概念；全本阅读台账见 `READING_LEDGER.json`（complete）与 `docs/standards/reading-notes/05-landuse-housing-tia.md` §5。
   - GB/T 51346-2019 5.1.8（带状公园绿地 ≥12 m、宜 >30 m）、5.2.6（按 GB/T 51163）仅作规划参考原文；不支撑 50–100 m/限高项目参考数值；阅读证据见 `docs/standards/reading-notes/09-13-disaster-green-html.md` 与 `sources.json`。
@@ -203,8 +203,8 @@
   - `cities2-kb`/`docs/research/cs2-traffic-mechanics.md`：政策、区划、地形、寻路四维代价、服务/性能经验与版本敏感边界。
   - `docs/capability-truth-matrix.md` + `scripts/source_contract.py`：盲区清单（20 万+ CPU/FPS/模拟速度/风向温度/噪声 dB/绿视率等无快照字段 → `UNOBSERVABLE_MANUAL_CHECK`；道路曲线 `ENDPOINTS_ONLY/UNOBSERVABLE`）。
   - 工具：`run_audit.py`、`validate_snapshot_schema.py`、`detect_game_mode.py`、`find_buildable_zone.py`、`audit_city_systems.py`、`audit_multimodal_transit.py`、`audit_road_hierarchy.py`、`forecast_trends.py`、`spatial_registry.py`、`render_planning_map.py`、`render_dashboard.py`、`work_order_lock.py`、`carto-visual-inspector` 出图/截图流程。
-- **待独立复核/待办**：
-  1. 本册概念来源中 TD/T 1065-2021、NACTO、生态/视觉/噪声/绿化论文及网络几何论文已在 `READING_LEDGER.json`（complete）与 `CS2_CONVERSION_MAP.md` §3–§6 登记转换卡；待独立红队复核。
+- **封板复核与后续维护**：
+  1. 本册概念来源中 TD/T 1065-2021、NACTO、生态/视觉/噪声/绿化论文及网络几何论文已在 `READING_LEDGER.json`（complete）与 `CS2_CONVERSION_MAP.md` §3–§6 登记转换卡；已通过独立红队复核（P0=0/P1=0，2026-12-20 封板）。
   2. 已统一口径并登记转换卡 §6.3：通风廊道 100 m=12.5 格仅为项目参考/T0 审图（非脚本 T4/非国标）；论文 30/50 m 为研究下限；50 m=6.25 格不取整；30% 树冠仅为参考概念；地标 v/c 盲区/ENDPOINTS 支持以脚本输出为准。
-  3. 待独立红队复审按 `INDEX.md` 同步状态；P0 清零前本册与 INDEX 保持 DRAFT/PENDING_REAUDIT，不宣称 AUDITED 或自动施工放行；台账与转换卡见 `READING_LEDGER.json` 与 `CS2_CONVERSION_MAP.md` §6。
+  3. 后续修订须重新触发独立 `redteam-auditor` 五维审计并同步 `INDEX.md` 状态；本册与 INDEX 当前均为 `AUDITED / 已封板`（2026-12-20）；台账与转换卡见 `READING_LEDGER.json` 与 `CS2_CONVERSION_MAP.md` §6。
   4. 维护纪律：后续新增标准/论文/游戏大版本/上游 CS2MCP 变化，按 `AGENTS.md` §7 触发 `redteam-auditor` 五维审计并同步 `sync_agents.py --check` 与全量 unittest。

@@ -54,7 +54,7 @@ python -m unittest discover -s scripts/tests -p "test_*.py"
 
 - `sync_agents.py` 必须 `ok: true`，`--check` 必须 `ok: true`（19 席、权限域、HTTP 守卫、Registry、四端 Skills 一致）。
 - 全量 `unittest` 必须 0 FAIL / 0 ERROR；新增或变更契约必须有永久回归，不得删除或放宽旧反例来消红。
-- 额外核对：`docs/manual/INDEX.md` 在有未完成审计时保持 `DRAFT/PENDING_REAUDIT`，不得自行标回 `AUDITED`。
+- 额外核对：`docs/manual/INDEX.md` 当前为 `AUDITED / 已封板`（2026-12-20 人类批准）；任何未完成审计或上游/标准/分册变更未复审时必须标回 `DRAFT/PENDING_REAUDIT`，仅在独立红队复审无 P0 且人类批准后恢复 `AUDITED`。
 
 ## 5. 红队复审（第四道门，强制）
 

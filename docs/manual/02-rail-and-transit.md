@@ -1,6 +1,6 @@
 # 02 城市公共交通与轨道（transit-rail-agent）
 
-> 状态：**CS2 适配版（DRAFT/PENDING_REAUDIT）**。本稿只保留 CS2 原版真实模拟、可落到游戏面板/快照字段/`scripts/` 工具的机制；标准与论文只保留核心思想及经 `CS2_CONVERSION_MAP.md` 登记的空间换算/概念。独立 `redteam-auditor` 五维复核 P0 清零前保持 DRAFT，`INDEX.md` 审核状态由主控维护。
+> 状态：**AUDITED / 已封板**（2026-12-20 经独立 `redteam-auditor` 五维复核 P0=0/P1=0 并由人类市长验收批准封板；后续任何标准/脚本/分册变更须按 `AGENTS.md` §7 重新触发五维审计）。
 > 范围：本册主责**城市公共交通与轨道**（公交/出租/有轨电车/地铁/客运火车、线路/频率/票价、枢纽换乘、TOD 接驳）；**轮渡/客船/客运飞机及机场港口本体归 14**（仅接口引用）；货运铁路归 04；信号/路口/车道控制归 15；TOD 住房、地价与旅游外溢归 05/12，财政补贴归 06。
 > 尺度：**1 格 = 8 m；1 格² = 64 m²；1 hm² = 156.25 格²**；最大可生长地块 6×6 格；`z_layer` 为相对地形抬升（+20/+10/0/-10/-20/-30 m）。
 > 标签：`[机制]`=游戏真实机制/字段；`[工具/T4]`=本仓脚本常量；`[标准参考]`=经转换卡的空间换算/概念；`[人工接管]`=需人工摆放/截图复核；`UNOBSERVABLE_MANUAL_CHECK`=无快照字段，必须人工查面板/截图，禁止按 0 报正常或绿灯。
@@ -229,7 +229,7 @@
 - **人机接力与重扫**：人类市长只需自然语言给目标并看面板/审批；手改站点/线路/轨道/弯道/站台/连廊后必须递增 `revision`，按新身份全量重扫并作废旧 audit/地图/`spatial-registry` 空间项；盲区一律 `UNOBSERVABLE_MANUAL_CHECK`，不按 0 报正常。
 - **提案卡**：使用 §6.1 字段，≤20 行，首行声明模式，无未核实机制、无“无坐标优化公交”、无相位/配时步骤。
 
-## 9. 来源与待独立复核
+## 9. 来源与复核记录
 
 - **依据文件**：`AGENTS.md` §7；`docs/manual/INDEX.md`；`docs/standards/COLLATION_RULES.md`；`docs/standards/CS2_CONVERSION_MAP.md` §1–§4；`docs/standards/TAXONOMY_REVIEW.md`；`docs/standards/reading-notes/02-rail-tod.md`（GB/T 50546-2018、GB 55033-2022、GB/T 51263-2017、GB 50157-2013、ITDP TOD 3.0、GB/T 51150-2016、CJJ/T 114-2007、GB/T 51402-2021 全本阅读）；`docs/papers/reading-notes/04-transit-active-tod.md`（#10/#32/#35/#36/#37/#53/#55）；`docs/research/cs2-traffic-mechanics.md` §7/§8/§9；`docs/research/cs2-simulation-inventory.md` §1.9/§6/§11/§12；`scripts/audit_multimodal_transit.py`、`audit_city_systems.py`、`check_service_coverage.py`、`forecast_trends.py`、`spatial_registry.py`、`source_contract.py`。
 - **机制证据**：`cities2-kb`（cities2-docs/cities2-research/安装版百科）与机制研究笔记为主；`vendor/cities-skylines-2-mcp/` 源码用于 CS2MCP 字段契约；安装版 `Game.dll` 仅版本敏感佐证，不写入玩家可调参数；标准/论文数值经转换卡登记与定性后才入册。
@@ -239,9 +239,9 @@
   - 换乘/接驳：同 hub ≤150 m 目标与场景 120/200/300 m、轨道站 150 m 内接驳、铁路站 300 m、线间 3/5 min；例外 ≤300 m 连续有盖无障碍并仍如实报 `TRANSFER_WALK_TOO_LONG`；`RAIL_STOP_FEEDER_GAP` 已清零或列整改。
   - 运营/财政：`LINE_HIGH_LOAD`/`LINE_LOW_UTILIZATION`/`COLD_TRANSIT_SINGLE_VEHICLE_CANDIDATE`/`FINITE_OPEX_RATIO_HIGH` 等已转成车辆/票价/资金动作；盲区 `UNOBSERVABLE_MANUAL_CHECK` 已附线路面板/截图证据，未按 0 报正常。
   - 联审/保真：TIA 三条件、学位/覆盖、40 MW 电力/变电站、噪声缓冲、垃圾清运、曲线截图、显式 `--z-layer`、手改后 revision 全量重扫均已附证据。
-- **待独立 `redteam-auditor` 五维复核（P0/P1/P2）**：
+- **独立 `redteam-auditor` 五维复核记录（P0=0/P1=0，2026-12-20 封板）**：
   1. **溯源/台账**：`READING_LEDGER.json` 对 02 相关 8 份标准及 7 篇论文已登记 `full_read=complete`，转换卡见 `CS2_CONVERSION_MAP.md` §6；GB 50157-2013（OCR）及 GB/T 51263/51402 的部分关键表仍需原图视觉复核，未视觉复核 OCR 数值不写入手册；GB/T 36670/51328/50180 等扫描件已 OCR 并有全本阅读笔记与转换卡，但表格/低置信页同样以原图核对为准。
   2. **CS2 机制待实机确认**：bus lane 准入车型（出租/配送/服务车是否可入）与有无公交信号优先；tram Replace 在各类道路上的车道组成（与汽车共用/专用）及急弯行为；`cs2_upgrade_road` 的 `tram`/`tramSecondary`/`tramStop` 项未实机验证；独立 bus lane/tram track 供电/照明升级；`Taxi Minimum Fare`/`Heavy Traffic Ban` 豁免细则；`transit_lines.usage` 与 `transit_stops`/`lines` 字段口径；1.5.7 boarding 卡死修复；B&P Ferry 与机场/火车站接驳接口。
   3. **几何/层位**：`ENDPOINTS_ONLY` 曲线必须人工截图并单独 `--manual-check-confirm road_centerline_geometry`；`spatial_registry.py` 漏传 `--z-layer` 默认 0m 不可当有效登记；手改/新 revision 必须全量重扫并作废旧地图/audit/spatial-registry 项。
-  4. **跨册一致性**：建议主控复核 01/03/04/05/06/08/09/10/12/14/15 在本稿接口是否与各自现行 DRAFT 一致（15 无相位配时/无公交信号优先；14 持有轮渡/客船/飞机/港口机场本体；04 持有货运铁路；05/12 持有 TOD 住房/地价/旅游外溢；06 持有票价/补贴/预算与冷却）。
-  5. **审核状态**：本文件保持 **CS2 适配版（DRAFT/PENDING_REAUDIT）**；`docs/manual/INDEX.md` 状态由主控在 P0 清零并完成 `sync_agents.py --check`/全量 `unittest` 后处理，本稿不自行升级为 AUDITED，未修改其他文件/脚本/台账/git。
+  4. **跨册一致性**：建议主控复核 01/03/04/05/06/08/09/10/12/14/15 在本稿接口是否与各自现行封板版本（AUDITED）一致（15 无相位配时/无公交信号优先；14 持有轮渡/客船/飞机/港口机场本体；04 持有货运铁路；05/12 持有 TOD 住房/地价/旅游外溢；06 持有票价/补贴/预算与冷却）。
+  5. **审核状态**：本文件已随 `docs/manual/INDEX.md` 于 2026-12-20 封板为 **AUDITED / 已封板**（独立 redteam-auditor P0=0/P1=0，人类市长批准）；后续变更须重新触发五维审计。

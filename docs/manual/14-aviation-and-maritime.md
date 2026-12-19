@@ -1,6 +1,6 @@
 # 14 航空与水运（aviation-maritime-agent）
 
-> 状态：**DRAFT / PENDING_REAUDIT**（本册完成 CS2 适配精炼；`READING_LEDGER.json` `full_read=complete`、转换卡见 `CS2_CONVERSION_MAP.md` §6；独立 `redteam-auditor` 复核完成前保持 DRAFT，P0 清零前不得改为 `AUDITED`）
+> 状态：**AUDITED / 已封板**（2026-12-20 经独立 `redteam-auditor` 五维复核 P0=0/P1=0 并由人类市长验收批准封板；后续任何标准/脚本/分册变更须按 `AGENTS.md` §7 重新触发五维审计）。
 > 范围：本册主责**航空（机场/客运飞机/货运飞机）与水运（轮渡/客船/货船/油轮、海港/河港/码头/航道/岸线）**及空海门户的噪声/污染/安全约束与陆侧集疏运接口；陆路货运/铁路物流园归 04，公交轨道与铁路客运站枢纽主体归 02，产业/供应链/临港产业归 11，旅游吸引力/酒店归 12，滨水天际线与海岸/水坝/地形 T0 归 10，污染/灾害空间韧性归 09，应急响应归 13；本册仅提接口。
 > 加载纪律：1 格 = 8 m，1 格² = 64 m²，1 km = 125 格；先锁定 `finite` / `unlimited` 模式并验明 `save_id`/`run_id`/`synthetic`/`revision`；模式未锁定不出建设提案。工程构造与无字段数值一律按 §6 `excluded_non_cs2` 处理。
 
@@ -242,16 +242,16 @@
 | 货运/产业 | 用既有公路/铁路/仓储服务工业与货运，04 物流走廊与替代路线 | 无货源/无陆侧通道抢建大型货运枢纽/Intermodal 终端；重卡穿居住 |
 | 环境/安全 | 用 `find_buildable_zone.py`/`audit_city_systems.py` 与人工审图核敏感点并留白 | 占用生态/水源/湿地/洪泛/陡岸；在噪声/污染缓冲内批敏感建筑；单一应急通道 |
 
-## 10. 来源与待独立复核
+## 10. 来源与复核记录
 
 - **已读原文/阅读笔记证据**：`docs/standards/reading-notes/11-12-14-industry-tourism-transport.md`（§5–7 机场 MH/T 5002、MH 5001、HJ 87；跨标准提炼 §11；§12.1–12.5 海港 JTS 165、河港 JTS 166、航道 JTS 181、内河通航 GB 50139、铁路枢纽 TB 10099）；`docs/standards/reading-notes/02-rail-tod.md`（§8 GB/T 51402；§9–10 跨标准转换与 14 接口）；`docs/standards/sources.json`（原文来源/哈希/完整性；带文字层 PDF 与 OCR 全文记录）；`docs/research/cs2-simulation-inventory.md`（§6 客运/货运方式、§7.4 可动桥、§9.4 外部连接、§9.6 DLC/版本、§11–12 排除与盲区）；`docs/research/cs2-traffic-mechanics.md` §6（可动桥）；`docs/capability-truth-matrix.md` §1/§2.3（MCP 字段与 24 项盲区）。
 - **已核对的标准清单**：MH/T 5002-2020（运输机场总体规划规范，104 页文字层）、MH 5001-2021（民用机场飞行区技术标准，281 页文字层）、HJ 87-2023（民用机场环评导则，43 页文字层）、JTS 165-2025（海港总体设计规范，318 页 OCR 全文）、JTS 166-2020（河港总体设计规范，160 页 OCR）、JTS 181-2016（航道工程设计规范，112 页 OCR）、GB 50139-2014（内河通航标准，65 页 OCR）、TB 10099-2017（铁路车站及枢纽设计规范，429 页 OCR）、GB/T 51402-2021（城市客运交通枢纽设计标准，HTML+正文提取）、GB/T 50546-2018（城市轨道交通线网规划标准）、GB 3096-2008（声环境质量标准）、GB/T 51327-2018（城市综合防灾规划标准）；概念来源另含 ITDP TOD 3.0、NACTO Transit、CJJ/T 114-2007（水上客运分类，仅概念）。本册正文未引用任何未视觉复核图片表格数值、未引用 OCR 工程尺寸/公式/表格值，仅用可确认概念与项目 T4 换算。
 - **缺口/不引用**：`MH/T 5037-2019《民用运输机场选址规范》` 在 `sources.json` 为 `gap`（未取得可公开匿名下载的完整原文），本册未引用其条款/数值；JTS/GB 扫描件 OCR 存在表格/符号噪声，正文只取概念；GB/T 51402 图片表与分级/面积等数值（阅读笔记：91 张内嵌图中仅 3 张视觉复核）未复核图表不作硬引用；CS2 侧无机场/港口真实容量、泊位吨级、航道水深/净空、日客流/货运 OD/精确维护费/风向温度等字段，均按盲区处理。
 - **CS2 机制/版本证据**：`cities2-kb`（`transportation`、`bridges-and-ports`、`tourism`、`pollution`、`climate`、`policies`、`downloadable-content` 等）；`docs/research/cs2-simulation-inventory.md` 与 `cs2-traffic-mechanics.md` 所引 Wiki/补丁/研究口径；脚本 `scripts/audit_city_systems.py`（`POLLUTION_BUFFER`/`NOISE_BUFFER`/`AIR_KINDS`/`NOISE_KINDS`/`WATER_RISK_KINDS`）、`scripts/find_buildable_zone.py`、`scripts/audit_multimodal_transit.py`、`scripts/check_service_coverage.py`、`scripts/audit_road_hierarchy.py`、`scripts/city_growth_check.py`、`scripts/work_order_lock.py`。版本以当前实机 build/DLC 所有权与 `Locale.cok` 复核为准；`Bridges & Ports` 2025-10-29 机制、机场/国际机场/机场线等加成与容量为 Wiki 快照/版本敏感项，不写死。
-- **待独立复核**：
-  1. `docs/standards/READING_LEDGER.json` 中上述标准 `full_read=complete`（全本阅读笔记见 `docs/standards/reading-notes/11-12-14-industry-tourism-transport.md`），待独立红队复核。
+- **复核与封板确认**：
+  1. `docs/standards/READING_LEDGER.json` 中上述标准 `full_read=complete`（全本阅读笔记见 `docs/standards/reading-notes/11-12-14-industry-tourism-transport.md`）；已通过独立红队复核（P0=0/P1=0，2026-12-20 封板）。
   2. `CS2_CONVERSION_MAP.md` §6 已登记本册来源转换卡（含机场无专用 buffer 键→人工 T0/TIA、port/freight T4 代理、铁路枢纽接口边界与工程排除项）。
-  3. 独立 `redteam-auditor` 五维复核完成前，`INDEX.md` 与分册保持 `DRAFT / PENDING_REAUDIT`；`sync_agents.py --check` 与全量 unittest 由主控统一执行并留证。
+  3. 已通过独立 `redteam-auditor` 五维复核（P0=0/P1=0）并于 2026-12-20 封板；`sync_agents.py --check` 与全量 unittest 已由主控执行并留证。
   4. 需实机复核：`cs2_find_prefabs` 当前版本机场/港口/轮渡/油轮/渔港/可动桥资产与升级槽；`Bridges & Ports` 拥有状态；地图 Seaway/Airplane Outside Connection 可用性；机场/港口面板容量与维护费；开合桥触发/时长/应急优先未确认项。
   5. 需人工/视觉复核：GB/T 51402 图片表与分级/面积/宽度等数值（当前未作为硬规则引用）；JTS/GB OCR 表格若有未来追加硬规则需求，按 `COLLATION_RULES.md §5/§6` 回看 PDF/视觉转写后再登卡；本册目前不含任何工程数值硬规则。
-  6. 范围声明：本册来源与转换卡已登记；审核状态保持 `DRAFT / PENDING_REAUDIT`，待独立复核与主控收口。
+  6. 范围声明：本册来源与转换卡已登记；审核状态为 `AUDITED / 已封板`（2026-12-20），后续变更须重新触发五维审计。

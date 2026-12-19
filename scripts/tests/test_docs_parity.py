@@ -44,16 +44,31 @@ class DocsParityTests(unittest.TestCase):
             self.assertIn(token, conv)
         manuals = sorted((REPO / "docs/manual").glob("[0-9][0-9]-*.md"))
         self.assertEqual(len(manuals), 15)
-        stale = re.compile(r"仍为 `pending`|待主控补登|待主控回填|未在本任务追加/更新转换卡|12\.5[–-]13 格|100 m（13 格）")
+        stale = re.compile(
+            r"仍为 `pending`|待主控补登|待主控回填|未在本任务追加/更新转换卡|12\.5[–-]13 格|100 m（13 格）|"
+            r"DRAFT|PENDING_REAUDIT|PENDING_FULLTEXT|待独立复核|待独立红队|待主控收口|待完成回填"
+        )
         bad = []
         for p in manuals:
             text = p.read_text(encoding="utf-8")
             if stale.search(text):
                 bad.append(p.name)
-            if "DRAFT" not in text or "PENDING_REAUDIT" not in text:
-                bad.append(f"{p.name}: missing DRAFT/PENDING_REAUDIT")
+            if "AUDITED" not in text:
+                bad.append(f"{p.name}: missing AUDITED status")
             self.assertGreaterEqual(len(text.splitlines()), 120, p.name)
         self.assertFalse(bad, bad)
+
+    def test_paper_manifest_misfiled_archive_cleaned_and_gap_recorded(self):
+        pman = json.loads((REPO / "docs/papers/sources.json").read_text(encoding="utf-8"))
+        papers = pman.get("papers") or []
+        self.assertEqual(len(papers), 65)
+        self.assertFalse(any("Freight_Macroscopic_Fundamental_Diagram_1" in str(e.get("target_file") or "") for e in papers))
+        self.assertFalse(any(e.get("mismatch_note") for e in papers))
+        self.assertTrue(any(e.get("target_file") == "docs/papers/Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf" for e in papers))
+        self.assertTrue(any("Freight" in str(g.get("topic") or "") for g in (pman.get("known_gaps") or [])))
+        ledger = json.loads((REPO / "docs/standards/READING_LEDGER.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(ledger.get("papers") or {}), 65)
+        self.assertFalse(any("Freight_Macroscopic_Fundamental_Diagram_1" in k for k in (ledger.get("papers") or {})))
 
     def test_agent_books_bound_unique_and_exist_with_index(self):
         res = sync_agents.build(write=False)

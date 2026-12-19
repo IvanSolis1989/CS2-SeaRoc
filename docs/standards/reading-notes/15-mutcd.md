@@ -393,7 +393,7 @@ MUTCD 全书采用英制单位（Appendix A2，PDF 1159 / A2-1）；项目统一
 3. **§1.1 机制段补明确边界**：区分“Stop Sign 道路附件”“节点 `stop` = All-Way Stop”“Yield 标志玩家工具未确认”“无法编辑 No Turn on Red/信号相关转向”；补一句“环岛在 MUTCD 中不是交通控制设施（2B.06¶2），CS2 环岛是道路设计资产，选型与 01 联审”，避免把环岛写成第 4 种信号模式。
 4. **§2.2 诊断顺序微调**：第 4 步“斑马线”改为“Road Crosswalk 路段端部附件（3C.01–05；非手绘高可见性标线，也不自动消除冲突）”；禁转/单行步增加“先查服务车/应急/公交/配送绕行闭环”；信号步强调“warrant/流量门槛无 CS2 字段，只以 `traffic`/`vehicles` 与人工面板验收”。
 5. **§4 excluded 补全**：补列 MUTCD 明确排除项——FYA/protected-permissive 相位、行人清空/倒计时/LPI、RRFB/PHB/APS/自行车专用信号、preemption/ramp metering/lane-use control/in-roadway lights、标线宽度/长度/停止线与导流线尺寸/高可见性横道图案、TTC 旗手/锥桶/施工区、Part 8 铁路/LRT道口设备、Part 9 sharrow/自行车盒/两段式转向盒、Part 5 扫描图形/V2I；并写明“warrant 流量/事故数值、85 百分位 ±5 mph、5 mph 倍数、3.5 ft/s、20 ft 等不得写成 CS2 硬阈值”。
-6. **§2.1/§7**：把 MUTCD 条款级引用与 `15-intersections-traffic-org.md` 的 GB/FHWA 内容去重；建议把“统一性/五原则/标志泛滥/信号替代与移除评审”列为 15 册审核清单而非新增施工步骤。资料已列 `15-mutcd.md`，补“已全文覆盖，待主控回填台账/红队复核”。
+6. **§2.1/§7**：把 MUTCD 条款级引用与 `15-intersections-traffic-org.md` 的 GB/FHWA 内容去重；建议把“统一性/五原则/标志泛滥/信号替代与移除评审”列为 15 册审核清单而非新增施工步骤。资料已列 `15-mutcd.md`；已全文覆盖并完成台账/转换卡回填与红队复核（2026-12-20 封板）。
 
 ### 6.2 对 01《高速、高架与路网骨架》（几何/资产主责）
 

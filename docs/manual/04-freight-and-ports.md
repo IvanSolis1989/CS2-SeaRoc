@@ -1,6 +1,6 @@
 # 04 陆路货运与铁路物流（freight-logistics-agent）
 
-> 状态：**DRAFT / PENDING_REAUDIT**（按 CS2 实际模拟系统重组；`READING_LEDGER.json` `full_read=complete`、转换卡见 `CS2_CONVERSION_MAP.md` §3–§6；独立 `redteam-auditor` 复核 P0 清零前保持 DRAFT）
+> 状态：**AUDITED / 已封板**（2026-12-20 经独立 `redteam-auditor` 五维复核 P0=0/P1=0 并由人类市长验收批准封板；后续任何标准/脚本/分册变更须按 `AGENTS.md` §7 重新触发五维审计）。
 > 范围：本册主责**陆路货运、货运铁路/物流园区/仓储、重卡与燃油车区政策、陆侧集疏运、末端配送规划概念**；**港口/码头/船舶/航道/岸线、机场/飞机/跑道/货运航空本体归 14 航空与水运局**，本册只写其陆侧道路/铁路/仓储接口；产业生产、资源与供应链主责归 11。
 > 加载纪律：仅引用本册 + `docs/manual/INDEX.md` 仲裁金字塔；1 格 = 8 m，1 km = 125 格。标准/论文只作转换后的概念或工具口径，不得把现实工程细节写进本册。
 > 前置：主控先锁定 `finite` / `unlimited` 经济模式并绑定 `save_id`/`run_id`/`synthetic`/`revision`；模式未锁定不得出建设类提案。[工具: detect_game_mode.py]
@@ -59,7 +59,7 @@
 | GB 3096-2008 声环境功能区、GB 50137-2011 用地分类（背景概念） | 噪声敏感建筑保护、工业/交通与居住用地分类及防护隔离思想 | `gridmaps.noisePollution/airPollution`、`NOISE_BUFFER_VIOLATION`、`POLLUTION_BUFFER_VIOLATION`、`zoning`/`buildings` 受体判定 | **不作 04 的数值依据**：两项标准原文均不含 400/500/800/1000 m 缓冲、500 m 货运站退界、150 m 货运禁行或 500/200 m 取水口条款；缓冲数值全部归 09 的脚本 T4 口径，dB(A) 不直写为游戏字段。[旧稿核对说明][工具 T4] | 概念参考（数值归 09 T4） |
 | 机制研究：`docs/research/cs2-traffic-mechanics.md` §10.5 与 `cities2-kb` Policies/Transportation | Heavy Traffic Ban（高速不受影响；本地配送/服务车豁免未确认）；Combustion Engine Ban（区居民/企业车辆例外）；单行影响服务车；Cargo Train 缩短外运成本/时间并减少高速卡车流；货运距离成本 | 见 §1.1–§1.3 字段与政策 | 作为本册机制主依据；旧稿“逐路段禁货/卡车专用道/OD 替代/电动车配送”等更正为机制边界或 `excluded_non_cs2`。 | 机制（版本敏感项待实测） |
 | `cities2-kb` Economy/Production 与供应链概念（11 分册接口） | 企业优先本地销售，出口越远利润越低/市场逐渐饱和；仓储可缓冲产销波动；本地加工延长供应链但无企业运费/利润直读字段 | `production.resources[]` 的 `production/consumption/balance/status/importExport/stored`、`demand.storage`、`companies/households`、`vehicles.byType` | 以本地“资源/加工—商业/消费”闭环缩短运距；仓储/物流园区靠近对外干线但不贴敏感受体；不得把 `importExport` 当精确进口占比，不得伪造吨位 OD；企业运费/利润标 `UNOBSERVABLE_MANUAL_CHECK`。[11 分册；机制 Economy/Zoning] | 机制+参考概念 |
-| 选题 16「Freight MFD」档案 | 文件名 `Freight_Macroscopic_Fundamental_Diagram_1.pdf` 实际为 Fuad et al. (2022) DQN 信号控制论文，**不是货运 MFD**，无货运 MFD 模型/数据 | 无 | **本册不引用**；作为来源错配登记，待重新采集正确原文前不写 Freight MFD 规则。[论文笔记 §3.0] | 来源缺口 |
+| 选题 16「Freight MFD」来源缺口 | 未取得合法公开全文；原误名文件实为 Fuad et al. (2022) DQN 信号控制论文（20 页），已按实际题名 `Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf` 归档，**不是货运 MFD**，无货运 MFD 模型/数据 | 无 | **本册不引用**；Freight MFD 模型/数据保留为来源缺口，取得正确原文并全本阅读前不写 Freight MFD 规则。[论文笔记 §3.0] | 来源缺口 |
 
 ## 3. 货运分区 / 走廊 / 仓储 / 铁路陆侧 / 重卡禁行规则
 
@@ -201,12 +201,12 @@
 | 施工 | 仅 builder-ops 持 `work-order.lock`（含 revision），0 倍速、基准槽、dryRun、先路后楼、失败 >2 次熔断 | builder 回执 ≤15 行；空闲无锁；按其流程更新台账/注册表 |
 | 验收/回滚 | snapshot-analyst 复测；carto 出图；人类核验 `[人工接管]` 与盲区 | 对比前后 KPI/代理；恶化按基准槽回滚并记录 |
 
-## 9. 来源与待独立复核
+## 9. 来源与复核记录
 
 - **已读取并用于本稿核对**：`AGENTS.md` §7、`docs/manual/INDEX.md`、`docs/standards/COLLATION_RULES.md`、`docs/standards/CS2_CONVERSION_MAP.md`、`docs/standards/TAXONOMY_REVIEW.md`、`docs/papers/reading-notes/03-parking-freight-superblock.md`（Ranieri 2018 全文 18/18 页；选取 16 档案错配记录）、`docs/research/cs2-traffic-mechanics.md` §10.5 及服务车/单行/道路/政策相关节、`docs/standards/reading-notes/03-active-parking-street.md`、`docs/standards/reading-notes/11-12-14-industry-tourism-transport.md`、`docs/capability-truth-matrix.md`、`scripts/audit_multimodal_transit.py`、`scripts/audit_city_systems.py`（`POLLUTION_BUFFER`/`NOISE_BUFFER` 常量）、`docs/manual/04-freight-and-ports.md` 旧稿；机制侧核查 `cities2-kb` Policies/Transportation/Service buildings 与 CS2MCP `RequestHandlers.Vehicles.cs`。
 - **旧稿纠偏清单**：① 删除/迁移港口/码头/岸线/航道/货船/港口尺寸与海岸工程（归 14），04 只留陆侧接口；② 删除或降为概念：Ranieri 未支持的 1–2 km 配送中心、≤50% 外部公路占比、列车/货轮替代 OD、电动车末端配送等归属；③ 删除逐路段禁货、卡车专用道、拥堵费、配送时段、自提柜/UCC、电动配送车等原版无机制表述；④ 删除国标误引：CJJ 37/GB/T 50546/GB 50137/GB 3096 不含本册旧稿所称客货分离/货运站/退界条款，400/500/800/1000 m 与 150 m 等一律改标 09 工具 T4；⑤ 删除旧稿中大量重复清单与垃圾/污水/电厂国标细目（归 07/09）；⑥ 重卡禁行改为仅按 District `Heavy Traffic Ban`（高速不受影响；本地配送/服务车豁免未确认）与 `Combustion Engine Ban` 写机制，不假设豁免；⑦ `Cargo Train Terminal` 补充“无货运线也可作仓储/类似配送中心、建线后接收外部来货、货车流大需优先道路集散”等已核机制；⑧ 补充 `vehicles.byType(deliveryTruck/cargoTruck)`、`transit_stops.cargo/outsideConnection`、`transit_lines.isCargo`、`production`/`resources` 字段与 `UNOBSERVABLE_MANUAL_CHECK` 盲区。
-- **来源缺口**：`docs/papers/Freight_Macroscopic_Fundamental_Diagram_1.pdf` 实为 Fuad et al. (2022) DQN 信号控制论文，**不是 Freight MFD**；本稿不引用任何 Freight MFD 规则，待补采正确原文（已在 `sources.json`/`INDEX.md` 标注 mismatch）。物流园区/货运枢纽标准（GB/T 21334、GB 51157 等）已全本阅读并登记台账，转换卡见 `CS2_CONVERSION_MAP.md` §6，仅取概念、不写工程数值规则。
+- **来源缺口**：选题 16「Freight MFD」正确原文尚未取得合法公开全文（已在 `docs/papers/sources.json` `known_gaps` 与 `docs/papers/INDEX.md` 登记）；原误名的 `Freight_Macroscopic_Fundamental_Diagram_1.pdf` 实为 Fuad et al. (2022) DQN 信号控制论文，已于 2026-12-20 按实际题名 `Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf` 归档案（仍**不是 Freight MFD**）；本稿不引用任何 Freight MFD 规则。物流园区/货运枢纽标准（GB/T 21334、GB 51157 等）已全本阅读并登记台账，转换卡见 `CS2_CONVERSION_MAP.md` §6，仅取概念、不写工程数值规则。
 - **待实机/人工复核**：`Heavy Traffic Ban` 对本地配送/服务车是否豁免、工业/商业内部是否有准入例外；`Combustion Engine Ban` 对外部配送/服务/应急车辆的实际影响；单行/步行街/禁行组合下服务车绕行与缺货风险；不同 District 边界与政策叠加的实际效果；`Cargo Train Terminal`/`Cargo Transfer Station`/仓储 prefab 可用性与接轨形态；`audit_multimodal_transit.py` 的货运冲突判定在补录 flow 数据下的表现；几何 `ENDPOINTS_ONLY` 曲线段需人工截图确认。
 - **版本/工具常量**：`POLLUTION_BUFFER`/`NOISE_BUFFER`/`FREIGHT_THROUGH_RESIDENTIAL` 阈值等以脚本当前常量为准；脚本更新或上游 CS2MCP 变化须按 `docs/upstream-sync-sop.md` 与项目规则复审本册，手册不替代脚本常量。
 - **台账与转换卡**：本册 Ranieri 概念、09 T4 接口、货运机制已登记到 `CS2_CONVERSION_MAP.md` §6；`READING_LEDGER.json` 对应标准/论文 `full_read=complete`；GB/T 21334 等物流园区标准仅取概念、不写数值规则。
-- **状态与复核门禁**：本文件保持 **DRAFT / PENDING_REAUDIT**；待独立只读 `redteam-auditor` 完成五维审计、P0 清零后方可变更审核状态。
+- **状态与复核记录**：本文件已随 INDEX 于 2026-12-20 封板为 **AUDITED / 已封板**（独立 `redteam-auditor` 五维复核 P0=0/P1=0，人类市长批准）；后续变更须重新触发五维审计。

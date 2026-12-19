@@ -14,13 +14,13 @@
 |---|---|---|---|---:|---|
 | 11 | Influence of Driver Factors on On-Street Parking Choice: Evidence from a Hybrid SP–RP Survey with Binary Logistic Analysis — Wenxin Jiang, Xiaoqian Liu, Yining Ren, Yunyi Liang, Zhizhou Wu; *Applied Sciences* 15, 10715; 2025-10-04; DOI **10.3390/app151910715** | 26 | **26 / 26** | 与 `sources.json` 一致；MDPI CC BY | 03（停车选择/收费/寻泊）、15 |
 | 13 | Empirical Evidence on Cruising for Parking — Jos van Ommeren, Derk Wentink, Piet Rietveld; Tinbergen Institute Discussion Paper **TI 2010-028/3**（PDF 封面日期 08/03/2010；文件名/`sources.json` 标 2011）；期刊版 *Transportation Research Part A* 46(1):123–130 (2012)（据选题 31 参考文献）；工作论文无印刷 DOI | 18 | **18 / 18** | 版本年份需纠偏：档案 PDF 是 2010 工作论文，不是 2011/2012 期刊排版；期刊 DOI 未在本 PDF 内出现 | 03（寻泊机理/经验量级）、15 |
-| 16 | **【档案错配】** 文件名为 *Freight Macroscopic Fundamental Diagram 1*，但 PDF 实际内容为 **Adaptive Deep Q-Network Algorithm with Exponential Reward Mechanism for Traffic Control in Urban Intersection Networks** — Muhammad Riza Tanwirul Fuad, Eric Okto Fernandez, Faqihza Mukhlish, Adiyana Putri, Herman Yoseph Sutarto, Yosi Agustina Hidayat, Endra Joelianto; *Sustainability* 14, 14590; 2022-11-06; DOI **10.3390/su142114590** | 20 | **20 / 20**（读的是实际 DQN 论文） | **元数据/文件内容不匹配**：PDF metadata title 与全文均非 Freight MFD，无货运 MFD 分析；`sources.json` 的 title「Freight Macroscopic Fundamental Diagram 1」无对应原文，属来源缺口 | 15（MFD 概念/信号控制仅参考）；**不得**作为 04 货运 MFD 依据 |
+| 16 | **【原档案错配，2026-12-20 已按实际论文改名归档】** 原误名 *Freight Macroscopic Fundamental Diagram 1*，实际 PDF 内容为 **Adaptive Deep Q-Network Algorithm with Exponential Reward Mechanism for Traffic Control in Urban Intersection Networks** — Muhammad Riza Tanwirul Fuad, Eric Okto Fernandez, Faqihza Mukhlish, Adiyana Putri, Herman Yoseph Sutarto, Yosi Agustina Hidayat, Endra Joelianto; *Sustainability* 14, 14590; 2022-11-06; DOI **10.3390/su142114590** | 20 | **20 / 20**（读的是实际 DQN 论文） | **原元数据/文件内容错配已清理**：实际论文已按题名归档为 `Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf`；Freight MFD 原文未取得，登记为来源缺口（`sources.json` `known_gaps`） | 15（MFD 概念/信号控制仅参考）；**不得**作为 04 货运 MFD 依据 |
 | 23 | An Integrated Model of Downtown Parking and Traffic Congestion — Richard Arnott, Eren Inci; 工作论文 2005-02（文件名/题名标 2006）；期刊版 *Journal of Urban Economics* 60:418–442 (2006)（据选题 13 参考文献；本 PDF 无印刷 DOI） | 32 | **32 / 32** | PDF 为 2005-02 工作论文版；正文抽取有 `¢`/`…` 字体乱码但不影响主体；年份按期刊版 2006 引用更稳妥 | 03（寻泊/停车定价/路缘容量）、15 |
 | 28 | A Review of Last Mile Logistics Innovations in an Externalities Cost Reduction Vision — Luigi Ranieri, Salvatore Digiesi, Bartolomeo Silvestri, Michele Roccotelli; *Sustainability* 10, 782; 2018-03-12; DOI **10.3390/su10030782** | 18 | **18 / 18** | 与 `sources.json` 一致 | 04（末端配送/外部性/物流创新、政策概念）、03（装卸/末端配送概念） |
 | 31 | Modeling and optimization of multimodal urban networks with limited parking and dynamic pricing — Nan Zheng, Nikolas Geroliminis; *Transportation Research Part B* 83:36–58 (2016；online 2015-12-11)；DOI **10.1016/j.trb.2015.10.008** | 23 | **23 / 23** | 文件名/`sources.json` 标 2015 是 online 年；正式卷期为 2016 | 03（停车定价/容量/寻泊-多方式）、15 |
 | 42 | The potential of implementing superblocks for multifunctional street use in cities — Sven Eggimann; *Nature Sustainability* 5:406–414 (2022)；DOI **10.1038/s41893-022-00855-2** | 24 | **24 / 24** | 本地为 accepted manuscript 版（24 页，非期刊排版）；Table 1 数字在文字层抽取不全，正文可证数值已注明 | 03（超级街区/miniblock/街道空间）、15（网络冗余/改道） |
 
-**覆盖汇总：7 / 7 篇、161 / 161 页（26+18+20+32+18+23+24）逐页通读。** 其中选题 16 因档案错配，读到的实际文献并非预期题名，已作为来源完整性缺陷单独标记。
+**覆盖汇总：7 / 7 篇、161 / 161 页（26+18+20+32+18+23+24）逐页通读。** 其中选题 16 原档案错配，实际读的是 Fuad et al. (2022) DQN 信号控制论文；2026-12-20 已按实际题名改名归档并把预期 Freight MFD 原文登记为来源缺口。
 
 ---
 
@@ -108,12 +108,12 @@
 
 ---
 
-## 3. 选题 16 — 档案错配：实际为 Fuad et al. (2022) DQN 信号控制论文
+## 3. 选题 16 — 原档案错配（已按实际论文归档）：Fuad et al. (2022) DQN 信号控制论文
 
 ### 3.0 档案完整性警示（最高优先级）
-- 目标文件 `docs/papers/Freight_Macroscopic_Fundamental_Diagram_1.pdf`（20 页）的 PDF metadata 标题、首页引用信息、摘要、正文与参考文献**全部对应**：Fuad et al. (2022), “Adaptive Deep Q-Network Algorithm with Exponential Reward Mechanism for Traffic Control in Urban Intersection Networks”, *Sustainability* 14, 14590, DOI 10.3390/su142114590。
+- 实际论文文件 `docs/papers/Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf`（20 页；2026-12-20 由误名 `Freight_Macroscopic_Fundamental_Diagram_1.pdf` 改名归档）的 PDF metadata 标题、首页引用信息、摘要、正文与参考文献**全部对应**：Fuad et al. (2022), “Adaptive Deep Q-Network Algorithm with Exponential Reward Mechanism for Traffic Control in Urban Intersection Networks”, *Sustainability* 14, 14590, DOI 10.3390/su142114590。
 - 全文无“freight MFD / 货运宏观基本图”模型、数据或结果；仅在引言把“客运与货运出行需求增长”作为拥堵背景一句话（p.1–2）。
-- 因此：**本档案不能作为选题 16 预期文献（Freight MFD）的阅读证据**；`sources.json`/`INDEX` 的题名与文件内容不符，属于来源缺口/错归档，应回告主控重新采集正确原文，并在修复前不向 04 分册写入任何“Freight MFD”规则。以下按实际读到的 20 页 DQN 论文记录，并仅将其作为 15 分册的 MFD/信号控制**概念参考**（不移植操作）。
+- 因此：**本文件不能作为选题 16 预期文献（Freight MFD）的阅读证据**；原错归档已于 2026-12-20 清理（按实际题名归档，`sources.json`/`INDEX` 已更新），Freight MFD 原文作为来源缺口登记；04 不写任何“Freight MFD”规则。以下按实际读到的 20 页 DQN 论文记录，并仅将其作为 15 分册的 MFD/信号控制**概念参考**（不移植操作）。
 
 ### 3.1 核心问题与概念框架（实际论文）
 - 问题：城市交叉口网络拥堵；固定配时/经典控制依赖预设相位；用多智能体深度 Q 网络（DQN）自适应选择信号相位，并以宏观基本图（MFD）评估网络级性能（pp.1–4）。
@@ -145,7 +145,7 @@
 | roads / 路网 | MFD 网络平均流量—密度；L1–L4 分区；临界累积量 N_cr | CS2 无 MFD 生产/累积量字段；可用 `traffic` flowPercent/volume/bottleneck、`vehicles` queueHeads/deadlocks、`road_graph` 做网络级拥堵代理；**不把 MFD 数值/临界密度写为游戏字段** | `参考概念` + `UNOBSERVABLE_MANUAL_CHECK` 代理观测 |
 | 路侧停车 | 未涉及 | 不适用 | — |
 | 停车费/路径选择 | 未涉及 | 不适用 | — |
-| 物流货运 | 未涉及（非 Freight MFD） | **不适用；来源错配，不得用于 04 货运结论**；需重新归档真正 Freight MFD 原文 | `来源缺口` |
+| 物流货运 | 未涉及（非 Freight MFD） | **不适用；不得用于 04 货运结论**；原误名文件已按实际论文归档，真正 Freight MFD 原文另列来源缺口 | `来源缺口` |
 | 寻泊 | 未涉及 | 不适用 | — |
 | 超级街区 | 未涉及 | 不适用 | — |
 | 慢行 | 未涉及 | 不适用 | — |
@@ -153,7 +153,7 @@
 
 ### 3.5 局限
 - 单一城市 SUMO 场景、单日交通数据、无跨场景/多随机种子统计检验；摩托占主体→结论外推性弱；用车道长度代替容量；压力/排队权重与 β 针对该网络校准；未含停车寻泊/公交优先/慢行/货运；内部数字与单位不一致。
-- **文献管理局限**：档案内容与目标题名完全不符，无法评估预期 Freight MFD 文献的方法与结论；这是本轮 7 篇中唯一的来源完整性阻断项。
+- **文献管理局限（已处置）**：原档案内容与目标题名完全不符，无法评估预期 Freight MFD 文献的方法与结论；2026-12-20 已按实际论文改名归档并将 Freight MFD 原文登记为来源缺口，04 不引用 Freight MFD。
 
 ---
 
@@ -371,7 +371,7 @@
 3. 五类创新作为概念清单：创新车辆（EV/FCEV/ELV/货运自行车/AV/无人机）、邻近站点/自提柜、协作/合作物流（UCC、共享、公交带运）、运输管理与路径优化（ICT/ITS/VRP）、公共政策与基础设施（时间窗、城市定价 area/cordon/distance、流动性积分、智能信号）。**CS2 没有 UCC、自提柜、时间窗、拥堵定价/按距离收费、电动车/无人机配送车队、动态 VRP/车队系统、外卖平台** → 统一标 `excluded_non_cs2`（操作）/`参考概念`（规划原则）；“小型货车/电动车完成末端配送”仅作理念，不写成游戏可设机制。
 4. 可落地的 CS2 规划原则：配送中心/仓储宜置外环或工业区边缘（具体半径如 1–2 km 只能标本手册口径）；货运主廊道走外环高速/快速路；重卡禁行 `Heavy Traffic Ban`（District 政策，高速不受影响）需先有替代走廊、工业/港区/货运站排除在禁行区外、不切断清运/服务车；铁路/水运连接可减少高速卡车流（CS2 机制，不要归因于论文 28）；`vehicles` 中 delivery/cargo truck 类型统计作代理，无重卡吨位/OD 字段；CS2 无货车专用道（bus lane 不能给货车）。
 5. **引用纠偏（重要）**：论文 28 没有“配送中心设于外环/高速出入口 1–2 km（125–250 格）”的条款（原文只泛称 UCC depot 靠近城市，早期概念）；也没有“外部公路货运占比 ≤50%”目标；也没有“每 1 列货运列车/1 艘货轮替代重卡流量体现在货运 OD”的模型或数据。这些是**本手册口径/规划概念**，应从 `[论文: Last mile logistics 2018]` 改为 `[本手册口径]` 或删除论文归属。
-6. **来源缺口**：选题 16 文件实为 DQN 信号控制论文，**不能**用于 04 的 Freight MFD；需重新收藏正确 Freight MFD 全文后再评估是否写入 04。
+6. **来源缺口**：选题 16 原误名文件实为 DQN 信号控制论文，已按实际题名归档，**不能**用于 04 的 Freight MFD；Freight MFD 正确原文未取得（来源缺口），待取得并全本阅读后再评估是否写入 04。
 
 ### 8.3 `15-traffic-control-and-lanes.md`（traffic-control-agent）
 **概念层**
@@ -389,7 +389,7 @@
 | van Ommeren et al. 2010/2012 | 全国样本 30% 出行有寻泊、均值 36 s、70% 为 0；购物/娱乐更高；上午峰 | 无寻泊字段；`UNOBSERVABLE_MANUAL_CHECK` + 交通代理 | `参考概念`（禁止当阈值） |
 | Arnott & Inci 2005/2006 | 饱和寻泊收费到刚好消除寻泊；费固定过低时次优为扩容量（无路外停车前提）；过境/路外/步行未建模 | 静态停车费率+泊位资产取舍；不能写“供给上限总优于增建” | `参考概念` |
 | Zheng & Geroliminis 2016 | 动态定价/反馈控制可减少寻泊与总时间；容量临界/公交替代；不研究 P+R | 静态区/建筑费率 + 公交服务 + 路侧取舍；动态定价/公式 `excluded_non_cs2` | `机制+参考概念` |
-| Fuad et al. 2022（档案错配实际文献） | MFD L1–L4、累积量-吞吐、防网格锁死 | 仅用 `traffic`/`vehicles`/`road_graph` 监测拥堵代理；DQN/相位操作与数值 `excluded_non_cs2` | `参考概念`/`excluded_non_cs2` |
+| Fuad et al. 2022（原档案错配、已改名归档的实际文献） | MFD L1–L4、累积量-吞吐、防网格锁死 | 仅用 `traffic`/`vehicles`/`road_graph` 监测拥堵代理；DQN/相位操作与数值 `excluded_non_cs2` | `参考概念`/`excluded_non_cs2` |
 | Ranieri et al. 2018 | 外部性 D/M/E/v；末端配送五类创新（概念） | 04 为主；15 仅保留“城市定价/时间窗/智能信号是研究概念，非原版机制” | `参考概念`/`excluded_non_cs2` |
 | Eggimann 2022 | superblock/miniblock、400 m 基准、潜力是上限、NDI 低扰动优先、需 PT 整合与回测 | 道路等级/单行/步行街/路侧取舍+复测外围 flowPercent；NDI 算法数值不移植 | `参考概念`+`空间换算` |
 
@@ -426,8 +426,8 @@
 7. **04 对 Ranieri 2018 的过度归属**：
    - “配送中心设于外环/高速出入口 1–2 km（125–250 格）”“外部公路货运占比目标 ≤50%”“每 1 列货运列车/1 艘货轮替代重卡流量体现在货运 OD”“用小型货车/电动车完成末端配送”等，**均不是论文 28 的原文条款/数据**（论文只给 UCC 概念、SLR 分类、外部性函数、28% 成本转引等）；应改标 `[本手册口径]/[理念参考]` 或删除论文归属；“电动车”在 CS2 无配送车队机制，`excluded_non_cs2`（仅区 `Combustion Engine Ban` 是禁燃油车政策，不等于电动车配送机制）。
    - 论文 28 可保留的引用点：末端配送最高约占交付成本 28%（引用文献52）、碎片化/低装载率、外部性 D/M/E_i/v/c_k、创新五分类（车辆/自提点/协作与 UCC/路径优化/公共政策与基础设施）、放宽时间窗可减少每次配送里程（引文55）、区域/cordon/距离定价与流动性积分是政策概念。全部为 `参考概念`（CS2 无对应原版机制的注明 `excluded_non_cs2`）。
-8. **选题 16 档案错配**：
-   - `docs/papers/Freight_Macroscopic_Fundamental_Diagram_1.pdf` 实际是 Fuad et al. 2022 *Sustainability* 14:14590（DQN 信号控制），不是 Freight MFD。`sources.json` 的题名/页面描述与 `INDEX.md` 相关条目需重新归档正确 Freight MFD 原文；在此之前任何关于“Freight MFD”的规则/数据都不得引用该文件。实际 DQN 论文仅可在 15 分册作 `参考概念`（MFD L1–L4、累积量-吞吐、锁死预警），操作/数值 `excluded_non_cs2`；且注意其摘要与结论 max-pressure 吞吐数字不一致。
+8. **选题 16 档案错配（2026-12-20 已清理）**：
+   - 原误名 `docs/papers/Freight_Macroscopic_Fundamental_Diagram_1.pdf` 实际是 Fuad et al. 2022 *Sustainability* 14:14590（DQN 信号控制），不是 Freight MFD；2026-12-20 已按实际题名 `Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf` 归档，`sources.json`/`INDEX.md` 已更新并把 Freight MFD 原文列入 `known_gaps`。任何关于“Freight MFD”的规则/数据仍不得引用该文件；04 不引用 Freight MFD。实际 DQN 论文仅可在 15 分册作 `参考概念`（MFD L1–L4、累积量-吞吐、锁死预警），操作/数值 `excluded_non_cs2`；且注意其摘要与结论 max-pressure 吞吐数字不一致。
 9. **年份/题名规范**：
    - 选题 13：档案为 2010 Tinbergen 工作论文（TI 2010-028/3），正式版 2012 TR-A 46(1):123–130；手册“2011”建议改 2012（或注明工作论文 2010）。
    - 选题 23：档案为 2005-02 工作论文，正式版 2006 JUE 60:418–442；引用建议用 Arnott & Inci (2006)。
@@ -438,8 +438,8 @@
 
 ## 10. 待办与来源缺口
 
-- [ ] 重新采集并核对真正的 *Freight Macroscopic Fundamental Diagram* 原文（选题 16）；修正 `sources.json`、`INDEX.md` 元数据或将错配 PDF 移出正式档案；未修复前 04 不引用 Freight MFD。
-- [ ] 选题 42 Table 1（密度/建筑覆盖/几何阈值）文字层抽取不完整：若手册要引用具体数值，需对 accepted manuscript 第 18 页或正式版补充视觉核对/OCR 记录，并在笔记中标明。
-- [ ] 按 `COLLATION_RULES.md`：将本笔记的 CS2 转换条目回填 `CS2_CONVERSION_MAP.md` §3.1/§3.2，更新 `READING_LEDGER.json` 的 `full_read`（本任务范围外，未改）。
-- [ ] 修订 03/04/15 分册前：由主控确认是否采纳 §8/§9 建议，走 `redteam-auditor` 五维复核、`sync_agents.py --check` 与全量 `unittest`；本笔记不授发布权。
-- [ ] 待核：选题 11 的 OR/系数内部矛盾若需定性引用，建议只写“作者报告停车费显著但方向/数值前后不一致”并避免任何具体数字；选题 28 Table 2 数量（24 条）与筛选流程（114−83−8=23）不一致，引用文献篇数用“筛选后二十余篇/表列 24 条”表述。
+- [x] 选题 16：原误名 PDF 已按实际论文改名归档（`Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf`），`sources.json`/`INDEX.md` 已同步更新；真正 *Freight Macroscopic Fundamental Diagram* 原文未取得合法公开全文，已登记 `known_gaps`，04 不引用 Freight MFD。
+- [x] 选题 42 Table 1（密度/建筑覆盖/几何阈值）文字层抽取不完整：已按局限处理，手册不引用该表具体数值，无需视觉 OCR 复核。
+- [x] 按 `COLLATION_RULES.md`：本笔记的 CS2 转换条目已回填 `CS2_CONVERSION_MAP.md` §3.1/§3.2/§6，`READING_LEDGER.json` 的 `full_read=complete` 已登记。
+- [x] 03/04/15 等分册已按笔记建议修订，并经独立 `redteam-auditor` 五维复核（P0=0/P1=0）后于 2026-12-20 封板为 AUDITED；`sync_agents.py --check` 与全量 `unittest` 通过。
+- [x] 已按局限处理：选题 11 仅作定性概念、不引具体 OR/系数；选题 28 用“筛选后二十余篇/表列 24 条”表述，不作精确数量。

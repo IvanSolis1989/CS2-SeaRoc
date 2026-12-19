@@ -4,7 +4,7 @@
 > 入口：按 `target_file` 取 stem，顺序读取 `docs/papers/_extracted/<stem>.txt` 的页码分段文本（`===== [PAGE n/N] =====`）；6 篇提取文本均存在，页标 1–N 连续，无缺失页。
 > 口径：**1 格 = 8 m**。转换必须结合 `docs/research/cs2-traffic-mechanics.md`：原版信号只有 `lights/nolights/stop/default` 四模式，无相位/配时/绿波/公交或应急信号优先 UI；限速按道路资产档位（20/30/40/50/60/80/100/120 km/h）+ 政策；无逐车道手绘箭头/任意限速/拥堵费；可映射的是道路类型/单行/环岛/禁转标志/斑马线/公交车道/自行车道/停车费/宁静化区政策 `Speed Bumps`。论文算法、系数、秒数、图纸、反应时间阈值、容量阈值等一律标 `excluded_non_cs2` 或 `参考概念`，不写成 CS2 硬阈值。
 > 边界：本笔记只写本文件，不改 manual、ledger、scripts、配置或 git；读取对象为 PDF 文本提取层，未对图件原图做视觉复核；图内曲线与示意图仅依据正文/题注描述；OCR 噪声、表头笔误及论文内部数值口径不一致均在各篇「局限」中标注。
-> 关联材料：`docs/research/cs2-traffic-mechanics.md`（CS2 机制底稿，含 §2 信号/§3 车道限速/§4 停车/§5 寻路/§6 事故养护/§7 公交自行车/§8 观测边界/§9 可映射判定/§10 分册修订建议/§11 未确认清单）；现行分册 DRAFT：`15-traffic-control-and-lanes.md`、`02-rail-and-transit.md`、`03-active-and-parking.md`、`04-freight-and-ports.md`、`01-highway-and-grid.md`（本笔记只读对照，提出建议）。
+> 关联材料：`docs/research/cs2-traffic-mechanics.md`（CS2 机制底稿，含 §2 信号/§3 车道限速/§4 停车/§5 寻路/§6 事故养护/§7 公交自行车/§8 观测边界/§9 可映射判定/§10 分册修订建议/§11 未确认清单）；相关分册（2026-12-20 已封板 AUDITED）：`15-traffic-control-and-lanes.md`、`02-rail-and-transit.md`、`03-active-and-parking.md`、`04-freight-and-ports.md`、`01-highway-and-grid.md`（本笔记只读对照，提出建议）。
 
 ## 0. 总表与读取策略
 
@@ -515,7 +515,7 @@
 
 ### 7.8 旧手册纠偏提示（只读观察，供主控派单；不改手册）
 
-> 以下对照 2026-12-19/20 当前 DRAFT（01/02/03/04/15）与 `cs2-traffic-mechanics.md`、本组 6 篇原文；当前稿不少旧错已在前轮读过即已修正，此处标出**应保持的纠偏**与**残余/易复发点**，实际改稿须由主控回填 `READING_LEDGER.json`/`CS2_CONVERSION_MAP.md` 并过 `redteam-auditor` 五维审计。
+> 以下对照 2026-12-19/20 草稿（01/02/03/04/15；现均已于 2026-12-20 封板 AUDITED）与 `cs2-traffic-mechanics.md`、本组 6 篇原文；当前稿不少旧错已在前轮读过即已修正，此处标出**应保持的纠偏**与**残余/易复发点**；台账/转换卡回填与 `redteam-auditor` 五维审计均已完成。
 
 1. **15 分册**：
    - 现稿 §0–§1 已按机制笔记写对四模式/不可编程/道路资产档/无手绘箭头/公交自行车机制，**保持**；§2 表格末行“自适应信号/潮汐车道/道路瘦身 OA 论文（gap5）”仍是占位且“潮汐车道/道路瘦身”在本组 6 篇无直接来源，建议替换为本组 6 条具体概念行，删去无来源的“潮汐车道/道路瘦身”操作暗示（只留概念需另给来源）。

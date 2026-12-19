@@ -3148,9 +3148,9 @@
         "verified_at": "2026-12-19T15:13:24Z"
       }
     },
-    "docs/papers/Freight_Macroscopic_Fundamental_Diagram_1.pdf": {
-      "source_id": "Deep Q-Network-Based Traffic Signal Control (misfiled source; not Freight MFD)",
-      "target_file": "docs/papers/Freight_Macroscopic_Fundamental_Diagram_1.pdf",
+    "docs/papers/Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf": {
+      "source_id": "Adaptive Deep Q-Network Algorithm with Exponential Reward Mechanism for Traffic Control in Urban Intersection Networks",
+      "target_file": "docs/papers/Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf",
       "status_declared": "existing_full",
       "bytes": 4389822,
       "sha256": "fb4606536c33fe5dc7c5bcb7e4933f977dabf49dc994047b49687366b7ea33de",
@@ -3161,7 +3161,7 @@
         "unit_kind": "pages",
         "substantive_units": 20,
         "chars": 61952,
-        "output": "docs/papers/_extracted/Freight_Macroscopic_Fundamental_Diagram_1.txt",
+        "output": "docs/papers/_extracted/Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.txt",
         "status": "extracted_text_layer"
       },
       "full_read": {

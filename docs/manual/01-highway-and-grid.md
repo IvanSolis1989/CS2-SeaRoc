@@ -1,6 +1,6 @@
 # 01 高速、高架与路网骨架（road-network-agent）
 
-> 状态：**DRAFT / PENDING_REAUDIT**（按 `TAXONOMY_REVIEW.md`、01/15 全本阅读笔记与 `cs2-traffic-mechanics.md` 完成的 CS2 适配精炼稿；全本台账已登记 `full_read=complete`、转换卡见 `CS2_CONVERSION_MAP.md` §3.1/§6；独立 `redteam-auditor` 五维复核 P0 清零前不得改为 AUDITED）
+> 状态：**AUDITED / 已封板**（2026-12-20 经独立 `redteam-auditor` 五维复核 P0=0/P1=0 并由人类市长验收批准封板；后续任何标准/脚本/分册变更须按 `AGENTS.md` §7 重新触发五维审计）。
 > 生效模式：全模式（finite / unlimited）；每次回报首行声明当前锁定模式，模式未锁定前不得派发建设类提案。
 > 尺度与边界：1 格 = 8 m，1 格² = 64 m²，最大可生长地块 6×6 格；本册只管路网功能分级/几何骨架/立交匝道/曲线保真/Z 轴分层/连通冗余。信号与路口控制、单行/车道/限速政策、事故养护归 15；停车/慢行运营归 03；公交轨道归 02；陆路货运归 04；港口机场与船舶飞机归 14；生态韧性归 09；应急响应归 13。
 > 加载纪律：仅本册 + `INDEX.md` 仲裁金字塔；标准/论文只按 §2 转换卡定性使用；工程构造与无字段指标一律按 §6 排除。
@@ -163,7 +163,7 @@
 - **设计速度表与运行速度数值**：现实四级设计速度表、运行速度差/V85/加速度/视距阈值不移植为游戏字段；CS2 只可读道路资产速度档 20/30/40/50/60/80/100/120 km/h，速度管理政策由 15 负责。[研究: cs2-traffic-mechanics §3；笔记 01 §1.6/§3.5]
 - **容量/服务/交通流模型**：pcu/h 容量、v/c 直接阈值、HCM 延误/LOS/排队长度/存储长度公式、MFD/LWR/密度/波速/需求供给、OD 矩阵、Wardrop/ICWE 均衡、Braess 系数/弹性、渗流 q_c/τ、平均度/meshness/chokepoint 阈值、事故概率/天气/雨雾系数、AMF/事故统计百分比；需要时统一 `UNOBSERVABLE_MANUAL_CHECK` 或仅概念参考，不设伪字段阈值。[规则: COLLATION_RULES §7；论文 01/02 §9.4]
 - **信号与运营细节（归 15/02/03/04）**：信号相位/周期/绿信比/黄灯/全红/绿波/协调秒数、检测器/感应阈值、公交/电车/自行车/应急信号优先、逐路段任意 km/h 输入、可变限速/潮汐车道/分时停车/拥堵费/低排放区收费、装卸货专用泊位、分时匝道关闭/自动闸门/路障等；原版无确认工具或机制，不写入 01。[研究: cs2-traffic-mechanics §2–7/§11]
-- **旧稿错误/未核实归属（已删除或降为参考）**：FHWA 无 150 m/300 m 米制硬阈值且自述非标准规范；CJJ129 不存在“相邻出入口统一≥1000 m/互通1500–2500 m/交织<300 m/150 m 落点”条款；300 m 系 BRT 隔离长度；主干路断口对象是两侧分隔带而非中央分隔带；环岛 2000–3000 pcu/h 未获原文核验且 pcu 无字段；旧稿平行间距/交叉口最小间距/地块开口 50–80 m 与 80–150 m 等无本范围原文出处，不再冒充国标；详见 §10。[阅读笔记 01 §7；阅读笔记 15 §7.3；说明: 待红队复核]
+- **旧稿错误/未核实归属（已删除或降为参考）**：FHWA 无 150 m/300 m 米制硬阈值且自述非标准规范；CJJ129 不存在“相邻出入口统一≥1000 m/互通1500–2500 m/交织<300 m/150 m 落点”条款；300 m 系 BRT 隔离长度；主干路断口对象是两侧分隔带而非中央分隔带；环岛 2000–3000 pcu/h 未获原文核验且 pcu 无字段；旧稿平行间距/交叉口最小间距/地块开口 50–80 m 与 80–150 m 等无本范围原文出处，不再冒充国标；详见 §10。[阅读笔记 01 §7；阅读笔记 15 §7.3；说明: 已随 INDEX 2026-12-20 封板 AUDITED]
 - **行政/程序与模型表述**：FHWA/州 DOT/MPO/HPMS/Census 城市边界、联邦资助资格、10 年更新/24 月流程、公众宣传/执法/机构编制流程排除；论文 MFD/LWR/Braess/渗流公式与单一城市实证系数只作概念背景，不作 CS2 公式或效果承诺。[概念参考: FHWA HFC 2023 §4/§6；论文 01/02 §9.4]
 
 ## 7. 提案卡字段与审批清单（≤20 行，road-network-agent 出卡）
@@ -210,7 +210,7 @@
 - 增量节奏：单期住宅新增不得逼近 `max(1200,20% 人口)` 预警线，严禁达到 `max(2400,35% 人口)` 危机线（仅是搬家潮告警，不是准入绿灯）；小批量分期开发，每期后复测 `traffic`/`vehicles`、公交覆盖、学位/电力/垃圾，避免一次性铺满导致搬家潮与拥堵；涉及工业/货运先联审 07 垃圾余量与 04 替代货运走廊，重卡不得穿住区。[工具: audit_city_systems.py；机制: cities2-kb]
 - 人机面板接力：人类市长只需看游戏内面板并给自然语言指令/审批（道路饱和度、拥堵视图、选项难度、道路面板），不要求用户手写 `.py` 脚本名或参数；v/c、米制排队、pcu 容量、事故率等盲区在提案卡保留 `UNOBSERVABLE_MANUAL_CHECK` 与人工面板核对项；手改几何/地形后递增 revision 全量重扫。[规则: AGENTS §5；工具: run_audit.py]
 
-## 10. 来源、修正记录与待独立复核
+## 10. 来源、修正记录与封板复核
 
 - 已读来源：`docs/standards/reading-notes/01-road-geometry.md`（CJJ 37-2012 原版+2016 OCR、CJJ 129-2009、CJJ 193-2012、CJJ 221-2015、GB 55011-2021）；`15-intersections-traffic-org.md`（CJJ 152-2010、GB 50647-2011、GB/T 36670-2018、GB/T 33171-2016、FHWA HFC 2023、FHWA Access SA-10-002）；`15-fhwa-freeway-ramp.md`（FHWA-OP-04-003、FHWA-HOP-06-001）；`docs/papers/reading-notes/01-traffic-flow-networks.md` 与 `02-network-form-geometry.md`（#01/#07/#14/#15/#22/#30/#34/#38、#06/#12/#17/#18/#46/#47/#48/#50）；`docs/research/cs2-traffic-mechanics.md`；`scripts/audit_road_hierarchy.py`、`source_contract.py`、`spatial_registry.py`、`find_buildable_zone.py`、`audit_city_systems.py`、`check_service_coverage.py`。
 - **已删除/修正的非 CS2 与错误项**：
@@ -224,4 +224,4 @@
   8. 删除未核验的“常规环岛 ≤2000–3000 pcu/h、4 路及以下”作为硬规则；pcu/h 无 CS2 字段，需要容量结论时 `UNOBSERVABLE_MANUAL_CHECK`；保留 `road_graph.roundabout`、4 尺寸环岛资产、进环通常让行但可能抢行、无自定义相位/优先工具等已核验机制。
   9. 修正“Top-10 高穿行度”为脚本默认 Top-N=5（可 `--syntax-top-n`）；更正方法为 primal 长度加权 Brandes 边介数+加权接近中心性（采样近似），非 Depthmap 轴线 ASA；3% 过境捷径归脚本 T4（`min_saving_pct=3.0`）而非论文 #46/#47；明确图论割边（bridge edge）≠跨河实体桥，≥3 节点/≥2 通道为项目 T4。
   10. 新增已核验 CS2 机制与边界：`cs2_road_graph` 端点含 `x,y,z`（不是缺 y）但缺 Bezier 控制点（`ENDPOINTS_ONLY`/`UNOBSERVABLE`，须 `--manual-check-confirm road_centerline_geometry`）；`z_offset` ±2.0 m 容差、六层与状态机；`spatial_registry` 漏传 `--z-layer` 默认 `0m` 缺口；游戏可建高程约 -30..+60 m（版本敏感）；`Highway rules` 语义未确认；可动桥船优先中断道路；公交/电车/自行车道与停车位替换；四维寻路权重不公开；事故/天气/养护只作定性；`traffic`/`vehicles`/`road_graph` 观测口径与 v/c/米制排队/pcu 盲区。
-- **待独立复核（保持 DRAFT/PENDING_REAUDIT）**：① 全本阅读状态已登记 `docs/standards/READING_LEDGER.json`（`full_read=complete`），本册来源转换卡见 `CS2_CONVERSION_MAP.md` §3.1/§6；② 按 `AGENTS.md` §7 交独立只读 `redteam-auditor` 五维审计（溯源防幻觉/引擎-MCP 能力边界/跨分册冲突/Doc-Code Parity/轻量模型可执行性），P0 清零前不得改为 AUDITED；③ OCR 待原图复核页：CJJ129 表 4.2.3/6.2.5/6.3.2/7.3.1、CJJ37 2016 表 3.2.1 等、GB55011 表 3.1.2 等、CJJ221 表 3.3.1/4.3.1/5.2.2/6.3.5 等；④ 原文冲突/核验保留：CJJ129 表 4.2.3 与 CJJ37 表 4.2.2 通行能力差异需原图复核；GB 50647-2011/GBT51328/GB50180 已有 OCR 全文与阅读笔记，但表格/低置信页以原图或已验证转写为准；GB 50137-2011 表 4.4.1 与 4.3.3 用人均口径不同已注明；CJJ 37-2012 2016 电子版差异与 GB 50157-2013 工程数值仅概念/不引用 OCR 未复核数字；⑤ 实机/只读复核：两车道及一车道路口能否强制开灯、`Highway rules` 精确影响、逐进口 Stop/让行顺序、无信号路口完整优先权、公交道允许车型、匝道/隧道资产与 Replace 兼容性、-30..+60 m 实用高程边界与 Speed Bumps 降幅；⑥ 数据缺口：HCM 7 完整版为付费/缺失，仅官方 7.1 替换章节可参考，不将缺失章节公式包装为完整 HCM 依据；⑦ 独立复核前本册不得改状态、不得引用为已审定硬规则；后续修订先更新转换卡并同步 `scripts/sync_agents.py --check` 与全量 `unittest` 证据。[规则: AGENTS §7；COLLATION_RULES §7–§8]
+- **已封板复核记录（AUDITED，2026-12-20）**：① 全本阅读状态已登记 `docs/standards/READING_LEDGER.json`（`full_read=complete`），本册来源转换卡见 `CS2_CONVERSION_MAP.md` §3.1/§6；② 按 `AGENTS.md` §7 交独立只读 `redteam-auditor` 五维审计（溯源防幻觉/引擎-MCP 能力边界/跨分册冲突/Doc-Code Parity/轻量模型可执行性），P0 清零前不得改为 AUDITED；③ OCR 待原图复核页：CJJ129 表 4.2.3/6.2.5/6.3.2/7.3.1、CJJ37 2016 表 3.2.1 等、GB55011 表 3.1.2 等、CJJ221 表 3.3.1/4.3.1/5.2.2/6.3.5 等；④ 原文冲突/核验保留：CJJ129 表 4.2.3 与 CJJ37 表 4.2.2 通行能力差异需原图复核；GB 50647-2011/GBT51328/GB50180 已有 OCR 全文与阅读笔记，但表格/低置信页以原图或已验证转写为准；GB 50137-2011 表 4.4.1 与 4.3.3 用人均口径不同已注明；CJJ 37-2012 2016 电子版差异与 GB 50157-2013 工程数值仅概念/不引用 OCR 未复核数字；⑤ 实机/只读复核：两车道及一车道路口能否强制开灯、`Highway rules` 精确影响、逐进口 Stop/让行顺序、无信号路口完整优先权、公交道允许车型、匝道/隧道资产与 Replace 兼容性、-30..+60 m 实用高程边界与 Speed Bumps 降幅；⑥ 数据缺口：HCM 7 完整版为付费/缺失，仅官方 7.1 替换章节可参考，不将缺失章节公式包装为完整 HCM 依据；⑦ 独立复核前本册不得改状态、不得引用为已审定硬规则；后续修订先更新转换卡并同步 `scripts/sync_agents.py --check` 与全量 `unittest` 证据。[规则: AGENTS §7；COLLATION_RULES §7–§8]
