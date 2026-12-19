@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-12-19",
+  "purpose": "CS2-SeaRoc local upstream baseline; update together with docs/upstream-sync-sop.md",
+  "primary_upstream": "cs2_mcp",
+  "components": {
+    "cs2_mcp": {
+      "path": "vendor/cities-skylines-2-mcp",
+      "repository": "https://github.com/LancerComet/cities-skylines-2-mcp.git",
+      "commit": "d035511273b912bf505aece3f31355f8d370f22d",
+      "mcp_server_name": "cs2-mcp",
+      "mcp_server_version": "0.8.0",
+      "license": "Apache-2.0",
+      "bridge_default_url": "http://127.0.0.1:8642",
+      "tool_count_total": 83,
+      "tool_count_read_only": 45,
+      "tool_count_write": 38,
+      "tool_names_sha256": "4048ea398b2e90944db749226b014024cb779fa2b4f90617d6f23b89bdb09c67",
+      "read_only_tool_names_sha256": "2072279fc90766abfa3c6f062ed185f0cd125fe4d3f22cf5253cb635d18e212e",
+      "write_tool_names_sha256": "623a395074e2b797b833583a8238487d968606f38ca206180c7c5f79635a5465",
+      "aligned_source_files": {
+        "vendor/cities-skylines-2-mcp/mcp-server/src/index.ts": "42cb48cc97a1af5a79f94b76eadbc862bac76c9cf0e4accf4af49f37260bcc17",
+        "vendor/cities-skylines-2-mcp/CS2MCP.Bridge/HttpBridgeServer.cs": "fe4f9bb28d16d403e8876f0a3db6c6b13cc2b6012d45118a778f21e5a8d07911",
+        "vendor/cities-skylines-2-mcp/CS2MCP.Bridge/RequestHandlers.cs": "c6210c03d351b87a2a622b195d530d242be57440e37ada0f939ecd32c66d1c89"
+      }
+    },
+    "cities2_kb": {
+      "path": "vendor/Cities2-MCP",
+      "repository": "https://github.com/mayor-modder/Cities2-MCP.git",
+      "commit": "5c6c11d66e3954af20827cb5f6bab977a9dc6fc7",
+      "package_version": "0.6.0",
+      "license": "MIT"
+    },
+    "cs2_agent_helpers": {
+      "path": "vendor/cs2-agent-helpers",
+      "repository": "https://github.com/Zedas030/cs2-agent-helpers.git",
+      "commit": "c741eaee55a2c8a97a617e7fe3ce4fbe2588a93b"
+    },
+    "cs2_carto_citymap": {
+      "path": "vendor/cs2-carto-citymap",
+      "repository": "https://github.com/HamsterPark/cs2-carto-citymap.git",
+      "commit": "8826125a010653901c75f8f3debc20006fb82f0d",
+      "package_version": "1.1.0",
+      "license": "MIT"
+    }
+  },
+  "capability_matrix": {
+    "total": 81,
+    "source_direct": 36,
+    "derived": 21,
+    "blind": 24
+  },
+  "game": {
+    "name": "Cities: Skylines II",
+    "steam_app_id": 949230,
+    "installed_steam_build_id": "26404411",
+    "steam_target_build_id": "26983845",
+    "steam_last_updated_unix": 1794350229,
+    "executable": "Cities2.exe",
+    "executable_sha256": "c881146bac498fd7ef64d3aa2119bdeb74d8f4fa665e6d065372d29d4d451290",
+    "unity_version_from_exe": "2022.3.71f1 (c9bf13b0b844)",
+    "app_info": [
+      "Colossal Order",
+      "Cities Skylines II"
+    ],
+    "locale_baseline": {
+      "primary": {
+        "pack": "Game",
+        "relative_path": "Cities2_Data/Content/Game/Locale.cok",
+        "bytes": 23545888,
+        "sha256": "9d7bc40a5d7eb5d52b64c5a3da2158a2603e8d22d8d8143d8a3cafc5abca3070"
+      },
+      "all_locale_files": [
+        {
+          "pack": "BridgesAndPorts",
+          "relative_path": "Cities2_Data/Content/BridgesAndPorts/Locale.cok",
+          "bytes": 1787624,
+          "sha256": "db794e78ff96298bede4c53447635294bc9f8ff643fc9e5f9d5d2a517b1a9658"
+        },
+        {
+          "pack": "DragonGate",
+          "relative_path": "Cities2_Data/Content/DragonGate/Locale.cok",
+          "bytes": 24881,
+          "sha256": "a9ba78593a5acf56a0a431fee7da9f09a52b871c55c0c621e6f186b60a93474e"
+        },
+        {
+          "pack": "Game",
+          "relative_path": "Cities2_Data/Content/Game/Locale.cok",
+          "bytes": 23545888,
+          "sha256": "9d7bc40a5d7eb5d52b64c5a3da2158a2603e8d22d8d8143d8a3cafc5abca3070"
+        },
+        {
+          "pack": "LeisureVenues",
+          "relative_path": "Cities2_Data/Content/LeisureVenues/Locale.cok",
+          "bytes": 120467,
+          "sha256": "0058dc624adc53e15a7633dead63403084aa8973f64846a6a95a1fa14eea3ad2"
+        },
+        {
+          "pack": "MediterraneanHeritage",
+          "relative_path": "Cities2_Data/Content/MediterraneanHeritage/Locale.cok",
+          "bytes": 55469,
+          "sha256": "ed7999f940d5684bab901e04849b71ca08588e8c41910e976057296d79d8b115"
+        },
+        {
+          "pack": "ModernArchitecture",
+          "relative_path": "Cities2_Data/Content/ModernArchitecture/Locale.cok",
+          "bytes": 222353,
+          "sha256": "b2c196268d5b6625bc71a95b69773607b52f09967867acd865b87013a55dd11d"
+        },
+        {
+          "pack": "UrbanPromenades",
+          "relative_path": "Cities2_Data/Content/UrbanPromenades/Locale.cok",
+          "bytes": 66423,
+          "sha256": "e0c4657edb62805c5e81714a113e145368955eee16f3d0aac0b27b99b0237c56"
+        }
+      ],
+      "file_count": 7
+    }
+  }
+}

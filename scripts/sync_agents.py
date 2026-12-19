@@ -1,0 +1,988 @@
+#!/usr/bin/env python3
+"""sync_agents.py — 从 docs/agents/*.md 单一真源生成 Claude Code / OpenCode V2 / Codex 配置，并全量校验生成物与权限隔离。
+
+--check 只读：在内存中全量计算预期 Agent 正文、opencode.jsonc、.claude/settings.json、
+docs/agents/REGISTRY.json 与三处 Skill 副本，逐字节比对，不写任何文件。
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import os
+import re
+import shutil
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_contract as sc  # noqa: E402
+
+AGENTS_DIR = ROOT / "docs" / "agents"
+CLAUDE_AGENTS = ROOT / ".claude" / "agents"
+OPENCODE_AGENTS = ROOT / ".opencode" / "agents"
+SKILLS_DIR = ROOT / "docs" / "skills"
+CLAUDE_SKILLS = ROOT / ".claude" / "skills"
+OPENCODE_SKILLS = ROOT / ".opencode" / "skills"
+AGENTS_SKILLS = ROOT / ".agents" / "skills"
+CLAUDE_SETTINGS = ROOT / ".claude" / "settings.json"
+OPENCODE_JSONC = ROOT / "opencode.jsonc"
+REGISTRY = AGENTS_DIR / "REGISTRY.json"
+AGENTS_MD = ROOT / "AGENTS.md"
+OPS_SCRIPT = ROOT / "scripts" / "sync_agents.py"
+WORK_ORDER_LOCK_SCRIPT = "scripts/work_order_lock.py"
+WORK_ORDER_LOCK_PATH = ROOT / "scripts" / "work_order_lock.py"
+REPORT_WRITE_PATH = "logs/manual-audit-report.md"
+LOCK_FILE_REL = "logs/work-order.lock"
+LOCK_FIELDS = ("owner", "token", "save_id", "run_id", "wo_id", "synthetic", "revision", "pid", "timestamp")
+BUILDER_LOCK_COMMAND_FLAGS = (
+    "--owner builder-ops",
+    "--save-id <save_id>",
+    "--run-id <run_id>",
+    "--wo-id <wo_id>",
+    "--synthetic true|false",
+    "--revision <revision>",
+)
+
+REQUIRED_SKILLS = ["cs2-live-probe", "cs2-city-checkup", "cs2-fix-traffic", "cs2-plan-district"]
+PLANNER_NAMES = ["road-network-agent", "transit-rail-agent", "active-parking-agent", "freight-logistics-agent",
+                 "landuse-housing-agent", "economy-fiscal-agent", "utilities-grid-agent", "public-services-agent",
+                 "eco-resilience-agent", "urban-design-perf-agent"]
+WORKERS = ["snapshot-analyst", "builder-ops", "carto-visual-inspector", "redteam-auditor"]
+ALL_NAMES = PLANNER_NAMES + WORKERS
+WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch"}
+SHELL_TOOLS = {"Bash", "PowerShell"}
+GAME_WRITER = "builder-ops"
+REPORT_WRITER = "redteam-auditor"
+REPORT_POLICY_DOMAIN = "report_writer"
+EXPECTED_SHELL_USERS = sorted(["builder-ops", "carto-visual-inspector", "snapshot-analyst"])
+EXPECTED_CS2_NON_WRITER_USERS = sorted(["carto-visual-inspector", "snapshot-analyst"])
+KB_TOOLS = {
+    "mcp__cities2-kb__search_encyclopedia",
+    "mcp__cities2-kb__get_encyclopedia_entry",
+    "mcp__cities2-kb__source_status",
+}
+PLANNER_TOOLS = {"Read", "Grep", "Glob"} | KB_TOOLS
+BUILDER_TOOLS = {"Read", "Grep", "Glob", "Bash", "mcp__cs2__*",
+                 "mcp__cities2-kb__search_encyclopedia", "mcp__cities2-kb__get_encyclopedia_entry"}
+REDTEAM_TOOLS = {"Read", "Grep", "Glob", "Write"} | KB_TOOLS
+SNAPSHOT_BASE_TOOLS = {"Read", "Grep", "Glob", "Bash"} | KB_TOOLS
+CARTO_EXPECTED_CS2 = {
+    "mcp__cs2__get_camera", "mcp__cs2__set_camera", "mcp__cs2__screenshot", "mcp__cs2__game_state",
+    "mcp__cs2__list_roads", "mcp__cs2__list_buildings", "mcp__cs2__gridmap", "mcp__cs2__terrain", "mcp__cs2__traffic",
+}
+
+BRIDGE_GUARD_MARKER = "[CS2-BRIDGE-GUARD]"
+BRIDGE_GUARD_SCRIPT = "scripts/bridge_guard.py"
+BRIDGE_GUARD_PATH = ROOT / "scripts" / "bridge_guard.py"
+BRIDGE_ENDPOINTS = ("127.0.0.1:8642", "localhost:8642", "CS2_BRIDGE_URL")
+BRIDGE_GUARD_TEXT = (
+    f"{BRIDGE_GUARD_MARKER} 非 builder-ops 不得直接 HTTP/socket/curl/Python/PowerShell/WebFetch 访问桥接；"
+    f"所有获授权 HTTP 只能经 {BRIDGE_GUARD_SCRIPT}（只读 GET 白名单仅限授权只读角色 "
+    "snapshot-analyst/carto-visual-inspector；builder-ops 写 POST 必须持有效 logs/work-order.lock "
+    "并经 bridge_guard.py，禁止直接 socket/curl 或任意路径/方法）；"
+    "CS2 实时接口优先只经白名单 MCP 工具。桥接地址覆盖 127.0.0.1:8642、localhost:8642、[::1]:8642、"
+    "127.1:8642 或 CS2_BRIDGE_URL。此为提示词+配置+sync_agents.py --check 的协作式执行边界，"
+    "不声称能阻止恶意任意代码，残余 OS 层风险另报。"
+)
+BRIDGE_DENY_TOKENS = (
+    "127.0.0.1",
+    "127.1",
+    "[::1]",
+    "::1",
+    "localhost",
+    "CS2_BRIDGE_URL",
+    "cs2_bridge_url",
+    "8642",
+    "str(8642)",
+    "8000+642",
+    "8000 + 642",
+)
+SHELL_DENY_RULES = [
+    {"action": "shell", "resource": f"*{token}*", "effect": "deny"}
+    for token in BRIDGE_DENY_TOKENS
+]
+WEB_DENY_RULES = [
+    {"action": "webfetch", "resource": f"*{token}*", "effect": "deny"}
+    for token in BRIDGE_DENY_TOKENS
+]
+REQUIRED_BRIDGE_DENY_TOKENS = ("127.0.0.1", "127.1", "[::1]", "localhost", "8642", "str(8642)", "8000+642")
+CS2_TOP_DENY_RULES = [{"action": "cs2_*", "resource": "*", "effect": "deny"}] + SHELL_DENY_RULES + WEB_DENY_RULES
+# Known runtime/global agents (outside the 14 project seats) whose global config
+# may append a wildcard allow; project config appends these deny rules last so
+# Main and generic agents stay locked out of CS2/bridge while builder-ops keeps
+# its explicit agent-scoped exception.
+RUNTIME_LOCK_AGENTS: dict[str, dict[str, Any]] = {
+    "build": {"mode": "primary"},
+    "plan": {"mode": "primary"},
+    "general": {},
+    "explore": {},
+    "explore-quick": {"mode": "subagent"},
+    "mimo-worker": {"mode": "subagent"},
+    "tester": {"mode": "subagent"},
+    "reviewer": {"mode": "subagent"},
+    "reviewer-deep": {"mode": "subagent"},
+    "release-auditor": {"mode": "subagent"},
+    "oracle": {"mode": "subagent"},
+    "observer": {"mode": "subagent"},
+}
+
+
+def parse_agent(path: Path) -> dict:
+    text = path.read_text(encoding="utf-8")
+    m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n(.*)$", text, re.S)
+    if not m:
+        raise ValueError(f"{path.name}: missing YAML frontmatter")
+    fm: dict[str, Any] = {}
+    for line in m.group(1).splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            k, v = k.strip(), v.strip()
+            if k == "tools":
+                fm[k] = json.loads(v)
+            elif k == "write":
+                fm[k] = v.lower() == "true"
+            elif k in ("output_limit_lines", "max_turns"):
+                fm[k] = int(v)
+            else:
+                fm[k] = v
+    fm["prompt"] = m.group(2).strip()
+    fm["_raw"] = text
+    return fm
+
+
+def _backup(path: Path, stamp: str) -> None:
+    if path.exists():
+        shutil.copy2(path, path.with_name(path.name + f".bak-sync-{stamp}"))
+
+
+def _write_bytes_if_changed(path: Path, data: bytes, stamp: str, backup: bool = False) -> bool:
+    if path.is_file():
+        try:
+            if path.read_bytes() == data:
+                return False
+        except OSError:
+            pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if backup and path.exists():
+        _backup(path, stamp)
+    path.write_bytes(data)
+    return True
+
+
+def _raw_tool(t: str) -> str:
+    short = t[len("mcp__cs2__"):] if t.startswith("mcp__cs2__") else t
+    return short if short.startswith("cs2_") else "cs2_" + short
+
+
+def _oc_mcp_action(tool: str) -> str:
+    # mcp__<server>__<tool> -> <server>_<tool>; server hyphens are preserved.
+    body = tool[len("mcp__"):]
+    server, short = body.split("__", 1)
+    return f"{server}_{short}"
+
+
+def _guarded_prompt(a: dict[str, Any]) -> str:
+    prompt = a["prompt"]
+    if BRIDGE_GUARD_MARKER not in prompt or BRIDGE_GUARD_SCRIPT not in prompt:
+        prompt = prompt.rstrip() + "\n\n" + BRIDGE_GUARD_TEXT
+    return prompt
+
+
+def _opencode_rules_for(name: str, a: dict[str, Any]) -> list[dict[str, str]]:
+    tools = a.get("tools", [])
+    rules: list[dict[str, str]] = [{"action": "*", "resource": "*", "effect": "deny"}]
+    rules.extend(dict(r) for r in WEB_DENY_RULES)
+
+    def add(action: str, resource: str = "*", effect: str = "allow") -> None:
+        rules.append({"action": action, "resource": resource, "effect": effect})
+
+    if "Read" in tools:
+        add("read", "*")
+    if "Grep" in tools:
+        add("grep", "*")
+    if "Glob" in tools:
+        add("glob", "*")
+    if "Write" in tools or "Edit" in tools or "MultiEdit" in tools or "NotebookEdit" in tools or "apply_patch" in tools:
+        if name == REPORT_WRITER:
+            # OpenCode V2: action "edit" covers Edit/write/patch; path is normalized
+            # (relative to Location on Windows with slash + case-insensitive match).
+            add("edit", "*", "deny")
+            add("edit", REPORT_WRITE_PATH)
+        else:
+            add("edit", "*")
+    if any(t in SHELL_TOOLS for t in tools):
+        add("shell", "*")
+        rules.extend(dict(r) for r in SHELL_DENY_RULES)
+    # CS2 MCP: only builder-ops has the wildcard wildcard allow exception; all
+    # other CS2 readers get exact per-tool allow entries after the deny base.
+    if "mcp__cs2__*" in tools:
+        add("cs2_*", "*")
+    for t in tools:
+        if t.startswith("mcp__cs2__") and t != "mcp__cs2__*":
+            add(_raw_tool(t), "*")
+    for t in tools:
+        if t.startswith("mcp__cities2-kb__"):
+            add(_oc_mcp_action(t), "*")
+    return rules
+
+
+def _yaml_quote(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _render_opencode_agent(name: str, a: dict[str, Any]) -> str:
+    desc = a.get("description", name)
+    rules = _opencode_rules_for(name, a)
+    lines = [
+        "---",
+        f"description: {_yaml_quote(desc)}",
+        "mode: subagent",
+        "permissions:",
+    ]
+    for r in rules:
+        lines.append(f"  - action: {_yaml_quote(r['action'])}")
+        lines.append(f"    resource: {_yaml_quote(r['resource'])}")
+        lines.append(f"    effect: {_yaml_quote(r['effect'])}")
+    lines.append("---")
+    lines.append("")
+    lines.append(_guarded_prompt(a))
+    return "\n".join(lines) + "\n"
+
+
+def _render_claude_agent(name: str, a: dict[str, Any]) -> str:
+    desc = a.get("description", name)
+    tools = a.get("tools", [])
+    claude_tools = ", ".join(tools)
+    return f"---\nname: {name}\ndescription: {desc}\nmodel: inherit\ntools: {claude_tools}\n---\n\n{_guarded_prompt(a)}\n"
+
+
+def _build_opencode_config(agents: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    oc_agents: dict[str, Any] = {}
+    for aid, extra in RUNTIME_LOCK_AGENTS.items():
+        entry = dict(extra)
+        entry["permissions"] = [dict(r) for r in CS2_TOP_DENY_RULES]
+        oc_agents[aid] = entry
+    for name in ALL_NAMES:
+        oc_agents[name] = {
+            "mode": "subagent",
+            "permissions": _opencode_rules_for(name, agents[name]),
+        }
+    return {
+        "$schema": "https://opencode.ai/config.json",
+        "instructions": ["AGENTS.md"],
+        "mcp": {"servers": {}},
+        "permissions": [dict(r) for r in CS2_TOP_DENY_RULES],
+        "agents": oc_agents,
+    }
+
+
+def _claude_hook_config() -> dict[str, Any]:
+    hook = {
+        "type": "command",
+        "command": "python",
+        "args": ["${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py", "--claude-permission-hook"],
+        "timeout": 10,
+        "onFailure": "block",
+    }
+    return {
+        "$schema": "https://json.schemastore.org/claude-code-settings.json",
+        "permissions": {
+            "allow": [f"Edit(/{REPORT_WRITE_PATH})"],
+        },
+        "hooks": {
+            "PreToolUse": [
+                {"matcher": "mcp__cs2__.*", "hooks": [dict(hook)]},
+                {"matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [dict(hook)]},
+                {"matcher": "Bash|PowerShell|WebFetch", "hooks": [dict(hook)]},
+            ]
+        },
+    }
+
+
+def _build_registry(agents: dict[str, dict[str, Any]], skills: list[dict[str, Any]], stamp: str,
+                    writers: list[str], report_writers: list[str], shell_users: list[str],
+                    cs2_non_writer_users: list[str]) -> dict[str, Any]:
+    def domain(n: str) -> str:
+        if n == GAME_WRITER:
+            return "game_writer"
+        if n == REPORT_WRITER:
+            return REPORT_POLICY_DOMAIN
+        if n in ("snapshot-analyst", "carto-visual-inspector"):
+            return "shell_reader"
+        return "readonly_planner"
+
+    return {
+        "schema_version": 2,
+        "generated_at": stamp,
+        "single_writer": GAME_WRITER,
+        "agent_count": len(agents),
+        "permission_model": {
+            "game_writer": GAME_WRITER,
+            "report_only_writer": REPORT_WRITER,
+            "report_write_path": REPORT_WRITE_PATH,
+            "shell_users": shell_users,
+            "cs2_readonly_users": cs2_non_writer_users,
+            "http_bridge_guard_marker": BRIDGE_GUARD_MARKER,
+            "http_bridge_guard_script": BRIDGE_GUARD_SCRIPT,
+            "http_bridge_denied": ["http://127.0.0.1:8642", "http://localhost:8642", "http://127.1:8642",
+                                   "http://[::1]:8642", "CS2_BRIDGE_URL"],
+            "http_bridge_read_roles": ["carto-visual-inspector", "snapshot-analyst"],
+            "http_bridge_write_role": GAME_WRITER,
+            "http_bridge_guard_cli_default": "validate-only (no network unless --execute)",
+            "http_bridge_cooperative_boundary": (
+                "prompt+config+hook+guard cooperative execution boundary; does not stop malicious arbitrary code; "
+                "residual OS-layer risk reported separately"
+            ),
+            "work_order_lock": LOCK_FILE_REL,
+            "work_order_lock_script": WORK_ORDER_LOCK_SCRIPT,
+            "work_order_lock_fields": list(LOCK_FIELDS),
+            "work_order_lock_owner": GAME_WRITER,
+            "work_order_lock_save_id": "non-empty string",
+            "work_order_lock_run_id": "non-empty string",
+            "work_order_lock_wo_id": "non-empty string",
+            "work_order_lock_synthetic": "explicit bool true/false",
+            "work_order_lock_revision": "positive integer >= 1",
+            "opencode_enforcement": "V2 ordered permissions: top-level deny + per-agent least-privilege allow appended last",
+            "claude_enforcement": "PreToolUse agent_type hook + per-subagent tools allowlists + path-scoped redteam write",
+        },
+        "agents": {
+            n: {
+                "file": f"docs/agents/{n}.md",
+                "role": a["role"],
+                "book": a.get("book", "none"),
+                "write": bool(a.get("write")),
+                "has_write_tools": bool(a["has_write_tools"]),
+                "has_shell_tool": bool(a["has_shell_tool"]),
+                "write_scope": a.get("write_scope"),
+                "permission_domain": domain(n),
+                "model_tier": a.get("model_tier", "inherit"),
+                "tools": a.get("tools", []),
+                "kv_static_prefix": True,
+                "output_limit_lines": int(a.get("output_limit_lines", 20)),
+            }
+            for n, a in agents.items()
+        },
+        "skills": skills,
+        "capability_matrix": sc.matrix_summary(),
+        "permission_check": {
+            "writers": writers,
+            "report_writers": report_writers,
+            "cs2_non_writer_users": cs2_non_writer_users,
+            "has_write_tools": sorted(n for n, a in agents.items() if a["has_write_tools"]),
+            "shell_users": shell_users,
+        },
+    }
+
+
+def _hook_decision(decision: str, reason: str) -> dict[str, Any]:
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": decision,
+            "permissionDecisionReason": reason,
+        }
+    }
+
+
+def _report_target_ok(file_path: str) -> bool:
+    if not isinstance(file_path, str) or not file_path.strip():
+        return False
+    raw = Path(file_path)
+    candidate = raw if raw.is_absolute() else (ROOT / raw)
+    try:
+        resolved = candidate.resolve(strict=False)
+    except OSError:
+        return False
+    target = (ROOT / REPORT_WRITE_PATH).resolve(strict=False)
+    if os.name == "nt":
+        return str(resolved).casefold() == str(target).casefold()
+    return resolved == target
+
+
+def _int_literal_value(token: str) -> int | None:
+    cleaned = token.replace("_", "")
+    try:
+        if cleaned.lower().startswith(("0x", "0b", "0o")):
+            return int(cleaned, 0)
+        return int(cleaned, 10)
+    except ValueError:
+        return None
+
+
+def _eval_simple_arithmetic(expr: str) -> int | None:
+    """Safely evaluate a small integer arithmetic expression; never executes code."""
+    if len(expr) > 200:
+        return None
+    try:
+        tree = ast.parse(expr.strip(), mode="eval")
+    except SyntaxError:
+        return None
+    if len(list(ast.walk(tree))) > 64:
+        return None
+
+    def evaluate(node: ast.AST) -> int | None:
+        if isinstance(node, ast.Expression):
+            return evaluate(node.body)
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            return int(node.value)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            value = evaluate(node.operand)
+            if value is None:
+                return None
+            return value if isinstance(node.op, ast.UAdd) else -value
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Mod)):
+            left = evaluate(node.left)
+            right = evaluate(node.right)
+            if left is None or right is None:
+                return None
+            if isinstance(node.op, ast.Add):
+                result = left + right
+            elif isinstance(node.op, ast.Sub):
+                result = left - right
+            elif isinstance(node.op, ast.Mult):
+                result = left * right
+            elif isinstance(node.op, ast.FloorDiv):
+                if right == 0:
+                    return None
+                result = left // right
+            else:
+                if right == 0:
+                    return None
+                result = left % right
+            if abs(result) > 10**12:
+                return None
+            return result
+        return None
+
+    try:
+        return evaluate(tree)
+    except Exception:
+        return None
+
+
+def _command_touches_bridge(command: str) -> bool:
+    """Heuristic static scan for direct bridge references in shell/HTTP input.
+
+    This is defense-in-depth only, not a proof against obfuscated/arbitrary code.
+    """
+    if not isinstance(command, str) or not command:
+        return False
+    low = command.lower()
+    if "cs2_bridge_url" in low:
+        return True
+    if "localhost" in low or "[::1]" in low or "::1" in low:
+        return True
+    if re.search(r"(?<![\w.])127(?:\.\d{1,3}){1,3}(?![\w.])", low):
+        return True
+    if re.search(r"(?<![\w.])0?177(?:\.\d{1,3}){1,3}(?![\w.])", low):
+        return True
+    # Numeric literals: decimal/hex/octal/binary forms equal to port 8642 or a packed 127.x address.
+    for match in re.finditer(r"(?<![\w.])(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*)(?![\w.])", command):
+        value = _int_literal_value(match.group(0))
+        if value == 8642 or (value is not None and 0x7F000000 <= value <= 0x7FFFFFFF):
+            return True
+    # Simple arithmetic expressions that evaluate to the bridge port (e.g. 8000+642).
+    for match in re.finditer(r"(?<![\w.])\d[\d\s()+\-*]*\d(?![\w.])", command):
+        expr = match.group(0)
+        if not re.search(r"[+\-*]", expr):
+            continue
+        if _eval_simple_arithmetic(expr) == 8642:
+            return True
+    # String concatenation of digit chunks (e.g. "86"+"42" or str(86)+str(42)).
+    normalized = re.sub(r"\bstr\(\s*(\d[\d_]*)\s*\)", r'"\1"', command, flags=re.I)
+    for match in re.finditer(r"""(?:["']\s*\d[\d_]*\s*["'])(?:\s*\+\s*["']\s*\d[\d_]*\s*["'])+""", normalized):
+        digits = "".join(chunk.replace("_", "") for chunk in re.findall(r"\d[\d_]*", match.group(0)))
+        if "8642" in digits:
+            return True
+    return False
+
+
+def _agent_tools(agent_name: str) -> set[str]:
+    path = AGENTS_DIR / f"{agent_name}.md"
+    try:
+        return set(parse_agent(path).get("tools", []))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return set()
+
+
+def evaluate_claude_hook(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Pure evaluation for the Claude Code PreToolUse hook (agent_type aware)."""
+    tool = str(payload.get("tool_name") or "")
+    tool_input = payload.get("tool_input") or {}
+    if not isinstance(tool_input, dict):
+        tool_input = {}
+    agent_type = str(payload.get("agent_type") or "")
+
+    # 1) CS2 MCP tools: only builder-ops (all CS2 tools) and exact read-only
+    #    whitelists of snapshot-analyst / carto-visual-inspector.
+    if tool.startswith("mcp__cs2__") or tool.startswith("cs2_"):
+        if agent_type == GAME_WRITER and tool.startswith("mcp__cs2__"):
+            return _hook_decision("allow", "builder-ops CS2 write/read allowed under approved work order")
+        if agent_type in ("snapshot-analyst", "carto-visual-inspector") and tool.startswith("mcp__cs2__"):
+            allowed = _agent_tools(agent_type)
+            if tool in allowed:
+                return _hook_decision("allow", f"{agent_type} whitelisted read-only CS2 tool")
+            return _hook_decision("deny", f"{agent_type} is not allowed to call {tool}")
+        return _hook_decision("deny", "CS2 MCP tools are denied for Main and non-whitelisted roles")
+
+    # 2) File writes: redteam-auditor is a report-only writer (single path).
+    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        if agent_type == REPORT_WRITER:
+            fp = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+            if _report_target_ok(str(fp)):
+                return _hook_decision("allow", f"redteam-auditor report-only write allowed: {REPORT_WRITE_PATH}")
+            return _hook_decision("deny", f"redteam-auditor may only write {REPORT_WRITE_PATH}")
+        if agent_type in ALL_NAMES:
+            return _hook_decision("deny", f"{agent_type} has no file-write permission")
+        return None
+
+    # 3) Shell/HTTP bridge guard. Shell is allowed for local scripts, but any
+    #    direct access to the CS2 bridge endpoints is denied for every role;
+    #    builder-ops must use whitelisted CS2 MCP tools under its work order.
+    if tool in ("Bash", "PowerShell", "Shell"):
+        cmd = tool_input.get("command") or tool_input.get("script") or ""
+        if _command_touches_bridge(str(cmd)):
+            return _hook_decision(
+                "deny",
+                f"[CS2-BRIDGE-GUARD] direct shell/HTTP access to 127.0.0.1:8642 / localhost:8642 / "
+                f"CS2_BRIDGE_URL is forbidden; use whitelisted CS2 MCP tools via builder-ops work order",
+            )
+        if agent_type == REPORT_WRITER:
+            return _hook_decision("deny", "redteam-auditor has no shell permission")
+        return None
+    if tool in ("WebFetch", "WebFetchTool", "web_fetch"):
+        url = tool_input.get("url") or tool_input.get("uri") or ""
+        if _command_touches_bridge(str(url)):
+            return _hook_decision(
+                "deny",
+                f"[CS2-BRIDGE-GUARD] HTTP/WebFetch access to 127.0.0.1:8642 / localhost:8642 / "
+                f"CS2_BRIDGE_URL is forbidden",
+            )
+        if agent_type == REPORT_WRITER:
+            return _hook_decision("deny", "redteam-auditor has no HTTP permission")
+        return None
+    return None
+
+
+def run_claude_hook() -> int:
+    try:
+        payload = json.loads(sys.stdin.read())
+        if not isinstance(payload, dict):
+            raise ValueError("hook payload must be a JSON object")
+        decision = evaluate_claude_hook(payload)
+    except Exception as exc:  # fail closed on malformed hook input
+        decision = _hook_decision("deny", f"CS2-SeaRoc permission hook failed closed: {exc}")
+    if decision is not None:
+        sys.stdout.write(json.dumps(decision, ensure_ascii=False) + "\n")
+    return 0
+
+
+def build(write: bool = True) -> dict:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    if not write and REGISTRY.is_file():
+        try:
+            old_reg = json.loads(REGISTRY.read_text(encoding="utf-8"))
+            stamp = str(old_reg.get("generated_at") or stamp)
+        except Exception:
+            pass
+    agents: dict[str, dict[str, Any]] = {}
+    errors: list[str] = []
+
+    # Fixed 14-seat source check (no add/remove/rename).
+    actual_agent_files = {p.stem for p in AGENTS_DIR.glob("*.md") if p.name != "CONTRACT.md"}
+    if actual_agent_files != set(ALL_NAMES):
+        missing_files = sorted(set(ALL_NAMES) - actual_agent_files)
+        extra_files = sorted(actual_agent_files - set(ALL_NAMES))
+        errors.append(f"agent seat set mismatch: missing={missing_files} extra={extra_files}")
+
+    for name in ALL_NAMES:
+        p = AGENTS_DIR / f"{name}.md"
+        if not p.is_file():
+            errors.append(f"missing {p.name}")
+            continue
+        a = parse_agent(p)
+        if a.get("name") != name:
+            errors.append(f"{name}: frontmatter name={a.get('name')!r} does not match filename")
+        a["id"] = name
+        a["role"] = "planner" if name in PLANNER_NAMES else "worker"
+        tools = a.get("tools", [])
+        if not isinstance(tools, list):
+            errors.append(f"{name}: tools must be a JSON list")
+            tools = []
+        a["tools"] = tools
+        a["has_write_tools"] = bool(a.get("write")) or any(t in WRITE_TOOLS for t in tools)
+        a["has_shell_tool"] = any(t in SHELL_TOOLS for t in tools)
+        a["cs2_tools"] = [t for t in tools if t.startswith("mcp__cs2__")]
+        # cs2_set_camera is camera-view control (carto read-only role), not a
+        # world-mutating CS2 write tool for Single-Writer purposes.
+        a["cs2_write_access"] = (
+            "mcp__cs2__*" in tools
+            or any(_raw_tool(t) in set(sc.WRITE_TOOLS) and _raw_tool(t) != "cs2_set_camera"
+                   for t in a["cs2_tools"] if t != "mcp__cs2__*")
+        )
+        a["_guarded_prompt"] = _guarded_prompt(a)
+        if re.search(r"\{\{|\}\}|\$\{|<%.*?%>", a["prompt"]):
+            errors.append(f"{name}: dynamic template variables found in static prompt")
+        agents[name] = a
+
+    # --- Permission domains: has_write_tools is computed and enforced now. ---
+    writers = sorted(n for n, a in agents.items() if a.get("write") or a.get("cs2_write_access"))
+    if writers != [GAME_WRITER]:
+        errors.append(f"game writer isolation violated: game_writers={writers} (expected ['{GAME_WRITER}'])")
+    if "builder-ops" in agents:
+        b = agents["builder-ops"]
+        if not b.get("write"):
+            errors.append("builder-ops frontmatter write must be true")
+        if set(b["tools"]) != BUILDER_TOOLS:
+            errors.append(f"builder-ops tools mismatch: unexpected={sorted(set(b['tools']) - BUILDER_TOOLS)} "
+                          f"missing={sorted(BUILDER_TOOLS - set(b['tools']))}")
+        if "Bash" not in b["tools"] or "mcp__cs2__*" not in b["tools"]:
+            errors.append("builder-ops must have Bash and mcp__cs2__*")
+
+    report_writers = sorted(n for n, a in agents.items() if n not in writers and a["has_write_tools"])
+    if report_writers != [REPORT_WRITER]:
+        errors.append(f"report writer isolation violated: report_writers={report_writers} (expected ['{REPORT_WRITER}'])")
+    for n, a in agents.items():
+        if n not in writers and n not in report_writers and a["has_write_tools"]:
+            errors.append(f"{n}: unexpected write tools {sorted(set(a['tools']) & WRITE_TOOLS)}")
+    if "redteam-auditor" in agents:
+        rt = agents["redteam-auditor"]
+        if set(rt["tools"]) != REDTEAM_TOOLS:
+            errors.append(f"redteam-auditor tools mismatch: unexpected={sorted(set(rt['tools']) - REDTEAM_TOOLS)} "
+                          f"missing={sorted(REDTEAM_TOOLS - set(rt['tools']))}")
+        if rt.get("write"):
+            errors.append("redteam-auditor write flag must be false (report-only writer)")
+        if rt.get("write_scope") != REPORT_WRITE_PATH:
+            errors.append(f"redteam-auditor write_scope must be {REPORT_WRITE_PATH!r}")
+        if rt["cs2_tools"]:
+            errors.append(f"redteam-auditor holds CS2 tools: {rt['cs2_tools']}")
+        bad_rt = sorted(set(rt["tools"]) & ({"Bash", "PowerShell", "Edit", "MultiEdit", "NotebookEdit", "apply_patch"}))
+        if bad_rt:
+            errors.append(f"redteam-auditor holds forbidden tools: {bad_rt}")
+        if REPORT_WRITE_PATH not in rt["prompt"]:
+            errors.append("redteam-auditor prompt must mention report-only write path")
+
+    shell_users = sorted(n for n, a in agents.items() if a["has_shell_tool"])
+    if shell_users != EXPECTED_SHELL_USERS:
+        errors.append(f"shell users mismatch: shell_users={shell_users} expected={EXPECTED_SHELL_USERS}")
+
+    cs2_users = sorted(n for n, a in agents.items() if a["cs2_tools"] and n != GAME_WRITER)
+    if cs2_users != EXPECTED_CS2_NON_WRITER_USERS:
+        errors.append(f"cs2 non-writer readers mismatch: cs2_non_writer_users={cs2_users}")
+
+    read_allowed = set(sc.READ_ONLY_TOOLS) | {"cs2_set_camera"}
+    for n in cs2_users:
+        bad = [t for t in agents[n]["cs2_tools"] if t == "mcp__cs2__*" or _raw_tool(t) not in read_allowed]
+        if bad:
+            errors.append(f"{n}: non-read CS2 tool {bad}")
+        if any(t in WRITE_TOOLS for t in agents[n]["tools"]) or agents[n].get("write"):
+            errors.append(f"{n}: shell reader must not hold Write/Edit or write=true")
+
+    if "snapshot-analyst" in agents:
+        sn = agents["snapshot-analyst"]
+        sn_tools = {_raw_tool(t) for t in sn.get("cs2_tools", []) if t != "mcp__cs2__*"}
+        missing = [t for t in sc.READ_ONLY_TOOLS if t not in sn_tools]
+        if missing:
+            errors.append(f"snapshot-analyst missing read-only CS2 tools: {len(missing)} e.g. {missing[:5]}")
+        if "mcp__cs2__*" in sn.get("cs2_tools", []) or any(t in set(sc.WRITE_TOOLS) for t in sn_tools):
+            errors.append("snapshot-analyst holds CS2 write tools")
+        expected_sn = SNAPSHOT_BASE_TOOLS | {f"mcp__cs2__{t[len('cs2_'):]}" for t in sc.READ_ONLY_TOOLS}
+        extra = sorted(set(sn["tools"]) - expected_sn)
+        if extra:
+            errors.append(f"snapshot-analyst holds unexpected tools: {extra}")
+        if "Bash" not in sn["tools"]:
+            errors.append("snapshot-analyst must keep Bash for local audit scripts")
+
+    if "carto-visual-inspector" in agents:
+        ca = agents["carto-visual-inspector"]
+        if set(ca["cs2_tools"]) != CARTO_EXPECTED_CS2:
+            errors.append(f"carto-visual-inspector CS2 tools mismatch: "
+                          f"unexpected={sorted(set(ca['cs2_tools']) - CARTO_EXPECTED_CS2)} "
+                          f"missing={sorted(CARTO_EXPECTED_CS2 - set(ca['cs2_tools']))}")
+        extra = sorted(set(ca["tools"]) - ({"Read", "Grep", "Glob", "Bash"} | CARTO_EXPECTED_CS2))
+        if extra:
+            errors.append(f"carto-visual-inspector holds unexpected tools: {extra}")
+        if "Bash" not in ca["tools"]:
+            errors.append("carto-visual-inspector must keep Bash for local render scripts")
+
+    for n in PLANNER_NAMES:
+        if n in agents:
+            bad = [t for t in agents[n].get("tools", [])
+                   if t in WRITE_TOOLS or t in SHELL_TOOLS or t.startswith("mcp__cs2__")]
+            if bad:
+                errors.append(f"{n}: planner holds forbidden tools {bad}")
+            extra = sorted(set(agents[n].get("tools", [])) - PLANNER_TOOLS)
+            if extra:
+                errors.append(f"{n}: planner holds unexpected tools {extra}")
+
+    # --- Role-specific output limits (builder-ops machine limit is 15, not 20). ---
+    for n, a in agents.items():
+        expected_limit = 15 if n == GAME_WRITER else 20
+        if int(a.get("output_limit_lines", 0)) != expected_limit:
+            errors.append(f"{n}: output_limit_lines={a.get('output_limit_lines')} expected={expected_limit}")
+
+    # --- Work-order lock script: atomic mutex, complete identity fields incl. revision. ---
+    if not WORK_ORDER_LOCK_PATH.is_file():
+        errors.append(f"missing work-order lock script: {WORK_ORDER_LOCK_SCRIPT}")
+    else:
+        lock_src = WORK_ORDER_LOCK_PATH.read_text(encoding="utf-8")
+        for token in ("os.O_CREAT", "os.O_EXCL", "LockBusyError", "LockOwnershipError",
+                      "_validate_revision", "revision < 1", "positive integer",
+                      "run_id", "synthetic", "revision"):
+            if token not in lock_src:
+                errors.append(f"{WORK_ORDER_LOCK_SCRIPT} missing expected token: {token}")
+        try:
+            lock_tree = ast.parse(lock_src)
+            required_fields = None
+            for node in ast.walk(lock_tree):
+                if isinstance(node, ast.Assign):
+                    if any(isinstance(t, ast.Name) and t.id == "REQUIRED_FIELDS" for t in node.targets):
+                        required_fields = ast.literal_eval(node.value)
+            if not isinstance(required_fields, (list, tuple)) or not set(LOCK_FIELDS).issubset(set(required_fields)):
+                errors.append(f"{WORK_ORDER_LOCK_SCRIPT} REQUIRED_FIELDS must include {list(LOCK_FIELDS)}")
+        except Exception as exc:
+            errors.append(f"{WORK_ORDER_LOCK_SCRIPT} invalid source: {exc}")
+
+    # --- HTTP bridge guard markers in AGENTS.md + role sources + generated prompts. ---
+    if not BRIDGE_GUARD_PATH.is_file():
+        errors.append(f"missing bridge guard script: {BRIDGE_GUARD_SCRIPT}")
+    else:
+        guard_src = BRIDGE_GUARD_PATH.read_text(encoding="utf-8")
+        for token in ("parse_bridge_url", "authorize_request", "MUTATING_POST_PATHS", "READ_ONLY_GET_PATHS",
+                      "work_order_lock", "validate_work_order_lock",
+                      "cooperative execution boundary", "an OS firewall",
+                      "not a defense against malicious arbitrary code",
+                      'record.get("revision")', "positive integer",
+                      "run_id", "synthetic", "revision"):
+            if token not in guard_src:
+                errors.append(f"{BRIDGE_GUARD_SCRIPT} missing expected token: {token}")
+    if not AGENTS_MD.is_file():
+        errors.append("missing AGENTS.md")
+    else:
+        agents_doc = AGENTS_MD.read_text(encoding="utf-8")
+        if BRIDGE_GUARD_MARKER not in agents_doc:
+            errors.append(f"AGENTS.md missing {BRIDGE_GUARD_MARKER} marker")
+        for endpoint in BRIDGE_ENDPOINTS:
+            if endpoint not in agents_doc:
+                errors.append(f"AGENTS.md missing bridge endpoint {endpoint}")
+        for token in (BRIDGE_GUARD_SCRIPT, "协作式执行边界", "不声称能阻止恶意任意代码", LOCK_FILE_REL):
+            if token not in agents_doc:
+                errors.append(f"AGENTS.md missing bridge guard token: {token}")
+    for n, a in agents.items():
+        if BRIDGE_GUARD_MARKER not in a["_guarded_prompt"]:
+            errors.append(f"{n}: generated prompt missing {BRIDGE_GUARD_MARKER}")
+        for endpoint in BRIDGE_ENDPOINTS:
+            if endpoint not in a["_guarded_prompt"]:
+                errors.append(f"{n}: generated prompt missing bridge endpoint {endpoint}")
+        for token in (BRIDGE_GUARD_SCRIPT, "协作式执行边界"):
+            if token not in a["_guarded_prompt"]:
+                errors.append(f"{n}: generated prompt missing bridge guard token: {token}")
+        # snapshot-analyst.md is owned by another workstream and kept untouched;
+        # the guard is injected centrally at sync time for it.
+        if n != "snapshot-analyst":
+            for token in (BRIDGE_GUARD_MARKER, BRIDGE_GUARD_SCRIPT, "协作式执行边界"):
+                if token not in a["prompt"]:
+                    errors.append(f"{n}: source prompt missing bridge guard token: {token}")
+    if "builder-ops" in agents:
+        bp = agents["builder-ops"]["prompt"]
+        for token in ("work_order_lock.py", LOCK_FILE_REL, "finally", "run_id", "synthetic", "true|false",
+                      "revision", "正整数"):
+            if token not in bp:
+                errors.append(f"builder-ops prompt missing work-order lock rule token: {token}")
+        acquire_lines = [line for line in bp.splitlines() if "work_order_lock.py acquire" in line]
+        if not any(all(flag in line for flag in BUILDER_LOCK_COMMAND_FLAGS) for line in acquire_lines):
+            errors.append("builder-ops prompt missing complete work_order_lock.py acquire command with "
+                          f"{list(BUILDER_LOCK_COMMAND_FLAGS)}")
+        if not re.search(r"WorkOrderLock\([^)]*\bsynthetic\s*=[^)]*\brevision\s*=", bp):
+            errors.append("builder-ops prompt missing WorkOrderLock context manager with synthetic+revision")
+        for field in LOCK_FIELDS:
+            if field not in bp:
+                errors.append(f"builder-ops prompt missing work-order lock field token: {field}")
+    if AGENTS_MD.is_file():
+        agents_doc = AGENTS_MD.read_text(encoding="utf-8")
+        for token in ("work_order_lock.py", LOCK_FILE_REL, "run_id", "synthetic", "revision", "true|false",
+                      "正整数", "os.O_CREAT|os.O_EXCL", "save_id`+`synthetic", "跨 revision", "同 revision"):
+            if token not in agents_doc:
+                errors.append(f"AGENTS.md missing work-order lock/profile rule token: {token}")
+    contract_path = AGENTS_DIR / "CONTRACT.md"
+    if contract_path.is_file():
+        contract_doc = contract_path.read_text(encoding="utf-8")
+        for token in ("run_id/synthetic/revision", "cooperative execution boundary", "--revision <revision>"):
+            if token not in contract_doc:
+                errors.append(f"docs/agents/CONTRACT.md missing contract token: {token}")
+
+    # --- Build expected artifacts in memory. ---
+    expected: dict[str, bytes] = {}
+    for name, a in agents.items():
+        expected[f".claude/agents/{name}.md"] = _render_claude_agent(name, a).encode("utf-8")
+        expected[f".opencode/agents/{name}.md"] = _render_opencode_agent(name, a).encode("utf-8")
+    oc_cfg = _build_opencode_config(agents)
+    expected["opencode.jsonc"] = (json.dumps(oc_cfg, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    claude_settings = _claude_hook_config()
+    expected[".claude/settings.json"] = (json.dumps(claude_settings, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+    skill_names = sorted({p.parent.name for p in SKILLS_DIR.glob("*/SKILL.md")}) if SKILLS_DIR.is_dir() else []
+    missing_skills = [s for s in REQUIRED_SKILLS if s not in skill_names]
+    if missing_skills:
+        errors.append(f"missing required SOP skills: {missing_skills}")
+    skills: list[dict[str, Any]] = []
+    skill_bytes: dict[str, bytes] = {}
+    for sname in skill_names:
+        sp = SKILLS_DIR / sname / "SKILL.md"
+        raw = sp.read_text(encoding="utf-8")
+        dm = re.search(r"^description:\s*(.+)$", raw, re.M)
+        targets = [f".claude/skills/{sname}/SKILL.md",
+                   f".opencode/skills/{sname}/SKILL.md",
+                   f".agents/skills/{sname}/SKILL.md"]
+        skills.append({"name": sname, "source": f"docs/skills/{sname}/SKILL.md",
+                       "description": dm.group(1).strip() if dm else "", "targets": targets})
+        src_bytes = sp.read_bytes()
+        skill_bytes[sname] = src_bytes
+        for rel in targets:
+            expected[rel] = src_bytes
+
+    registry = _build_registry(agents, skills, stamp, writers, report_writers, shell_users, cs2_users)
+    expected["docs/agents/REGISTRY.json"] = (json.dumps(registry, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+    if write:
+        for rel, data in expected.items():
+            path = ROOT / rel
+            backup = rel in ("opencode.jsonc", ".claude/settings.json")
+            try:
+                _write_bytes_if_changed(path, data, stamp, backup=backup)
+            except OSError as exc:
+                errors.append(f"failed to write {rel}: {exc}")
+
+    # --- Full parity check for all generated artifacts (also in --check mode). ---
+    expected_agent_names = {f"{n}.md" for n in ALL_NAMES}
+    for target_dir in (CLAUDE_AGENTS, OPENCODE_AGENTS):
+        if target_dir.is_dir():
+            actual_names = {p.name for p in target_dir.glob("*.md")}
+            if actual_names != expected_agent_names:
+                errors.append(f"generated agent file set mismatch in {target_dir.relative_to(ROOT)}: "
+                              f"missing={sorted(expected_agent_names - actual_names)} "
+                              f"extra={sorted(actual_names - expected_agent_names)}")
+    for rel, data in expected.items():
+        path = ROOT / rel
+        if not path.is_file():
+            errors.append(f"generated artifact missing: {rel}")
+        else:
+            try:
+                if path.read_bytes() != data:
+                    errors.append(f"generated artifact out of sync: {rel}")
+            except OSError as exc:
+                errors.append(f"cannot read generated artifact {rel}: {exc}")
+
+    # Report-only writer path check for generated safety configs.
+    try:
+        settings_obj = json.loads(expected[".claude/settings.json"])
+        hooks_text = json.dumps(settings_obj.get("hooks", {}), ensure_ascii=False)
+        if "--claude-permission-hook" not in hooks_text:
+            errors.append(".claude/settings.json missing Claude permission hook")
+        if f"Edit(/{REPORT_WRITE_PATH})" not in settings_obj.get("permissions", {}).get("allow", []):
+            errors.append(".claude/settings.json missing path-scoped report write allow")
+        for group in settings_obj.get("hooks", {}).get("PreToolUse", []):
+            for hook in group.get("hooks", []):
+                if hook.get("type") != "command" or hook.get("command") != "python":
+                    errors.append(".claude/settings.json hook must use command='python'")
+                if hook.get("onFailure") != "block":
+                    errors.append(".claude/settings.json hook must be fail-closed with onFailure='block'")
+                if not isinstance(hook.get("args"), list) or "--claude-permission-hook" not in hook.get("args", []):
+                    errors.append(".claude/settings.json hook must pass --claude-permission-hook via exec-form args")
+                if not isinstance(hook.get("timeout"), (int, float)) or isinstance(hook.get("timeout"), bool) or hook["timeout"] <= 0:
+                    errors.append(".claude/settings.json hook timeout must be a positive number")
+    except Exception as exc:
+        errors.append(f"invalid generated claude settings: {exc}")
+    try:
+        oc_obj = json.loads(expected["opencode.jsonc"])
+        # Verify builder has explicit CS2 allow after the deny base and that
+        # Main/other runtime agents carry only deny rules.
+        b_rules = oc_obj.get("agents", {}).get(GAME_WRITER, {}).get("permissions", [])
+        if not any(r.get("action") == "cs2_*" and r.get("effect") == "allow" for r in b_rules):
+            errors.append("opencode.jsonc builder-ops missing explicit cs2_* allow exception")
+        rt_rules = oc_obj.get("agents", {}).get(REPORT_WRITER, {}).get("permissions", [])
+        if not any(r.get("action") == "edit" and r.get("resource") == REPORT_WRITE_PATH
+                   and r.get("effect") == "allow" for r in rt_rules):
+            errors.append("opencode.jsonc redteam-auditor missing path-scoped edit allow")
+        if not any(r.get("action") == "edit" and r.get("resource") == "*" and r.get("effect") == "deny"
+                   for r in rt_rules):
+            errors.append("opencode.jsonc redteam-auditor missing deny edit * before path exception")
+        if any(r.get("action") == "cs2_*" and r.get("effect") == "allow" for r in rt_rules):
+            errors.append("opencode.jsonc redteam-auditor holds CS2 allow rule")
+        build_rules = oc_obj.get("agents", {}).get("build", {}).get("permissions", [])
+        if not any(r.get("action") == "cs2_*" and r.get("effect") == "deny" for r in build_rules):
+            errors.append("opencode.jsonc main build agent missing cs2_* deny rule")
+        if any(r.get("action") == "cs2_*" and r.get("effect") == "allow" for r in build_rules):
+            errors.append("opencode.jsonc main build agent must not have cs2_* allow")
+        # Bridge host/port forms and common computed port expressions must be covered by deny rules.
+        deny_checks = [("top-level", oc_obj.get("permissions", []))]
+        for shell_agent in (GAME_WRITER, "snapshot-analyst", "carto-visual-inspector"):
+            deny_checks.append((shell_agent, oc_obj.get("agents", {}).get(shell_agent, {}).get("permissions", [])))
+        for scope, rules in deny_checks:
+            for action in ("shell", "webfetch"):
+                resources = [str(r.get("resource", "")) for r in rules
+                             if r.get("action") == action and r.get("effect") == "deny"]
+                for token in REQUIRED_BRIDGE_DENY_TOKENS:
+                    if not any(token in res for res in resources):
+                        errors.append(f"opencode.jsonc {scope} {action} deny rules missing bridge coverage: {token}")
+    except Exception as exc:
+        errors.append(f"invalid generated opencode.jsonc: {exc}")
+
+    # Registry content sanity: generated registry must match expected object.
+    try:
+        if REGISTRY.is_file():
+            actual_reg = json.loads(REGISTRY.read_text(encoding="utf-8"))
+            if actual_reg != registry:
+                errors.append("generated artifact out of sync: docs/agents/REGISTRY.json")
+    except Exception as exc:
+        errors.append(f"invalid REGISTRY.json: {exc}")
+
+    return {
+        "ok": not errors,
+        "agents": len(agents),
+        "writers": writers,
+        "report_writers": report_writers,
+        "cs2_non_writer_users": cs2_users,
+        "shell_users": shell_users,
+        "planners": len(PLANNER_NAMES),
+        "workers": len(WORKERS),
+        "errors": errors,
+        "skills": skill_names,
+        "capability_matrix": sc.matrix_summary(),
+        "outputs": {
+            "claude_agents": str(CLAUDE_AGENTS),
+            "claude_settings": str(CLAUDE_SETTINGS),
+            "opencode_agents": str(OPENCODE_AGENTS),
+            "opencode_jsonc": str(OPENCODE_JSONC),
+            "claude_skills": str(CLAUDE_SKILLS),
+            "opencode_skills": str(OPENCODE_SKILLS),
+            "agents_skills": str(AGENTS_SKILLS),
+            "skills_source": str(SKILLS_DIR),
+            "registry": str(REGISTRY),
+        },
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="同步 docs/agents/*.md 到 Claude Code / OpenCode V2 / Codex 通用注册表并校验权限隔离与全量生成物")
+    ap.add_argument("--check", action="store_true", help="只校验，不写配置（全量计算并逐字节比对生成物）")
+    ap.add_argument("--out", "-o", default=None)
+    ap.add_argument("--claude-permission-hook", action="store_true", help="Claude Code PreToolUse 权限守卫（从 stdin 读 JSON）")
+    args = ap.parse_args(argv)
+    if args.claude_permission_hook:
+        return run_claude_hook()
+    res = build(write=not args.check)
+    text = json.dumps(res, ensure_ascii=False)
+    if args.out:
+        Path(args.out).write_text(text + "\n", encoding="utf-8")
+    else:
+        print(text)
+    return 0 if res["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

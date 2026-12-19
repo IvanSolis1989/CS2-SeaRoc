@@ -1,0 +1,186 @@
+# CS2MCP 静态能力真值表（源码直读 · 离线生成）
+
+> 单一证据源：`vendor/cities-skylines-2-mcp/mcp-server/src/index.ts`（MCP 工具注册与桥接路径）、`vendor/cities-skylines-2-mcp/CS2MCP.Bridge/HttpBridgeServer.cs`（`IsMutatingPath`）与 `RequestHandlers*.cs`（返回 JSON 契约）。
+> 代码镜像：`scripts/source_contract.py`（`READ_ONLY_TOOLS` / `WRITE_TOOLS` / `METRICS`）；本文件由该真值表生成，不依赖游戏启动与联网。
+
+## 0. 总览
+
+- MCP 工具总数 **83**：只读工具 **45**，写/改/控速/存档/相机写工具 **38**（其中 `cs2_set_camera` 仅相机视角，`carto-visual-inspector` 经白名单只读使用）。
+- 规划院监控指标 **81** 项：`[源码直读]` **36** / `[间接推算]` **21** / `[当前盲区/人工盯面板]` **24**。
+- 盲区统一契约：`status: "UNOBSERVABLE_MANUAL_CHECK"`（附 `manual_check_hint` 提示人工查看游戏内对应信息面板），严禁静默按 `0` 返回正常/绿灯。
+
+### 关键源码结论（易误判点）
+
+- `/state` **没有** `money`、`unlimited_money`、`economy_mode`、`unlock_all` 字段：只有 `gameMode/isLoading/cityLoaded/cityName/simulation{...}`；经济模式/全解锁必须人工确认并写入画像。
+- `/city/traffic` 给出的是 **flowPercent（100%=畅通，越低越堵，与 v/c 反向）**、volume、bottlenecks；**没有 v/c、排队米数、车道数、限速**。`cs2_vehicles` 只有停驶计数/queueHeads/deadlocks。
+- `/city/zoning` 只返回 `byZone{cells,occupied,empty}` 格子统计，**没有分区多边形/地块几何**；`/city/mapdata`、`/city/zoning/cells`、`/infoviews` 等桥接端点未注册为 MCP 工具。
+- `/city/terrain` 返回 `heights[]`/`waterDepths[]` 行主序栅格；坡度、水域掩膜均为**间接推算**。`/city/gridmap` 只返回污染/地价/地下水数值栅格，不含污染源类型/位置/缓冲区或风向。
+- `/city/buildings` 列表只给 `entity/prefab/isSubBuilding/position`，无入住率、入住容量、学位容量/在校生、企业租金/利润；逐实体 `cs2_inspect` 可给 `renterCount/renters[{prefab,citizens,employees}]/employees`（最多前 20 个租户摘要），但入住容量/入住率仍盲。受体与设施类型只能按 prefab 关键词**间接推算**。
+- `/transit/lines` 的 `usage` 是瞬时在车人数/容量；注释明确**不保存逐线日客流历史**，`daily_riders/daily_capacity/trips_per_day` 均为盲区。
+- `/city/services` 电力只有当前 `production/consumption/fulfilledConsumption/batteryCharge/batteryCapacity/import/export`；无冬季峰值、光伏拆分、变电站负载/高压环网；水务无取水口/排污口流向；垃圾只有 `accumulationRate`。
+
+## 1. 当前版本暴露的只读 MCP 工具（45 个）
+
+| 工具名 | 桥接端点 | 真实 JSON 返回字段（源码直读） |
+|---|---|---|
+| `cs2_ping` | `GET /ping` | bridge 存活与版本信息（非城市数据） |
+| `cs2_game_state` | `GET /state` | gameMode, isLoading, cityLoaded, cityName, simulation{paused, selectedSpeed, effectiveSpeed, frameIndex, gameDateTime, forcedPause} |
+| `cs2_city_overview` | `GET /city/overview` | cityName, population, populationWithMoveIn, averageHappiness, averageHealth, money, xp, gameYear, gameDateTime, simulationPaused, simulationSpeed |
+| `cs2_demand` | `GET /city/demand` | note, residential{householdDemand, buildingDemand{lowDensity,mediumDensity,highDensity}, factors{lowDensity,mediumDensity,highDensity}}, commercial{companyDemand,buildingDemand,factors}, industrial{...}, office{...}, storage{companyDemand,buildingDemand} |
+| `cs2_screenshot` | `GET /screenshot?width=` | PNG 图像（MCP image content，base64；无 JSON 字段） |
+| `cs2_budget` | `GET /city/budget` | note, totalIncome, totalExpenses, totalTaxIncome, balance, moneyDelta, income{<IncomeSource>:int}, expenses{<ExpenseSource>:int} |
+| `cs2_city_services` | `GET /city/services` | electricity{production,consumption,fulfilledConsumption,batteryCharge,batteryCapacity,import,export}, water{freshCapacity,freshConsumption,sewageCapacity,sewageConsumption,freshImport,freshExport,sewageExport}, garbage{accumulationRate}, note |
+| `cs2_labor` | `GET /city/labor` | employed, unemploymentRate, homelessCitizens, homelessnessRate, jobs{total,free,totalByEducation{...},freeByEducation{...}}, ageStructure{children,teens,adults,seniors,totalCitizens} |
+| `cs2_statistics` | `GET /city/statistics?type=&parameter=&samples=` | type, parameter, current, samplesReturned, totalSamples, note, frames[], values[] |
+| `cs2_get_taxes` | `GET /city/taxes` | allowedRange{min,max}, stalenessWarning, taxRates{<TaxAreaType>:{rate, effectiveRateSpan{min,max}}} |
+| `cs2_policies` | `GET /city/policies` | note, stalenessWarning, policies[{name,title,active,adjustment,hasSlider,locked}] |
+| `cs2_service_budgets` | `GET /city/service-budgets` | note, services[{name, budgetPercent, efficiencyPercent, estimatedUpkeep, buildings}]（严格数组；source-aligned 快照拒绝字典形态，legacy 字典仅保留展示兼容且标 UNVERIFIED，不是源码直读） |
+| `cs2_find_prefabs` | `GET /prefabs?category=&query=&limit=` | category, totalMatches, returned, note, stalenessWarning, prefabs[{name,type,locked}] |
+| `cs2_list_buildings` | `GET /city/buildings` | totalMatches, returned, note, buildings[{entity{index,version}, prefab, isSubBuilding, position{x,y,z}}] |
+| `cs2_list_zones` | `GET /zones` | note, stalenessWarning, zones[]（可分区类型名） |
+| `cs2_list_roads` | `GET /city/roads` | totalMatches, returned, note, roads[{entity{index,version}, prefab, start{x,z}, end{x,z}, length}] |
+| `cs2_get_camera` | `GET /camera` | pivot{x,y,z}, position{x,y,z}, angle{x,y}, zoom, note |
+| `cs2_terrain` | `GET /city/terrain?resolution=` | resolution, worldMin, worldMax, cellSize, note, heights[resolution² row-major 米], waterDepths[resolution²] |
+| `cs2_gridmap` | `GET /city/gridmap?layer=` | layer, textureSize, worldMin, worldMax, cellSize, unit, note, values[textureSize² row-major] |
+| `cs2_zoning` | `GET /city/zoning` | scope, zonableCells, zonedCells, note, byZone{<zone>:{cells,occupied,empty}} |
+| `cs2_notifications` | `GET /city/notifications` | total, returned, countsByType{<prefab>:int}, note, notifications[] |
+| `cs2_inspect` | `GET /entity/inspect?index=&version=` | entity{index,version}, prefab?, position?, flags[], renterCount/renters[{prefab,citizens,employees}]（最多 20 条）, employees?（按实体类型；入住容量/入住率仍不可直读） |
+| `cs2_get_loan` | `GET /city/loan` | currentLoan{amount,dailyInterestRate,dailyPayment}, creditworthiness, note |
+| `cs2_get_fees` | `GET /city/fees` | note, fees{<PlayerResource>:{fee,estimatedMonthlyIncome,sliderRange{min,max,defaultValue}}} |
+| `cs2_list_objects` | `GET /city/objects` | totalMatches, returned, note, objects[{entity,prefab,position,...}] |
+| `cs2_tiles_info` | `GET /city/tiles` | totalTiles, ownedTiles, availableToPurchase, upkeepEnabled, upkeepCostMultiplier, note |
+| `cs2_list_districts` | `GET /districts` | count, note, districts[{entity{index,version},center{x,z},polygonNodes,activePolicies}] |
+| `cs2_district_policies` | `GET /district/policies?district=` | district{index,version}, policies[{name,title,active,adjustment,locked}] |
+| `cs2_list_transit_stops` | `GET /transit/stops` | totalMatches, returned, note, stops[{entity,type,passenger,cargo,outsideConnection,name,prefab,position,station,road,active,lines[]}], placeablePrefabs? |
+| `cs2_production` | `GET /city/production` | note, stalenessWarning, count, topDeficits[{resource,balance}], topSurpluses[], resources[{resource,unit,tradable,production,consumption,balance,status,households,companies,breakdown{...},panelFinalConsumers,importExport,stored,maxProduction}] |
+| `cs2_resources` | `GET /city/resources?resource=&resolution=` | resource, approach, resolution, worldMin, worldMax, cellSize, unit, note, totals, clusterThreshold, clusters[], values[] |
+| `cs2_list_transit_lines` | `GET /transit/lines` | totalMatches, returned, note, lines[{entity,name,number,type,isCargo,prefab,color,active,visible,schedule,stops,vehicles,passengersOnBoard,usage,lengthMeters,stopList?}] |
+| `cs2_list_map_tiles` | `GET /city/tiles/list` | totalTiles, ownedTiles, permitsRemaining, moreMilestonesGrantPermits, money, totalMatches, returned, note, tiles[] |
+| `cs2_traffic` | `GET /city/traffic` | cityTrafficFlowPercent, cityTrafficVolume, cityRoadsAveraged, area, roadsInArea, roadsWithTraffic, congestedRoads{below50Percent,below25Percent}, bottlenecks{count,lanes,items[]}, worstRoads[{road,prefab,start,end,length,flowPercent,worstPeriodFlowPercent,flowByPeriod[4],volume}], note |
+| `cs2_vehicles` | `GET /city/vehicles` | drivingVehicles, stoppedVehicles, byType{}, area, inArea{vehicles,stopped,byType,destinations,stoppedWaitingFor}, queueHeads[], deadlocks{count,items[{vehiclesInLoop,vehiclesQueued,locations}]}, note |
+| `cs2_road_graph` | `GET /city/road-graph?x=&z=&radius=&limit=&query=&nets=` | area{x,z,radius}, roadsMatched, roads[{road{index,version},prefab,startNode,endNode,start{x,y,z},end{x,y,z},length,partOfBuilding,flowPercent,volume}], junctions[{node{index,version},position{x,y,z},roadsConnected,segmentsConnected,partOfBuilding,trafficLights,roundabout,outsideConnection}], note（端点 start/end 的 x/y/z 均真实暴露，y 为源码直读真实高程；曲线 b/c 控制点仍盲，渲染/噪声按端点弦线 ENDPOINTS_ONLY 标注） |
+| `cs2_prefab_info` | `GET /prefabs/info` | prefab 尺寸/放置规则（dimensions/placement 字段，按 prefab 类型） |
+| `cs2_buildings_near` | `GET /city/buildings/near` | 附近建筑列表（实体、prefab、位置、距离等） |
+| `cs2_line_policies` | `GET /transit/lines/policies?line=` | line{index,version}, name, policies[{name,title,active,adjustment,slider,locked}] |
+| `cs2_line_vehicles` | `GET /transit/lines/vehicles?line=` | line{index,version}, name, transportType, vehicles/车型清单（可选设置） |
+| `cs2_popups` | `GET /ui/popups` | blockingPopupsEnabled, autoDismissDuringRuns, pendingMilestonePopup, pendingSignaturePopups, forcedPause, note |
+| `cs2_wait_simulation` | `轮询 /state + /city/overview` | 等待模拟暂停后返回 game state 与 city overview（字段同两接口） |
+| `cs2_grid_status` | `GET /build/grid/status` | jobs[] 或 id, state, error, summary, counts{total,done,ok,failed,skipped,pending,cancelled}, cancelRequested, zoning, note |
+| `cs2_district_detail` | `GET /districts/detail?district=` | district{index,version}, name, prefab, center{x,z}, polygonArea, surfaceArea, nodeCount, nodes[], activePolicies, note |
+| `cs2_tool_status` | `GET /build/tools/status` | activeTool, tools[], watchdogReactivations, lastReactivated |
+
+未注册为 MCP 工具的桥接端点（脚本不得假设可调用）：`/city/zoning/cells`、`/city/mapdata`、`/infoviews`、`/game/maps`、`/game/saves`、`/game/themes` 等；如需这些数据只能由人看游戏内面板/截图或等待上游升级，当前一律按盲区处理。
+
+## 2. 规划院指标真实能力矩阵
+
+### 2.1 [源码直读]（36 项）
+
+| 指标 ID | 领域 | 源码来源与字段 | 消费脚本 |
+|---|---|---|---|
+| `simulation_state` | 基础 | cs2_game_state: state.gameMode/isLoading/cityLoaded/cityName/simulation{paused,selectedSpeed,effectiveSpeed,frameIndex,gameDateTime,forcedPause} | run_audit,snapshot |
+| `city_overview_core` | 基础 | cs2_city_overview: cityName/population/populationWithMoveIn/money/xp/gameYear/gameDateTime/averageHappiness/averageHealth | detect_game_mode,city_growth_check,audit_city_systems |
+| `budget_totals` | 经济 | cs2_budget: totalIncome/totalExpenses/totalTaxIncome/balance/moneyDelta/income{}/expenses{} | city_growth_check,audit_city_systems |
+| `city_demand_rci` | 用地 | cs2_demand: residential{householdDemand,buildingDemand{low/medium/high},factors}/commercial/industrial/office/storage | city_growth_check,run_audit |
+| `electricity_flow` | 市政 | cs2_city_services: electricity{production,consumption,fulfilledConsumption,batteryCharge,batteryCapacity,import,export} | audit_city_systems,city_growth_check |
+| `water_sewage_balance` | 市政 | cs2_city_services: water{freshCapacity,freshConsumption,sewageCapacity,sewageConsumption,freshImport,freshExport,sewageExport} | audit_city_systems,city_growth_check |
+| `garbage_accumulation_rate` | 市政 | cs2_city_services: garbage.accumulationRate | audit_city_systems |
+| `labor_market` | 社会 | cs2_labor: employed/unemploymentRate/homelessCitizens/homelessnessRate/jobs{total,free,totalByEducation,freeByEducation}/ageStructure{children,teens,adults,seniors,totalCitizens} | city_growth_check,audit_city_systems |
+| `tax_rates` | 经济 | cs2_get_taxes: allowedRange{min,max}/stalenessWarning/taxRates{<area>:{rate,effectiveRateSpan}} | run_audit |
+| `policies_state` | 政策 | cs2_policies: stalenessWarning/policies[{name,title,active,adjustment,hasSlider,locked}] | run_audit |
+| `service_budgets_state` | 经济 | cs2_service_budgets: services[{name,budgetPercent,efficiencyPercent,estimatedUpkeep,buildings}] | run_audit |
+| `statistics_series` | 时序 | cs2_statistics(type=...): type/parameter/current/samplesReturned/totalSamples/frames[]/values[] | forecast_trends,run_audit |
+| `roads_inventory` | 路网 | cs2_list_roads: totalMatches/returned/roads[{entity,prefab,start{x,z},end{x,z},length}] | audit_road_hierarchy,render_planning_map,audit_city_systems |
+| `buildings_inventory` | 用地 | cs2_list_buildings: totalMatches/returned/buildings[{entity,prefab,isSubBuilding,position{x,y,z}}] | check_service_coverage,render_planning_map |
+| `terrain_and_water` | 生态 | cs2_terrain: resolution/worldMin/worldMax/cellSize/heights[string row-major]/waterDepths[string row-major] | find_buildable_zone,render_planning_map |
+| `gridmap_layers` | 生态 | cs2_gridmap(layer=landValue\|groundPollution\|airPollution\|noisePollution\|groundWater\|groundWaterPollution): layer/textureSize/worldMin/worldMax/cellSize/unit/values[] | find_buildable_zone,audit_city_systems |
+| `zoning_cells_snapshot` | 用地 | cs2_zoning: scope/zonableCells/zonedCells/byZone{<zone>:{cells,occupied,empty}} | run_audit,city_growth_check |
+| `zone_types_catalog` | 用地 | cs2_list_zones: zones[] | run_audit |
+| `notifications_icons` | 社会 | cs2_notifications: total/returned/countsByType{}/notifications[{type,priority,location,target}] | run_audit |
+| `traffic_report_flow` | 交通 | cs2_traffic: cityTrafficFlowPercent/cityTrafficVolume/cityRoadsAveraged/roadsInArea/roadsWithTraffic/congestedRoads/bottlenecks{count,lanes,items}/worstRoads | audit_road_hierarchy,run_audit |
+| `vehicles_census` | 交通 | cs2_vehicles: drivingVehicles/stoppedVehicles/byType/inArea{vehicles,stopped,byType,destinations,stoppedWaitingFor}/queueHeads/deadlocks{count,items} | audit_road_hierarchy,audit_multimodal_transit,run_audit |
+| `road_graph_topology` | 路网 | cs2_road_graph: area/roadsMatched/roads[{road,prefab,startNode,endNode,start,end,length,partOfBuilding,flowPercent,volume}]/junctions[{node,position,roadsConnected,segmentsConnected,trafficLights,roundabout,outsideConnection}] | audit_road_hierarchy,audit_multimodal_transit,render_planning_map |
+| `transit_stops` | 交通 | cs2_list_transit_stops: stops[{entity,type,passenger,cargo,outsideConnection,name,prefab,position,station,road,active,lines}] | audit_multimodal_transit,check_service_coverage,render_planning_map |
+| `transit_lines` | 交通 | cs2_list_transit_lines: lines[{entity,name,number,type,isCargo,prefab,active,visible,schedule,stops,vehicles,passengersOnBoard,usage,lengthMeters,stopList}] | audit_multimodal_transit,audit_city_systems,render_planning_map |
+| `districts_inventory` | 用地 | cs2_list_districts/cs2_district_detail: districts[{entity,center,polygonNodes,activePolicies}] / detail{nodes,activePolicies,polygonArea} | run_audit |
+| `production_resources` | 经济 | cs2_production: count/topDeficits/topSurpluses/resources[{resource,unit,tradable,production,consumption,balance,status,households,companies,breakdown,panelFinalConsumers,importExport,stored,maxProduction}] | audit_city_systems,city_growth_check |
+| `natural_resource_maps` | 生态 | cs2_resources(resource=...): resource/approach/resolution/worldMin/worldMax/cellSize/unit/totals/clusterThreshold/clusters/values[] | audit_city_systems |
+| `map_tiles_and_money` | 经济 | cs2_list_map_tiles/cs2_tiles_info: tiles[]/totalTiles/ownedTiles/permitsRemaining/money/availableToPurchase/upkeepEnabled | run_audit |
+| `camera_state` | 基础 | cs2_get_camera: pivot{xyz}/position{xyz}/angle{xy}/zoom | carto-visual-inspector |
+| `popups_state` | 基础 | cs2_popups: blockingPopupsEnabled/autoDismissDuringRuns/pendingMilestonePopup/pendingSignaturePopups/forcedPause | run_audit |
+| `objects_inventory` | 生态 | cs2_list_objects: objects[] | run_audit |
+| `prefabs_catalog` | 基础 | cs2_find_prefabs/cs2_prefab_info: prefabs[{name,category,...}]/dimensions | run_audit |
+| `loan_and_fees` | 经济 | cs2_get_loan/cs2_get_fees: loan{...}/fees{...} | run_audit |
+| `specialized_areas` | 经济 | cs2_specialized_area: existingAreas[] | run_audit |
+| `tool_status` | 基础 | cs2_grid_status/cs2_tool_status: running/stages/activeTool/watchdog | builder-ops,run_audit |
+| `statistics_crime_rate` | 社会 | cs2_statistics(type=CrimeRate/...): current + values[] 时间序列 | audit_city_systems,run_audit |
+
+### 2.2 [间接推算]（21 项）
+
+| 指标 ID | 领域 | 源码来源与字段 | 消费脚本 |
+|---|---|---|---|
+| `slope_from_terrain` | 生态 | cs2_terrain heights[] + cellSize 差分 → 坡度% | find_buildable_zone |
+| `water_mask_from_depth` | 生态 | cs2_terrain waterDepths[] >0.05 → 水域掩膜 | find_buildable_zone,render_planning_map |
+| `road_class_inference` | 路网 | cs2_list_roads/cs2_road_graph prefab 名称 → expressway/arterial/collector/local | audit_road_hierarchy,render_planning_map |
+| `road_topology_graph` | 路网 | cs2_road_graph roads.startNode/endNode + junctions → 图/割边/割点/空间句法/断头路 | audit_road_hierarchy |
+| `highway_opening_spacing` | 路网 | cs2_road_graph prefab 含 ramp/匝道或快速路-地方路节点 → 开口间距 | audit_road_hierarchy,audit_multimodal_transit |
+| `traffic_flow_proxy` | 交通 | cs2_traffic flowPercent/worstRoads + cs2_vehicles stopped/queueHeads/deadlocks | audit_road_hierarchy,audit_multimodal_transit |
+| `power_reserve_ratio` | 市政 | cs2_city_services electricity production-consumption(+battery/import) / consumption | audit_city_systems,city_growth_check |
+| `water_sewage_load` | 市政 | cs2_city_services water.freshConsumption/freshCapacity + sewageConsumption/sewageCapacity | audit_city_systems,city_growth_check |
+| `bankruptcy_horizon` | 经济 | cs2_city_overview money + cs2_budget balance(月率) → 可支撑月/周 | city_growth_check,audit_city_systems |
+| `resource_deficit_proxy` | 经济 | cs2_production resources.balance/consumption → 缺口代理比例 | audit_city_systems |
+| `receptor_classification` | 社会 | cs2_list_buildings prefab 名称关键词 + position → 住宅/学校/医院等受体点 | audit_city_systems,check_service_coverage |
+| `facility_classification` | 社会 | cs2_list_buildings prefab + cs2_list_transit_stops type/position → 15 分钟设施点 | check_service_coverage |
+| `service_distance_coverage` | 社会 | 上述设施/需求点坐标 + 规则半径 → 几何覆盖率/盲区簇 | check_service_coverage |
+| `transit_feeder_gap` | 交通 | cs2_list_transit_stops position/type/station + cs2_list_transit_lines type/usage → 接驳缺口/超载 | audit_multimodal_transit |
+| `line_usage_load` | 交通 | cs2_list_transit_lines usage(在车/容量) + vehicles/passengersOnBoard | audit_multimodal_transit |
+| `zoning_occupancy_pct` | 用地 | cs2_zoning byZone{<zone>:{cells,occupied,empty}} → 占用率 | run_audit |
+| `budget_expense_categories` | 经济 | cs2_budget expenses{} 分类汇总/归并 | audit_city_systems,city_growth_check |
+| `pollution_hotspot_grid` | 生态 | cs2_gridmap groundPollution/airPollution/noisePollution values[] + cellSize → 热点栅格 | find_buildable_zone,audit_city_systems |
+| `road_noise_distance` | 生态 | cs2_road_graph prefab 等级 + start/end + cs2_list_buildings 受体坐标 → 声环境退界距离 | audit_city_systems |
+| `z_layer_from_road_y` | 路网 | cs2_road_graph start.y/end.y - cs2_terrain 高程插值(x,z) → 相对地形抬升米数(datum=relative_to_terrain_m)；容差内映射最近 z_layer，超差/缺数据输出 UNKNOWN | audit_road_hierarchy,spatial_registry |
+| `district_policy_active` | 政策 | cs2_district_policies/cs2_district_detail activePolicies + cs2_policies | run_audit |
+
+### 2.3 [当前盲区/人工盯面板]（24 项）
+
+| 指标 ID | 领域 | 源码缺口/说明 | 体检脚本 | status 与人工面板提示 |
+|---|---|---|---|---|
+| `game_economy_mode_unlock_all` | 基础 | 当前 /state 仅返回 gameMode/isLoading/cityLoaded/cityName/simulation；无 unlimited_money/economy_mode/unlock_all 字段 | detect_game_mode | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『选项/难度』或资金栏是否显示无限金钱（∞）与全解锁状态，并以 --confirm 写入画像。 |
+| `traffic_v_c_queue_lanes_speed` | 交通 | cs2_traffic/cs2_vehicles/cs2_road_graph 无 v/c、排队米数、车道数、限速字段 | audit_road_hierarchy,audit_multimodal_transit | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『道路信息面板』与『交通信息视图』读取 v/c、排队长度、车道数与限速；本工具仅能直读 flowPercent/volume/bottlenecks。 |
+| `zoning_landuse_polygons` | 用地 | cs2_zoning 只返回 byZone 格数；无地块/用途多边形 Geometry | audit_road_hierarchy,audit_multimodal_transit | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『分区/区划地图』与『区域面板』确认用地多边形与建筑实际占用；MCP 只给格子统计。 |
+| `pollution_source_inventory` | 生态 | 无污染源实体列表/类型/半径字段；仅 gridmap 数值栅格 | find_buildable_zone,audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内污染/空气/噪声信息视图，确认污染源类型、位置与缓冲区；MCP gridmap 只给污染数值栅格。 |
+| `downwind_weather_temperature` | 生态 | /state 与各接口无风向、温度、季节字段 | find_buildable_zone,audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『天气/空气污染信息视图』的主导风向箭头与温度/季节。 |
+| `winter_peak_solar_split` | 市政 | services.electricity 仅有当前 production/consumption/battery/import/export；无冬季峰值/太阳能占比 | audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『电力信息视图』与发电站面板，核对冬季峰值、光伏/非光伏构成、变电站负载与高压环网。 |
+| `substation_loads_hv_ring_40mw` | 市政 | 无变电站列表、负载、高压环网、低压 40MW 瓶颈暴露字段 | audit_city_systems,city_growth_check | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『电力信息视图』与发电站面板，核对冬季峰值、光伏/非光伏构成、变电站负载与高压环网。 |
+| `water_intake_sewage_flow` | 市政 | 无取水口/排污口实体及管网流向字段 | audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『水务/污水信息视图』，核对取水口与排污口上下游方向及管网流向。 |
+| `garbage_processing_backlog` | 市政 | services.garbage 仅有 accumulationRate；无处理能力/积压量/溢流 | audit_city_systems,city_growth_check | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『垃圾信息视图』与垃圾处理设施面板，核对处理能力、积压量与溢流。 |
+| `education_capacity_enrollment` | 社会 | 无分学段学校容量/在校生/饱和度字段（仅可查 cs2_statistics 城市级序列） | audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『教育信息视图』与学校面板，核对各学段容量、在校人数与饱和度。 |
+| `births_deaths_counts` | 社会 | cs2_labor.ageStructure 只给年龄段人数；无出生/死亡人数计数 | audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『人口/人口统计』面板，核对出生/死亡人数与年龄结构；labor 只读接口仅给年龄结构。 |
+| `company_rent_profit_complaints` | 经济 | 无企业级租金负担、利润率、高租金投诉字段 | audit_city_systems,city_growth_check | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『经济/企业』面板，核对租金负担、利润率、高租金投诉与进口依赖度。 |
+| `import_dependence_exact_share` | 经济 | production.importExport 为仓储贸易净额；无各资源进口占比精确字段（仅能用 balance/consumption 代理） | audit_city_systems,city_growth_check | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『经济/企业』面板，核对租金负担、利润率、高租金投诉与进口依赖度。 |
+| `wellbeing_factor_breakdown` | 社会 | overview 仅 averageHappiness/averageHealth；无健康/福祉分项因子 | audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『幸福度/城市服务』面板，核对健康与福祉分项因子；overview 只给平均幸福/健康总值。 |
+| `nonrenewable_remaining_depletion` | 生态 | cs2_resources 给单次栅格值；无剩余百分比与枯竭速率字段 | audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『自然资源』面板，核对矿藏/石油/沃土/渔场剩余百分比与枯竭速度。 |
+| `aquifer_fertile_fishing_zones` | 生态 | 无含水层/沃土/渔场法定保护区边界字段 | audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『自然资源』面板，核对矿藏/石油/沃土/渔场剩余百分比与枯竭速度。 |
+| `leisure_venue_capacity_visitors` | 社会 | 无休闲场所容量/游客数/使用率字段 | audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『公园/休闲/旅游』面板，核对场所容量与游客/使用率。 |
+| `transit_daily_riders_capacity` | 交通 | transit lines 注释明确不保存 per-line 日客流；无 trips_per_day/daily_riders/daily_capacity | audit_multimodal_transit,audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『交通概览/线路』面板的日客流与运力；MCP 不保存线路历史客流，只给瞬时 usage/在车人数。 |
+| `freight_flow_paths` | 交通 | vehicles 只给计数/queueHeads/deadlocks；无逐车物流 OD 与货运路径折线 | audit_multimodal_transit,audit_road_hierarchy | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内货运线路/车辆信息视图，核对货运路径与穿行片区；vehicles 只给车型/停驶/死锁统计。 |
+| `service_actual_coverage_capacity` | 社会 | 无游戏实际服务覆盖/接纳能力/学位或床位占用字段；只能按建筑坐标推算几何覆盖 | check_service_coverage | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『教育/医疗/消防/治安/公园』服务覆盖视图与实际接纳能力；几何覆盖只能间接推算。 |
+| `maintenance_cost_exact` | 经济 | budget 只给收入/支出分类字典；无道路/公园/服务维护费单列口径保证 | audit_city_systems,city_growth_check | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『预算/服务预算』面板的费用分项，确认维护费口径；budget 只给收入/支出分类。 |
+| `infrastructure_skeleton_flags` | 路网 | 无高压环网、变电站数量、地下/高架主干、P+R 等布尔骨架字段 | city_growth_check | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内电网/道路/轨交信息视图，确认高压环网、变电站数量、地下/高架主干、P+R 与铁路骨架。 |
+| `building_occupancy_households` | 用地 | buildings 列表只给 entity/prefab/isSubBuilding/position；逐实体 cs2_inspect 可给 renterCount/renters[{prefab,citizens,employees}]/employees（部分租户摘要），但入住容量、入住率、总户数/岗位总数仍盲 | check_service_coverage,audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内单体建筑信息面板，确认入住率、入住容量与实际产出；buildings 只给实体、prefab 与坐标，inspect 只给部分租户/员工计数。 |
+| `highway_opening_exact_attributes` | 路网 | road_graph 无 ramp/opening 布尔属性；只能从 prefab/拓扑间接推断开口 | audit_road_hierarchy,audit_multimodal_transit | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内道路交叉口面板，核对快速路/主干路开口与匝道属性；源码仅可据 prefab 与拓扑间接推断。 |
+
+## 3. 盲区输出契约与字段对齐规则
+
+1. 所有 `[当前盲区/人工盯面板]` 项必须在体检输出的 `observability[]` 中给出：`{"metric":..., "classification":"blind", "status":"UNOBSERVABLE_MANUAL_CHECK", "manual_check_hint":"..."}`；`run_audit.py` 将其聚合进 `audit_summary.json.observability`。
+2. 汇总 JSON 中对应盲区的统计字段在源码对齐输入下输出 `null` 或 `UNOBSERVABLE_MANUAL_CHECK`，不得以 `0`/`none` 伪装为正常绿灯；`detect_game_mode.py` 在 `/state` 缺模式字段时返回 `needs_user_confirmation=true` + `UNOBSERVABLE_MANUAL_CHECK`。
+3. 源码对齐快照顶层键与工具对应：`state`=cs2_game_state、`city_overview`=cs2_city_overview、`services`=cs2_city_services、`roads`=cs2_list_roads、`buildings`=cs2_list_buildings、`terrain`=cs2_terrain、`gridmaps`=多次 cs2_gridmap 按 layer 聚合、`road_graph`=cs2_road_graph、`transit_stops`=cs2_list_transit_stops、`transit_lines`=cs2_list_transit_lines、`production`=cs2_production、`resources`=cs2_resources 等；离线夹具见 `scripts/tests/fixtures/source_aligned_sample.json`。
+4. 旧版精简夹具（`schema_version: 1`）保留兼容校验与执行，但**不得获得 source-aligned 全城覆盖背书**：`validate_snapshot_schema.py` 对 legacy 返回 `coverage_complete=false`、`coverage_status="LEGACY_UNVERIFIED"`、`coverage_scope="legacy"`（`ok` 仅表示 legacy schema 可执行），供 `run_audit`/驾驶舱阻断正式 build；legacy 人工补充字段（如 `education`、`demographics`、`pollution`、`service_budgets` 字典等）在 validate/normalize 中统一标注 `manual_supplied_unverified` 与 `provenance=manual_supplied/status=UNVERIFIED`，不删除旧夹具能力，但不得与源码对齐盲区同时呈现确定 0% 绿灯。`service_budgets.services` 在 source-aligned 下必须严格为 vendor 数组（元素含 `name/budgetPercent/efficiencyPercent/estimatedUpkeep/buildings`），字典形态直接报错拒绝；legacy 字典仅作为展示兼容并标 UNVERIFIED，不得当作源码直读。`validate_snapshot_schema.py` 对 `schema_version >= 2`/源码对齐快照按真实字段与数组长度（terrain `resolution²`、gridmap `textureSize²`）严格校验；源码对齐顶层只允许 `SOURCE_TOP_KEYS` + 元数据白名单（`schema_version/source/captured_at/save_id/run_id/synthetic/bridge_status/coverage*/revision` 等）；未知补充字段（如 `education`）以 `UNKNOWN_TOP_LEVEL_FIELD` 拒绝且不进入 normalize 视图。
+5. 覆盖完整性契约（source-aligned）：**`full` 必需业务块集合**固定为 `source_contract.FULL_REQUIRED_BLOCKS`（19 块）：`state, city_overview, budget, demand, services, labor, roads, buildings, terrain, gridmaps, zoning, notifications, traffic, vehicles, road_graph, transit_stops, transit_lines, production, resources`。任何声明 `coverage.scope=full`（或调用方 `validate(..., scope="full")`）的快照必须同时包含全部必需块，不再只校验“存在的块”；**缺失任一块硬阻断**，输出 `COVERAGE_INCOMPLETE`（附 `MISSING_REQUIRED_BLOCK`、`missing_blocks`、`required_blocks`、`coverage.missing_blocks`，`schema_ok=false`、`ok=false`、`coverage_complete=false`），`coverage.complete=true` 自报元数据不能放行。每个存在的限流列表块必须同时暴露计数元数据（`totalMatches`/`returned`，`notifications` 使用 vendor 字段 `total`/`returned`）且与数组长度一致，`road_graph` 必须暴露 `roadsMatched` 且等于 `len(roads)`；`production.count` 必须为整数且等于 `len(production.resources)`；缺任一字段/计数字段、非整数、截断或不一致一律输出 `COVERAGE_INCOMPLETE` 错误并阻断 `ok`（不再因缺字段跳过）。即使计数自洽（例如 `totalMatches=returned=1`）也不能自动证明全城完整：快照必须附带显式覆盖元数据 `coverage={scope:"full"|"area"|"sample", complete:true|false}`（或兼容顶层 `coverage_scope`/`coverage_complete`；冲突/缺失/非法值拒绝），但**coverage 元数据只是范围声明，不是完整性证明**（`metadata_is_scope_declaration_only=true`、`metadata_proves_completeness=false`）。只有 `scope="full"` 且 `complete=true` 且全部必需业务块存在并通过各自字段/计数契约，才给出 `coverage_complete=true`、`status="OK"`、`coverage_status="OK"`；`area`/`sample` 仅用于诊断，返回 `coverage_scope=area|sample`、`coverage_complete=false`、`coverage_status="COVERAGE_INCOMPLETE"`、`diagnostic_only=true`，`ok=false`，`run_audit.build_allowed` 不得继承全城 ok。`validate` 同时返回 `status/coverage_scope/coverage_complete/coverage_status/coverage/full_city_coverage/diagnostic_only/required_blocks/missing_blocks`，并支持可选 `scope=`/`coverage_scope=` 参数声明调用方所需覆盖范围（如 `run_audit` 传 `scope="full"`；不会替代数据内显式 coverage 元数据）。
+6. 地图回执与 revision：`render_planning_map.py` 生成正式图与 `synthetic=true` demo 都要求完整身份三元组 `save_id + run_id + synthetic`（demo 也禁止省略 `run_id`，缺失即 UNOBSERVABLE/IDENTITY_BLOCKED 退出码 2）；必须**同时检查顶层字段与嵌套 `identity` 子对象**的 `save_id/run_id/synthetic/revision`（`city` 同时出现时也比对），任一层冲突一律拒绝（`IDENTITY_MISMATCH` + 字段级 `*_MISMATCH`），非法值报 `INVALID_SYNTHETIC`/`INVALID_REVISION`。回执顶层回传 `revision`（缺省读输入元数据，否则默认 `1`，可用 `--revision` 显式指定正整数），**嵌套 `identity` 子对象同样包含 `revision`** 且与顶层一致；输入与 CLI 身份或 revision 冲突一律拒绝（`IDENTITY_MISMATCH`/`REVISION_MISMATCH`/`INVALID_REVISION`）。后续 `render_dashboard.py` 可据 `map_receipt.revision` 识别旧图/重扫版本失效。
+7. 源码对齐快照中的派生字段（flowPercent→拥堵代理、production/consumption→备用率、buildings prefab→受体/设施、gridmap→污染热点、road_graph→拓扑/割边割点/开口）在输出中均不冒充源码直读；其余盲区见上表。源码对齐道路端点 start/end 的 `x/y/z` 是真实暴露字段（`start.y/end.y` 可用于相对地形抬升推算，`z_layer_from_road_y` 为间接推算并标 datum/UNKNOWN），但接口仅给端点（Bezier a/d）而无曲线控制点；所有道路/噪声源/开口等派生物统一标 `geometry_fidelity=ENDPOINTS_ONLY`，不得把端点弦线冒充真实曲线或据此给曲线几何绿灯；拓扑与路段长度仍可用。
+
+## 4. 生成校验
+
+- 工具数量校验：READ_ONLY_TOOLS=45，WRITE_TOOLS=38，与 vendor 源码注册表一致（可由单元测试复核）。
+- 指标数量校验：total=81，source_direct=36，derived=21，blind=24（不因覆盖契约/revision 说明扩编）。
+- 覆盖与地图回执契约校验：source-aligned 必须 `coverage.scope=full + complete=true` **且 19 个 `FULL_REQUIRED_BLOCKS` 全部存在**才可得 `coverage_status=OK`（coverage 元数据仅为范围声明，缺块硬阻断 `COVERAGE_INCOMPLETE`/`MISSING_REQUIRED_BLOCK`）；缺计数元数据/截断/缺必需块/area 样本/字典 service_budgets 均 fail-closed；legacy 返回 `LEGACY_UNVERIFIED`；地图回执顶层与嵌套 `identity` 均含 `revision` 并检查冲突，demo 必须 `save_id+run_id+synthetic=true`。

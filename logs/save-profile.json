@@ -1,0 +1,12 @@
+{
+  "schema_version": 2,
+  "active": null,
+  "identity": {
+    "city": null,
+    "save_id": null,
+    "run_id": null,
+    "synthetic": null
+  },
+  "profiles": {},
+  "updated_at": null
+}

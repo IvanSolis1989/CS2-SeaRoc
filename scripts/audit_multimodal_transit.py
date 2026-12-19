@@ -1,0 +1,643 @@
+#!/usr/bin/env python3
+"""audit_multimodal_transit.py — 多式联运/公交线路体检（精简 JSON）。
+
+检查项：
+  1) 高负载线路（利用率 >90% 建议加车）与低效空跑线路（利用率 <30% 建议重划/合并）
+  2) 轨交/公交枢纽换乘步行距离过长（显式 transfers、同 hub_id 跨模式、轨道站 150 m 内无公交喂给）
+  3) 主干道/快速路过密开口（高速 <1000 m、主干路 <150 m）
+  4) 工业货运车流穿行居住片区（工业 flow 折线穿过 residential polygon，或路段 freight_flow 超阈值）
+
+输入（文件或 stdin）：
+{
+  "lines": [{"id":"m1","type":"metro","name":"M1","stops":["s1","s2"],"vehicles":10,
+             "capacity_per_vehicle":150,"trips_per_day":6,"daily_riders":12000,"daily_capacity":18000}],
+  "stops": [{"id":"s1","x":0,"z":0,"type":"metro","hub_id":"h1","name":"中心站"}],
+  "zones": [{"id":"z1","kind":"residential","polygon":[[x,z],...]}],
+  "industrial_flows": [{"id":"f1","path":[[x,z],...],"vehicles_per_day":120}],
+  "highway_openings": [{"id":"o1","x":0,"z":0,"class":"expressway","corridor":"E1"}],
+  "transfers": [{"from":"s1","to":"s2"}]    // 可选，显式换乘对
+}
+"""
+from __future__ import annotations
+
+import argparse
+import math
+import sys
+import uuid
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _common import (clean_id, dump_json, load_json, parse_bool, point,  # noqa: E402
+                     polyline_intersects_polygon, r1, r2, raw_identity_values, with_identity)
+import source_contract as sc  # noqa: E402
+
+
+def _auto_run_id(prefix: str = "transit") -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:12]}"
+
+
+def _city_from_data(data: Any) -> str | None:
+    if not isinstance(data, dict):
+        return None
+    c = data.get("city")
+    if isinstance(c, dict) and c.get("name") is not None:
+        return clean_id(c.get("name"))
+    if isinstance(c, str) and c.strip():
+        return c.strip()
+    cn = data.get("city_name")
+    if isinstance(cn, str) and cn.strip():
+        return cn.strip()
+    for container_key, field in (("city_overview", "cityName"), ("state", "cityName")):
+        block = data.get(container_key)
+        if isinstance(block, dict) and block.get(field):
+            return clean_id(block.get(field))
+    return None
+
+
+def _with_identity_complete(payload: Any, identity: dict[str, Any]) -> Any:
+    out = with_identity(payload, identity)
+    if isinstance(out, dict):
+        rev = clean_id(identity.get("revision"))
+        if "revision" not in out:
+            out["revision"] = rev
+        nested = out.get("identity")
+        if isinstance(nested, dict) and "revision" not in nested:
+            nested["revision"] = rev
+    return out
+
+
+def _attach_identity(res: dict, *, city: str | None = None, save_id: str | None = None,
+                     run_id: str | None = None, synthetic: bool | str | None = None,
+                     revision: str | None = None) -> dict:
+    """仅当显式传入身份参数时附加身份块；未传时保持旧纯函数返回不变。"""
+    if save_id is None and run_id is None and synthetic is None and revision is None:
+        return res
+    syn_parsed = parse_bool(synthetic) if synthetic is not None else None
+    if synthetic is not None and syn_parsed is None:
+        res = dict(res)
+        res.update({
+            "ok": False, "status": "IDENTITY_MISMATCH", "identity_ok": False,
+            "identity_errors": ["IDENTITY_MISMATCH", "INVALID_SYNTHETIC"],
+            "health_ok": False, "city_health_ok": False,
+        })
+        summary = res.get("summary")
+        if isinstance(summary, dict):
+            summary = dict(summary)
+            summary["health_ok"] = False
+            summary["city_health_ok"] = False
+            res["summary"] = summary
+    ident = {
+        "city": city if city is not None else res.get("city"),
+        "save_id": clean_id(save_id),
+        "run_id": clean_id(run_id),
+        "synthetic": syn_parsed,
+        "revision": clean_id(revision),
+    }
+    return _with_identity_complete(res, ident)
+
+
+def _resolve_cli_identity(data: Any, args: argparse.Namespace, *, auto_prefix: str) -> dict[str, Any]:
+    raw = data if isinstance(data, dict) else {}
+    city = getattr(args, "city", None) or _city_from_data(raw)
+    save_id = clean_id(getattr(args, "save_id", None))
+    req_run_id = clean_id(getattr(args, "run_id", None))
+    req_rev = clean_id(getattr(args, "revision", None))
+    syn_arg = getattr(args, "synthetic", None)
+    syn_parsed = parse_bool(syn_arg) if syn_arg is not None else None
+
+    missing: list[str] = []
+    conflicts: list[str] = []
+    details: list[str] = []
+
+    def issue(code: str, detail: str) -> None:
+        if code not in conflicts:
+            conflicts.append(code)
+        details.append(f"{code}: {detail}")
+
+    if not save_id:
+        missing.append("MISSING_SAVE_ID")
+    if syn_arg is None:
+        missing.append("MISSING_SYNTHETIC")
+    elif syn_parsed is None:
+        issue("INVALID_SYNTHETIC", f"CLI --synthetic={syn_arg!r} 必须为明确 true/false")
+
+    def _values(field: str) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        for label, val in raw_identity_values(raw, field):
+            v = clean_id(val)
+            if v:
+                out.append((label, v))
+        return out
+
+    sid_vals = _values("save_id")
+    if len({v for _, v in sid_vals}) > 1:
+        issue("SAVE_ID_MISMATCH", f"输入快照 save_id 自冲突: {sid_vals!r}")
+    if save_id:
+        for label, v in sid_vals:
+            if v != save_id:
+                issue("SAVE_ID_MISMATCH", f"{label}={v!r} != CLI save_id={save_id!r}")
+
+    run_vals = _values("run_id")
+    if len({v for _, v in run_vals}) > 1:
+        issue("RUN_ID_MISMATCH", f"输入快照 run_id 自冲突: {run_vals!r}")
+    if req_run_id:
+        for label, v in run_vals:
+            if v != req_run_id:
+                issue("RUN_ID_MISMATCH", f"{label}={v!r} != CLI run_id={req_run_id!r}")
+    eff_run_id = req_run_id or (run_vals[0][1] if run_vals else None) or _auto_run_id(auto_prefix)
+
+    syn_vals: list[tuple[str, bool]] = []
+    for label, val in raw_identity_values(raw, "synthetic"):
+        parsed = parse_bool(val)
+        if parsed is None:
+            issue("INVALID_SYNTHETIC", f"{label}={val!r} 不是明确布尔值")
+        else:
+            syn_vals.append((label, parsed))
+    if len({v for _, v in syn_vals}) > 1:
+        issue("SYNTHETIC_MISMATCH", f"输入快照 synthetic 自冲突: {syn_vals!r}")
+    if syn_parsed is not None:
+        for label, v in syn_vals:
+            if v != syn_parsed:
+                issue("SYNTHETIC_MISMATCH", f"{label}={v} != CLI synthetic={syn_parsed}")
+
+    rev_vals = _values("revision")
+    if len({v for _, v in rev_vals}) > 1:
+        issue("REVISION_MISMATCH", f"输入快照 revision 自冲突: {rev_vals!r}")
+    if req_rev:
+        for label, v in rev_vals:
+            if v != req_rev:
+                issue("REVISION_MISMATCH", f"{label}={v!r} != CLI revision={req_rev!r}")
+    eff_rev = req_rev or (rev_vals[0][1] if rev_vals else None)
+
+    if conflicts:
+        errors = ["IDENTITY_MISMATCH", *conflicts, *missing]
+    else:
+        errors = list(missing)
+    if conflicts:
+        status = "IDENTITY_MISMATCH"
+    elif missing:
+        status = "IDENTITY_REQUIRED"
+    else:
+        status = "OK"
+    identity = {
+        "city": city,
+        "save_id": save_id,
+        "run_id": eff_run_id,
+        "synthetic": syn_parsed,
+        "revision": eff_rev,
+    }
+    return {"identity": identity, "errors": list(dict.fromkeys(errors)), "details": details,
+            "status": status, "missing": missing, "conflicts": conflicts}
+
+
+def _identity_error_payload(identity: dict[str, Any], errors: list[str], details: list[str],
+                            status: str, *, diagnostic_only: bool = False) -> dict[str, Any]:
+    if status == "IDENTITY_REQUIRED":
+        msg = ("IDENTITY_REQUIRED: 独立 CLI 必须显式提供 --save-id 与 --synthetic true|false"
+               "（run_id 可自动生成）；仅旧诊断场景可显式 --allow-legacy。")
+    else:
+        msg = "IDENTITY_MISMATCH: " + "; ".join(details or errors)
+    payload: dict[str, Any] = {
+        "ok": False, "status": status, "identity_ok": False,
+        "identity_errors": errors,
+        "pipeline_ok": False, "health_ok": False, "city_health_ok": False,
+        "build_allowed": False, "manual_review_required": False, "geometry_unverified": False,
+        "needs_user_confirmation": True,
+        "summary": {"status": status, "health_ok": False, "city_health_ok": False},
+        "error": msg,
+    }
+    if diagnostic_only:
+        payload["legacy_diagnostic"] = True
+        payload["diagnostic_only"] = True
+    return _with_identity_complete(payload, identity)
+
+SEV = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+
+def _ntype(t: str) -> str:
+    t = str(t or "").lower()
+    if any(k in t for k in ("metro", "subway", "地铁", "rail", "train", "火车", "国铁")):
+        return "rail"
+    if any(k in t for k in ("tram", "light", "轻轨", "有轨")):
+        return "tram"
+    if any(k in t for k in ("bus", "公交", "brt")):
+        return "bus"
+    if "ferry" in t or "轮渡" in t:
+        return "ferry"
+    return t or "other"
+
+
+def _linetype(t: str) -> str:
+    t = _ntype(t)
+    return t
+
+
+def _fidelity(obj: dict) -> str | None:
+    """读取几何保真标记（ENDPOINTS_ONLY / UNOBSERVABLE / OBSERVED...），缺省返回 None。"""
+    if not isinstance(obj, dict):
+        return None
+    raw = None
+    for key in ("geometry_fidelity", "curve_fidelity", "centerline_fidelity", "road_centerline_geometry"):
+        if obj.get(key) is not None:
+            raw = obj.get(key)
+            break
+    if isinstance(raw, dict):
+        for key in ("geometry_fidelity", "fidelity", "status", "centerline"):
+            if raw.get(key) is not None:
+                raw = raw.get(key)
+                break
+    if raw is None:
+        return None
+    s = str(raw).strip().upper()
+    if not s:
+        return None
+    if "ENDPOINT" in s or "CHORD" in s or "STRAIGHT" in s:
+        return "ENDPOINTS_ONLY"
+    if "UNOBSERV" in s or "UNKNOWN" in s:
+        return "UNOBSERVABLE"
+    return s
+
+
+def _item_is_t1(item: dict) -> bool:
+    if not isinstance(item, dict):
+        return False
+    for key in ("t1", "t1_redline", "t1_redline_override", "is_t1"):
+        if item.get(key) is True:
+            return True
+    sev = str(item.get("severity") or "").strip().lower()
+    if sev in ("t1", "t1_redline", "t1_redline_override"):
+        return True
+    code = str(item.get("code") or "").upper()
+    if "T1" in code.replace("-", "_").split("_"):
+        return True
+    ent = item.get("entities")
+    if isinstance(ent, dict):
+        for key in ("t1", "t1_redline", "t1_redline_override"):
+            if ent.get(key) is True:
+                return True
+    return False
+
+
+def _health_ok_from_issues(items: list[dict]) -> bool:
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("severity") or "").strip().lower() == "critical" or _item_is_t1(item):
+            return False
+    return True
+
+
+def audit(data: dict, *, high_util: float = 0.90, low_util: float = 0.30, target_util: float = 0.85,
+          max_walk_m: float = 150.0, feeder_search_m: float = 500.0,
+          expressway_opening_m: float = 1000.0, arterial_opening_m: float = 150.0,
+          freight_threshold: float = 50.0, max_issues: int = 40,
+          save_id: str | None = None, run_id: str | None = None,
+          synthetic: bool | str | None = None, revision: str | None = None) -> dict:
+    data = sc.normalize_snapshot(data)
+    city_name = _city_from_data(data)
+    source_aligned = bool(data.get("_source_aligned"))
+    issues: list[dict] = []
+    advisories: list[dict] = []
+    geom_flags: set[str] = set()
+    top_fid = _fidelity(data)
+    if top_fid:
+        geom_flags.add(top_fid)
+    unverified_geom_checks = 0
+
+    def add(code: str, severity: str, entities: dict, detail: str, fix: str) -> None:
+        issues.append({"code": code, "severity": severity, "entities": entities, "detail": detail, "fix": fix})
+
+    lines = data.get("lines") or []
+    line_out = []
+    high_cnt = low_cnt = 0
+    for i, ln in enumerate(lines):
+        if not isinstance(ln, dict):
+            continue
+        lid = str(ln.get("id", f"line{i}"))
+        typ = _linetype(ln.get("type", ln.get("mode", "")))
+        vehicles = ln.get("vehicles", ln.get("vehicle_count"))
+        cap_veh = ln.get("capacity_per_vehicle")
+        trips = float(ln.get("trips_per_day", 8) or 8)
+        riders = ln.get("daily_riders", ln.get("riders", ln.get("passengers")))
+        cap = ln.get("daily_capacity")
+        if cap is None and vehicles is not None and cap_veh is not None:
+            cap = float(vehicles) * float(cap_veh) * trips
+        if cap is None and ln.get("utilization") is not None and riders is not None:
+            cap = float(riders) / max(1e-9, float(ln["utilization"]))
+        util = ln.get("utilization")
+        if util is None and cap and riders is not None:
+            util = float(riders) / float(cap)
+        if util is None:
+            continue
+        util = float(util)
+        rec = {"id": lid, "type": typ, "name": ln.get("name", lid), "utilization_pct": r1(util * 100),
+               "riders": None if riders is None else r1(float(riders)), "capacity": None if not cap else r1(float(cap)),
+               "vehicles": vehicles}
+        if util > high_util:
+            high_cnt += 1
+            extra = None
+            if cap and riders is not None and vehicles is not None and cap_veh is not None and float(cap_veh) > 0 and trips > 0:
+                extra = max(1, math.ceil((float(riders) - target_util * float(cap)) / (float(cap_veh) * trips)))
+            rec["suggested_extra_vehicles"] = extra
+            add("LINE_HIGH_LOAD", "high", {"line_id": lid, "type": typ, "utilization_pct": r1(util * 100)},
+                f"线路 {lid} 利用率 {r1(util*100)}% > {high_util*100:.0f}%",
+                f"加车 {extra if extra is not None else '至目标 85% 利用率'} 辆/列，或缩短发车间隔/加挂编组")
+        elif util < low_util:
+            low_cnt += 1
+            add("LINE_LOW_UTILIZATION", "medium", {"line_id": lid, "type": typ, "utilization_pct": r1(util * 100)},
+                f"线路 {lid} 利用率 {r1(util*100)}% < {low_util*100:.0f}%",
+                "重划线路/缩减班次/与相邻线路合并；避免长距蛇形空跑，保留高频短线接驳")
+        line_out.append(rec)
+
+    stops_raw = data.get("stops") or []
+    stops: dict[str, dict] = {}
+    for i, s in enumerate(stops_raw):
+        if not isinstance(s, dict):
+            continue
+        p = point(s)
+        if not p:
+            continue
+        sid = str(s.get("id", f"s{i}"))
+        stops[sid] = {"id": sid, "x": p[0], "z": p[1], "type": _ntype(s.get("type", s.get("mode", ""))),
+                      "hub_id": s.get("hub_id"), "name": s.get("name", sid)}
+
+    transfer_issues = 0
+    # explicit transfer pairs
+    for t in data.get("transfers") or []:
+        if not isinstance(t, dict):
+            continue
+        a = stops.get(str(t.get("from")))
+        b = stops.get(str(t.get("to")))
+        wm = t.get("walk_m")
+        if a and b:
+            w = float(wm) if wm is not None else math.hypot(a["x"] - b["x"], a["z"] - b["z"])
+        elif wm is not None:
+            w = float(wm)
+        else:
+            continue
+        if w > max_walk_m:
+            transfer_issues += 1
+            add("TRANSFER_WALK_TOO_LONG", "medium",
+                {"from": t.get("from"), "to": t.get("to"), "walk_m": r1(w), "max_m": max_walk_m},
+                f"换乘步行 {r1(w)} m > {max_walk_m:.0f} m", "合并站点/增设步行连廊或天桥；调整线路共站，缩短换乘距离至 ≤150 m")
+    # hub groups
+    hubs: dict[str, list[dict]] = defaultdict(list)
+    for s in stops.values():
+        if s.get("hub_id"):
+            hubs[str(s["hub_id"])].append(s)
+    for hid, lst in hubs.items():
+        types = {s["type"] for s in lst}
+        if len(types) >= 2 and len(lst) >= 2:
+            worst = (0.0, None, None)
+            for i in range(len(lst)):
+                for j in range(i + 1, len(lst)):
+                    if lst[i]["type"] != lst[j]["type"]:
+                        d = math.hypot(lst[i]["x"] - lst[j]["x"], lst[i]["z"] - lst[j]["z"])
+                        if d > worst[0]:
+                            worst = (d, lst[i]["id"], lst[j]["id"])
+            if worst[0] > max_walk_m:
+                transfer_issues += 1
+                add("TRANSFER_WALK_TOO_LONG", "high",
+                    {"hub_id": hid, "stops": [worst[1], worst[2]], "walk_m": r1(worst[0]), "max_m": max_walk_m},
+                    f"枢纽 {hid} 跨模式换乘步行 {r1(worst[0])} m > {max_walk_m:.0f} m",
+                    "同枢纽内公交站/轨道站合并或设地下/天桥步行直连，控制 ≤150 m")
+    # rail stops feeder gaps
+    rail_stops = [s for s in stops.values() if s["type"] == "rail"]
+    bus_stops = [s for s in stops.values() if s["type"] in ("bus", "tram")]
+    feeder_gaps = 0
+    for rs in rail_stops:
+        if not bus_stops:
+            feeder_gaps += 1
+            transfer_issues += 1
+            add("RAIL_STOP_FEEDER_GAP", "high", {"stop_id": rs["id"], "nearest_feeder_m": None},
+                "轨道站无公交/有轨电车接驳站", "在轨道站 150 m 内设高频短线公交站/换乘枢纽")
+            continue
+        nearest = min(math.hypot(rs["x"] - bs["x"], rs["z"] - bs["z"]) for bs in bus_stops)
+        if max_walk_m < nearest <= feeder_search_m:
+            feeder_gaps += 1
+            transfer_issues += 1
+            add("RAIL_STOP_FEEDER_GAP", "medium", {"stop_id": rs["id"], "nearest_feeder_m": r1(nearest)},
+                f"轨道站最近公交接驳距离 {r1(nearest)} m（>{max_walk_m:.0f} m）", "把公交站移至轨道站 150 m 内，或增设接驳线")
+        elif nearest > feeder_search_m:
+            feeder_gaps += 1
+            transfer_issues += 1
+            add("RAIL_STOP_FEEDER_GAP", "high", {"stop_id": rs["id"], "nearest_feeder_m": r1(nearest)},
+                f"轨道站 {feeder_search_m:.0f} m 内无公交接驳（最近 {r1(nearest)} m）", "增设高频短线喂给公交并在站旁设停靠站")
+
+    # openings density
+    openings = []
+    for i, o in enumerate(data.get("highway_openings") or []):
+        if not isinstance(o, dict):
+            continue
+        p = point(o)
+        if not p:
+            continue
+        cls = _ntype(o.get("class", "expressway"))
+        cls = "arterial" if "arterial" in str(o.get("class", "")).lower() or "主干" in str(o.get("class", "")) else "expressway"
+        openings.append({"id": str(o.get("id", f"o{i}")), "x": p[0], "z": p[1], "class": cls,
+                         "corridor": str(o.get("corridor", o.get("road", "default")))})
+    groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for o in openings:
+        groups[(o["class"], o["corridor"])].append(o)
+    dense_openings = 0
+    for (cls, corr), lst in groups.items():
+        thr = expressway_opening_m if cls == "expressway" else arterial_opening_m
+        for i in range(len(lst)):
+            for j in range(i + 1, len(lst)):
+                d = math.hypot(lst[i]["x"] - lst[j]["x"], lst[i]["z"] - lst[j]["z"])
+                if d < thr:
+                    dense_openings += 1
+                    add("DENSE_HIGHWAY_OPENING", "high" if cls == "expressway" else "medium",
+                        {"corridor": corr, "openings": [lst[i]["id"], lst[j]["id"]], "distance_m": r1(d), "min_m": thr},
+                        f"{'快速路' if cls == 'expressway' else '主干路'}开口过密：{r1(d)} m < {thr:.0f} m",
+                        "合并/取消过密开口；快速路相邻出入口 ≥1000 m，主干路沿街开口 ≥150 m")
+
+    # freight through residential
+    zones = []
+    for i, z in enumerate(data.get("zones") or []):
+        if not isinstance(z, dict):
+            continue
+        kind = str(z.get("kind", z.get("type", ""))).lower()
+        if "resident" not in kind and "居住" not in kind and kind not in ("r", "residential"):
+            continue
+        poly = [p for p in (point(q) for q in (z.get("polygon") or z.get("points") or [])) if p is not None]
+        if len(poly) >= 3:
+            zones.append({"id": str(z.get("id", f"z{i}")), "polygon": poly})
+    freight_conflicts = 0
+    for i, fl in enumerate(data.get("industrial_flows") or data.get("freight_flows") or []):
+        if not isinstance(fl, dict):
+            continue
+        fid = _fidelity(fl)
+        if fid:
+            geom_flags.add(fid)
+        raw_path = fl.get("path") or fl.get("points") or []
+        pts = [p for p in (point(q) for q in raw_path) if p is not None]
+        used_endpoints = False
+        if len(pts) < 2:
+            a, b = point(fl.get("from")), point(fl.get("to"))
+            pts = [p for p in (a, b) if p is not None]
+            used_endpoints = True
+        if len(pts) < 2:
+            continue
+        if fid is None and used_endpoints:
+            fid = "ENDPOINTS_ONLY"
+            geom_flags.add(fid)
+        ends_only = fid in ("ENDPOINTS_ONLY", "UNOBSERVABLE")
+        vol = float(fl.get("vehicles_per_day", fl.get("volume", 0)) or 0)
+        if vol < freight_threshold:
+            continue
+        if ends_only:
+            unverified_geom_checks += 1
+        for z in zones:
+            if polyline_intersects_polygon(pts, z["polygon"]):
+                freight_conflicts += 1
+                ents = {"flow_id": fl.get("id", f"f{i}"), "zone_id": z["id"], "vehicles_per_day": r1(vol)}
+                detail = "工业货运流穿越居住片区"
+                if ends_only:
+                    ents.update({"geometry_fidelity": fid or "ENDPOINTS_ONLY", "requires_manual_review": True,
+                                 "distance_basis": "straight_chord_endpoints"})
+                    detail += "（仅端点弦线近似，真实曲线走向需人工截图复核）"
+                add("FREIGHT_THROUGH_RESIDENTIAL", "high", ents, detail,
+                    "货运改走独立高速/货运专线；工业区独立接高速/货运站，客货分离")
+                break
+    # edges with freight_flow
+    for i, e in enumerate(data.get("edges") or []):
+        if not isinstance(e, dict):
+            continue
+        fid = _fidelity(e)
+        has_curve_points = bool(e.get("curve") or e.get("points"))
+        if fid is None and not has_curve_points:
+            a_probe = point(e.get("start", e.get("from")))
+            b_probe = point(e.get("end", e.get("to")))
+            if source_aligned or (a_probe is not None and b_probe is not None):
+                # 兼容旧版 source-aligned 归一化及仅有端点的几何：只能按端点弦线处理
+                fid = "ENDPOINTS_ONLY"
+        if fid:
+            geom_flags.add(fid)
+        ff = float(e.get("freight_flow", e.get("truck_volume", 0)) or 0)
+        if ff < freight_threshold:
+            continue
+        pts = [p for p in (point(q) for q in (e.get("curve") or e.get("points") or [])) if p is not None]
+        used_endpoints = False
+        if len(pts) < 2:
+            a, b = point(e.get("start", e.get("from"))), point(e.get("end", e.get("to")))
+            pts = [p for p in (a, b) if p is not None]
+            used_endpoints = True
+        if len(pts) < 2:
+            continue
+        if fid is None and used_endpoints:
+            fid = "ENDPOINTS_ONLY"
+            geom_flags.add(fid)
+        ends_only = fid in ("ENDPOINTS_ONLY", "UNOBSERVABLE") or (used_endpoints and fid is None)
+        if ends_only:
+            unverified_geom_checks += 1
+        for z in zones:
+            if polyline_intersects_polygon(pts, z["polygon"]):
+                freight_conflicts += 1
+                ents = {"edge_id": str(e.get("id", f"e{i}")), "zone_id": z["id"], "vehicles_per_day": r1(ff)}
+                detail = "货运车流经过居住片区路段"
+                if ends_only:
+                    ents.update({"geometry_fidelity": fid or "ENDPOINTS_ONLY", "requires_manual_review": True,
+                                 "distance_basis": "straight_chord_endpoints"})
+                    detail += "（仅端点弦线近似，真实曲线走向需人工截图复核）"
+                add("FREIGHT_THROUGH_RESIDENTIAL", "high", ents, detail,
+                    "设置重卡禁行/绕行货运通道，工业与居住之间避免共线")
+                break
+
+    geometry_fidelity = None
+    if "ENDPOINTS_ONLY" in geom_flags:
+        geometry_fidelity = "ENDPOINTS_ONLY"
+    elif "UNOBSERVABLE" in geom_flags:
+        geometry_fidelity = "UNOBSERVABLE"
+    requires_manual_review = bool(geometry_fidelity in ("ENDPOINTS_ONLY", "UNOBSERVABLE"))
+    geometry_unverified = requires_manual_review
+    geometry_status = sc.UNOBSERVABLE if requires_manual_review else ("OBSERVED" if geom_flags else None)
+    if requires_manual_review:
+        advisories.append({
+            "code": "ROAD_GEOMETRY_ENDPOINTS_ONLY_MANUAL_REVIEW",
+            "detail": f"道路/货运几何仅为端点弦线（{geometry_fidelity}），无法确认真实曲线穿区与开口位置；未触发冲突≠安全",
+            "action": "人工截图/游戏内面板复核曲线段与居住片区相对位置；拓扑与长度检查仍有效，几何结论不得按直线绿灯光放行",
+        })
+
+    issues.sort(key=lambda x: (SEV.get(x["severity"], 9), x["code"], str(x["entities"].get("line_id", ""))))
+    health_ok = _health_ok_from_issues(issues)
+    counts: dict[str, int] = {}
+    for it in issues:
+        counts[it["severity"]] = counts.get(it["severity"], 0) + 1
+    result = {
+        "ok": True,
+        "health_ok": health_ok,
+        "city_health_ok": health_ok,
+        "summary": {
+            "lines": len(lines), "stops": len(stops), "high_load_lines": high_cnt, "low_utilization_lines": low_cnt,
+            "transfer_walk_issues": transfer_issues, "rail_feeder_gaps": feeder_gaps,
+            "dense_openings": dense_openings, "freight_residential_conflicts": freight_conflicts,
+            "geometry_fidelity": geometry_fidelity, "road_centerline_geometry": geometry_fidelity,
+            "geometry_status": geometry_status, "geometry_unverified_checks": unverified_geom_checks,
+            "geometry_manual_review_required": requires_manual_review,
+            "manual_review_required": requires_manual_review,
+            "geometry_unverified": geometry_unverified,
+            "health_ok": health_ok, "city_health_ok": health_ok,
+            "issues_total": len(issues), "issues_shown": min(len(issues), max_issues), "by_severity": counts,
+        },
+        "geometry_fidelity": geometry_fidelity,
+        "road_centerline_geometry": geometry_fidelity,
+        "geometry_status": geometry_status,
+        "manual_review_required": requires_manual_review,
+        "geometry_unverified": geometry_unverified,
+        "thresholds": {"high_utilization_pct": high_util * 100, "low_utilization_pct": low_util * 100,
+                       "max_transfer_walk_m": max_walk_m, "expressway_opening_m": expressway_opening_m,
+                       "arterial_opening_m": arterial_opening_m, "freight_threshold": freight_threshold},
+        "lines": line_out[:20],
+        "observability": sc.observability_for_script("audit_multimodal_transit"),
+        "advisories": advisories,
+        "issues": issues[:max_issues],
+    }
+    return _attach_identity(result, city=city_name, save_id=save_id, run_id=run_id,
+                            synthetic=synthetic, revision=revision)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="多式联运转运/公交客流/枢纽换乘/高速开口/货运穿城 体检（精简 JSON）")
+    ap.add_argument("--input", "-i", default=None, help="输入 JSON；省略或 - 为 stdin")
+    ap.add_argument("--out", "-o", default=None, help="输出 JSON（默认 stdout）")
+    ap.add_argument("--high-util", type=float, default=0.90, help="高负载利用率阈值（默认 0.90）")
+    ap.add_argument("--low-util", type=float, default=0.30, help="低效线路利用率阈值（默认 0.30）")
+    ap.add_argument("--max-walk-m", type=float, default=150.0, help="最大换乘步行距离 m（默认 150）")
+    ap.add_argument("--freight-threshold", type=float, default=50.0, help="货运穿城冲突日车次阈值（默认 50）")
+    ap.add_argument("--max-issues", type=int, default=40, help="最多输出问题条数（默认 40）")
+    ap.add_argument("--city", default=None, help="城市显示名（仅展示）")
+    ap.add_argument("--save-id", default=None, help="存档唯一 ID（必填）")
+    ap.add_argument("--run-id", default=None, help="本轮运行 ID（缺省自动生成）")
+    ap.add_argument("--synthetic", nargs="?", const="true", default=None,
+                    help="显式 synthetic 标记（--synthetic 或 --synthetic true/false；必填）")
+    ap.add_argument("--revision", default=None, help="存档 revision 元数据（与输入快照核对并原样输出）")
+    ap.add_argument("--allow-legacy", action="store_true",
+                    help="仅诊断：缺省身份场景显式放行，输出 diagnostic_only=true，不得作为正式审计成果")
+    args = ap.parse_args(argv)
+    data = load_json(args.input)
+    ident_info = _resolve_cli_identity(data, args, auto_prefix="transit")
+    identity = ident_info["identity"]
+    missing_only = bool(ident_info["missing"]) and not ident_info["conflicts"]
+    legacy_bypass = bool(missing_only and args.allow_legacy)
+    if ident_info["status"] != "OK" and not legacy_bypass:
+        err = _identity_error_payload(identity, ident_info["errors"], ident_info["details"],
+                                      ident_info["status"], diagnostic_only=bool(args.allow_legacy))
+        dump_json(err, args.out)
+        return 2
+    res = audit(data, high_util=args.high_util, low_util=args.low_util, max_walk_m=args.max_walk_m,
+                freight_threshold=args.freight_threshold, max_issues=args.max_issues,
+                save_id=identity["save_id"], run_id=identity["run_id"],
+                synthetic=identity["synthetic"], revision=identity["revision"])
+    if args.allow_legacy:
+        res["legacy_diagnostic"] = True
+        res["diagnostic_only"] = True
+        res["identity"] = identity
+    dump_json(res, args.out)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

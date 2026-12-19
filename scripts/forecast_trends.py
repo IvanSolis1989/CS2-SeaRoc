@@ -1,0 +1,462 @@
+#!/usr/bin/env python3
+"""forecast_trends.py — 时序一阶斜率、击穿倒计时与干预冷却期防震荡（前馈预警）。
+
+输入 JSON:
+{"thresholds":{"elementary_saturation_pct":{"limit":100,"direction":"above"}, "power_reserve_pct":{"limit":20,"direction":"below"}, "cash":{"limit":0,"direction":"below"}, "garbage_load_pct":{"limit":95,"direction":"above"}},
+ "series":[{"t":"2026-Q1","metrics":{...},"interventions":[{"type":"tax_fare","name":"住宅税+2%","t":"2026-Q1"}]}],
+ "interventions":[{"type":"transit_grade","name":"新地铁线","t":"2026-Q2"}]}
+或 `--timeseries logs/metrics/timeseries.jsonl`（每行 {t, metrics, interventions?}）。
+身份口径：显式 --run-id 时严格只取该 run 的历史样本；缺省 --run-id 才允许同 save/synthetic/revision
+多 run 历史参与预测。顶层字段与 identity 嵌套字段冲突（含 revision）一律硬阻断。
+冷却窗口（防 PID 震荡）：tax_fare 2 月、transit_grade 3 月、school 6 月（可用 cooldown_months 覆盖）。
+冷却按干预类型与指标域映射；事件可用显式 `metrics` 覆盖作用域；未识别类别不全局冻结。
+冷却期内受影响指标输出 status="IN_COOLDOWN" 且 rollback_blocked=true；T1 存亡红线
+（power_reserve_pct/water_reserve_pct/electricity_reserve_pct/cash/garbage_load_pct 等）
+输出 T1_REDLINE_OVERRIDE 允许立即处置。执行态由 pipeline_ok 表达，ok/health_ok 表达健康门禁。
+"""
+from __future__ import annotations
+import argparse, json, re, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _common import (clean_id, dump_json, identity_of, load_json, parse_bool, r2,  # noqa: E402
+                     raw_identity_values, validate_identity)
+import source_contract as sc  # noqa: E402
+
+DEFAULT_TH = {
+    "elementary_saturation_pct": {"limit": 100, "direction": "above"},
+    "power_reserve_pct": {"limit": 20, "direction": "below"},
+    "water_reserve_pct": {"limit": 20, "direction": "below"},
+    "cash": {"limit": 0, "direction": "below"},
+    "garbage_load_pct": {"limit": 95, "direction": "above"},
+    "land_value_index": {"limit": 150, "direction": "above"},
+    "high_rent_pct": {"limit": 35, "direction": "above"},
+}
+COOLDOWN_DEFAULTS = {"tax_fare": 2, "transit_grade": 3, "school": 6}
+# Cooldown domain mapping: an intervention only freezes the indicators it can disturb.
+CATEGORY_METRICS = {
+    "tax_fare": {"cash", "land_value_index", "high_rent_pct"},
+    "transit_grade": {"land_value_index", "high_rent_pct"},
+    "school": {"elementary_saturation_pct"},
+}
+T1_REDLINE_METRICS = {
+    "power_reserve_pct", "water_reserve_pct", "electricity_reserve_pct", "cash",
+    "garbage_load_pct", "garbage_overflow_pct", "pollution_index", "air_pollution",
+    "water_pollution", "ground_pollution", "noise_pollution",
+}
+
+
+def slope(vals):
+    n = len(vals)
+    if n < 2:
+        return 0.0
+    xs = list(range(n))
+    mx = sum(xs) / n
+    my = sum(vals) / n
+    den = sum((x - mx) ** 2 for x in xs)
+    return sum((x - mx) * (y - my) for x, y in zip(xs, vals)) / den if den else 0.0
+
+
+def _raw_identity_conflict_errors(obj, ident) -> list[str]:
+    """Reject top-level/identity nested conflicts before identity_of can mask them."""
+    errs: list[str] = []
+    for field in ("save_id", "run_id", "synthetic", "revision"):
+        raw_vals = []
+        for label, raw in raw_identity_values(obj, field):
+            if field == "synthetic":
+                pv = parse_bool(raw)
+                if pv is None:
+                    if raw is not None and not (isinstance(raw, str) and not raw.strip()):
+                        errs.append(f"{label} invalid synthetic={raw!r}")
+                    continue
+                raw_vals.append(pv)
+            else:
+                cv = clean_id(raw)
+                if cv is not None:
+                    raw_vals.append(cv)
+        if len({str(v) for v in raw_vals}) > 1:
+            errs.append(f"{field} top/identity conflict={raw_vals!r}")
+            continue
+        if raw_vals:
+            id_val = ident.get(field)
+            if field == "synthetic":
+                id_val = parse_bool(id_val)
+            if id_val is None or any(v != id_val for v in raw_vals):
+                errs.append(f"{field} masked raw={raw_vals!r} resolved={id_val!r}")
+    return errs
+
+
+def _cooldown_category(kind: str) -> str | None:
+    k = str(kind or "").lower()
+    if any(x in k for x in ("school", "edu", "大学", "小学", "中学", "学校")):
+        return "school"
+    if any(x in k for x in ("tax", "fare", "ticket", "rate", "税", "票价")):
+        return "tax_fare"
+    if any(x in k for x in ("transit", "rail", "metro", "overpass", "interchange", "road", "bridge", "light_rail",
+                            "轨交", "立交", "高架", "桥", "新线")):
+        return "transit_grade"
+    return None
+
+
+def _month_ord(t: str) -> int | None:
+    s = str(t or "")
+    m = re.match(r"^\s*(\d{4})[-/]?Q([1-4])\s*$", s, re.I)
+    if m:
+        return int(m.group(1)) * 12 + (int(m.group(2)) - 1) * 3
+    m = re.match(r"^\s*(\d{4})[-/](\d{1,2})", s)
+    if m:
+        return int(m.group(1)) * 12 + (int(m.group(2)) - 1)
+    return None
+
+
+def _event_metric_scope(ev: dict) -> set[str]:
+    raw = ev.get("metrics")
+    if raw is None:
+        raw = ev.get("metric")
+    if raw is None:
+        raw = ev.get("affected_metrics")
+    if raw is None:
+        raw = ev.get("scope")
+    out: set[str] = set()
+    if isinstance(raw, str):
+        parts = re.split(r"[,;\s]+", raw.strip())
+        out.update(p for p in parts if p)
+    elif isinstance(raw, (list, tuple, set)):
+        for item in raw:
+            if isinstance(item, str) and item.strip():
+                out.add(item.strip())
+    elif isinstance(raw, dict):
+        out.update(str(k) for k in raw.keys() if str(k).strip())
+    return out
+
+
+def _collect_interventions(series: list[dict], interventions: list[dict] | None) -> list[dict]:
+    found: list[dict] = []
+    row_t = [str(r.get("t")) for r in series if isinstance(r, dict)]
+    for i, row in enumerate(series):
+        if not isinstance(row, dict):
+            continue
+        for ev in row.get("interventions") or []:
+            if isinstance(ev, dict):
+                d = dict(ev)
+                d.setdefault("t", row.get("t"))
+                d["_row_index"] = i
+                found.append(d)
+    for ev in interventions or []:
+        if isinstance(ev, dict):
+            d = dict(ev)
+            if "_row_index" not in d and d.get("t") in row_t:
+                d["_row_index"] = row_t.index(str(d.get("t")))
+            found.append(d)
+    return found
+
+
+def _active_cooldowns(series: list[dict], interventions: list[dict] | None) -> list[dict]:
+    if not series:
+        return []
+    last_idx = len(series) - 1
+    last_t = series[-1].get("t") if isinstance(series[-1], dict) else None
+    last_month = _month_ord(last_t)
+    out = []
+    for ev in _collect_interventions(series, interventions):
+        raw_type = ev.get("type") or ev.get("category") or ev.get("kind") or ev.get("event") or ""
+        cat = _cooldown_category(raw_type)
+        explicit_scope = _event_metric_scope(ev)
+        affected = explicit_scope if explicit_scope else set(CATEGORY_METRICS.get(cat, set()) if cat else set())
+        default_months = COOLDOWN_DEFAULTS.get(cat, 2)
+        months = ev.get("cooldown_months")
+        months = int(months) if isinstance(months, (int, float)) else default_months
+        if months <= 0:
+            continue
+        start_idx = ev.get("_row_index")
+        if start_idx is None and ev.get("step") is not None:
+            start_idx = int(ev.get("step"))
+        ev_month = _month_ord(ev.get("t"))
+        if ev_month is not None and last_month is not None:
+            elapsed = max(0, last_month - ev_month)
+        elif start_idx is None and ev.get("t") in [r.get("t") for r in series if isinstance(r, dict)]:
+            elapsed = last_idx - [r.get("t") for r in series if isinstance(r, dict)].index(ev.get("t"))
+        else:
+            elapsed = max(0, last_idx - int(start_idx if start_idx is not None else last_idx))
+        if elapsed < months:
+            rec = {
+                "category": cat or str(raw_type or "custom"),
+                "type": raw_type or cat or "custom",
+                "name": ev.get("name") or ev.get("label") or "",
+                "started_t": ev.get("t"),
+                "cooldown_months": months,
+                "elapsed_steps": int(elapsed),
+                "remaining_steps": int(months - elapsed),
+                "status": "IN_COOLDOWN",
+                "affected_metrics": sorted(affected),
+            }
+            if not affected:
+                rec["scope"] = "unmapped"
+                rec["warning"] = "UNMAPPED_INTERVENTION_SCOPE: no metric frozen (provide explicit metrics[])"
+            out.append(rec)
+    return out
+
+
+def _identity_blocked(errors, *, samples=0, revision=None, run_id=None):
+    return {
+        "ok": False,
+        "pipeline_ok": True,
+        "health_ok": False,
+        "city_health_ok": False,
+        "status": "IDENTITY_BLOCKED",
+        "samples": samples,
+        "summary": {"breached": 0, "critical": 0, "warning": 0, "in_cooldown": 0,
+                    "t1_redline_override": 0},
+        "cooldowns": [],
+        "policy": "时序身份校验失败：外来 save_id/synthetic、匿名行、顶层/identity 冲突或非法 synthetic 必须硬阻断，禁止静默过滤后参与预测。",
+        "forecasts": [],
+        "identity_errors": list(errors),
+        "identity_ok": False,
+        "revision": clean_id(revision),
+        "requested_run_id": clean_id(run_id),
+        "run_id_filter_applied": clean_id(run_id) is not None,
+    }
+
+
+def forecast(series, thresholds=None, warn_steps=3, interventions=None, allow_t1_override=True,
+             save_id=None, run_id=None, synthetic=None, revision=None, strict_identity=False):
+    series = list(series or [])
+    parsed_syn = None
+    if synthetic is not None:
+        parsed_syn = parse_bool(synthetic)
+        if parsed_syn is None:
+            return _identity_blocked([f"INVALID_SYNTHETIC:{synthetic!r}"], samples=0, revision=revision)
+    sid = clean_id(save_id)
+    rid = clean_id(run_id)
+    rev = clean_id(revision)
+    identity_errors: list[str] = []
+    identity_filter_applied = (sid is not None or rid is not None or parsed_syn is not None
+                               or rev is not None or strict_identity)
+    if strict_identity:
+        if sid is None:
+            identity_errors.append("MISSING_SAVE_ID")
+        if parsed_syn is None:
+            identity_errors.append("MISSING_SYNTHETIC")
+        if identity_errors:
+            return _identity_blocked(identity_errors, samples=0, revision=revision, run_id=rid)
+    if identity_filter_applied:
+        kept = []
+        for idx, row in enumerate(series, start=1):
+            if not isinstance(row, dict):
+                if strict_identity:
+                    identity_errors.append(f"TIMESERIES_NOT_OBJECT:index={idx}")
+                continue
+            ident = identity_of(row)
+            raw_conflicts = _raw_identity_conflict_errors(row, ident)
+            if raw_conflicts:
+                identity_errors.append(
+                    f"TIMESERIES_IDENTITY_MISMATCH:index={idx}:top/identity conflict: "
+                    f"{'; '.join(raw_conflicts)}")
+                continue
+            missing = validate_identity(ident, require_run_id=True, require_synthetic=True)
+            if missing:
+                if strict_identity or (sid is not None or parsed_syn is not None):
+                    identity_errors.append(
+                        f"TIMESERIES_IDENTITY_UNKNOWN:index={idx}:{','.join(missing)}")
+                continue
+            save_bad = sid is not None and ident.get("save_id") != sid
+            syn_bad = parsed_syn is not None and ident.get("synthetic") != parsed_syn
+            rev_bad = bool(rev is not None and ident.get("revision") is not None
+                           and ident.get("revision") != rev)
+            if save_bad or syn_bad or rev_bad:
+                if strict_identity or sid is not None or parsed_syn is not None or rev is not None:
+                    identity_errors.append(
+                        f"TIMESERIES_IDENTITY_MISMATCH:index={idx}:save_id={ident.get('save_id')!r}"
+                        f":synthetic={ident.get('synthetic')!r}:revision={ident.get('revision')!r}")
+                continue
+            if rid is not None and ident.get("run_id") != rid:
+                # Explicit run_id strictly filters to that run's history; multi-run history
+                # participates only when run_id is omitted.
+                continue
+            kept.append(row)
+        if strict_identity and identity_errors:
+            return _identity_blocked(identity_errors, samples=len(kept), revision=revision, run_id=rid)
+        series = kept
+    th = dict(DEFAULT_TH)
+    for k, v in (thresholds or {}).items():
+        th[k] = v
+    keys = th.keys()
+    vals = {k: [] for k in keys}
+    for row in series:
+        m = row.get("metrics", row)
+        for k in keys:
+            if k in m and isinstance(m[k], (int, float)):
+                vals[k].append(float(m[k]))
+    out = []
+    for k in keys:
+        arr = vals[k]
+        if not arr:
+            continue
+        cur = arr[-1]
+        s = slope(arr)
+        spec = th[k]
+        lim = float(spec["limit"])
+        direction = spec.get("direction", "above")
+        tte = None
+        if direction == "above" and cur >= lim:
+            tte = 0
+        elif direction == "below" and cur <= lim:
+            tte = 0
+        elif s > 1e-9 and direction == "above":
+            tte = max(0.0, (lim - cur) / s)
+        elif s < -1e-9 and direction == "below":
+            tte = max(0.0, (lim - cur) / s)
+        sev = "ok"
+        if tte is not None and tte <= 0:
+            sev = "breached"
+        elif tte is not None and tte <= warn_steps:
+            sev = "critical" if tte <= 1 else "warning"
+        elif s != 0 and ((direction == "above" and s > 0) or (direction == "below" and s < 0)):
+            sev = "watch"
+        out.append({"metric": k, "current": r2(cur), "slope_per_step": r2(s), "limit": lim,
+                    "direction": direction, "time_to_breach_steps": None if tte is None else r2(tte),
+                    "severity": sev})
+    active = _active_cooldowns(series, interventions)
+    t1_metrics = set(T1_REDLINE_METRICS)
+    for x in out:
+        metric = x["metric"]
+        spec = th.get(metric) or {}
+        is_t1 = metric in t1_metrics or bool(spec.get("t1_redline"))
+        sev = x["severity"]
+        applicable = [c for c in active if metric in (c.get("affected_metrics") or [])]
+        if is_t1 and sev in ("breached", "critical"):
+            x["t1_redline"] = True
+        # T1 redline always overrides cooldown: breached T1 is immediate, critical T1
+        # overrides whenever any cooldown regime is active; never frozen by unrelated events.
+        if is_t1 and allow_t1_override and (sev == "breached" or (sev == "critical" and active)):
+            x["status"] = "T1_REDLINE_OVERRIDE"
+            x["rollback_blocked"] = False
+            x["cooldown_overridden"] = bool(applicable)
+        elif applicable:
+            x["status"] = "IN_COOLDOWN"
+            x["rollback_blocked"] = True
+            x["cooldown_remaining_steps"] = max(c["remaining_steps"] for c in applicable)
+            x["cooldown_categories"] = sorted({str(c.get("category")) for c in applicable})
+        else:
+            x["status"] = "OK"
+            x["rollback_blocked"] = False
+    order = {"breached": 0, "critical": 1, "warning": 2, "watch": 3, "ok": 4}
+    out.sort(key=lambda x: (order[x["severity"]], x["metric"]))
+    summary = {
+        "breached": sum(1 for x in out if x["severity"] == "breached"),
+        "critical": sum(1 for x in out if x["severity"] == "critical"),
+        "warning": sum(1 for x in out if x["severity"] == "warning"),
+        "in_cooldown": sum(1 for x in out if x.get("status") == "IN_COOLDOWN"),
+        "t1_redline_override": sum(1 for x in out if x.get("status") == "T1_REDLINE_OVERRIDE"),
+    }
+    health_ok = bool(out and summary["breached"] == 0 and summary["critical"] == 0
+                     and summary["t1_redline_override"] == 0)
+    if identity_errors:
+        health_ok = False
+    if not out:
+        status = "NO_DATA"
+    elif identity_errors:
+        status = "IDENTITY_BLOCKED"
+    elif summary["t1_redline_override"] > 0:
+        status = "T1_REDLINE_OVERRIDE"
+    elif summary["breached"] > 0:
+        status = "BREACHED"
+    elif summary["critical"] > 0:
+        status = "CRITICAL"
+    elif summary["warning"] > 0:
+        status = "WARNING"
+    else:
+        status = "OK"
+    result = {
+        "ok": bool(health_ok and not identity_errors),
+        "pipeline_ok": True,
+        "health_ok": health_ok,
+        "city_health_ok": health_ok,
+        "status": status,
+        "samples": len(series),
+        "summary": summary,
+        "cooldowns": active,
+        "policy": "冷却仅作用于事件声明的指标域（或按干预类别映射）；未识别类别不全局冻结。"
+                  "T1 存亡红线（含垃圾/污染生命线）输出 T1_REDLINE_OVERRIDE 立即处置。",
+        "forecasts": out,
+        "identity_ok": not identity_errors,
+        "identity_errors": identity_errors,
+        "revision": rev,
+        "requested_run_id": rid,
+        "run_id_filter_applied": rid is not None,
+    }
+    if not identity_filter_applied:
+        # Explicit pure-function legacy diagnostic path: anonymous series are
+        # allowed only here; run_audit / dashboard / CLI always validate identities.
+        result["legacy_diagnostic"] = True
+    return result
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="KPI 时序一阶斜率 + 击穿倒计时前馈预警 + 干预冷却期防震荡")
+    ap.add_argument("--input", "-i", default=None, help="输入 JSON 文件（或 stdin）")
+    ap.add_argument("--timeseries", default=None, help="jsonl 文件（每行 {t, metrics, interventions?}）")
+    ap.add_argument("--threshold", action="append", default=[], help="KEY=LIMIT[:above|below]")
+    ap.add_argument("--save-id", default=None, help="时序身份绑定 save_id（CLI 严格必填）")
+    ap.add_argument("--run-id", default=None,
+                    help="显式筛选 run_id（严格只取该 run 历史；缺省才允许多 run 历史参与）")
+    ap.add_argument("--revision", default=None, help="当前存档 revision（用于核对行内 revision）")
+    ap.add_argument("--synthetic", nargs="?", const="true", default=None,
+                    help="显式 true/false（CLI 严格必填，禁止默认匿名/混合参与）")
+    ap.add_argument("--out", "-o", default=None, help="输出 JSON 路径（默认 stdout）")
+    args = ap.parse_args(argv)
+    # Standalone CLI is strict by default: anonymous or mixed timeseries rows
+    # must never silently participate, and invalid --synthetic fails closed.
+    if args.save_id is None or clean_id(args.save_id) is None:
+        dump_json(_identity_blocked(["MISSING_SAVE_ID"]), args.out)
+        return 2
+    if args.synthetic is None:
+        dump_json(_identity_blocked(["MISSING_SYNTHETIC"]), args.out)
+        return 2
+    if parse_bool(args.synthetic) is None:
+        dump_json(_identity_blocked([f"INVALID_SYNTHETIC:{args.synthetic!r}"]), args.out)
+        return 2
+    interventions = None
+    try:
+        if args.timeseries:
+            raw_rows = [l for l in Path(args.timeseries).read_text(encoding="utf-8").splitlines() if l.strip()]
+            series = []
+            load_errors = []
+            for lineno, line in enumerate(raw_rows, start=1):
+                try:
+                    series.append(json.loads(line))
+                except Exception as exc:
+                    load_errors.append(f"TIMESERIES_MALFORMED:line={lineno}:{type(exc).__name__}")
+            if load_errors:
+                dump_json(_identity_blocked(load_errors, revision=args.revision), args.out)
+                return 2
+        else:
+            payload = load_json(args.input)
+            if isinstance(payload, list):
+                series = payload
+            elif isinstance(payload, dict):
+                series = payload.get("series", [])
+                interventions = payload.get("interventions")
+            else:
+                dump_json(_identity_blocked(["INVALID_INPUT_ROOT"], revision=args.revision), args.out)
+                return 2
+    except Exception as exc:
+        dump_json(_identity_blocked([f"INPUT_ERROR:{type(exc).__name__}:{exc}"], revision=args.revision),
+                  args.out)
+        return 2
+    th = {}
+    for s in args.threshold:
+        if "=" in s:
+            k, v = s.split("=", 1)
+            lim, _, dr = v.partition(":")
+            th[k] = {"limit": float(lim), "direction": dr or "above"}
+    res = forecast(series, th, interventions=interventions, save_id=args.save_id,
+                   run_id=args.run_id, synthetic=args.synthetic, revision=args.revision,
+                   strict_identity=True)
+    dump_json(res, args.out)
+    if res.get("identity_errors"):
+        return 2
+    return 0 if res.get("ok") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

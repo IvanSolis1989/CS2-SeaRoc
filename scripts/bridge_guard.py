@@ -1,0 +1,669 @@
+#!/usr/bin/env python3
+"""Controlled HTTP wrapper for the local CS2MCP bridge.
+
+This module is the single sanctioned HTTP path for cooperative project roles:
+
+- Read-only GET: explicit whitelist for authorized read-only roles
+  (``snapshot-analyst`` and ``carto-visual-inspector``).
+- Mutating POST: only ``builder-ops`` with a valid active
+  ``logs/work-order.lock`` (owner/token/save_id/run_id/wo_id/synthetic/revision)
+  and a matching lock token; restricted to the known mutating bridge paths.
+- ``BRIDGE_URL`` / ``CS2_BRIDGE_URL`` parsing is strict: loopback aliases only
+  (``127.0.0.1``, ``127.1``, ``localhost``, ``[::1]`` and equivalent loopback
+  forms), normalized port 8642, no userinfo/credentials, no query/fragment or
+  path prefix in the base URL.
+
+This is a cooperative execution boundary (prompt + config + hook + guard), not
+an OS firewall and not a defense against malicious arbitrary code. The CLI is
+validate-only by default and never performs a network request unless
+``--execute`` is passed. Python callers use ``authorize_request`` for pure
+validation or ``guarded_request`` with an injectable transport for tests.
+"""
+from __future__ import annotations
+
+import argparse
+import hmac
+import ipaddress
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import work_order_lock  # noqa: E402
+
+DEFAULT_BRIDGE_URL = "http://127.0.0.1:8642"
+EXPECTED_PORT = 8642
+DEFAULT_LOCK_PATH = ROOT / "logs" / "work-order.lock"
+WRITER_ROLE = "builder-ops"
+READ_ONLY_ROLES = frozenset({"snapshot-analyst", "carto-visual-inspector"})
+ALLOWED_ROLES = READ_ONLY_ROLES | {WRITER_ROLE}
+MAX_BODY_BYTES = 1024 * 1024
+
+# Read-only GET routes from the CS2MCP bridge route table (RequestHandlers.cs).
+READ_ONLY_GET_PATHS = frozenset({
+    "/ping",
+    "/state",
+    "/game/maps",
+    "/game/saves",
+    "/game/themes",
+    "/city/overview",
+    "/city/demand",
+    "/city/budget",
+    "/city/services",
+    "/city/labor",
+    "/city/statistics",
+    "/city/taxes",
+    "/city/policies",
+    "/city/service-budgets",
+    "/prefabs",
+    "/prefabs/info",
+    "/zones",
+    "/city/buildings",
+    "/city/buildings/near",
+    "/city/roads",
+    "/city/road-graph",
+    "/city/loan",
+    "/city/fees",
+    "/city/objects",
+    "/city/traffic",
+    "/city/vehicles",
+    "/city/production",
+    "/city/resources",
+    "/city/terrain",
+    "/city/gridmap",
+    "/city/zoning",
+    "/city/zoning/cells",
+    "/city/notifications",
+    "/city/mapdata",
+    "/entity/inspect",
+    "/ui/popups",
+    "/city/tiles",
+    "/city/tiles/list",
+    "/districts",
+    "/districts/detail",
+    "/district/policies",
+    "/infoviews",
+    "/screenshot",
+    "/transit/stops",
+    "/transit/lines",
+    "/transit/lines/policies",
+    "/transit/lines/vehicles",
+    "/camera",
+    "/build/specialized-area/list",
+    "/build/grid/status",
+    "/build/tools/status",
+})
+
+# Known mutating POST routes (must match IsMutatingPath / RequestHandlers.cs).
+MUTATING_POST_PATHS = frozenset({
+    "/build/demolish",
+    "/build/district",
+    "/build/district/delete",
+    "/build/district/rename",
+    "/build/district/reshape",
+    "/build/grid",
+    "/build/grid/cancel",
+    "/build/junction",
+    "/build/net/replace",
+    "/build/place",
+    "/build/place/roadside",
+    "/build/place/shoreline",
+    "/build/road",
+    "/build/road/connect",
+    "/build/road/replace",
+    "/build/specialized-area",
+    "/build/upgrade",
+    "/build/zone",
+    "/camera/set",
+    "/city/fees/set",
+    "/city/loan/set",
+    "/city/policies/set",
+    "/city/service-budgets/set",
+    "/city/taxes/resource",
+    "/city/taxes/set",
+    "/city/tiles/buy",
+    "/district/policies/set",
+    "/game/load",
+    "/game/new",
+    "/game/save",
+    "/sim/control",
+    "/sim/run",
+    "/transit/lines/create",
+    "/transit/lines/delete",
+    "/transit/lines/policies/set",
+    "/transit/lines/vehicles/set",
+    "/transit/routes/create",
+    "/transit/stops/place",
+    "/ui/popups/dismiss",
+    "/ui/popups/set",
+})
+
+
+class BridgeGuardError(RuntimeError):
+    """Base error with a stable machine-readable code."""
+
+    exit_code = 1
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(message)
+
+
+class BridgeUrlError(BridgeGuardError):
+    exit_code = 2
+
+
+class BridgeAuthError(BridgeGuardError):
+    exit_code = 3
+
+
+class BridgeLockError(BridgeAuthError):
+    exit_code = 3
+
+
+class BridgePathError(BridgeGuardError):
+    exit_code = 4
+
+
+class BridgeMethodError(BridgeGuardError):
+    exit_code = 4
+
+
+class BridgeRequestError(BridgeGuardError):
+    exit_code = 4
+
+
+class BridgeTransportError(BridgeGuardError):
+    exit_code = 5
+
+
+def _parse_legacy_ipv4(host: str) -> int | None:
+    """Parse inet_aton-style IPv4 forms (127.1, 127.0.1, 0x7f000001, 0177.0.0.1)."""
+    parts = host.split(".")
+    if not 1 <= len(parts) <= 4:
+        return None
+    values: list[int] = []
+    for part in parts:
+        if not part:
+            return None
+        if re.fullmatch(r"0[xX][0-9a-fA-F]+", part):
+            value = int(part, 16)
+        elif re.fullmatch(r"0[0-7]*", part) and len(part) > 1:
+            value = int(part, 8)
+        elif re.fullmatch(r"[0-9]+", part):
+            value = int(part, 10)
+        else:
+            return None
+        values.append(value)
+    if len(values) == 1:
+        return values[0] if values[0] <= 0xFFFFFFFF else None
+    if any(value > 0xFF for value in values[:-1]):
+        return None
+    remaining = 4 - (len(values) - 1)
+    if values[-1] >= (1 << (8 * remaining)):
+        return None
+    addr = 0
+    for value in values[:-1]:
+        addr = (addr << 8) | value
+    return (addr << (8 * remaining)) | values[-1]
+
+
+def _is_loopback_host(host: str) -> bool:
+    if not isinstance(host, str) or not host or not host.isascii():
+        return False
+    lowered = host.lower()
+    if lowered == "localhost":
+        return True
+    if "%" in lowered:
+        return False
+    try:
+        addr = ipaddress.ip_address(lowered)
+    except ValueError:
+        addr = None
+    if isinstance(addr, ipaddress.IPv4Address):
+        return addr in ipaddress.ip_network("127.0.0.0/8")
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return addr.ipv4_mapped in ipaddress.ip_network("127.0.0.0/8")
+        return addr.is_loopback
+    legacy = _parse_legacy_ipv4(lowered)
+    return legacy is not None and (legacy >> 24) == 127
+
+
+def _split_host_port(netloc: str, scheme: str) -> tuple[str, int]:
+    if not netloc or not netloc.isascii():
+        raise BridgeUrlError("BRIDGE_URL_INVALID", "BRIDGE_URL has an invalid network location")
+    if "[" in netloc or "]" in netloc:
+        if not netloc.startswith("["):
+            raise BridgeUrlError("BRIDGE_URL_INVALID", "malformed bracketed IPv6 host in BRIDGE_URL")
+        end = netloc.find("]")
+        if end < 0:
+            raise BridgeUrlError("BRIDGE_URL_INVALID", "unclosed IPv6 bracket in BRIDGE_URL")
+        host = netloc[1:end]
+        rest = netloc[end + 1:]
+        if rest == "":
+            port_raw = None
+        elif rest.startswith(":"):
+            port_raw = rest[1:]
+            if port_raw == "":
+                raise BridgeUrlError("BRIDGE_PORT_FORBIDDEN", "BRIDGE_URL has an empty port")
+        else:
+            raise BridgeUrlError("BRIDGE_URL_INVALID", "malformed host/port in BRIDGE_URL")
+        if "%" in host:
+            raise BridgeUrlError("BRIDGE_URL_INVALID", "IPv6 zone identifiers are not allowed in BRIDGE_URL")
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError as exc:
+            raise BridgeUrlError("BRIDGE_URL_INVALID", "invalid IPv6 literal in BRIDGE_URL") from exc
+    else:
+        if netloc.count(":") > 1:
+            raise BridgeUrlError("BRIDGE_URL_INVALID", "unbracketed IPv6 host in BRIDGE_URL")
+        if ":" in netloc:
+            host, port_raw = netloc.rsplit(":", 1)
+            if not host:
+                raise BridgeUrlError("BRIDGE_URL_INVALID", "BRIDGE_URL host is empty")
+            if port_raw == "":
+                raise BridgeUrlError("BRIDGE_PORT_FORBIDDEN", "BRIDGE_URL has an empty port")
+        else:
+            host, port_raw = netloc, None
+    if port_raw is None:
+        port = 80 if scheme == "http" else 443
+    else:
+        if not re.fullmatch(r"[0-9]{1,5}", port_raw):
+            raise BridgeUrlError("BRIDGE_PORT_FORBIDDEN", "BRIDGE_URL port must be decimal digits")
+        port = int(port_raw)
+        if not 1 <= port <= 65535:
+            raise BridgeUrlError("BRIDGE_PORT_FORBIDDEN", "BRIDGE_URL port is out of range")
+    if port != EXPECTED_PORT:
+        raise BridgeUrlError(
+            "BRIDGE_PORT_FORBIDDEN",
+            f"normalized BRIDGE_URL port must be {EXPECTED_PORT}, got {port}",
+        )
+    return host, port
+
+
+def parse_bridge_url(
+    url: str | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Strictly parse and normalize the bridge base URL.
+
+    Returns ``{"scheme", "host", "port", "base_url", "source"}`` where
+    ``host`` is canonicalized to ``127.0.0.1`` and ``port`` to ``8642``.
+    """
+    env = os.environ if environ is None else environ
+    if url is None:
+        if "CS2_BRIDGE_URL" in env:
+            raw = env["CS2_BRIDGE_URL"]
+            source = "CS2_BRIDGE_URL"
+            if not isinstance(raw, str) or not raw:
+                raise BridgeUrlError("BRIDGE_URL_INVALID", "CS2_BRIDGE_URL is empty")
+        else:
+            raw = DEFAULT_BRIDGE_URL
+            source = "default"
+    else:
+        raw = url
+        source = "argument"
+    if not isinstance(raw, str) or not raw:
+        raise BridgeUrlError("BRIDGE_URL_INVALID", "BRIDGE_URL must be a non-empty string")
+    if any(ch.isspace() for ch in raw) or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise BridgeUrlError("BRIDGE_URL_INVALID", "BRIDGE_URL must not contain whitespace or control characters")
+    if "\\" in raw:
+        raise BridgeUrlError("BRIDGE_URL_INVALID", "BRIDGE_URL must not contain backslashes")
+    try:
+        parts = urllib.parse.urlsplit(raw)
+    except ValueError as exc:
+        raise BridgeUrlError("BRIDGE_URL_INVALID", "malformed BRIDGE_URL") from exc
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise BridgeUrlError("BRIDGE_URL_INVALID", "BRIDGE_URL scheme must be http or https")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise BridgeUrlError("BRIDGE_CREDENTIAL_FORBIDDEN", "credentials/userinfo in BRIDGE_URL are forbidden")
+    if parts.query or parts.fragment or "?" in raw or "#" in raw:
+        raise BridgeUrlError("BRIDGE_URL_INVALID", "BRIDGE_URL must not contain query or fragment")
+    if parts.path not in ("", "/"):
+        raise BridgeUrlError("BRIDGE_URL_INVALID", "BRIDGE_URL must not contain a path prefix")
+    host, port = _split_host_port(parts.netloc, scheme)
+    if not _is_loopback_host(host):
+        raise BridgeUrlError("BRIDGE_HOST_FORBIDDEN", f"BRIDGE_URL host must be loopback, got {host!r}")
+    return {
+        "scheme": scheme,
+        "host": "127.0.0.1",
+        "port": port,
+        "base_url": f"{scheme}://127.0.0.1:{port}",
+        "source": source,
+    }
+
+
+def normalize_bridge_url(
+    url: str | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> str:
+    return str(parse_bridge_url(url, environ=environ)["base_url"])
+
+
+def _validate_request_target(path: Any) -> str:
+    if not isinstance(path, str) or not path:
+        raise BridgePathError("BRIDGE_PATH_INVALID", "path must be a non-empty string")
+    if len(path) > 8192:
+        raise BridgePathError("BRIDGE_PATH_INVALID", "path is too long")
+    if not path.startswith("/") or path.startswith("//"):
+        raise BridgePathError("BRIDGE_PATH_INVALID", "path must start with a single '/'")
+    if any(ch.isspace() for ch in path) or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+        raise BridgePathError("BRIDGE_PATH_INVALID", "path must not contain whitespace or control characters")
+    if "\\" in path or "#" in path:
+        raise BridgePathError("BRIDGE_PATH_INVALID", "path must not contain backslashes or fragments")
+    if re.search(r"%(?:0d|0a|00|2f|5c)", path, re.I):
+        raise BridgePathError("BRIDGE_PATH_INVALID", "encoded control/slash characters are not allowed in path")
+    try:
+        parts = urllib.parse.urlsplit(path)
+    except ValueError as exc:
+        raise BridgePathError("BRIDGE_PATH_INVALID", "malformed request path") from exc
+    if parts.scheme or parts.netloc or parts.fragment:
+        raise BridgePathError("BRIDGE_PATH_INVALID", "path must be an origin-relative bridge path")
+    route = parts.path
+    if not route or route == "/":
+        raise BridgePathError("BRIDGE_PATH_INVALID", "bridge path route is empty")
+    decoded_route = urllib.parse.unquote(route)
+    for candidate in (route, decoded_route):
+        if any(seg in (".", "..") for seg in candidate.split("/")):
+            raise BridgePathError("BRIDGE_PATH_INVALID", "dot segments are not allowed in bridge path")
+    return route
+
+
+def validate_work_order_lock(
+    lock_token: str | None,
+    *,
+    lock_path: str | os.PathLike[str] | None = None,
+) -> dict[str, Any]:
+    """Validate the active work-order lock for builder-ops POST requests."""
+    if not isinstance(lock_token, str) or not lock_token.strip():
+        raise BridgeLockError(
+            "BRIDGE_LOCK_TOKEN_REQUIRED",
+            "builder-ops POST requires --lock-token matching the active logs/work-order.lock",
+        )
+    path = DEFAULT_LOCK_PATH if lock_path is None else Path(lock_path)
+    try:
+        record = work_order_lock.read_lock(path)
+    except work_order_lock.LockError as exc:
+        raise BridgeLockError("BRIDGE_LOCK_INVALID", f"invalid work-order lock: {exc}") from exc
+    except OSError as exc:
+        raise BridgeLockError("BRIDGE_LOCK_INVALID", "cannot read work-order lock") from exc
+    if record is None:
+        raise BridgeLockError("BRIDGE_LOCK_NOT_HELD", f"work-order lock is not held: {path}")
+    if record.get("owner") != WRITER_ROLE:
+        raise BridgeLockError("BRIDGE_LOCK_INVALID", "work-order lock owner must be builder-ops")
+    for field in ("token", "save_id", "run_id", "wo_id", "timestamp"):
+        value = record.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise BridgeLockError("BRIDGE_LOCK_INVALID", f"work-order lock field {field} must be a non-empty string")
+    if type(record.get("synthetic")) is not bool:
+        raise BridgeLockError("BRIDGE_LOCK_INVALID", "work-order lock synthetic must be an explicit boolean")
+    revision = record.get("revision")
+    if type(revision) is not int or revision < 1:
+        raise BridgeLockError("BRIDGE_LOCK_INVALID", "work-order lock revision must be a positive integer (>= 1)")
+    if not isinstance(record.get("pid"), int) or isinstance(record.get("pid"), bool):
+        raise BridgeLockError("BRIDGE_LOCK_INVALID", "work-order lock pid must be an integer")
+    expected = record["token"].encode("utf-8")
+    supplied = lock_token.encode("utf-8")
+    if not hmac.compare_digest(expected, supplied):
+        raise BridgeLockError("BRIDGE_LOCK_TOKEN_MISMATCH", "lock token does not match the active work-order lock")
+    return {
+        "owner": record["owner"],
+        "save_id": record["save_id"],
+        "run_id": record["run_id"],
+        "wo_id": record["wo_id"],
+        "synthetic": record["synthetic"],
+        "revision": revision,
+        "pid": record["pid"],
+        "timestamp": record["timestamp"],
+        "lock_path": str(path),
+    }
+
+
+def authorize_request(
+    method: Any,
+    path: Any,
+    *,
+    role: Any,
+    lock_token: str | None = None,
+    lock_path: str | os.PathLike[str] | None = None,
+    bridge_url: str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Validate and authorize a bridge request without performing network I/O."""
+    endpoint = parse_bridge_url(bridge_url, environ=environ)
+    if not isinstance(method, str) or method not in ("GET", "POST"):
+        raise BridgeMethodError("BRIDGE_METHOD_DENIED", f"method must be GET or POST, got {method!r}")
+    route = _validate_request_target(path)
+    if not isinstance(role, str) or role not in ALLOWED_ROLES:
+        raise BridgeAuthError(
+            "BRIDGE_ROLE_DENIED",
+            f"role {role!r} is not authorized for bridge HTTP; allowed: "
+            f"{sorted(READ_ONLY_ROLES)} for read-only GET and {WRITER_ROLE} for locked POST",
+        )
+    lock_summary: dict[str, Any] | None = None
+    if method == "GET":
+        if role not in READ_ONLY_ROLES:
+            raise BridgeAuthError(
+                "BRIDGE_ROLE_DENIED",
+                "GET is allowed only to authorized read-only roles: " + ", ".join(sorted(READ_ONLY_ROLES)),
+            )
+        if route not in READ_ONLY_GET_PATHS:
+            if route in MUTATING_POST_PATHS:
+                raise BridgeMethodError(
+                    "BRIDGE_METHOD_DENIED",
+                    f"mutating path {route!r} requires POST by builder-ops under work-order lock",
+                )
+            raise BridgePathError("BRIDGE_PATH_DENIED", f"path {route!r} is not in the read-only GET whitelist")
+        authorization = "read_only_get"
+    else:  # POST
+        if role != WRITER_ROLE:
+            raise BridgeAuthError(
+                "BRIDGE_ROLE_DENIED",
+                f"POST to bridge is allowed only to {WRITER_ROLE} under work-order lock",
+            )
+        if route not in MUTATING_POST_PATHS:
+            raise BridgePathError("BRIDGE_PATH_DENIED", f"path {route!r} is not in the known mutating POST whitelist")
+        lock_summary = validate_work_order_lock(lock_token, lock_path=lock_path)
+        authorization = "builder_locked_post"
+    return {
+        "allowed": True,
+        "role": role,
+        "method": method,
+        "path": path,
+        "route": route,
+        "url": f"{endpoint['base_url']}{path}",
+        "bridge": {"scheme": endpoint["scheme"], "host": endpoint["host"], "port": endpoint["port"]},
+        "authorization": authorization,
+        "lock": lock_summary,
+    }
+
+
+def _serialize_body(body: Any) -> tuple[bytes | None, str | None]:
+    if body is None:
+        return None, None
+    if isinstance(body, (dict, list)):
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        content_type = "application/json"
+    elif isinstance(body, str):
+        data = body.encode("utf-8")
+        content_type = "application/json" if body.lstrip().startswith(("{", "[")) else "text/plain; charset=utf-8"
+    elif isinstance(body, (bytes, bytearray)):
+        data = bytes(body)
+        content_type = "application/octet-stream"
+    else:
+        raise BridgeRequestError("BRIDGE_BODY_INVALID", "request body must be str, bytes, dict, list, or None")
+    if len(data) > MAX_BODY_BYTES:
+        raise BridgeRequestError("BRIDGE_BODY_TOO_LARGE", f"request body exceeds {MAX_BODY_BYTES} bytes")
+    return data, content_type
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        raise BridgeTransportError("BRIDGE_REDIRECT_BLOCKED", "bridge redirects are not allowed")
+
+
+def _urllib_transport(
+    *,
+    method: str,
+    url: str,
+    headers: Mapping[str, str],
+    body: bytes | None,
+    timeout: float,
+) -> dict[str, Any]:
+    request = urllib.request.Request(url, data=body, headers=dict(headers), method=method)
+    # Disable environment proxies and redirects so loopback/token traffic never leaks.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            raw = response.read(2_000_000)
+            return {"status": int(response.status), "body": raw.decode("utf-8", "replace")}
+    except urllib.error.HTTPError as exc:
+        raise BridgeTransportError("BRIDGE_HTTP_ERROR", f"bridge returned HTTP {exc.code}") from exc
+    except urllib.error.URLError as exc:
+        raise BridgeTransportError("BRIDGE_UNREACHABLE", f"cannot reach bridge: {exc.reason}") from exc
+    except TimeoutError as exc:
+        raise BridgeTransportError("BRIDGE_TIMEOUT", "bridge request timed out") from exc
+
+
+def guarded_request(
+    method: Any,
+    path: Any,
+    *,
+    role: Any,
+    lock_token: str | None = None,
+    lock_path: str | os.PathLike[str] | None = None,
+    bridge_url: str | None = None,
+    body: Any = None,
+    timeout: float = 12.0,
+    transport: Callable[..., Any] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Authorize and optionally execute a bridge request via the given transport.
+
+    Tests must pass a fake ``transport`` (or use ``authorize_request``) so no
+    real machine request is made. The default transport is urllib restricted to
+    the normalized loopback URL with proxies and redirects disabled.
+    """
+    auth = authorize_request(
+        method,
+        path,
+        role=role,
+        lock_token=lock_token,
+        lock_path=lock_path,
+        bridge_url=bridge_url,
+        environ=environ,
+    )
+    if method == "GET":
+        if body is not None:
+            raise BridgeRequestError("BRIDGE_BODY_NOT_ALLOWED", "GET request must not include a body")
+        data, content_type = None, None
+    else:
+        data, content_type = _serialize_body(body)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < float(timeout) <= 120:
+        raise BridgeRequestError("BRIDGE_TIMEOUT_INVALID", "timeout must be a number in (0, 120] seconds")
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if content_type:
+        headers["Content-Type"] = content_type
+    env = os.environ if environ is None else environ
+    bridge_token = env.get("CS2MCP_TOKEN")
+    if isinstance(bridge_token, str) and bridge_token.strip():
+        headers["X-CS2MCP-Token"] = bridge_token.strip()
+    sender = transport or _urllib_transport
+    response = sender(method=method, url=auth["url"], headers=headers, body=data, timeout=float(timeout))
+    result: dict[str, Any] = {"executed": True, "authorization": auth}
+    if isinstance(response, dict):
+        result.update(response)
+    else:
+        result["response"] = response
+    return result
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Controlled CS2 bridge HTTP guard (cooperative execution boundary; validate-only by default)"
+    )
+    parser.add_argument("--role", required=True, help="snapshot-analyst | carto-visual-inspector | builder-ops")
+    parser.add_argument("--method", required=True, help="GET or POST")
+    parser.add_argument("--path", required=True, help="bridge path, e.g. /city/overview or /sim/control?speed=0")
+    parser.add_argument("--lock-token", default=None, help="active work-order lock token (required for builder-ops POST)")
+    parser.add_argument("--body", default=None, help="POST body (JSON string or text); GET must not have a body")
+    parser.add_argument("--timeout", type=float, default=12.0, help="request timeout seconds in (0, 120]")
+    parser.add_argument("--execute", action="store_true", help="send the HTTP request after authorization (default: no network)")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    try:
+        if args.execute:
+            result = guarded_request(
+                args.method,
+                args.path,
+                role=args.role,
+                lock_token=args.lock_token,
+                body=args.body,
+                timeout=args.timeout,
+            )
+        else:
+            auth = authorize_request(
+                args.method,
+                args.path,
+                role=args.role,
+                lock_token=args.lock_token,
+            )
+            if args.method == "GET" and args.body is not None:
+                raise BridgeRequestError("BRIDGE_BODY_NOT_ALLOWED", "GET request must not include a body")
+            if args.method == "POST":
+                _serialize_body(args.body)
+                if isinstance(args.timeout, bool) or not 0 < float(args.timeout) <= 120:
+                    raise BridgeRequestError("BRIDGE_TIMEOUT_INVALID", "timeout must be a number in (0, 120] seconds")
+            result = {"dry_run": True, "executed": False, **auth}
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    except BridgeGuardError as exc:
+        print(json.dumps({"error": exc.code, "detail": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return exc.exit_code
+    except Exception as exc:  # fail closed without echoing input/tokens
+        print(json.dumps({"error": "BRIDGE_GUARD_INTERNAL_ERROR", "detail": type(exc).__name__}, ensure_ascii=False),
+              file=sys.stderr)
+        return 1
+
+
+__all__ = [
+    "ALLOWED_ROLES",
+    "BridgeAuthError",
+    "BridgeGuardError",
+    "BridgeLockError",
+    "BridgeMethodError",
+    "BridgePathError",
+    "BridgeRequestError",
+    "BridgeTransportError",
+    "BridgeUrlError",
+    "DEFAULT_BRIDGE_URL",
+    "DEFAULT_LOCK_PATH",
+    "EXPECTED_PORT",
+    "MUTATING_POST_PATHS",
+    "READ_ONLY_GET_PATHS",
+    "READ_ONLY_ROLES",
+    "WRITER_ROLE",
+    "authorize_request",
+    "guarded_request",
+    "main",
+    "normalize_bridge_url",
+    "parse_bridge_url",
+    "validate_work_order_lock",
+]
+
+if __name__ == "__main__":
+    raise SystemExit(main())

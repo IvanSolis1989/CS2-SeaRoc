@@ -1,0 +1,66 @@
+# ---- Large offline reference archives (keep Markdown indexes/summaries) ----
+docs/papers/*.pdf
+docs/standards/*.pdf
+
+# ---- Local upstream checkouts (pin commits in docs/upstream-lock.json) ----
+vendor/
+
+# ---- Runtime outputs and local-only artifacts ----
+logs/snapshot/
+logs/maps/*.png
+logs/backups/
+logs/demo/
+logs/dashboard.html
+logs/work-order.lock
+logs/*.log
+logs/metrics/timeseries.jsonl.tmp*
+
+# ---- Python / Node / build caches ----
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+node_modules/
+dist/
+build/
+bin/
+obj/
+*.dll
+*.pdb
+*.exe
+*.so
+*.dylib
+
+# ---- Local sync backups and machine-specific config ----
+*.bak
+*.bak-sync-*
+opencode.jsonc.bak-*
+.claude/settings.local.json
+.codex/
+.local/
+.cache/
+.venv/
+venv/
+__pypackages__/
+
+# ---- Secrets / environment / personal runtime state ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.git-credentials
+*.sqlite
+*.sqlite3
+*.db
+*.tmp
+*.log
+
+# ---- OS metadata ----
+.DS_Store
+Thumbs.db
+desktop.ini

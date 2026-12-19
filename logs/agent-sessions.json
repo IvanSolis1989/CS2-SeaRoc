@@ -1,0 +1,35 @@
+{
+  "schema_version": 2,
+  "city": null,
+  "save_id": null,
+  "run_id": null,
+  "synthetic": null,
+  "identity": {
+    "city": null,
+    "save_id": null,
+    "run_id": null,
+    "synthetic": null
+  },
+  "policy": {
+    "retire_recommended_turns": 12,
+    "hard_max_turns": 15,
+    "status_rule": "ACTIVE<12; RETIRE_RECOMMENDED 12-14; MUST_RETIRE >=15"
+  },
+  "updated_at": null,
+  "agents": {
+    "road-network-agent": {"role": "planner", "book": "01", "session_id": null, "turn_count": 0, "status": "IDLE", "updated_at": null},
+    "transit-rail-agent": {"role": "planner", "book": "02", "session_id": null, "turn_count": 0, "status": "IDLE", "updated_at": null},
+    "active-parking-agent": {"role": "planner", "book": "03", "session_id": null, "turn_count": 0, "status": "IDLE", "updated_at": null},
+    "freight-logistics-agent": {"role": "planner", "book": "04", "session_id": null, "turn_count": 0, "status": "IDLE", "updated_at": null},
+    "landuse-housing-agent": {"role": "planner", "book": "05", "session_id": null, "turn_count": 0, "status": "IDLE", "updated_at": null},
+    "economy-fiscal-agent": {"role": "planner", "book": "06", "session_id": null, "turn_count": 0, "status": "IDLE", "updated_at": null},
+    "utilities-grid-agent": {"role": "planner", "book": "07", "session_id": null, "turn_count": 0, "status": "IDLE", "updated_at": null},
+    "public-services-agent": {"role": "planner", "book": "08", "session_id": null, "turn_count": 0, "status": "IDLE", "updated_at": null},
+    "eco-resilience-agent": {"role": "planner", "book": "09", "session_id": null, "turn_count": 0, "status": "IDLE", "updated_at": null},
+    "urban-design-perf-agent": {"role": "planner", "book": "10", "session_id": null, "turn_count": 0, "status": "IDLE", "updated_at": null},
+    "snapshot-analyst": {"role": "worker", "book": "runtime", "session_id": null, "turn_count": 0, "status": "IDLE", "updated_at": null},
+    "builder-ops": {"role": "worker", "book": "runtime", "session_id": null, "turn_count": 0, "status": "IDLE", "updated_at": null},
+    "carto-visual-inspector": {"role": "worker", "book": "runtime", "session_id": null, "turn_count": 0, "status": "IDLE", "updated_at": null},
+    "redteam-auditor": {"role": "worker", "book": "runtime", "session_id": null, "turn_count": 0, "status": "IDLE", "updated_at": null}
+  }
+}

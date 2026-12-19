@@ -1,0 +1,35 @@
+---
+name: cs2-city-checkup
+description: 全城只读体检：一键采集/校验/全套体检/时序前馈/出 2D 审计图/刷新市长驾驶舱，identity 隔离与 TIA 施工前判定，不改动城市。
+---
+# cs2-city-checkup — 全城只读体检 SOP
+
+## 何时用
+- 用户说"给城市做个全面体检""看看哪里堵/哪里缺服务/财政稳不稳""出一张审计图和驾驶舱"。
+- 定期巡检、施工后复测、加载新存档后的基线体检。
+
+## 身份隔离与目录纪律
+- 每轮采数/审计/报告绑定同一组 `save_id`/`run_id`/`synthetic`/`revision`；`save_id` 按存档槽稳定 ID，禁止按城市名复用画像。快照输入与 CLI 的 `--save-id`/`--run-id`/`--synthetic`/`--revision` 必须逐项一致，缺失或不一致硬阻断（`IDENTITY_*`）。
+- 正式 `logs/`（`logs/save-profile.json`、`logs/snapshot/`、`logs/metrics/timeseries.jsonl`、`logs/maps/`、`logs/dashboard.html`、`logs/spatial-registry.json`）只允许 `synthetic:false` 真机产物，保持干净。
+- 离线 demo 必须隔离在 `logs/demo/`（`synthetic:true` 独立命名空间），并显式提供完整 `save_id` 与 `run_id`（不得省略/占位/自动生成）；demo 产物不得写入正式 `logs/`，不得混入真机时序/画像/工单/驾驶舱。
+- 身份缺失、任一身份/版本字段不一致、`synthetic↔live` 混用，或时序文件出现外来 `save_id`/`synthetic` 行、缺少身份字段的匿名行，一律硬阻断（`IDENTITY_BLOCKED`/`TIMESERIES_IDENTITY_UNKNOWN`），不出绿灯报告。
+- 版本与画像政策：`economy_mode` 画像按 `save_id`+`synthetic` 持久，跨 revision 复用不失效；`profile.revision` 仅记录最近一次确认时的 revision，**不得因 `profile.revision` 与当前 `summary.revision` 不同而阻断**；current snapshot/audit_summary/map_receipt/timeseries/decisions 必须同当前 revision，跨 revision 改动须新 run 全量重扫、归档旧 revision 时序，旧产物不得接力。
+- [CS2-BRIDGE-GUARD] 桥接边界：非 builder-ops 不得直接 HTTP/socket/curl/Python/PowerShell/WebFetch 访问桥接；所有获授权 HTTP 只能经 `scripts/bridge_guard.py`（只读 GET 白名单仅限授权只读角色 snapshot-analyst/carto-visual-inspector；builder-ops 写 POST 必须持有效 `logs/work-order.lock` 且 token 匹配，并限制在 `bridge_guard.py` 已知 mutating paths）。桥接地址覆盖 `127.0.0.1:8642`、`localhost:8642`、`[::1]:8642`、`127.1:8642` 或 `CS2_BRIDGE_URL`；CS2 实时接口优先只经白名单 MCP 只读工具。此为协作式执行边界，不声称能阻止恶意任意代码，残余 OS 层风险另报；不是 OS 防火墙或隔离。
+
+## 流程
+1. 主控用自然语言确认范围与城市（如"做一次全城体检，重点看交通和财政"），不要求用户提供脚本名。
+2. snapshot-analyst 只读采集源码对齐快照：full 必须含全部 19 个 `FULL_REQUIRED_BLOCKS`（`state`、`city_overview`、`budget`、`demand`、`services`、`labor`、`roads`、`buildings`、`terrain`、`gridmaps`、`zoning`、`notifications`、`traffic`、`vehicles`、`road_graph`、`transit_stops`、`transit_lines`、`production`、`resources`），各 limit-list 块 `totalMatches`/`returned`/数组长度一致、`road_graph.roadsMatched`=`len(roads)`，并显式 `coverage={scope:"full",complete:true}`（**仅是范围声明，缺块/自报 full → `MISSING_REQUIRED_BLOCK`/`COVERAGE_INCOMPLETE` 不放行**）；携带 `save_id`/`run_id`/`synthetic:false`/`revision` 存 `logs/snapshot/raw_*.json`，并与 CLI 参数一致。
+3. 运行一键体检 `python scripts/run_audit.py --profile full --input <raw.json> --save-id <save_id> --run-id <run_id> --synthetic false --revision <revision> --state-profile logs/save-profile.json --timeseries logs/metrics/timeseries.jsonl`（交通/经济/市政/探测可分别用 traffic/economy/utility/probe；套餐步骤以 `SUITES` 为准：traffic 不含 city_systems）。**仅 `full` 且 `FULL_REQUIRED_BLOCKS` 齐全可输出施工放行语义的 `build_allowed`；traffic/economy/utility/probe 只诊断，不得产出 `build_allowed=true` 或作为施工依据；缺块/自报 full 判 `MISSING_REQUIRED_BLOCK`/`COVERAGE_INCOMPLETE`，任一专项 `health_ok=false`（含 `service_coverage` DATA_MISSING）判 `STEP_HEALTH_FAIL`/`CITY_HEALTH_NOT_OK` 阻断 build。** 产出 `logs/snapshot/audit_*.json` 与总索引 `logs/snapshot/audit_summary.json`。**run_id 统一口径：显式 `--run-id <run_id>` 严格只过滤该 run_id 行；缺省不传 `--run-id` 时同 `save_id`+`synthetic` 多 run 历史行全部参与斜率；summary/map_receipt/decisions 仍绑定当前 run_id**（demo 仍必须显式完整 `run_id`）。
+4. 若时序文件 `logs/metrics/timeseries.jsonl` 有新增，追加带 `save_id`/`run_id`/`synthetic` 身份与当前 `revision`、`interventions` 的本轮指标，demo 行同样带完整 `run_id` 且只写 `logs/demo/metrics/timeseries.jsonl`；时序出现缺少身份的匿名行、外来 `save_id`/`synthetic` 行或与当前 `revision` 不一致的行必须硬阻断并先修正/归档来源，不得静默过滤后放行。`service_coverage` 无需求点口径：人口 0–5000 且确无需求点 → `BOOTSTRAP`（NOT_APPLICABLE，仅冷启动基线，不伪造 100% 覆盖）；人口缺失或 >5000（如 26000）→ `DATA_MISSING`（ok=false、health_ok=false）阻断 build。随后运行前馈，检查 `IN_COOLDOWN` 与 `T1_REDLINE_OVERRIDE`（T1 存亡红线立即处置）。
+5. 盲区必须保持 `UNOBSERVABLE_MANUAL_CHECK` 并附人工面板提示；只有人类逐项查看游戏面板后，才可对当前 blind ID 精确传 `--manual-check-confirm METRIC`（可重复、一次一个，如 `--manual-check-confirm traffic_v_c_queue_lanes_speed`），使该项标 `MANUAL_CONFIRMED`。禁止 `all`/`*`/通配；`synthetic` 不自动豁免；未列出的盲区仍阻断；`--manual-check-confirm` 不可覆盖 T1/breached/身份阻断/TIA 拒绝。**严禁为凑绿灯批量清空盲区或未经面板核对编造确认。** 当 `road_centerline_geometry=ENDPOINTS_ONLY` 时，必须人工截图复核后单独传 `--manual-check-confirm road_centerline_geometry`，不能由 v/c、冬季峰值等其它指标清单替代或顺带清除。
+6. 若存在 `road_centerline_geometry=ENDPOINTS_ONLY/UNOBSERVABLE`（仅缺曲线控制点 b/c，start/end 含 x,y,z，不是缺 y），曲线几何/穿区判断不得以弦线绿灯，必须交人工截图复核并在图/回执中标注待复核，同时逐项确认 `road_centerline_geometry`。
+7. 唤醒 carto-visual-inspector 生成 2D 审计图到 `logs/maps/`，再刷新 `logs/dashboard.html`（`render_dashboard.py` 即使仅画像 profile-only 也必须显式完整 `--save-id`/`--run-id`/`--synthetic`/`--revision`，不得省略 `run_id`）；刷新前核对 summary/map_receipt/decisions 属于当前 `save_id`/`run_id`/`synthetic` 且与当前 `revision` 一致；时序行须身份完整且同 `save_id`+`synthetic`+当前 `revision`，缺省保留多 run 历史参与斜率、显式 `--run-id` 仅作 forecast 单 run 切片。**economy_mode 画像按 `save_id`+`synthetic` 持久，跨 run/revision 复用不得因 `profile.run_id` 或 `profile.revision` 与当前不同而失效/阻断。**
+8. 主控只读总索引与图，向用户汇报：模式、问题总数/严重度、Top5、盲区（`UNOBSERVABLE_MANUAL_CHECK` + 人工面板提示）、已人工确认指标清单（`manual_confirmed_metrics` 及面板证据）、建议唤醒的规划局。
+
+## TIA 施工前判定（体检不替代门禁）
+- 体检/审计只提供证据，不替代施工前 `tia_admission` 判定。
+- 高密住宅、地标/枢纽/商业加密前必须由对口规划局做 TIA 施工前判定：单次 ≤2 个完整街坊、新增人口 ≤现有人口 10%–15%（0 人口白纸走 bootstrap 固定上限，默认 ≤1200）、v/c 经人工确认且 ≤0.85；任一缺失/未确认/超限即 DENY，脚本事后 20%/35% 告警不是准入绿灯。
+- `--manual-check-confirm` 只改 observability 的盲区确认状态，不能替代或覆盖 `tia_admission` 判定；TIA 拒绝（`TIA_ADMISSION_BLOCKED`）必须由施工前 TIA 门禁解除。
+
+## 验收
+- `audit_summary.json` 全部步骤有状态；仅 `full` 且 19 个 `FULL_REQUIRED_BLOCKS` 齐全可给出 `build_allowed`，缺块/自报 full 判 `MISSING_REQUIRED_BLOCK`/`COVERAGE_INCOMPLETE` 不放行，traffic/economy/utility/probe 未被当作施工放行，专项 `health_ok=false` 已阻断 build；`service_coverage` 人口 0–5000 无需求点才 BOOTSTRAP、人口缺失或 >5000（含 26000）为 DATA_MISSING 且未放行；盲区未被当成 0/绿灯，任何 `MANUAL_CONFIRMED` 均有逐项人工面板证据且无批量通配；`ENDPOINTS_ONLY` 已单独确认 `road_centerline_geometry`（未被其它指标清单替代）；显式 `--run-id` 严格单 run、缺省同 save_id+synthetic 多 run 历史口径已说明且 summary/map/decisions 绑定当前 run_id；外来/匿名/异 revision 时序行已硬阻断；输入与 CLI 身份/版本一致且 demo 有完整 `run_id`；economy_mode 画像跨 run/revision 持久，不因 profile.revision 与 summary revision 不同而阻断；地图与 dashboard 已刷新且 profile-only 也带完整 run_id；主控未直接读原始 JSON；正式 `logs/` 无 demo 污染。

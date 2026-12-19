@@ -1,0 +1,477 @@
+{
+  "schema_version": 2,
+  "generated_at": "20261219-174705",
+  "single_writer": "builder-ops",
+  "agent_count": 14,
+  "permission_model": {
+    "game_writer": "builder-ops",
+    "report_only_writer": "redteam-auditor",
+    "report_write_path": "logs/manual-audit-report.md",
+    "shell_users": [
+      "builder-ops",
+      "carto-visual-inspector",
+      "snapshot-analyst"
+    ],
+    "cs2_readonly_users": [
+      "carto-visual-inspector",
+      "snapshot-analyst"
+    ],
+    "http_bridge_guard_marker": "[CS2-BRIDGE-GUARD]",
+    "http_bridge_guard_script": "scripts/bridge_guard.py",
+    "http_bridge_denied": [
+      "http://127.0.0.1:8642",
+      "http://localhost:8642",
+      "http://127.1:8642",
+      "http://[::1]:8642",
+      "CS2_BRIDGE_URL"
+    ],
+    "http_bridge_read_roles": [
+      "carto-visual-inspector",
+      "snapshot-analyst"
+    ],
+    "http_bridge_write_role": "builder-ops",
+    "http_bridge_guard_cli_default": "validate-only (no network unless --execute)",
+    "http_bridge_cooperative_boundary": "prompt+config+hook+guard cooperative execution boundary; does not stop malicious arbitrary code; residual OS-layer risk reported separately",
+    "work_order_lock": "logs/work-order.lock",
+    "work_order_lock_script": "scripts/work_order_lock.py",
+    "work_order_lock_fields": [
+      "owner",
+      "token",
+      "save_id",
+      "run_id",
+      "wo_id",
+      "synthetic",
+      "revision",
+      "pid",
+      "timestamp"
+    ],
+    "work_order_lock_owner": "builder-ops",
+    "work_order_lock_save_id": "non-empty string",
+    "work_order_lock_run_id": "non-empty string",
+    "work_order_lock_wo_id": "non-empty string",
+    "work_order_lock_synthetic": "explicit bool true/false",
+    "work_order_lock_revision": "positive integer >= 1",
+    "opencode_enforcement": "V2 ordered permissions: top-level deny + per-agent least-privilege allow appended last",
+    "claude_enforcement": "PreToolUse agent_type hook + per-subagent tools allowlists + path-scoped redteam write"
+  },
+  "agents": {
+    "road-network-agent": {
+      "file": "docs/agents/road-network-agent.md",
+      "role": "planner",
+      "book": "01-highway-and-grid.md",
+      "write": false,
+      "has_write_tools": false,
+      "has_shell_tool": false,
+      "write_scope": null,
+      "permission_domain": "readonly_planner",
+      "model_tier": "planning_reasoning",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "mcp__cities2-kb__search_encyclopedia",
+        "mcp__cities2-kb__get_encyclopedia_entry",
+        "mcp__cities2-kb__source_status"
+      ],
+      "kv_static_prefix": true,
+      "output_limit_lines": 20
+    },
+    "transit-rail-agent": {
+      "file": "docs/agents/transit-rail-agent.md",
+      "role": "planner",
+      "book": "02-rail-and-transit.md",
+      "write": false,
+      "has_write_tools": false,
+      "has_shell_tool": false,
+      "write_scope": null,
+      "permission_domain": "readonly_planner",
+      "model_tier": "planning_reasoning",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "mcp__cities2-kb__search_encyclopedia",
+        "mcp__cities2-kb__get_encyclopedia_entry",
+        "mcp__cities2-kb__source_status"
+      ],
+      "kv_static_prefix": true,
+      "output_limit_lines": 20
+    },
+    "active-parking-agent": {
+      "file": "docs/agents/active-parking-agent.md",
+      "role": "planner",
+      "book": "03-active-and-parking.md",
+      "write": false,
+      "has_write_tools": false,
+      "has_shell_tool": false,
+      "write_scope": null,
+      "permission_domain": "readonly_planner",
+      "model_tier": "planning_reasoning",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "mcp__cities2-kb__search_encyclopedia",
+        "mcp__cities2-kb__get_encyclopedia_entry",
+        "mcp__cities2-kb__source_status"
+      ],
+      "kv_static_prefix": true,
+      "output_limit_lines": 20
+    },
+    "freight-logistics-agent": {
+      "file": "docs/agents/freight-logistics-agent.md",
+      "role": "planner",
+      "book": "04-freight-and-ports.md",
+      "write": false,
+      "has_write_tools": false,
+      "has_shell_tool": false,
+      "write_scope": null,
+      "permission_domain": "readonly_planner",
+      "model_tier": "planning_reasoning",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "mcp__cities2-kb__search_encyclopedia",
+        "mcp__cities2-kb__get_encyclopedia_entry",
+        "mcp__cities2-kb__source_status"
+      ],
+      "kv_static_prefix": true,
+      "output_limit_lines": 20
+    },
+    "landuse-housing-agent": {
+      "file": "docs/agents/landuse-housing-agent.md",
+      "role": "planner",
+      "book": "05-zoning-and-housing.md",
+      "write": false,
+      "has_write_tools": false,
+      "has_shell_tool": false,
+      "write_scope": null,
+      "permission_domain": "readonly_planner",
+      "model_tier": "planning_reasoning",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "mcp__cities2-kb__search_encyclopedia",
+        "mcp__cities2-kb__get_encyclopedia_entry",
+        "mcp__cities2-kb__source_status"
+      ],
+      "kv_static_prefix": true,
+      "output_limit_lines": 20
+    },
+    "economy-fiscal-agent": {
+      "file": "docs/agents/economy-fiscal-agent.md",
+      "role": "planner",
+      "book": "06-economy-and-fiscal.md",
+      "write": false,
+      "has_write_tools": false,
+      "has_shell_tool": false,
+      "write_scope": null,
+      "permission_domain": "readonly_planner",
+      "model_tier": "planning_reasoning",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "mcp__cities2-kb__search_encyclopedia",
+        "mcp__cities2-kb__get_encyclopedia_entry",
+        "mcp__cities2-kb__source_status"
+      ],
+      "kv_static_prefix": true,
+      "output_limit_lines": 20
+    },
+    "utilities-grid-agent": {
+      "file": "docs/agents/utilities-grid-agent.md",
+      "role": "planner",
+      "book": "07-utilities-lifelines.md",
+      "write": false,
+      "has_write_tools": false,
+      "has_shell_tool": false,
+      "write_scope": null,
+      "permission_domain": "readonly_planner",
+      "model_tier": "planning_reasoning",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "mcp__cities2-kb__search_encyclopedia",
+        "mcp__cities2-kb__get_encyclopedia_entry",
+        "mcp__cities2-kb__source_status"
+      ],
+      "kv_static_prefix": true,
+      "output_limit_lines": 20
+    },
+    "public-services-agent": {
+      "file": "docs/agents/public-services-agent.md",
+      "role": "planner",
+      "book": "08-society-and-services.md",
+      "write": false,
+      "has_write_tools": false,
+      "has_shell_tool": false,
+      "write_scope": null,
+      "permission_domain": "readonly_planner",
+      "model_tier": "planning_reasoning",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "mcp__cities2-kb__search_encyclopedia",
+        "mcp__cities2-kb__get_encyclopedia_entry",
+        "mcp__cities2-kb__source_status"
+      ],
+      "kv_static_prefix": true,
+      "output_limit_lines": 20
+    },
+    "eco-resilience-agent": {
+      "file": "docs/agents/eco-resilience-agent.md",
+      "role": "planner",
+      "book": "09-ecology-and-resilience.md",
+      "write": false,
+      "has_write_tools": false,
+      "has_shell_tool": false,
+      "write_scope": null,
+      "permission_domain": "readonly_planner",
+      "model_tier": "planning_reasoning",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "mcp__cities2-kb__search_encyclopedia",
+        "mcp__cities2-kb__get_encyclopedia_entry",
+        "mcp__cities2-kb__source_status"
+      ],
+      "kv_static_prefix": true,
+      "output_limit_lines": 20
+    },
+    "urban-design-perf-agent": {
+      "file": "docs/agents/urban-design-perf-agent.md",
+      "role": "planner",
+      "book": "10-aesthetics-policy-perf.md",
+      "write": false,
+      "has_write_tools": false,
+      "has_shell_tool": false,
+      "write_scope": null,
+      "permission_domain": "readonly_planner",
+      "model_tier": "planning_reasoning",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "mcp__cities2-kb__search_encyclopedia",
+        "mcp__cities2-kb__get_encyclopedia_entry",
+        "mcp__cities2-kb__source_status"
+      ],
+      "kv_static_prefix": true,
+      "output_limit_lines": 20
+    },
+    "snapshot-analyst": {
+      "file": "docs/agents/snapshot-analyst.md",
+      "role": "worker",
+      "book": "none",
+      "write": false,
+      "has_write_tools": false,
+      "has_shell_tool": true,
+      "write_scope": null,
+      "permission_domain": "shell_reader",
+      "model_tier": "runtime_worker",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash",
+        "mcp__cities2-kb__search_encyclopedia",
+        "mcp__cities2-kb__get_encyclopedia_entry",
+        "mcp__cities2-kb__source_status",
+        "mcp__cs2__ping",
+        "mcp__cs2__game_state",
+        "mcp__cs2__city_overview",
+        "mcp__cs2__demand",
+        "mcp__cs2__screenshot",
+        "mcp__cs2__budget",
+        "mcp__cs2__city_services",
+        "mcp__cs2__labor",
+        "mcp__cs2__statistics",
+        "mcp__cs2__get_taxes",
+        "mcp__cs2__policies",
+        "mcp__cs2__service_budgets",
+        "mcp__cs2__find_prefabs",
+        "mcp__cs2__list_buildings",
+        "mcp__cs2__list_zones",
+        "mcp__cs2__list_roads",
+        "mcp__cs2__get_camera",
+        "mcp__cs2__terrain",
+        "mcp__cs2__gridmap",
+        "mcp__cs2__zoning",
+        "mcp__cs2__notifications",
+        "mcp__cs2__inspect",
+        "mcp__cs2__get_loan",
+        "mcp__cs2__get_fees",
+        "mcp__cs2__list_objects",
+        "mcp__cs2__tiles_info",
+        "mcp__cs2__list_districts",
+        "mcp__cs2__district_policies",
+        "mcp__cs2__list_transit_stops",
+        "mcp__cs2__production",
+        "mcp__cs2__resources",
+        "mcp__cs2__list_transit_lines",
+        "mcp__cs2__list_map_tiles",
+        "mcp__cs2__traffic",
+        "mcp__cs2__vehicles",
+        "mcp__cs2__road_graph",
+        "mcp__cs2__prefab_info",
+        "mcp__cs2__buildings_near",
+        "mcp__cs2__line_policies",
+        "mcp__cs2__line_vehicles",
+        "mcp__cs2__popups",
+        "mcp__cs2__wait_simulation",
+        "mcp__cs2__grid_status",
+        "mcp__cs2__district_detail",
+        "mcp__cs2__tool_status"
+      ],
+      "kv_static_prefix": true,
+      "output_limit_lines": 20
+    },
+    "builder-ops": {
+      "file": "docs/agents/builder-ops.md",
+      "role": "worker",
+      "book": "none",
+      "write": true,
+      "has_write_tools": true,
+      "has_shell_tool": true,
+      "write_scope": null,
+      "permission_domain": "game_writer",
+      "model_tier": "runtime_worker",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash",
+        "mcp__cs2__*",
+        "mcp__cities2-kb__search_encyclopedia",
+        "mcp__cities2-kb__get_encyclopedia_entry"
+      ],
+      "kv_static_prefix": true,
+      "output_limit_lines": 15
+    },
+    "carto-visual-inspector": {
+      "file": "docs/agents/carto-visual-inspector.md",
+      "role": "worker",
+      "book": "none",
+      "write": false,
+      "has_write_tools": false,
+      "has_shell_tool": true,
+      "write_scope": null,
+      "permission_domain": "shell_reader",
+      "model_tier": "runtime_worker",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash",
+        "mcp__cs2__get_camera",
+        "mcp__cs2__set_camera",
+        "mcp__cs2__screenshot",
+        "mcp__cs2__game_state",
+        "mcp__cs2__list_roads",
+        "mcp__cs2__list_buildings",
+        "mcp__cs2__gridmap",
+        "mcp__cs2__terrain",
+        "mcp__cs2__traffic"
+      ],
+      "kv_static_prefix": true,
+      "output_limit_lines": 20
+    },
+    "redteam-auditor": {
+      "file": "docs/agents/redteam-auditor.md",
+      "role": "worker",
+      "book": "none",
+      "write": false,
+      "has_write_tools": true,
+      "has_shell_tool": false,
+      "write_scope": "logs/manual-audit-report.md",
+      "permission_domain": "report_writer",
+      "model_tier": "deep_reasoning",
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Write",
+        "mcp__cities2-kb__search_encyclopedia",
+        "mcp__cities2-kb__get_encyclopedia_entry",
+        "mcp__cities2-kb__source_status"
+      ],
+      "kv_static_prefix": true,
+      "output_limit_lines": 20
+    }
+  },
+  "skills": [
+    {
+      "name": "cs2-city-checkup",
+      "source": "docs/skills/cs2-city-checkup/SKILL.md",
+      "description": "全城只读体检：一键采集/校验/全套体检/时序前馈/出 2D 审计图/刷新市长驾驶舱，identity 隔离与 TIA 施工前判定，不改动城市。",
+      "targets": [
+        ".claude/skills/cs2-city-checkup/SKILL.md",
+        ".opencode/skills/cs2-city-checkup/SKILL.md",
+        ".agents/skills/cs2-city-checkup/SKILL.md"
+      ]
+    },
+    {
+      "name": "cs2-fix-traffic",
+      "source": "docs/skills/cs2-fix-traffic/SKILL.md",
+      "description": "立体治堵闭环：先体检定位拥堵，按客货分离→立体分流→停车拦截→公交分流→路口渠化分层治理，先慢深思再原子施工与复测。",
+      "targets": [
+        ".claude/skills/cs2-fix-traffic/SKILL.md",
+        ".opencode/skills/cs2-fix-traffic/SKILL.md",
+        ".agents/skills/cs2-fix-traffic/SKILL.md"
+      ]
+    },
+    {
+      "name": "cs2-live-probe",
+      "source": "docs/skills/cs2-live-probe/SKILL.md",
+      "description": "进游戏首次只读对表：未锁定存档前先做只读探测、身份绑定、源码能力对表与人工面板确认，含 BRIDGE_OFFLINE 纯截图参谋降级，不施工、不写档。",
+      "targets": [
+        ".claude/skills/cs2-live-probe/SKILL.md",
+        ".opencode/skills/cs2-live-probe/SKILL.md",
+        ".agents/skills/cs2-live-probe/SKILL.md"
+      ]
+    },
+    {
+      "name": "cs2-plan-district",
+      "source": "docs/skills/cs2-plan-district/SKILL.md",
+      "description": "新区开荒总规：先查可建地块与坡度分级、定模式与骨架、走 System 2 稀疏多局会诊与 TIA 施工前判定，再先路后楼分期施工。",
+      "targets": [
+        ".claude/skills/cs2-plan-district/SKILL.md",
+        ".opencode/skills/cs2-plan-district/SKILL.md",
+        ".agents/skills/cs2-plan-district/SKILL.md"
+      ]
+    }
+  ],
+  "capability_matrix": {
+    "total": 81,
+    "source_direct": 36,
+    "derived": 21,
+    "blind": 24
+  },
+  "permission_check": {
+    "writers": [
+      "builder-ops"
+    ],
+    "report_writers": [
+      "redteam-auditor"
+    ],
+    "cs2_non_writer_users": [
+      "carto-visual-inspector",
+      "snapshot-analyst"
+    ],
+    "has_write_tools": [
+      "builder-ops",
+      "redteam-auditor"
+    ],
+    "shell_users": [
+      "builder-ops",
+      "carto-visual-inspector",
+      "snapshot-analyst"
+    ]
+  }
+}

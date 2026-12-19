@@ -1,0 +1,1156 @@
+#!/usr/bin/env python3
+"""run_audit.py — 一键体检总控：契约校验 + 模式画像 + 全套专项体检 + 时序前馈，输出精简总索引。
+
+用法：
+  python scripts/run_audit.py --input raw.json --profile full --save-id <id> --run-id <id> [--synthetic]
+  python scripts/run_audit.py --input raw.json --profile traffic|economy|utility|probe --save-id <id>
+  python scripts/run_audit.py --bridge-offline --save-id <id> --run-id <id>
+参数：
+  --profile 体检套餐（full / traffic / economy / utility / probe）
+  --mode finite|unlimited 显式模式（否则读 --state-profile 中同一 save_id 的已确认画像）
+  --save-id 存档唯一 ID（必填；画像/时序/快照身份主键）
+  --run-id 本次运行 ID（绑定 summary/detail；显式提供时 forecasting 历史严格过滤为该 run_id，
+           缺省才允许同 save/synthetic/revision 多 run 历史参与预测）
+  --synthetic 显式声明离线合成演示数据（demo 必须 true + save_id；默认 live=false）
+  --bridge-offline 返回最小 BRIDGE_OFFLINE 结果：build_allowed=false、UNOBSERVABLE、禁止旧数据接力
+  --state-profile 画像路径（默认 logs/save-profile.json）
+  --timeseries 时序路径（默认 logs/metrics/timeseries.jsonl）
+  --out 总索引路径（默认 logs/snapshot/audit_summary.json）
+  --out-dir 单项体检 JSON 输出目录（默认 logs/snapshot）
+
+门禁契约：
+  pipeline_ok     脚本/步骤是否完整执行（无 ERROR/SCHEMA_ERROR/IDENTITY_*/BRIDGE_OFFLINE）
+  city_health_ok  是否无红灯（forecast breached/critical/T1 override，或任何专项显式
+                  res.health_ok/city_health_ok=false、critical_services 非空、或步骤健康失败；
+                  触发 health_blockers=NON_FORECAST_HEALTH_FAIL）
+  build_allowed   pipeline_ok + city_health_ok + 身份绑定 + 模式确认 + 无 UNOBSERVABLE 人工盲区阻断
+  ok              总门禁 = build_allowed（禁止把 T1/breached/盲区包装成绿灯）
+"""
+from __future__ import annotations
+import argparse, json, sys, time, traceback, uuid
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _common import (DEFAULT_PROFILE, REPO_ROOT, clean_id, dump_json, identity_of, load_json, load_profile,  # noqa: E402
+                     now_iso, parse_bool, raw_identity_values, validate_identity, with_identity)
+import source_contract as source_contract  # noqa: E402
+import validate_snapshot_schema  # noqa: E402
+import detect_game_mode  # noqa: E402
+import find_buildable_zone  # noqa: E402
+import audit_road_hierarchy  # noqa: E402
+import check_service_coverage  # noqa: E402
+import city_growth_check  # noqa: E402
+import audit_multimodal_transit  # noqa: E402
+import audit_city_systems  # noqa: E402
+import forecast_trends  # noqa: E402
+
+DEFAULT_TIMESERIES = REPO_ROOT / "logs" / "metrics" / "timeseries.jsonl"
+DEFAULT_SUMMARY = REPO_ROOT / "logs" / "snapshot" / "audit_summary.json"
+DEFAULT_OUT_DIR = REPO_ROOT / "logs" / "snapshot"
+SUITES: dict[str, list[str]] = {
+    "probe": ["schema", "mode"],
+    "full": ["schema", "mode", "buildable", "road_hierarchy", "service_coverage", "city_growth",
+             "multimodal_transit", "city_systems", "forecast"],
+    "traffic": ["schema", "mode", "road_hierarchy", "multimodal_transit", "forecast"],
+    "economy": ["schema", "mode", "city_growth", "city_systems", "forecast"],
+    "utility": ["schema", "mode", "buildable", "service_coverage", "city_systems", "forecast"],
+}
+STEP_FILES = {
+    "schema": "audit_schema.json", "mode": "audit_mode.json", "buildable": "audit_buildable.json",
+    "road_hierarchy": "audit_road_hierarchy.json", "service_coverage": "audit_service_coverage.json",
+    "city_growth": "audit_city_growth.json", "multimodal_transit": "audit_multimodal_transit.json",
+    "city_systems": "audit_city_systems.json", "forecast": "audit_forecast.json",
+}
+MODE_REQUIRED = {"city_growth", "city_systems"}
+FATAL_STEP_STATUSES = {"ERROR", "SCHEMA_ERROR", "BLOCKED_BY_SCHEMA", "UNKNOWN_STEP"}
+BRIDGE_HINT = "CS2MCP.dll 失联：请人工提供游戏画面截图（经济模式/预算/服务面板），只记录可见事实；禁止施工、写时序或复用旧 JSON/旧画像/旧地图回执。"
+PROFILE_REVISION_POLICY = (
+    "profile_cross_revision_reuse: economy_mode 画像按 save_id+synthetic 持久复用，可跨 revision；"
+    "profile.revision 只记录最近一次确认；current summary/map/timeseries/decisions 必须同 revision；"
+    "profile 与 current/summary revision 不同只记录 policy/warning，不阻断；"
+    "但 CLI/input revision 与当前产物冲突、或当前产物之间 revision 混合仍硬阻断。"
+)
+
+
+def _raw_identity_conflict_errors(obj: Any, ident: dict[str, Any]) -> list[str]:
+    """Detect top-level vs nested identity conflicts using raw_identity_values."""
+    errs: list[str] = []
+    for field in ("save_id", "run_id", "synthetic", "revision"):
+        raw_vals: list[Any] = []
+        for label, raw in raw_identity_values(obj, field):
+            if field == "synthetic":
+                pv = parse_bool(raw)
+                if pv is None:
+                    if raw is not None and not (isinstance(raw, str) and not raw.strip()):
+                        errs.append(f"{label} invalid synthetic={raw!r}")
+                    continue
+                raw_vals.append(pv)
+            else:
+                cv = clean_id(raw)
+                if cv is not None:
+                    raw_vals.append(cv)
+        if len({str(v) for v in raw_vals}) > 1:
+            errs.append(f"{field} top/identity conflict={raw_vals!r}")
+            continue
+        if raw_vals:
+            id_val: Any = ident.get(field)
+            if field == "synthetic":
+                id_val = parse_bool(id_val)
+            if id_val is None or any(v != id_val for v in raw_vals):
+                errs.append(f"{field} masked raw={raw_vals!r} resolved={id_val!r}")
+    return errs
+
+
+def _auto_run_id() -> str:
+    return f"run-{uuid.uuid4().hex[:12]}"
+
+
+def _validate_schema_scoped(data: Any) -> dict[str, Any]:
+    """Call validate() with explicit scope=full when supported by the schema sentinel."""
+    try:
+        return validate_snapshot_schema.validate(data, scope="full")
+    except TypeError:
+        pass
+    try:
+        return validate_snapshot_schema.validate(data, coverage_scope="full")
+    except TypeError:
+        pass
+    return validate_snapshot_schema.validate(data)
+
+
+def _coverage_from_schema(res: dict[str, Any]) -> tuple[str, bool, str]:
+    cov = res.get("coverage") if isinstance(res.get("coverage"), dict) else {}
+    scope = res.get("coverage_scope") or cov.get("scope") or cov.get("coverage_scope")
+    complete = res.get("coverage_complete")
+    if complete is None:
+        complete = cov.get("complete")
+    status = res.get("status") or res.get("coverage_status") or cov.get("status") or ""
+    kind = res.get("schema_kind")
+    if scope is None:
+        if kind == "legacy":
+            scope = "legacy"
+        elif kind == "source_aligned" and complete is True:
+            scope = "full"
+        else:
+            scope = "unknown"
+    if not status:
+        status = "LEGACY_UNVERIFIED" if scope == "legacy" else (
+            "OK" if complete else "COVERAGE_INCOMPLETE")
+    if str(status).upper() == "LEGACY_UNVERIFIED":
+        scope = "legacy"
+        complete = False
+    elif str(status).upper() in ("COVERAGE_INCOMPLETE", "INCOMPLETE"):
+        complete = False
+    return str(scope), complete is True, str(status)
+
+
+def _item_critical_or_t1(item: dict[str, Any]) -> tuple[bool, bool]:
+    """Classify a specialty issue/priority as (critical, T1 redline)."""
+    sev = str(item.get("severity") or item.get("level") or "").strip().lower()
+    prio = str(item.get("priority") or item.get("tier") or "").strip().upper()
+    code = str(item.get("code") or item.get("id") or "").strip().upper()
+    tags = [str(item.get(k) or "").strip().upper() for k in ("category", "type", "kind", "tier")]
+    t1 = (bool(item.get("t1_redline") or item.get("t1") or item.get("redline"))
+          or sev in {"t1", "t1_redline", "redline"}
+          or prio in {"T1", "T1_REDLINE"}
+          or any(t in {"T1", "T1_REDLINE", "REDLINE"} or t.startswith("T1_") for t in tags)
+          or code.startswith("T1") or "_T1" in code)
+    critical = (sev in {"critical", "fatal", "severe"} or prio in {"CRITICAL", "FATAL"}
+                or str(item.get("priority") or "").strip().lower() == "critical"
+                or any(t in {"CRITICAL", "FATAL"} or t.startswith("CRITICAL") for t in tags))
+    return bool(critical and not t1), bool(t1)
+
+
+def _scan_specialty_health(payload: Any) -> dict[str, Any]:
+    """Aggregate critical/T1 findings from specialty findings and explicit health summaries."""
+    crit: list[dict[str, Any]] = []
+    t1: list[dict[str, Any]] = []
+    critical_services: list[dict[str, Any]] = []
+    seen_services: set[str] = set()
+
+    def _add_service(name: Any, source: str, status: str | None = None) -> None:
+        if isinstance(name, dict):
+            name = name.get("service") or name.get("type") or name.get("name") or name.get("id")
+        text = str(name or "").strip()
+        if not text or text in seen_services:
+            return
+        seen_services.add(text)
+        rec: dict[str, Any] = {"kind": "critical_services", "service": text, "source": source}
+        if status:
+            rec["status"] = status
+        critical_services.append(rec)
+
+    if isinstance(payload, dict):
+        for list_key in ("issues", "priorities"):
+            items = payload.get(list_key)
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                is_crit, is_t1 = _item_critical_or_t1(item)
+                if not (is_crit or is_t1):
+                    continue
+                rec = {"kind": list_key, "code": item.get("code") or item.get("id"),
+                       "severity": item.get("severity") or item.get("level"),
+                       "priority": item.get("priority") or item.get("tier")}
+                if item.get("detail") or item.get("message"):
+                    rec["detail"] = str(item.get("detail") or item.get("message"))[:200]
+                (t1 if is_t1 else crit).append(rec)
+        # Explicit critical-service summaries (notably check_service_coverage) must
+        # also fail closed even when ok=true (execution succeeded but health is red).
+        for holder_label, holder in (("top", payload),
+                                     ("summary", payload.get("summary") if isinstance(payload.get("summary"), dict) else None)):
+            if not isinstance(holder, dict):
+                continue
+            for key in ("critical_services", "critical_service"):
+                raw = holder.get(key)
+                if isinstance(raw, list):
+                    for item in raw:
+                        _add_service(item, f"{holder_label}.{key}")
+                elif isinstance(raw, (str, int)) and str(raw).strip():
+                    _add_service(raw, f"{holder_label}.{key}")
+            services_map = holder.get("services")
+            if isinstance(services_map, dict):
+                for svc, rec in services_map.items():
+                    if isinstance(rec, dict) and str(rec.get("status") or "").lower() in (
+                            "critical", "missing_service"):
+                        _add_service(svc, f"{holder_label}.services", str(rec.get("status")))
+    return {
+        "health_critical": len(crit),
+        "health_t1_redline": len(t1),
+        "health_critical_services": len(critical_services),
+        "health_findings": {"critical": crit[:20], "t1_redline": t1[:20],
+                            "critical_services": critical_services[:20]},
+    }
+
+
+def _payload_geometry_review(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("manual_review_required") is True:
+        return True
+    for key in ("geometry_fidelity", "road_centerline_geometry"):
+        if str(payload.get(key) or "").upper() == "ENDPOINTS_ONLY":
+            return True
+    summary = payload.get("summary")
+    if isinstance(summary, dict):
+        if (summary.get("manual_review_required") is True
+                or summary.get("geometry_manual_review_required") is True
+                or summary.get("noise_manual_review_required") is True):
+            return True
+        for key in ("geometry_fidelity", "road_centerline_geometry", "noise_geometry_fidelity"):
+            if str(summary.get(key) or "").upper() == "ENDPOINTS_ONLY":
+                return True
+    return False
+
+
+def _count_items(res: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if "issues" in res and isinstance(res["issues"], list):
+        out["issues_total"] = len(res["issues"])
+    if isinstance(res.get("priorities"), list):
+        out["priorities_total"] = len(res["priorities"])
+    if isinstance(res.get("summary"), dict):
+        s = res["summary"]
+        for k in ("issues_total", "candidates_found", "terrace_candidates_found", "priorities_total",
+                  "by_severity", "bad_company_clusters", "imports_high"):
+            if k in s:
+                out[k] = s[k]
+    # Never fabricate issues_total=0: absence of an issue counter is not a healthy count.
+    obs = res.get("observability")
+    if isinstance(obs, list):
+        out["unobservable_count"] = len(obs)
+        out["unobservable_metrics"] = [o.get("metric") for o in obs if isinstance(o, dict)]
+    return out
+
+
+def _write_detail(out_dir: Path, step: str, payload: Any, identity: dict[str, Any]) -> str:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    p = out_dir / STEP_FILES.get(step, f"audit_{step}.json")
+    dump_json(with_identity(payload, identity), str(p))
+    return str(p)
+
+
+def _base_result(*, suite: str, input_label: str, identity: dict[str, Any], city: str | None,
+                 status: str, ok: bool, pipeline_ok: bool, city_health_ok: bool,
+                 build_allowed: bool, error: str | None = None,
+                 identity_errors: list[str] | None = None, identity_ok: bool = True,
+                 steps: dict[str, Any] | None = None, observability: list[dict[str, Any]] | None = None,
+                 needs_user_confirmation: bool = False, mode: str | None = None,
+                 mode_source: str | None = None, health_blockers: list[str] | None = None,
+                 build_blockers: list[str] | None = None, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "schema_version": 3,
+        "generated_at": now_iso(),
+        "profile": suite,
+        "input": input_label,
+        "city": identity.get("city"),
+        "save_id": identity.get("save_id"),
+        "run_id": identity.get("run_id"),
+        "synthetic": identity.get("synthetic"),
+        "revision": identity.get("revision"),
+        "identity": identity,
+        "identity_ok": identity_ok,
+        "identity_errors": identity_errors or [],
+        "profile_revision_policy": PROFILE_REVISION_POLICY,
+        "audit_scope": suite,
+        "sample_or_full": "sample",
+        "coverage_scope": None,
+        "coverage_complete": False,
+        "coverage_status": None,
+        "manual_confirmed_metrics": [],
+        "manual_clearance_errors": [],
+        "manual_clearance_ok": True,
+        "mode": mode,
+        "mode_source": mode_source,
+        "needs_user_confirmation": needs_user_confirmation,
+        "ok": bool(ok),
+        "pipeline_ok": bool(pipeline_ok),
+        "city_health_ok": bool(city_health_ok),
+        "build_allowed": bool(build_allowed),
+        "status": status,
+        "health_blockers": health_blockers or [],
+        "build_blockers": build_blockers or [],
+        "steps": steps or {},
+        "observability": observability or [],
+    }
+    if error:
+        out["error"] = error
+    extra_summary: Any = None
+    if extra:
+        extra_summary = extra.get("summary")
+        out.update(extra)
+    summary: dict[str, Any] = {
+        "steps_total": len(out["steps"]),
+        "steps_ok": sum(1 for st in out["steps"].values() if isinstance(st, dict) and st.get("ok")),
+        "by_status": {},
+        "unobservable_metrics": len(out["observability"]),
+        "matrix": source_contract.matrix_summary(),
+        "pipeline_ok": bool(pipeline_ok),
+        "city_health_ok": bool(city_health_ok),
+        "build_allowed": bool(build_allowed),
+        "identity_ok": bool(identity_ok),
+        "audit_scope": out.get("audit_scope"),
+        "sample_or_full": out.get("sample_or_full"),
+        "coverage_scope": out.get("coverage_scope"),
+        "coverage_complete": out.get("coverage_complete"),
+        "coverage_status": out.get("coverage_status"),
+        "revision": out.get("revision"),
+    }
+    for st in out["steps"].values():
+        if isinstance(st, dict):
+            status_key = str(st.get("status", "UNKNOWN"))
+            summary["by_status"][status_key] = summary["by_status"].get(status_key, 0) + 1
+    if isinstance(extra_summary, dict):
+        summary.update(extra_summary)
+    out["summary"] = summary
+    return out
+
+
+def _bridge_offline_result(*, suite: str, input_label: str, identity: dict[str, Any]) -> dict[str, Any]:
+    obs = [{
+        "metric": "bridge_connectivity",
+        "domain": "runtime",
+        "classification": "blind",
+        "status": source_contract.UNOBSERVABLE,
+        "manual_check_hint": BRIDGE_HINT,
+    }]
+    steps = {
+        "bridge": {
+            "ok": False, "pipeline_ok": False, "status": "BRIDGE_OFFLINE",
+            "build_allowed": False, "error": BRIDGE_HINT,
+            "stale_data_rejected": True, "reused_old_data": False,
+            "duration_ms": 0.0,
+        }
+    }
+    res = _base_result(
+        suite=suite, input_label=input_label, identity=identity, city=identity.get("city"),
+        status="BRIDGE_OFFLINE", ok=False, pipeline_ok=False, city_health_ok=False, build_allowed=False,
+        error=BRIDGE_HINT, steps=steps, observability=obs,
+        health_blockers=["BRIDGE_OFFLINE"], build_blockers=["BRIDGE_OFFLINE", "UNOBSERVABLE_MANUAL_CHECK"],
+        extra={
+            "bridge_offline": True, "stale_data_rejected": True, "reused_old_data": False,
+            "manual_check_hint": BRIDGE_HINT,
+            "allowed_actions": ["human_screenshot_consult_only"],
+            "forbidden_actions": ["build", "write_timeseries", "reuse_old_snapshot", "reuse_old_profile",
+                                  "reuse_old_map_receipt", "reuse_old_decisions"],
+        })
+    return res
+
+
+def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = None,
+        state_profile: str | Path = DEFAULT_PROFILE, city: str | None = None,
+        timeseries: str | Path = DEFAULT_TIMESERIES, out_dir: str | Path = DEFAULT_OUT_DIR,
+        input_label: str = "stdin", save_id: str | None = None, run_id: str | None = None,
+        synthetic: bool | str | None = False, bridge_offline: bool = False,
+        manual_confirmed_metrics: Any = None, revision: str | None = None) -> dict[str, Any]:
+    if suite not in SUITES:
+        raise ValueError(f"unknown suite/profile '{suite}'; choices {list(SUITES)}")
+
+    if synthetic is None:
+        syn_parsed: bool | None = False
+        syn_invalid = False
+    else:
+        syn_parsed = parse_bool(synthetic)
+        syn_invalid = syn_parsed is None
+    req_run_id = clean_id(run_id)
+    req_revision = clean_id(revision)
+    eff_save_id = clean_id(save_id)
+    if syn_invalid:
+        identity = {"city": city, "save_id": eff_save_id, "run_id": req_run_id,
+                    "synthetic": None, "revision": req_revision}
+        return _base_result(
+            suite=suite, input_label=input_label, identity=identity, city=city,
+            status="IDENTITY_MISMATCH", ok=False, pipeline_ok=False, city_health_ok=False,
+            build_allowed=False, identity_ok=False, identity_errors=["IDENTITY_MISMATCH", "INVALID_SYNTHETIC"],
+            error=f"IDENTITY_MISMATCH: 非法 synthetic={synthetic!r}，必须为显式 true/false（禁止 parse None→false）。",
+            health_blockers=["IDENTITY_MISMATCH"], build_blockers=["IDENTITY_MISMATCH"])
+    syn = bool(syn_parsed)
+
+    if not eff_save_id:
+        identity = {"city": city, "save_id": None, "run_id": req_run_id,
+                    "synthetic": syn, "revision": req_revision}
+        res = _base_result(
+            suite=suite, input_label=input_label, identity=identity, city=city,
+            status="IDENTITY_REQUIRED", ok=False, pipeline_ok=False, city_health_ok=False,
+            build_allowed=False, identity_ok=False, identity_errors=["MISSING_SAVE_ID"],
+            error="IDENTITY_REQUIRED: 必须显式提供 --save-id；demo 还需显式 --synthetic true，禁止按城市名复用画像/时序。",
+            health_blockers=["IDENTITY_REQUIRED"], build_blockers=["IDENTITY_REQUIRED"])
+        return res
+
+    # Explicit per-metric manual clearances (never implicit for synthetic data and never
+    # a wildcard). Unknown / non-blind IDs are recorded and fail closed later.
+    manual_errors_pre: list[str] = []
+    manual_tokens: list[str] = []
+    if manual_confirmed_metrics is not None:
+        raw_items = manual_confirmed_metrics.split(",") if isinstance(manual_confirmed_metrics, str) \
+            else list(manual_confirmed_metrics)
+        for item in raw_items:
+            if isinstance(item, str):
+                tok = item.strip()
+                if tok:
+                    manual_tokens.append(tok)
+                else:
+                    manual_errors_pre.append("INVALID_BLIND_METRIC:<empty>")
+            else:
+                manual_errors_pre.append(f"INVALID_BLIND_METRIC:<{type(item).__name__}>")
+    manual_tokens = list(dict.fromkeys(manual_tokens))
+    manual_set = set(manual_tokens)
+    manual_confirmed_at = now_iso()
+
+    # Input snapshot top-level / identity metadata must agree with CLI arguments.
+    input_errors: list[str] = []
+    input_details: list[str] = []
+
+    def _input_issue(code: str, detail: str) -> None:
+        if code not in input_errors:
+            input_errors.append(code)
+        input_details.append(f"{code}: {detail}")
+
+    for label, val in raw_identity_values(data, "save_id"):
+        v = clean_id(val)
+        if v and v != eff_save_id:
+            _input_issue("SAVE_ID_MISMATCH", f"{label}={v!r} != CLI save_id={eff_save_id!r}")
+    resolved_run = req_run_id
+    for label, val in raw_identity_values(data, "run_id"):
+        v = clean_id(val)
+        if not v:
+            continue
+        if req_run_id is not None:
+            if v != req_run_id:
+                _input_issue("RUN_ID_MISMATCH", f"{label}={v!r} != CLI run_id={req_run_id!r}")
+        elif resolved_run is None:
+            resolved_run = v
+        elif resolved_run != v:
+            _input_issue("RUN_ID_MISMATCH", f"{label}={v!r} != 已解析 run_id={resolved_run!r}")
+    if req_run_id is not None:
+        resolved_run = req_run_id
+    # Explicit run_id (CLI or snapshot identity) bounds the forecast history strictly.
+    explicit_run_filter = resolved_run
+    eff_run_id = resolved_run or _auto_run_id()
+    for label, val in raw_identity_values(data, "synthetic"):
+        parsed = parse_bool(val)
+        if parsed is None:
+            _input_issue("INVALID_SYNTHETIC", f"{label}={val!r} 不是明确布尔值")
+        elif parsed != syn:
+            _input_issue("SYNTHETIC_MISMATCH", f"{label}={parsed} != CLI synthetic={syn}")
+    resolved_rev = req_revision
+    for label, val in raw_identity_values(data, "revision"):
+        v = clean_id(val)
+        if not v:
+            continue
+        if req_revision is not None:
+            if v != req_revision:
+                _input_issue("REVISION_MISMATCH", f"{label}={v!r} != CLI revision={req_revision!r}")
+        elif resolved_rev is None:
+            resolved_rev = v
+        elif resolved_rev != v:
+            _input_issue("REVISION_MISMATCH", f"{label}={v!r} != 已解析 revision={resolved_rev!r}")
+    if req_revision is not None:
+        resolved_rev = req_revision
+    eff_revision = resolved_rev
+    identity = {"city": city, "save_id": eff_save_id, "run_id": eff_run_id,
+                "synthetic": syn, "revision": eff_revision}
+    if input_errors:
+        codes = ["IDENTITY_MISMATCH", *input_errors]
+        return _base_result(
+            suite=suite, input_label=input_label, identity=identity, city=city,
+            status="IDENTITY_MISMATCH", ok=False, pipeline_ok=False, city_health_ok=False,
+            build_allowed=False, identity_ok=False, identity_errors=codes,
+            error="IDENTITY_MISMATCH: " + "; ".join(input_details),
+            health_blockers=["IDENTITY_MISMATCH"], build_blockers=["IDENTITY_MISMATCH"])
+
+    # BRIDGE_OFFLINE is evaluated before any old profile/timeseries/snapshot is consumed.
+    if bridge_offline or (isinstance(data, dict) and (
+            str(data.get("status") or "").upper() == "BRIDGE_OFFLINE" or data.get("bridge_offline") is True)):
+        return _bridge_offline_result(suite=suite, input_label=input_label, identity=identity)
+
+    # Profile identity preflight: an existing entry for this save_id must carry the same
+    # save_id + synthetic namespace. Same city name with another save_id is never reused.
+    profile_data = load_profile(state_profile)
+    profiles = profile_data.get("profiles") or {}
+    candidate_key = None
+    candidate = None
+    if eff_save_id in profiles and isinstance(profiles.get(eff_save_id), dict):
+        candidate_key, candidate = eff_save_id, profiles[eff_save_id]
+    else:
+        for k, v in profiles.items():
+            if isinstance(v, dict) and clean_id(v.get("save_id")) == eff_save_id:
+                candidate_key, candidate = k, v
+                break
+    if candidate is not None:
+        cand_sid = clean_id(candidate.get("save_id"))
+        cand_syn = parse_bool(candidate.get("synthetic"))
+        reason = None
+        cand_conflicts = _raw_identity_conflict_errors(candidate, identity_of(candidate))
+        if cand_conflicts:
+            reason = "IDENTITY_MISMATCH: profile 顶层/identity 冲突: " + "; ".join(cand_conflicts)
+        if cand_sid != eff_save_id:
+            reason = f"IDENTITY_MISMATCH: profile save_id={cand_sid!r} != requested {eff_save_id!r}"
+        elif cand_syn is None:
+            reason = "IDENTITY_MISMATCH: profile missing synthetic flag"
+        elif cand_syn != syn:
+            reason = f"IDENTITY_MISMATCH: profile synthetic={cand_syn} != requested {syn}"
+        if reason:
+            res = _base_result(
+                suite=suite, input_label=input_label, identity=identity, city=city or candidate.get("city"),
+                status="IDENTITY_MISMATCH", ok=False, pipeline_ok=False, city_health_ok=False,
+                build_allowed=False, identity_ok=False, identity_errors=["PROFILE_IDENTITY_MISMATCH"],
+                error=reason, health_blockers=["IDENTITY_MISMATCH"],
+                build_blockers=["IDENTITY_MISMATCH"])
+            return res
+    # Economy-mode profile is persistent across save revisions; profile.revision only
+    # records the latest confirmation and is never forced onto the current audit run.
+    profile_revision_recorded = clean_id(candidate.get("revision")) if isinstance(candidate, dict) else None
+    policy_warnings: list[dict[str, Any]] = []
+    profile_revision_warning: str | None = None
+    if profile_revision_recorded and eff_revision and profile_revision_recorded != eff_revision:
+        profile_revision_warning = (
+            f"PROFILE_REVISION_DIFFERS: profile.revision={profile_revision_recorded!r} "
+            f"current={eff_revision!r} (allowed: economy_mode profile reuses across revisions)"
+        )
+        policy_warnings.append({
+            "code": "PROFILE_REVISION_DIFFERS",
+            "source": "profile",
+            "profile_revision": profile_revision_recorded,
+            "current_revision": eff_revision,
+            "message": profile_revision_warning,
+        })
+
+    out_dir = Path(out_dir)
+    steps_plan = SUITES[suite]
+    steps: dict[str, dict[str, Any]] = {}
+    all_obs: dict[str, dict[str, Any]] = {}
+    identity_errors: list[str] = []
+    mode: str | None = None
+    mode_source: str | None = None
+    needs_confirm = False
+    schema_ok = False
+    coverage_scope = "unknown"
+    coverage_complete = False
+    coverage_status = "UNKNOWN"
+    full_coverage = False
+    geometry_manual_review = bool(
+        isinstance(data, dict) and (
+            source_contract.is_source_aligned(data)
+            or str(data.get("road_centerline_geometry") or data.get("geometry_fidelity") or "").upper()
+            == source_contract.GEOMETRY_FIDELITY_ENDPOINTS_ONLY
+            or data.get("manual_review_required") is True))
+
+    def maybe_manual_clear(e: dict[str, Any]) -> dict[str, Any]:
+        if (e.get("metric") in manual_set
+                and e.get("status") == source_contract.UNOBSERVABLE):
+            e["status"] = "MANUAL_CONFIRMED"
+            e["confirmed_by"] = "cli_manual"
+            e["confirmed_at"] = manual_confirmed_at
+            e["manual_cleared_from"] = source_contract.UNOBSERVABLE
+        return e
+
+    def add_obs(entries: Any) -> None:
+        if isinstance(entries, list):
+            for e in entries:
+                if isinstance(e, dict) and e.get("metric"):
+                    add_e = maybe_manual_clear(e)
+                    all_obs[str(add_e["metric"])] = add_e
+
+    def run_step(step: str) -> None:
+        nonlocal mode, mode_source, needs_confirm, schema_ok
+        nonlocal coverage_scope, coverage_complete, coverage_status, full_coverage, geometry_manual_review
+        t0 = time.perf_counter()
+        entry: dict[str, Any] = {"ok": False, "status": "ERROR"}
+
+        def finish(payload: Any, summary_extra: dict[str, Any] | None = None) -> None:
+            p = _write_detail(out_dir, step, payload, identity)
+            entry["output"] = p
+            entry["duration_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+            if summary_extra:
+                entry.update(summary_extra)
+            steps[step] = entry
+
+        try:
+            if step == "schema":
+                res = _validate_schema_scoped(data)
+                coverage_scope, coverage_complete, coverage_status = _coverage_from_schema(res)
+                schema_ok = bool(res.get("ok"))
+                full_coverage = bool(
+                    schema_ok and coverage_scope == "full" and coverage_complete is True
+                    and str(coverage_status).upper() not in ("LEGACY_UNVERIFIED", "COVERAGE_INCOMPLETE"))
+                entry.update({"ok": schema_ok, "pipeline_ok": True,
+                              "status": "OK" if schema_ok else "SCHEMA_ERROR",
+                              "coverage_scope": coverage_scope,
+                              "coverage_complete": coverage_complete,
+                              "coverage_status": coverage_status,
+                              "full_coverage": full_coverage,
+                              "schema_kind": res.get("schema_kind"), "errors": res.get("errors", []),
+                              "warnings": res.get("warnings", [])})
+                if res.get("source_blocks"):
+                    entry["source_blocks"] = len(res["source_blocks"])
+                finish(res)
+                return
+            if step == "mode":
+                res = detect_game_mode.detect(data, city=city, confirm=mode_arg, profile_path=state_profile,
+                                              save=False, save_id=eff_save_id, run_id=eff_run_id,
+                                              synthetic=syn, revision=eff_revision)
+                status = res.get("status") or ("OK" if res.get("economy_mode") else source_contract.UNOBSERVABLE)
+                if str(status).startswith("IDENTITY_"):
+                    entry.update({"ok": False, "pipeline_ok": False, "status": status,
+                                  "error": res.get("error"), "identity_errors": res.get("identity_errors", [])})
+                    for code in res.get("identity_errors", []) or [status]:
+                        if code not in identity_errors:
+                            identity_errors.append(str(code))
+                    mode = None
+                    mode_source = None
+                    finish(res)
+                    return
+                mode = res.get("economy_mode")
+                mode_source = "cli" if mode_arg else (res.get("layer") or None)
+                needs_confirm = bool(res.get("needs_user_confirmation"))
+                entry.update({"ok": True, "pipeline_ok": True, "status": status,
+                              "economy_mode": mode, "unlock_all": res.get("unlock_all"),
+                              "layer": res.get("layer"), "needs_user_confirmation": needs_confirm,
+                              "save_id": res.get("save_id"), "run_id": res.get("run_id"),
+                              "synthetic": res.get("synthetic"), "revision": res.get("revision")})
+                if res.get("manual_check_hint"):
+                    entry["manual_check_hint"] = res["manual_check_hint"]
+                if status == source_contract.UNOBSERVABLE:
+                    all_obs["game_economy_mode_unlock_all"] = maybe_manual_clear({
+                        "metric": "game_economy_mode_unlock_all", "domain": "基础", "classification": "blind",
+                        "status": source_contract.UNOBSERVABLE, "manual_check_hint": res.get("manual_check_hint")})
+                finish(res)
+                return
+
+            if step in MODE_REQUIRED and not mode:
+                entry.update({"ok": False, "pipeline_ok": False, "status": "NEEDS_MODE_CONFIRMATION",
+                              "error": "economy mode not confirmed; run detect_game_mode.py --confirm ... with matching --save-id"})
+                finish({"ok": False, "status": "NEEDS_MODE_CONFIRMATION"})
+                return
+
+            if step == "buildable":
+                res = find_buildable_zone.find_buildable(data)
+            elif step == "road_hierarchy":
+                res = audit_road_hierarchy.audit(data)
+            elif step == "service_coverage":
+                res = check_service_coverage.check(data)
+            elif step == "city_growth":
+                res = city_growth_check.check(data, mode=str(mode), mode_source=str(mode_source or "run_audit"))
+            elif step == "multimodal_transit":
+                res = audit_multimodal_transit.audit(data)
+            elif step == "city_systems":
+                res = audit_city_systems.audit(data, mode=str(mode), mode_source=str(mode_source or "run_audit"),
+                                               city_log=REPO_ROOT / "logs" / "city-log.md")
+            elif step == "forecast":
+                series: list[dict[str, Any]] = []
+                filtered_foreign = 0
+                filtered_run = 0
+                series_issues: list[str] = []
+                runs_seen: set[str] = set()
+                runs_used: set[str] = set()
+                ts = Path(timeseries)
+                if ts.is_file():
+                    for lineno, line in enumerate(ts.read_text(encoding="utf-8").splitlines(), start=1):
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            obj = json.loads(line)
+                        except Exception as exc:
+                            series_issues.append(f"TIMESERIES_MALFORMED:line={lineno}:{type(exc).__name__}")
+                            continue
+                        if not isinstance(obj, dict):
+                            series_issues.append(f"TIMESERIES_NOT_OBJECT:line={lineno}")
+                            continue
+                        ident = identity_of(obj)
+                        raw_conflicts = _raw_identity_conflict_errors(obj, ident)
+                        if raw_conflicts:
+                            series_issues.append(
+                                f"TIMESERIES_IDENTITY_MISMATCH:line={lineno}:"
+                                f"top/identity conflict: {'; '.join(raw_conflicts)}")
+                            continue
+                        missing = validate_identity(ident, require_run_id=True, require_synthetic=True)
+                        if missing:
+                            series_issues.append(
+                                f"TIMESERIES_IDENTITY_UNKNOWN:line={lineno}:{','.join(missing)}")
+                            continue
+                        if ident.get("save_id") != eff_save_id or ident.get("synthetic") != syn:
+                            filtered_foreign += 1
+                            series_issues.append(
+                                f"TIMESERIES_IDENTITY_MISMATCH:line={lineno}:"
+                                f"save_id={ident.get('save_id')!r}:synthetic={ident.get('synthetic')!r}")
+                            continue
+                        if (eff_revision is not None and ident.get("revision") is not None
+                                and ident.get("revision") != eff_revision):
+                            filtered_foreign += 1
+                            series_issues.append(
+                                f"TIMESERIES_IDENTITY_MISMATCH:line={lineno}:"
+                                f"revision={ident.get('revision')!r} != {eff_revision!r}")
+                            continue
+                        # Explicit run_id strictly filters to that run's history; only an
+                        # omitted run_id allows same-save multi-run history to participate.
+                        runs_seen.add(str(ident.get("run_id")))
+                        if explicit_run_filter and ident.get("run_id") != explicit_run_filter:
+                            filtered_run += 1
+                            continue
+                        runs_used.add(str(ident.get("run_id")))
+                        series.append(obj)
+                if series_issues:
+                    for issue in series_issues:
+                        if issue not in identity_errors:
+                            identity_errors.append(issue)
+                res = forecast_trends.forecast(
+                    series, save_id=eff_save_id, run_id=explicit_run_filter,
+                    synthetic=syn, revision=eff_revision,
+                    strict_identity=True)
+                for issue in res.get("identity_errors") or []:
+                    if issue not in identity_errors:
+                        identity_errors.append(str(issue))
+                res["series_stats"] = {
+                    "file": str(ts), "total_used": len(series),
+                    "filtered_foreign_save_or_synthetic": filtered_foreign,
+                    "filtered_other_run": filtered_run,
+                    "identity_errors": series_issues,
+                    "run_id_filter_applied": bool(explicit_run_filter),
+                    "run_id_filter": explicit_run_filter,
+                    "runs_in_series": sorted(runs_used),
+                    "runs_seen_in_file": sorted(runs_seen),
+                }
+                fc_sum = res.get("summary") or {}
+                fc_status = str(res.get("status") or "OK")
+                fc_health = bool(res.get("health_ok", res.get("ok", False)))
+                add_obs(res.get("observability"))
+                finish(res, {
+                    "ok": fc_health,
+                    "pipeline_ok": bool(res.get("pipeline_ok", True)),
+                    "status": fc_status,
+                    "health_ok": fc_health,
+                    "forecasts": len(res.get("forecasts") or []),
+                    "samples": res.get("samples", 0),
+                    "breached": fc_sum.get("breached", 0),
+                    "critical": fc_sum.get("critical", 0),
+                    "warning": fc_sum.get("warning", 0),
+                    "in_cooldown": fc_sum.get("in_cooldown", 0),
+                    "t1_redline_override": fc_sum.get("t1_redline_override", 0),
+                    "cooldowns": len(res.get("cooldowns") or []),
+                    "series_stats": res["series_stats"],
+                })
+                return
+            else:
+                entry.update({"ok": False, "pipeline_ok": False, "status": "UNKNOWN_STEP", "error": step})
+                finish({"ok": False, "error": step})
+                return
+
+            add_obs(res.get("observability"))
+            if _payload_geometry_review(res):
+                geometry_manual_review = True
+            summary_extra = _count_items(res)
+            res_ok = bool(res.get("ok", True))
+            step_status = res.get("status") if isinstance(res.get("status"), str) else ("OK" if res_ok else "ISSUES")
+            # BOOTSTRAP (e.g. 0-population service coverage) is a successful execution,
+            # not an ERROR and never a fake 100% coverage. Preserve its own status.
+            health_info = _scan_specialty_health(res)
+            explicit_health_flags: list[bool] = []
+            for health_key in ("health_ok", "city_health_ok"):
+                if health_key in res and res.get(health_key) is not None:
+                    explicit_health_flags.append(bool(res.get(health_key)))
+            explicit_health_ok = all(explicit_health_flags) if explicit_health_flags else True
+            step_health_ok = bool(
+                res_ok and explicit_health_ok
+                and health_info["health_critical"] == 0
+                and health_info["health_t1_redline"] == 0
+                and health_info.get("health_critical_services", 0) == 0
+            )
+            summary_extra.update(health_info)
+            summary_extra.update({
+                "ok": res_ok, "pipeline_ok": True, "status": step_status,
+                "health_ok": step_health_ok,
+                "res_health_ok": res.get("health_ok") if "health_ok" in res else None,
+                "res_city_health_ok": res.get("city_health_ok") if "city_health_ok" in res else None,
+                "explicit_health_ok": explicit_health_ok,
+            })
+            if "build_allowed" in res and res.get("build_allowed") is not None:
+                summary_extra["step_build_allowed"] = bool(res.get("build_allowed"))
+            if res.get("admission") is not None:
+                summary_extra["admission"] = res.get("admission")
+            if "tia_admission" in res:
+                tia = res.get("tia_admission")
+                summary_extra["tia_admission"] = tia if isinstance(tia, dict) else None
+            finish(res, summary_extra)
+        except Exception as exc:  # keep other steps runnable and report failure honestly
+            entry.update({"ok": False, "pipeline_ok": False, "status": "ERROR",
+                          "error": f"{type(exc).__name__}: {exc}"})
+            finish({"ok": False, "status": "ERROR", "error": f"{type(exc).__name__}: {exc}",
+                    "traceback": traceback.format_exc(limit=4)})
+
+    for step in steps_plan:
+        if step != "schema" and not schema_ok:
+            steps[step] = {"ok": False, "pipeline_ok": False, "status": "BLOCKED_BY_SCHEMA", "output": None}
+            continue
+        run_step(step)
+
+    by_status: dict[str, int] = {}
+    for st in steps.values():
+        status = str(st.get("status", "UNKNOWN"))
+        by_status[status] = by_status.get(status, 0) + 1
+
+    fatal_step_status = any(str(st.get("status", "")) in FATAL_STEP_STATUSES
+                            or str(st.get("status", "")).startswith("IDENTITY_")
+                            for st in steps.values())
+    pipeline_ok = bool(schema_ok and not fatal_step_status and not identity_errors
+                       and len(steps) == len(steps_plan))
+
+    fc_step = steps.get("forecast")
+    if isinstance(fc_step, dict):
+        fc_sum = {}
+        fc_path = fc_step.get("output")
+        # counts are already on the step entry; fall back safely
+        breached = int(fc_step.get("breached", 0) or 0)
+        critical = int(fc_step.get("critical", 0) or 0)
+        warning = int(fc_step.get("warning", 0) or 0)
+        t1_override = int(fc_step.get("t1_redline_override", 0) or 0)
+        in_cooldown = int(fc_step.get("in_cooldown", 0) or 0)
+        forecast_health_ok = bool(fc_step.get("health_ok", False))
+        forecast_health = {
+            "pipeline_ok": bool(fc_step.get("pipeline_ok", True)),
+            "health_ok": forecast_health_ok,
+            "status": fc_step.get("status"),
+            "samples": int(fc_step.get("samples", 0) or 0),
+            "breached": breached, "critical": critical, "warning": warning,
+            "in_cooldown": in_cooldown, "t1_redline_override": t1_override,
+            "series_stats": fc_step.get("series_stats") or {},
+        }
+    else:
+        breached = critical = warning = t1_override = in_cooldown = 0
+        forecast_health_ok = True
+        forecast_health = {
+            "pipeline_ok": pipeline_ok, "health_ok": True, "status": "NOT_RUN",
+            "samples": 0, "breached": 0, "critical": 0, "warning": 0,
+            "in_cooldown": 0, "t1_redline_override": 0, "series_stats": {},
+        }
+
+    runtime_blind_metrics: list[str] = []
+    if geometry_manual_review:
+        all_obs["road_centerline_geometry"] = maybe_manual_clear({
+            "metric": "road_centerline_geometry",
+            "domain": "路网",
+            "classification": "blind",
+            "status": source_contract.UNOBSERVABLE,
+            "runtime_special": True,
+            "geometry_fidelity": "ENDPOINTS_ONLY",
+            "manual_check_hint": ("source-aligned 道路仅有端点/弦线几何(ENDPOINTS_ONLY)或专项标记 manual_review_required："
+                                  "曲线段/立交/出入口真实线形不可观测；请人工在游戏内道路面板/截图确认曲线几何与跨层关系，"
+                                  "确认后使用 --manual-check-confirm road_centerline_geometry。"),
+        })
+        runtime_blind_metrics.append("road_centerline_geometry")
+
+    non_forecast_health_fail = sorted(
+        name for name, st in steps.items()
+        if name != "forecast" and isinstance(st, dict)
+        and (not st.get("ok") or st.get("health_ok") is False))
+    critical_steps = sorted(
+        name for name, st in steps.items()
+        if name != "forecast" and isinstance(st, dict) and int(st.get("health_critical", 0) or 0) > 0)
+    t1_steps = sorted(
+        name for name, st in steps.items()
+        if name != "forecast" and isinstance(st, dict) and int(st.get("health_t1_redline", 0) or 0) > 0)
+    critical_service_steps = sorted(
+        name for name, st in steps.items()
+        if name != "forecast" and isinstance(st, dict)
+        and int(st.get("health_critical_services", 0) or 0) > 0)
+    non_forecast_critical = sum(int(st.get("health_critical", 0) or 0)
+                                for name, st in steps.items()
+                                if name != "forecast" and isinstance(st, dict))
+    non_forecast_t1_redline = sum(int(st.get("health_t1_redline", 0) or 0)
+                                 for name, st in steps.items()
+                                 if name != "forecast" and isinstance(st, dict))
+    non_forecast_critical_services = sum(int(st.get("health_critical_services", 0) or 0)
+                                         for name, st in steps.items()
+                                         if name != "forecast" and isinstance(st, dict))
+    admission_denied_steps = [name for name, st in steps.items()
+                              if isinstance(st, dict) and st.get("step_build_allowed") is False]
+    bootstrap_steps = [name for name, st in steps.items()
+                       if isinstance(st, dict) and str(st.get("status", "")).upper() == "BOOTSTRAP"]
+    manual_clearance_errors = list(manual_errors_pre)
+    manual_confirmed_valid: list[str] = []
+    for tok in manual_tokens:
+        if tok not in all_obs:
+            manual_clearance_errors.append(f"UNKNOWN_BLIND_METRIC:{tok}")
+            continue
+        obs_rec = all_obs[tok]
+        if (isinstance(obs_rec, dict) and obs_rec.get("status") == "MANUAL_CONFIRMED"
+                and obs_rec.get("confirmed_by") == "cli_manual"):
+            manual_confirmed_valid.append(tok)
+        else:
+            manual_clearance_errors.append(f"NOT_BLIND_METRIC:{tok}")
+    manual_clearance_errors = list(dict.fromkeys(manual_clearance_errors))
+    manual_clearance_ok = not manual_clearance_errors
+    unobservable_items = [m for m, o in all_obs.items()
+                          if isinstance(o, dict) and o.get("status") == source_contract.UNOBSERVABLE]
+    manual_confirmed_items = [m for m, o in all_obs.items()
+                              if isinstance(o, dict) and o.get("status") == "MANUAL_CONFIRMED"
+                              and o.get("confirmed_by") == "cli_manual"]
+    unobservable_blocking = bool(unobservable_items)
+    identity_ok = not identity_errors
+    specialty_health_ok = bool(
+        non_forecast_critical == 0 and non_forecast_t1_redline == 0
+        and non_forecast_critical_services == 0 and not non_forecast_health_fail
+    )
+    city_health_ok = bool(pipeline_ok and forecast_health_ok and not non_forecast_health_fail
+                          and specialty_health_ok and not identity_errors)
+
+    audit_scope = suite
+    full_scope_ok = bool(suite == "full" and full_coverage)
+    sample_or_full = "full" if full_scope_ok else "sample"
+
+    health_blockers: list[str] = []
+    if identity_errors:
+        health_blockers.append("IDENTITY_BLOCKED")
+    if non_forecast_health_fail:
+        health_blockers.append("NON_FORECAST_HEALTH_FAIL")
+    if non_forecast_critical > 0:
+        health_blockers.append("NON_FORECAST_CRITICAL")
+    if non_forecast_t1_redline > 0:
+        health_blockers.extend(["NON_FORECAST_T1_REDLINE", "T1_REDLINE_OVERRIDE"])
+    if t1_override > 0:
+        health_blockers.extend(["T1_REDLINE_OVERRIDE", "FORECAST_T1_REDLINE_OVERRIDE"])
+    if breached > 0:
+        health_blockers.append("FORECAST_BREACHED")
+    if critical > 0:
+        health_blockers.append("FORECAST_CRITICAL")
+    if isinstance(fc_step, dict) and not forecast_health_ok and not any(
+            b.startswith("FORECAST_") for b in health_blockers):
+        health_blockers.append("FORECAST_NOT_HEALTHY")
+    health_blockers = list(dict.fromkeys(health_blockers))
+
+    build_blockers: list[str] = []
+    if identity_errors:
+        build_blockers.extend(["IDENTITY_BLOCKED", *identity_errors])
+    if not pipeline_ok:
+        build_blockers.append("PIPELINE_NOT_OK")
+    if not city_health_ok:
+        build_blockers.append("CITY_HEALTH_NOT_OK")
+    if health_blockers:
+        build_blockers.extend([b for b in health_blockers if b not in build_blockers])
+    if suite != "full":
+        build_blockers.append("AUDIT_SCOPE_NOT_FULL")
+    elif not full_coverage:
+        build_blockers.append("COVERAGE_NOT_FULL")
+        if coverage_status and str(coverage_status).upper() not in ("OK", "COVERAGE_NOT_FULL"):
+            build_blockers.append(str(coverage_status))
+    if needs_confirm:
+        build_blockers.append("NEEDS_USER_CONFIRMATION")
+    if not mode:
+        build_blockers.append("NEEDS_MODE_CONFIRMATION")
+    if admission_denied_steps:
+        build_blockers.append("TIA_ADMISSION_BLOCKED")
+    if manual_clearance_errors:
+        build_blockers.append("MANUAL_CLEARANCE_INVALID")
+        build_blockers.extend(manual_clearance_errors)
+    if unobservable_blocking:
+        build_blockers.append("UNOBSERVABLE_MANUAL_CHECK")
+    build_blockers = list(dict.fromkeys(build_blockers))
+    build_allowed = bool(full_scope_ok and pipeline_ok and city_health_ok and identity_ok
+                         and not needs_confirm and bool(mode) and not unobservable_blocking
+                         and not admission_denied_steps and manual_clearance_ok)
+    ok = build_allowed
+
+    if identity_errors:
+        top_status = "IDENTITY_BLOCKED"
+    elif not pipeline_ok:
+        top_status = "SCHEMA_ERROR" if not schema_ok else "PIPELINE_ERROR"
+    elif t1_override > 0 or non_forecast_t1_redline > 0:
+        top_status = "T1_REDLINE_OVERRIDE"
+    elif breached > 0:
+        top_status = "BREACHED"
+    elif critical > 0 or non_forecast_critical > 0:
+        top_status = "CRITICAL"
+    elif admission_denied_steps:
+        top_status = "TIA_ADMISSION_BLOCKED"
+    elif not manual_clearance_ok:
+        top_status = "MANUAL_CLEARANCE_INVALID"
+    elif needs_confirm or not mode:
+        top_status = "NEEDS_MODE_CONFIRMATION"
+    elif not city_health_ok:
+        top_status = "ISSUES"
+    elif unobservable_blocking:
+        top_status = "UNOBSERVABLE_MANUAL_CHECK"
+    elif suite != "full":
+        top_status = "SAMPLE_ONLY"
+    elif not full_coverage:
+        top_status = ("LEGACY_UNVERIFIED" if str(coverage_status).upper() == "LEGACY_UNVERIFIED"
+                      else "COVERAGE_NOT_FULL")
+    elif ok:
+        top_status = "OK"
+    else:
+        top_status = "BUILD_BLOCKED"
+
+    result = _base_result(
+        suite=suite, input_label=input_label, identity=identity, city=city,
+        status=top_status, ok=ok, pipeline_ok=pipeline_ok, city_health_ok=city_health_ok,
+        build_allowed=build_allowed, identity_ok=identity_ok, identity_errors=identity_errors,
+        steps=steps, observability=sorted(all_obs.values(), key=lambda x: str(x.get("metric"))),
+        needs_user_confirmation=needs_confirm, mode=mode, mode_source=mode_source,
+        health_blockers=health_blockers, build_blockers=build_blockers,
+        extra={
+            "bridge_offline": False,
+            "audit_scope": audit_scope,
+            "sample_or_full": sample_or_full,
+            "coverage_scope": coverage_scope,
+            "coverage_complete": coverage_complete,
+            "coverage_status": coverage_status,
+            "forecast_health": forecast_health,
+            "unobservable_blocking": unobservable_blocking,
+            "manual_confirmed_metrics": manual_confirmed_valid,
+            "manual_confirmed_items": manual_confirmed_items,
+            "manual_clearance_errors": manual_clearance_errors,
+            "manual_clearance_ok": manual_clearance_ok,
+            "tia_admission_denied": bool(admission_denied_steps),
+            "bootstrap_steps": bootstrap_steps,
+            "runtime_blind_metrics": runtime_blind_metrics,
+            "geometry_manual_review_required": bool(geometry_manual_review),
+            "non_forecast_critical": non_forecast_critical,
+            "non_forecast_t1_redline": non_forecast_t1_redline,
+            "non_forecast_critical_services": non_forecast_critical_services,
+            "non_forecast_health_fail": non_forecast_health_fail,
+            "non_forecast_health_fail_steps": non_forecast_health_fail,
+            "non_forecast_health_ok": specialty_health_ok,
+            "critical_steps": critical_steps,
+            "critical_service_steps": critical_service_steps,
+            "t1_steps": t1_steps,
+            "profile_revision": profile_revision_recorded,
+            "current_revision": eff_revision,
+            "profile_revision_warning": profile_revision_warning,
+            "policy_warnings": policy_warnings,
+            "summary": {
+                "steps_total": len(steps),
+                "steps_ok": sum(1 for st in steps.values() if st.get("ok")),
+                "by_status": by_status,
+                "unobservable_metrics": len(unobservable_items),
+                "observability_total": len(all_obs),
+                "manual_confirmed_metrics": len(manual_confirmed_valid),
+                "manual_clearance_errors": manual_clearance_errors,
+                "manual_clearance_ok": manual_clearance_ok,
+                "matrix": source_contract.matrix_summary(),
+                "pipeline_ok": pipeline_ok,
+                "city_health_ok": city_health_ok,
+                "build_allowed": build_allowed,
+                "identity_ok": identity_ok,
+                "audit_scope": audit_scope,
+                "sample_or_full": sample_or_full,
+                "coverage_scope": coverage_scope,
+                "coverage_complete": coverage_complete,
+                "coverage_status": coverage_status,
+                "forecast_health_ok": forecast_health_ok,
+                "unobservable_blocking": unobservable_blocking,
+                "tia_admission_denied": bool(admission_denied_steps),
+                "bootstrap_steps": bootstrap_steps,
+                "runtime_blind_metrics": runtime_blind_metrics,
+                "geometry_manual_review_required": bool(geometry_manual_review),
+                "non_forecast_critical": non_forecast_critical,
+                "non_forecast_t1_redline": non_forecast_t1_redline,
+                "non_forecast_critical_services": non_forecast_critical_services,
+                "non_forecast_health_fail": non_forecast_health_fail,
+                "non_forecast_health_fail_steps": non_forecast_health_fail,
+                "non_forecast_health_ok": specialty_health_ok,
+                "critical_steps": critical_steps,
+                "critical_service_steps": critical_service_steps,
+                "t1_steps": t1_steps,
+                "health_blockers": health_blockers,
+                "profile_revision_policy": PROFILE_REVISION_POLICY,
+                "profile_revision": profile_revision_recorded,
+                "current_revision": eff_revision,
+                "profile_revision_warning": profile_revision_warning,
+                "policy_warnings": policy_warnings,
+                "breached": breached, "critical": critical, "warning": warning,
+                "t1_redline_override": t1_override, "in_cooldown": in_cooldown,
+            },
+        })
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="一键体检总控：契约校验 + 模式画像 + 全套专项体检 + 时序前馈")
+    ap.add_argument("--input", "-i", default=None, help="CS2MCP 快照 JSON；省略或 - 为 stdin（--bridge-offline 时忽略）")
+    ap.add_argument("--profile", choices=list(SUITES), default="full", help="体检套餐 full|traffic|economy|utility|probe")
+    ap.add_argument("--mode", choices=["finite", "unlimited"], default=None, help="显式经济模式（默认读同 save_id 画像）")
+    ap.add_argument("--state-profile", default=str(DEFAULT_PROFILE), help="logs/save-profile.json 路径")
+    ap.add_argument("--city", default=None, help="城市显示名（不作为画像复用主键）")
+    ap.add_argument("--save-id", default=None, help="存档唯一 ID（必填）")
+    ap.add_argument("--run-id", default=None,
+                    help="本次运行 ID（缺省自动生成）；显式提供时 forecast 历史严格过滤为该 run_id，缺省才允许多 run")
+    ap.add_argument("--revision", default=None, help="存档 revision 元数据（与快照/画像/地图回执核对并持久化）")
+    ap.add_argument("--synthetic", nargs="?", const="true", default=None,
+                    help="显式 synthetic 标记（--synthetic 或 --synthetic true/false；demo 必须 true + save-id）")
+    ap.add_argument("--bridge-offline", action="store_true",
+                    help="CS2MCP.dll 失联：返回最小 BRIDGE_OFFLINE 结果并禁止旧数据接力")
+    ap.add_argument("--manual-check-confirm", action="append", default=[], metavar="METRIC",
+                    help="可重复：显式人工面板确认一个 blind 指标（标 MANUAL_CONFIRMED/confirmed_by=cli_manual）；"
+                         "未列出的盲区仍阻断，禁止 all 通配")
+    ap.add_argument("--timeseries", default=str(DEFAULT_TIMESERIES), help="logs/metrics/timeseries.jsonl 路径")
+    ap.add_argument("--out", "-o", default=str(DEFAULT_SUMMARY), help="总索引 JSON 输出路径")
+    ap.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR), help="单项体检 JSON 输出目录")
+    args = ap.parse_args(argv)
+    if args.bridge_offline:
+        data: dict[str, Any] = {}
+        input_label = "bridge_offline"
+    else:
+        data = load_json(args.input)
+        input_label = args.input or "stdin"
+    res = run(data=data, suite=args.profile, mode_arg=args.mode, state_profile=args.state_profile,
+              city=args.city, timeseries=args.timeseries, out_dir=args.out_dir,
+              input_label=input_label, save_id=args.save_id, run_id=args.run_id,
+              synthetic=args.synthetic, bridge_offline=args.bridge_offline,
+              manual_confirmed_metrics=args.manual_check_confirm, revision=args.revision)
+    dump_json(res, args.out)
+    if res.get("ok"):
+        return 0
+    # Probe is a diagnostic entrypoint: unresolved mode is an expected gate result,
+    # while identity/schema/bridge failures still return non-zero.
+    if (res.get("profile") == "probe" and res.get("pipeline_ok") and res.get("identity_ok")
+            and res.get("status") == "NEEDS_MODE_CONFIRMATION"):
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,1378 @@
+#!/usr/bin/env python3
+"""audit_city_systems.py — 六大系统非交通确定性体检（精简 JSON，支持 --mode finite|unlimited）。
+
+五项体检：
+  1) 电力与冬季韧性：装机冗余（冬季取暖峰值安全裕度 ≥20%）、变电站负载（>85% 黄灯 / >95% 红灯）、40 MW 低压瓶颈风险
+  2) 供应链与微观经济：进口依赖、本地闭环率、高租金/低盈利企业聚集；finite 追加 OPEX/破产倒计时，unlimited 输出补贴/减税/公交免票建议
+  3) 教育与代际结构：小学/中学/学院/大学饱和度（>85% 黄灯，>100% 红灯）、老龄化/死亡潮/搬家潮预警（结合 logs/city-log.md）
+  4) 噪声、污染与生命线安全：污染源/噪声源与住宅、学校、医院、水源取水口缓冲校验
+  5) 模式双轨：--mode 或 logs/save-profile.json；未知模式退出码 2
+
+输入（文件或 stdin，字段可缺省）见 scripts/tests/fixtures/city_systems_*.json 或 docs/manual/INDEX.md。
+"""
+from __future__ import annotations
+
+import argparse
+import math
+import sys
+import uuid
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _common import (DEFAULT_CITY_LOG, DEFAULT_PROFILE, ModeUnknown, clean_id, dump_json, load_json, num,  # noqa: E402
+                     parse_bool, parse_city_log_residential_added, point, r1, raw_identity_values,
+                     resolve_mode, with_identity)
+import source_contract  # noqa: E402
+
+SEV = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+_HEALTH_T1_KEYS = ("t1", "t1_redline", "t1_redline_override", "is_t1")
+
+
+def _item_is_t1(item: dict) -> bool:
+    if not isinstance(item, dict):
+        return False
+    for key in _HEALTH_T1_KEYS:
+        if item.get(key) is True:
+            return True
+    sev = str(item.get("severity") or "").strip().lower()
+    if sev in ("t1", "t1_redline", "t1_redline_override"):
+        return True
+    code = str(item.get("code") or "").upper()
+    if "T1" in code.replace("-", "_").split("_"):
+        return True
+    ent = item.get("entities")
+    if isinstance(ent, dict):
+        for key in _HEALTH_T1_KEYS:
+            if ent.get(key) is True:
+                return True
+    return False
+
+
+def _health_ok_from_issues(items: list[dict]) -> bool:
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("severity") or "").strip().lower() == "critical" or _item_is_t1(item):
+            return False
+    return True
+POLLUTION_BUFFER = {
+    "industry": 400.0, "heavy_industry": 800.0, "landfill": 1000.0, "incinerator": 1000.0,
+    "power_plant": 800.0, "recycling": 300.0, "sewage": 300.0, "substation": 100.0,
+    "port": 500.0, "freight": 500.0, "wind_turbine": 300.0,
+}
+AIR_KINDS = {"industry", "heavy_industry", "landfill", "incinerator", "power_plant", "recycling", "sewage", "port", "freight"}
+WATER_RISK_KINDS = {"industry", "heavy_industry", "landfill", "incinerator", "sewage", "power_plant"}
+NOISE_BUFFER = {
+    "expressway": 50.0, "highway": 50.0, "arterial": 50.0, "collector": 30.0, "local": 20.0,
+    "rail": 50.0, "railway": 50.0, "train": 50.0, "wind_turbine": 300.0, "commercial": 30.0,
+    "industrial": 100.0, "port": 150.0, "freight": 150.0,
+}
+NOISE_KINDS = {"expressway", "highway", "rail", "railway", "train", "port", "freight", "wind_turbine"}
+SENSITIVE_TYPES = {"residential", "school", "hospital"}
+SCHOOL_RADIUS = {"fire": 1500.0, "police": 1500.0, "healthcare": 1500.0, "clinic": 800.0, "garbage": 1200.0}
+
+
+def _pkey(kind: str) -> str:
+    k = str(kind or "industry").strip().lower().replace("-", "_").replace(" ", "_")
+    alias = {"factory": "industry", "general_industry": "industry", "重工业": "heavy_industry", "化工": "heavy_industry",
+             "垃圾焚烧": "incinerator", "垃圾填埋": "landfill", "电厂": "power_plant", "火电": "power_plant",
+             "污水厂": "sewage", "wastewater": "sewage", "rec": "recycling", "回收中心": "recycling",
+             "变电": "substation", "substation": "substation", "port": "port", "货运站": "freight", "freight": "freight",
+             "wind": "wind_turbine", "风机": "wind_turbine"}
+    return alias.get(k, k)
+
+
+def _nkey(kind: str) -> str:
+    k = str(kind or "").lower().replace("-", "_").replace(" ", "_")
+    alias = {"快速路": "expressway", "高速": "expressway", "highway": "expressway", "主干路": "arterial", "主干道": "arterial",
+             "次干路": "collector", "次干道": "collector", "支路": "local", "铁路": "rail", "railway": "rail", "train": "rail",
+             "轨交": "rail", "风机": "wind_turbine", "wind": "wind_turbine", "windturbine": "wind_turbine",
+             "商业": "commercial", "工业": "industrial", "港口": "port"}
+    return alias.get(k, k)
+
+
+def _dist_point_seg(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
+    vx, vz = b[0] - a[0], b[1] - a[1]
+    l2 = vx * vx + vz * vz
+    if l2 <= 1e-12:
+        return math.hypot(p[0] - a[0], p[1] - a[1])
+    t = max(0.0, min(1.0, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vz) / l2))
+    return math.hypot(p[0] - (a[0] + t * vx), p[1] - (a[1] + t * vz))
+
+
+def _segment_dist(a: tuple[float, float], b: tuple[float, float], c: tuple[float, float], d: tuple[float, float]) -> float:
+    # sample-based minimum distance between two segments (16 samples), deterministic and dependency-free
+    best = min(_dist_point_seg(a, c, d), _dist_point_seg(b, c, d), _dist_point_seg(c, a, b), _dist_point_seg(d, a, b))
+    for i in range(1, 16):
+        t = i / 16.0
+        p = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+        best = min(best, _dist_point_seg(p, c, d))
+    return best
+
+
+def _degree_diff(a: float, b: float) -> float:
+    return abs((a - b + 180.0) % 360.0 - 180.0)
+
+
+def _receptor_kind(r: dict) -> str:
+    k = str(r.get("kind", r.get("type", "residential"))).lower()
+    if "water" in k or "intake" in k or k in ("水源", "取水口"):
+        return "water_intake"
+    if "school" in k or "学校" in k or "education" in k:
+        return "school"
+    if "hospital" in k or "clinic" in k or "医院" in k or "医疗" in k:
+        return "hospital"
+    return "residential"
+
+
+def _auto_run_id(prefix: str = "audit") -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:12]}"
+
+
+def _city_from_data(data: Any) -> str | None:
+    if not isinstance(data, dict):
+        return None
+    c = data.get("city")
+    if isinstance(c, dict) and c.get("name") is not None:
+        return clean_id(c.get("name"))
+    if isinstance(c, str) and c.strip():
+        return c.strip()
+    cn = data.get("city_name")
+    if isinstance(cn, str) and cn.strip():
+        return cn.strip()
+    for container_key, field in (("city_overview", "cityName"), ("state", "cityName")):
+        block = data.get(container_key)
+        if isinstance(block, dict) and block.get(field):
+            return clean_id(block.get(field))
+    return None
+
+
+def _with_identity_complete(payload: Any, identity: dict[str, Any]) -> Any:
+    out = with_identity(payload, identity)
+    if isinstance(out, dict):
+        rev = clean_id(identity.get("revision"))
+        if "revision" not in out:
+            out["revision"] = rev
+        nested = out.get("identity")
+        if isinstance(nested, dict) and "revision" not in nested:
+            nested["revision"] = rev
+    return out
+
+
+def _attach_identity(res: dict, *, city: str | None, save_id: str | None, run_id: str | None,
+                     synthetic: bool | str | None = None, revision: str | None = None) -> dict:
+    """仅当显式传入身份参数时附加身份块；未传时保持旧纯函数返回不变。"""
+    if save_id is None and run_id is None and synthetic is None and revision is None:
+        return res
+    syn_raw = parse_bool(synthetic) if synthetic is not None else None
+    if synthetic is not None and syn_raw is None:
+        res = dict(res)
+        res.update({
+            "ok": False, "status": "IDENTITY_MISMATCH", "identity_ok": False,
+            "identity_errors": ["IDENTITY_MISMATCH", "INVALID_SYNTHETIC"],
+            "health_ok": False, "city_health_ok": False,
+        })
+        summary = res.get("summary")
+        if isinstance(summary, dict):
+            summary = dict(summary)
+            summary["health_ok"] = False
+            summary["city_health_ok"] = False
+            res["summary"] = summary
+    ident = {
+        "city": city if city is not None else res.get("city"),
+        "save_id": clean_id(save_id),
+        "run_id": clean_id(run_id),
+        "synthetic": syn_raw,
+        "revision": clean_id(revision),
+    }
+    return _with_identity_complete(res, ident)
+
+
+def _resolve_cli_identity(data: Any, args: argparse.Namespace, *, auto_prefix: str) -> dict[str, Any]:
+    raw = data if isinstance(data, dict) else {}
+    city = getattr(args, "city", None) or _city_from_data(raw)
+    save_id = clean_id(getattr(args, "save_id", None))
+    req_run_id = clean_id(getattr(args, "run_id", None))
+    req_rev = clean_id(getattr(args, "revision", None))
+    syn_arg = getattr(args, "synthetic", None)
+    syn_parsed = parse_bool(syn_arg) if syn_arg is not None else None
+
+    missing: list[str] = []
+    conflicts: list[str] = []
+    details: list[str] = []
+
+    def issue(code: str, detail: str) -> None:
+        if code not in conflicts:
+            conflicts.append(code)
+        details.append(f"{code}: {detail}")
+
+    if not save_id:
+        missing.append("MISSING_SAVE_ID")
+    if syn_arg is None:
+        missing.append("MISSING_SYNTHETIC")
+    elif syn_parsed is None:
+        issue("INVALID_SYNTHETIC", f"CLI --synthetic={syn_arg!r} 必须为明确 true/false")
+
+    def _values(field: str) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        for label, val in raw_identity_values(raw, field):
+            v = clean_id(val)
+            if v:
+                out.append((label, v))
+        return out
+
+    sid_vals = _values("save_id")
+    if len({v for _, v in sid_vals}) > 1:
+        issue("SAVE_ID_MISMATCH", f"输入快照 save_id 自冲突: {sid_vals!r}")
+    if save_id:
+        for label, v in sid_vals:
+            if v != save_id:
+                issue("SAVE_ID_MISMATCH", f"{label}={v!r} != CLI save_id={save_id!r}")
+
+    run_vals = _values("run_id")
+    if len({v for _, v in run_vals}) > 1:
+        issue("RUN_ID_MISMATCH", f"输入快照 run_id 自冲突: {run_vals!r}")
+    if req_run_id:
+        for label, v in run_vals:
+            if v != req_run_id:
+                issue("RUN_ID_MISMATCH", f"{label}={v!r} != CLI run_id={req_run_id!r}")
+    eff_run_id = req_run_id or (run_vals[0][1] if run_vals else None) or _auto_run_id(auto_prefix)
+
+    syn_vals: list[tuple[str, bool]] = []
+    for label, val in raw_identity_values(raw, "synthetic"):
+        parsed = parse_bool(val)
+        if parsed is None:
+            issue("INVALID_SYNTHETIC", f"{label}={val!r} 不是明确布尔值")
+        else:
+            syn_vals.append((label, parsed))
+    if len({v for _, v in syn_vals}) > 1:
+        issue("SYNTHETIC_MISMATCH", f"输入快照 synthetic 自冲突: {syn_vals!r}")
+    if syn_parsed is not None:
+        for label, v in syn_vals:
+            if v != syn_parsed:
+                issue("SYNTHETIC_MISMATCH", f"{label}={v} != CLI synthetic={syn_parsed}")
+
+    rev_vals = _values("revision")
+    if len({v for _, v in rev_vals}) > 1:
+        issue("REVISION_MISMATCH", f"输入快照 revision 自冲突: {rev_vals!r}")
+    if req_rev:
+        for label, v in rev_vals:
+            if v != req_rev:
+                issue("REVISION_MISMATCH", f"{label}={v!r} != CLI revision={req_rev!r}")
+    eff_rev = req_rev or (rev_vals[0][1] if rev_vals else None)
+
+    if conflicts:
+        errors = ["IDENTITY_MISMATCH", *conflicts, *missing]
+    else:
+        errors = list(missing)
+    if conflicts:
+        status = "IDENTITY_MISMATCH"
+    elif missing:
+        status = "IDENTITY_REQUIRED"
+    else:
+        status = "OK"
+    identity = {
+        "city": city,
+        "save_id": save_id,
+        "run_id": eff_run_id,
+        "synthetic": syn_parsed,
+        "revision": eff_rev,
+    }
+    return {"identity": identity, "errors": list(dict.fromkeys(errors)), "details": details,
+            "status": status, "missing": missing, "conflicts": conflicts}
+
+
+def _identity_error_payload(identity: dict[str, Any], errors: list[str], details: list[str],
+                            status: str, *, diagnostic_only: bool = False) -> dict[str, Any]:
+    if status == "IDENTITY_REQUIRED":
+        msg = ("IDENTITY_REQUIRED: 独立 CLI 必须显式提供 --save-id 与 --synthetic true|false"
+               "（run_id 可自动生成）；仅旧诊断场景可显式 --allow-legacy。")
+    else:
+        msg = "IDENTITY_MISMATCH: " + "; ".join(details or errors)
+    payload: dict[str, Any] = {
+        "ok": False, "status": status, "identity_ok": False,
+        "identity_errors": errors,
+        "pipeline_ok": False, "health_ok": False, "city_health_ok": False,
+        "build_allowed": False, "manual_review_required": False, "geometry_unverified": False,
+        "needs_user_confirmation": True,
+        "summary": {"status": status, "health_ok": False, "city_health_ok": False},
+        "error": msg,
+    }
+    if diagnostic_only:
+        payload["legacy_diagnostic"] = True
+        payload["diagnostic_only"] = True
+    return _with_identity_complete(payload, identity)
+
+
+def _fidelity(obj: dict) -> str | None:
+    """读取几何保真标记（ENDPOINTS_ONLY / UNOBSERVABLE / OBSERVED...），缺省返回 None。"""
+    if not isinstance(obj, dict):
+        return None
+    raw = None
+    for key in ("geometry_fidelity", "curve_fidelity", "centerline_fidelity", "road_centerline_geometry"):
+        if obj.get(key) is not None:
+            raw = obj.get(key)
+            break
+    if isinstance(raw, dict):
+        for key in ("geometry_fidelity", "fidelity", "status", "centerline"):
+            if raw.get(key) is not None:
+                raw = raw.get(key)
+                break
+    if raw is None:
+        return None
+    s = str(raw).strip().upper()
+    if not s:
+        return None
+    if "ENDPOINT" in s or "CHORD" in s or "STRAIGHT" in s:
+        return "ENDPOINTS_ONLY"
+    if "UNOBSERV" in s or "UNKNOWN" in s:
+        return "UNOBSERVABLE"
+    return s
+
+
+TIA_DEFAULT_MAX_BLOCKS = 2
+TIA_DEFAULT_WARN_PCT = 0.10
+TIA_DEFAULT_HARD_PCT = 0.15
+TIA_DEFAULT_BOOTSTRAP_MAX_POP = 1200.0
+TIA_DEFAULT_MAX_VC = 0.85
+_TIA_TRUE_WORDS = {"true", "1", "yes", "y", "confirmed", "manual", "manual_confirmed", "user_confirmed",
+                   "human_confirmed", "人工确认", "已确认", "已人工确认"}
+
+
+def _tia_first(d: dict, keys: tuple[str, ...]) -> Any:
+    if not isinstance(d, dict):
+        return None
+    for k in keys:
+        if k in d and d[k] is not None:
+            return d[k]
+    return None
+
+
+def _tia_float(v: Any) -> float | None:
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        if isinstance(v, str):
+            v = v.strip().replace(",", "").replace("%", "")
+            if not v:
+                return None
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(x) or math.isinf(x):
+        return None
+    return x
+
+
+def _tia_bool(v: Any) -> bool:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    if isinstance(v, str):
+        return v.strip().lower() in _TIA_TRUE_WORDS
+    return False
+
+
+def evaluate_tia_admission(data: dict, *, max_blocks: int = TIA_DEFAULT_MAX_BLOCKS,
+                           warn_pct: float = TIA_DEFAULT_WARN_PCT, hard_pct: float = TIA_DEFAULT_HARD_PCT,
+                           bootstrap_max_population: float = TIA_DEFAULT_BOOTSTRAP_MAX_POP,
+                           max_vc: float = TIA_DEFAULT_MAX_VC) -> dict:
+    """施工前 TIA 准入确定性判定（可复用纯函数）。
+
+    规则：
+      - 单次 ≤2 个完整街坊；
+      - 新增人口 ≤ 现有人口 10%（警戒带起点）–15%（硬上限）；0 人口/白纸开荒走 bootstrap 固定上限；
+      - v/c 必须经人工确认且 ≤0.85，未人工确认一律不得放行。
+    输入可为 {"tia": {...}, "city": {...}} 或直接传入 tia 字典。
+    """
+    raw = data if isinstance(data, dict) else {}
+    tia = raw.get("tia") if isinstance(raw.get("tia"), dict) else raw
+    violations: list[dict] = []
+    warnings: list[dict] = []
+    reasons: list[str] = []
+
+    def violate(code: str, msg: str) -> None:
+        violations.append({"code": code, "message": msg})
+        reasons.append(f"{code}: {msg}")
+
+    def warn(code: str, msg: str) -> None:
+        warnings.append({"code": code, "message": msg})
+        reasons.append(f"{code}: {msg}")
+
+    pop_raw = _tia_first(tia, ("population", "existing_population", "current_population", "base_population", "city_population"))
+    if pop_raw is None:
+        city = raw.get("city") if isinstance(raw.get("city"), dict) else {}
+        pop_raw = _tia_first(city, ("population", "current_population"))
+    if pop_raw is None:
+        pop_raw = raw.get("population")
+    pop = _tia_float(pop_raw)
+
+    blocks_raw = _tia_first(tia, ("blocks", "full_blocks", "complete_blocks", "street_blocks", "blocks_count",
+                                  "block_count", "num_blocks", "n_blocks", "superblocks", "full_block_count",
+                                  "complete_block_count", "完整街坊"))
+    blocks_val = _tia_float(blocks_raw)
+
+    inc_raw = _tia_first(tia, ("population_increment", "pop_increment", "population_added", "pop_added",
+                               "added_population", "residential_population_added", "residential_added",
+                               "increment_population", "new_population", "新增人口"))
+    inc = _tia_float(inc_raw)
+
+    vc_raw = _tia_first(tia, ("v_c", "vc", "vc_ratio", "v_c_ratio", "v_over_c", "volume_capacity_ratio", "vc_value"))
+    confirmed_raw = _tia_first(tia, ("v_c_confirmed", "vc_confirmed", "v_c_verified", "vc_verified",
+                                     "manual_vc_confirmed", "manual_v_c_confirmed", "v_c_manual_confirmed",
+                                     "vc_manual_confirmed", "manual_vc_check", "v_c_manual_check",
+                                     "human_confirmed", "v_c_human_confirmed", "traffic_manual_confirmed",
+                                     "manual_confirmed", "user_confirmed", "人工确认"))
+    status_raw = _tia_first(tia, ("v_c_status", "vc_status", "v_c_confirmation", "vc_confirmation",
+                                  "v_c_source", "vc_source"))
+    for nk in ("manual_vc", "vc_manual", "v_c_manual", "vc_proof", "traffic_proof", "v_c_proof"):
+        sub = tia.get(nk)
+        if isinstance(sub, dict):
+            if vc_raw is None:
+                vc_raw = _tia_first(sub, ("v_c", "vc", "vc_ratio", "v_c_ratio", "value", "ratio"))
+            if confirmed_raw is None:
+                confirmed_raw = _tia_first(sub, ("confirmed", "verified", "manual_confirmed", "manual", "status"))
+            if status_raw is None:
+                status_raw = _tia_first(sub, ("status", "source"))
+        elif sub is not None and confirmed_raw is None:
+            confirmed_raw = sub
+    vc_val = _tia_float(vc_raw)
+    vc_confirmed = _tia_bool(confirmed_raw) or _tia_bool(status_raw)
+
+    # 1) 完整街坊 ≤2
+    if blocks_raw is None or blocks_val is None:
+        violate("TIA_BLOCKS_MISSING", "缺少完整街坊数量，无法证明 ≤2 个完整街坊")
+    elif blocks_val < 0:
+        violate("TIA_BLOCKS_INVALID", f"完整街坊数量 {blocks_raw} 非法")
+    elif blocks_val > max_blocks + 1e-9:
+        violate("TIA_BLOCKS_EXCEEDED", f"完整街坊 {r1(blocks_val)} 个 > 上限 {max_blocks} 个")
+
+    # 2) 人口增量：10%–15% 或 0 人口 bootstrap
+    bootstrap = bool(pop is not None and pop <= 0)
+    limit10 = None
+    limit15 = None
+    max_allowed = None
+    if pop_raw is None or pop is None:
+        violate("TIA_POPULATION_UNKNOWN", "缺少现有人口，无法计算 10%–15% 人口增量上限")
+    elif pop < 0:
+        violate("TIA_POPULATION_INVALID", f"现有人口 {pop_raw} 非法")
+    elif bootstrap:
+        max_allowed = bootstrap_max_population
+    else:
+        limit10 = pop * warn_pct
+        limit15 = pop * hard_pct
+        max_allowed = limit15
+
+    if inc_raw is None or inc is None:
+        violate("TIA_INCREMENT_MISSING", "缺少新增人口数量，无法校核 TIA 分期上限")
+    elif inc <= 0:
+        violate("TIA_INCREMENT_NONPOSITIVE", f"新增人口 {r1(inc)} 必须为正数")
+    elif max_allowed is not None:
+        if bootstrap:
+            if inc > max_allowed + 1e-9:
+                violate("TIA_BOOTSTRAP_INCREMENT_EXCEEDED",
+                        f"0 人口 bootstrap 新增人口 {r1(inc)} > 启动上限 {r1(max_allowed)}")
+        elif limit15 is not None and limit10 is not None:
+            if inc > limit15 + 1e-9:
+                violate("TIA_POPULATION_INCREMENT_EXCEEDED",
+                        f"新增人口 {r1(inc)} 超过现有人口 {r1(pop)} 的 {hard_pct*100:.0f}% 上限 {r1(limit15)}")
+            elif inc > limit10 + 1e-9:
+                warn("TIA_POPULATION_INCREMENT_ABOVE_10PCT",
+                     f"新增人口 {r1(inc)} 位于 {warn_pct*100:.0f}%–{hard_pct*100:.0f}% 区间（>{r1(limit10)} 至 ≤{r1(limit15)}），需同步扩容学校/水电/垃圾并严格控制搬家潮")
+
+    # 3) v/c 必须人工确认且 ≤0.85
+    if not vc_confirmed:
+        violate("TIA_VC_UNCONFIRMED", "v/c 未经人工确认，不得放行（需人工查看游戏内道路面板/提供人工证明）")
+    if vc_val is None:
+        violate("TIA_VC_MISSING", "缺少 v/c 数值，无法校核 ≤0.85")
+    elif vc_val < 0:
+        violate("TIA_VC_INVALID", f"v/c {vc_raw} 非法")
+    elif vc_val > max_vc + 1e-9:
+        violate("TIA_VC_EXCEEDED", f"v/c {r1(vc_val)} > 上限 {max_vc}")
+
+    build_allowed = not violations
+    if build_allowed:
+        reasons.append("TIA_ADMITTED: 完整街坊、人口增量与人工确认 v/c 均满足准入红线")
+    blocks_out = None if blocks_val is None else (int(blocks_val) if float(blocks_val).is_integer() else r1(blocks_val))
+    return {
+        "applicable": True,
+        "build_allowed": build_allowed,
+        "admitted": build_allowed,
+        "blocked": not build_allowed,
+        "admission": "ALLOW" if build_allowed else "DENY",
+        "status": "APPROVED" if build_allowed else "REJECTED",
+        "bootstrap": bootstrap,
+        "population": None if pop is None else r1(pop),
+        "population_increment": None if inc is None else r1(inc),
+        "blocks": blocks_out,
+        "max_blocks": max_blocks,
+        "population_limit_10pct": None if limit10 is None else r1(limit10),
+        "population_limit_15pct": None if limit15 is None else r1(limit15),
+        "max_allowed_increment": None if max_allowed is None else r1(max_allowed),
+        "warn_pct": warn_pct,
+        "hard_pct": hard_pct,
+        "bootstrap_max_population": bootstrap_max_population,
+        "v_c": None if vc_val is None else round(vc_val, 3),
+        "v_c_confirmed": vc_confirmed,
+        "max_v_c": max_vc,
+        "reasons": reasons,
+        "violations": violations,
+        "warnings": warnings,
+    }
+
+
+def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", reserve: float = 100000.0,
+          winter_uplift: float = 1.25, elec_reserve_min: float = 0.20, city_log: str | Path = DEFAULT_CITY_LOG,
+          max_issues: int = 60, save_id: str | None = None, run_id: str | None = None,
+          synthetic: bool | str | None = None, revision: str | None = None) -> dict:
+    # 注意：run_audit 已锁定身份并直接传 mode，本函数内部绝不重读画像/重解析模式。
+    raw_education = (data.get("education") if isinstance(data, dict) and isinstance(data.get("education"), dict) else {})
+    raw_education_present = bool(raw_education)
+    data = source_contract.normalize_snapshot(data)
+    source_aligned = bool(data.get("_source_aligned"))
+    raw_source = data.get("_source") if isinstance(data.get("_source"), dict) else {}
+    issues: list[dict] = []
+    advisories: list[dict] = []
+
+    def add(code: str, severity: str, detail: str, entities: dict | None = None, fix: str = "") -> None:
+        issues.append({"code": code, "severity": severity, "entities": entities or {}, "detail": detail, "fix": fix})
+
+    def advise(code: str, detail: str, action: str) -> None:
+        advisories.append({"code": code, "detail": detail, "action": action})
+
+    city = data.get("city") or {}
+    city_name = city.get("name", data.get("city_name", "未命名城市"))
+    population = num(city.get("population", data.get("population", 0)))
+
+    # ---------------- 1) electricity & winter resilience ----------------
+    el = data.get("electricity") or data.get("power") or {}
+    cap_mw = num(el.get("capacity_mw", el.get("installed_mw", el.get("production_mw", 0))))
+    generation_mw = num(el.get("generation_mw", el.get("available_mw", cap_mw)))
+    peak = num(el.get("peak_demand_mw", el.get("demand_mw", el.get("consumption_mw", 0))))
+    measured_winter_raw = el.get("winter_peak_demand_mw")
+    measured_winter_peak = None
+    if isinstance(measured_winter_raw, (int, float)) and not isinstance(measured_winter_raw, bool) and float(measured_winter_raw) > 0:
+        measured_winter_peak = float(measured_winter_raw)
+    winter_peak_estimated_raw = peak * winter_uplift if peak > 0 else None
+    winter_peak: float | None
+    if measured_winter_peak is not None:
+        winter_peak = measured_winter_peak
+        winter_peak_estimated = False
+        winter_peak_status = "MEASURED"
+    elif source_aligned:
+        # source-aligned 无实测冬季峰值：不输出可用于确定绿灯的 winter_peak/reserve 字段
+        winter_peak = None
+        winter_peak_estimated = True
+        winter_peak_status = source_contract.UNOBSERVABLE
+    else:
+        # legacy 夹具保持既有估算行为（x1.25 并参与阈值判定）
+        winter_peak = winter_peak_estimated_raw if winter_peak_estimated_raw is not None else 0.0
+        winter_peak_estimated = True
+        winter_peak_status = "ESTIMATED"
+    winter_reserve = ((cap_mw - winter_peak) / winter_peak) if (winter_peak is not None and winter_peak > 0) else None
+    gen_reserve = ((generation_mw - winter_peak) / winter_peak) if (winter_peak is not None and winter_peak > 0) else None
+    est_reserve = (((cap_mw - winter_peak_estimated_raw) / winter_peak_estimated_raw)
+                   if winter_peak_estimated_raw and winter_peak_estimated_raw > 0 else None)
+    est_gen_reserve = (((generation_mw - winter_peak_estimated_raw) / winter_peak_estimated_raw)
+                       if winter_peak_estimated_raw and winter_peak_estimated_raw > 0 else None)
+    if source_aligned and measured_winter_peak is None:
+        elec_summary = {
+            "capacity_mw": r1(cap_mw), "generation_mw": r1(generation_mw), "peak_demand_mw": r1(peak),
+            "winter_peak_demand_mw": None, "winter_reserve_pct": None, "generation_reserve_pct": None,
+            "estimated_winter_peak_demand_mw": None if winter_peak_estimated_raw is None else r1(winter_peak_estimated_raw),
+            "estimated_winter_reserve_pct": None if est_reserve is None else r1(est_reserve * 100),
+            "estimated_generation_reserve_pct": None if est_gen_reserve is None else r1(est_gen_reserve * 100),
+            "winter_peak_estimated": True, "winter_peak_status": winter_peak_status,
+            "winter_peak_basis": f"estimated_current_peak_x{winter_uplift}",
+        }
+    else:
+        elec_summary = {"capacity_mw": r1(cap_mw), "generation_mw": r1(generation_mw), "peak_demand_mw": r1(peak),
+                        "winter_peak_demand_mw": r1(winter_peak) if winter_peak is not None else None,
+                        "winter_reserve_pct": None if winter_reserve is None else r1(winter_reserve * 100),
+                        "generation_reserve_pct": None if gen_reserve is None else r1(gen_reserve * 100),
+                        "winter_peak_estimated": winter_peak_estimated,
+                        "winter_peak_status": winter_peak_status}
+    temp = el.get("temperature_c", data.get("temperature_c"))
+    season = str(data.get("season", el.get("season", ""))).lower()
+    if source_aligned and measured_winter_peak is None:
+        est_pct = None if est_reserve is None else r1(est_reserve * 100)
+        risk_note = ""
+        if est_reserve is not None and est_reserve < elec_reserve_min:
+            risk_note = f"；估算备用 {est_pct}% < {elec_reserve_min*100:.0f}%，立即人工核对游戏内电力面板"
+        advise("ELECTRICITY_WINTER_PEAK_UNOBSERVABLE",
+               f"无实测冬季峰值；直接流量峰值 {r1(peak)} MW × {winter_uplift} 估算 {r1(winter_peak_estimated_raw) if winter_peak_estimated_raw is not None else 'N/A'} MW"
+               f"（估算备用 {est_pct if est_pct is not None else 'N/A'}%）仅供参考，不得当作实测绿灯{risk_note}",
+               "请人工查看游戏内电力/冬季取暖峰值面板并记录实测值后复核；估算值不作为 T1 实测放行依据")
+    if winter_reserve is not None and not (source_aligned and measured_winter_peak is None):
+        if elec_summary["generation_reserve_pct"] < 0:
+            add("ELECTRICITY_WINTER_SHORTAGE", "critical",
+                f"冬季峰值 {r1(winter_peak)} MW 超过可用发电 {r1(generation_mw)} MW（缺口 {r1(winter_peak-generation_mw)} MW）",
+                {"winter_peak_mw": r1(winter_peak), "generation_mw": r1(generation_mw)},
+                "扩容发电/储能或建跨区购电通道；开启节电政策并暂停高耗能新分区")
+        elif winter_reserve < 0:
+            add("ELECTRICITY_WINTER_SHORTAGE", "critical",
+                f"冬季峰值 {r1(winter_peak)} MW 超过装机容量 {r1(cap_mw)} MW", elec_summary,
+                "在取暖季前新增装机，保留 ≥20% 冬季备用裕度")
+        elif winter_reserve < elec_reserve_min:
+            add("ELECTRICITY_RESERVE_LOW", "high" if winter_reserve < elec_reserve_min / 2 else "medium",
+                f"冬季装机备用裕度仅 {r1(winter_reserve*100)}%（<{elec_reserve_min*100:.0f}%）", elec_summary,
+                "按冬季取暖峰值预留 ≥20% 备用裕度；规划第二电源/跨区购电")
+        elif winter_reserve >= elec_reserve_min:
+            pass
+    if temp is not None and (num(temp) <= 0 or num(temp) >= 32 or season in ("winter", "summer", "冬", "夏")):
+        advise("SEASONAL_PEAK_ALERT", f"季节/温度触发峰值预警（temperature_c={temp}, season={season or '未知'}）",
+               "每 1 个游戏周期复查电力负载；预留 20% 冬季取暖/夏季制冷峰值裕度")
+
+    subs = el.get("substations") or data.get("substations") or []
+    sub_out = []
+    sub_pressure = 0
+    total_sub_cap = 0.0
+    for i, s in enumerate(subs):
+        if not isinstance(s, dict):
+            continue
+        load = num(s.get("load_mw", s.get("demand_mw", 0)))
+        scap = num(s.get("capacity_mw", s.get("capacity", 0)))
+        ratio = (load / scap) if scap > 0 else (1.0 if load > 0 else 0.0)
+        total_sub_cap += scap
+        sub_out.append({"id": s.get("id", f"s{i}"), "load_mw": r1(load), "capacity_mw": r1(scap), "load_pct": r1(ratio * 100)})
+        if ratio > 0.95:
+            sub_pressure += 1
+            add("SUBSTATION_PRESSURE", "critical", f"变电站 {s.get('id', i)} 负载 {r1(ratio*100)}%（>95%）",
+                {"substation": s.get("id", f"s{i}"), "load_pct": r1(ratio * 100)}, "分片转供/新建变电站与高压环网，避免单站过载连锁停电")
+        elif ratio > 0.85:
+            sub_pressure += 1
+            add("SUBSTATION_PRESSURE", "medium", f"变电站 {s.get('id', i)} 负载 {r1(ratio*100)}%（>85%）",
+                {"substation": s.get("id", f"s{i}"), "load_pct": r1(ratio * 100)}, "规划第二变电站或高压环网联络，分流高密片区负荷")
+    hv_ring = bool(el.get("high_voltage_ring", (data.get("infrastructure") or {}).get("high_voltage_ring", False)))
+    if peak > 40.0 and (len(subs) < 2 or not hv_ring):
+        add("LOW_VOLTAGE_40MW_BOTTLENECK_RISK", "high",
+            f"总峰值 {r1(peak)} MW > 40 MW，但变电站仅 {len(subs)} 座 / 高压环网={hv_ring}",
+            {"peak_demand_mw": r1(peak), "substations": len(subs), "high_voltage_ring": hv_ring},
+            "高密度 CBD/工业区必须布设高压环网 + 多点变电站分片降压，防止道路内置低压电缆 40 MW 输电瓶颈")
+    if peak > 0 and total_sub_cap > 0 and peak > total_sub_cap * 0.9:
+        add("SUBSTATION_CAPACITY_SHORTAGE", "critical", f"峰值 {r1(peak)} MW 超过变电站总容量 90%",
+            {"peak_demand_mw": r1(peak), "substation_capacity_mw": r1(total_sub_cap)}, "扩容变电站与高压进线")
+
+    # ---------------- 2) supply chain & micro economy ----------------
+    sc = data.get("supply_chain") or data.get("supply") or {}
+    imports_raw = sc.get("imports") or data.get("imports") or []
+    prod_src = raw_source.get("production") if isinstance(raw_source.get("production"), dict) else {}
+    prod_resources = prod_src.get("resources") if isinstance(prod_src.get("resources"), list) else data.get("production_resources")
+    imports_present = bool(imports_raw) or bool(prod_resources) or bool(data.get("imports")) or not source_aligned
+    imports_proxy = bool(source_aligned and any(isinstance(it, dict) and it.get("basis") for it in imports_raw))
+    imports = []
+    for i, it in enumerate(imports_raw):
+        if not isinstance(it, dict):
+            continue
+        share = num(it.get("import_share", it.get("import_pct", 0)))
+        if share > 1.0:
+            share /= 100.0
+        imports.append({"resource": str(it.get("resource", it.get("name", f"item{i}"))), "import_share": share,
+                        "local_share": max(0.0, 1.0 - share) if it.get("local_share") is None else num(it.get("local_share"))})
+    high_imports = [x for x in imports if x["import_share"] > 0.5]
+    severe_imports = [x for x in imports if x["import_share"] > 0.75]
+    for x in severe_imports:
+        add("IMPORT_DEPENDENCE_HIGH", "high", f"{x['resource']} 进口占比 {r1(x['import_share']*100)}%（>75%）",
+            {"resource": x["resource"], "import_share_pct": r1(x["import_share"] * 100)},
+            "建立本地特产原料→加工→商业闭环，补贴/减税本地生产，降低外部货运压力与高价进口")
+    for x in high_imports:
+        if x not in severe_imports:
+            add("IMPORT_DEPENDENCE_MEDIUM", "medium", f"{x['resource']} 进口占比 {r1(x['import_share']*100)}%（>50%）",
+                {"resource": x["resource"], "import_share_pct": r1(x["import_share"] * 100)}, "扩展本地替代产能或签订稳定供应")
+    closure = None
+    if imports:
+        closure = r1(100.0 * sum(x["local_share"] for x in imports) / len(imports))
+
+    companies = data.get("companies") or sc.get("companies") or []
+    if source_aligned and not companies:
+        raw_companies = raw_source.get("companies")
+        if not raw_companies and isinstance(raw_source.get("supply_chain"), dict):
+            raw_companies = raw_source["supply_chain"].get("companies")
+        if isinstance(raw_companies, list) and raw_companies:
+            companies = raw_companies
+    companies_present = bool(companies) or not source_aligned
+    bad_by_district: dict[str, dict] = {}
+    for i, c in enumerate(companies):
+        if not isinstance(c, dict):
+            continue
+        rb = num(c.get("rent_burden", c.get("rent_burden_pct", 0)))
+        if rb > 1.0:
+            rb /= 100.0
+        pm = num(c.get("profit_margin", c.get("profit_margin_pct", 0)))
+        if abs(pm) > 1.5:
+            pm /= 100.0
+        if rb >= 0.40 or pm <= 0.0:
+            d = str(c.get("district", c.get("area", "unknown")))
+            rec = bad_by_district.setdefault(d, {"district": d, "count": 0, "high_rent": 0, "low_profit": 0})
+            rec["count"] += 1
+            if rb >= 0.40:
+                rec["high_rent"] += 1
+            if pm <= 0.0:
+                rec["low_profit"] += 1
+    if bad_by_district:
+        worst = sorted(bad_by_district.values(), key=lambda r: -r["count"])
+        for rec in worst[:4]:
+            add("HIGH_RENT_LOW_PROFIT_CLUSTER", "high" if rec["count"] >= 3 else "medium",
+                f"片区 {rec['district']} 有 {rec['count']} 家企业高租金/低盈利（高租金 {rec['high_rent']}，低利润 {rec['low_profit']}）",
+                rec, "控地价与租金：增加住房/商业用地供给、混合用途与交通可达性；对本地供应链精准减税/补贴，避免高租金挤走蓝领与小企业")
+
+    finance = data.get("finance") or data.get("budget") or {}
+    income = num(finance.get("income", finance.get("weekly_income", city.get("income", 0))))
+    expenses = num(finance.get("expenses", finance.get("weekly_expenses", city.get("expenses", 0))))
+    maint_raw = finance.get("maintenance", finance.get("maintenance_cost"))
+    maintenance_known = isinstance(maint_raw, (int, float)) and not isinstance(maint_raw, bool)
+    maintenance = float(maint_raw) if maintenance_known else 0.0
+    money = num(city.get("money", data.get("money", finance.get("money", 0))))
+    runway = finance.get("weeks_to_bankruptcy")
+    if runway is None and income - expenses < 0:
+        runway = money / abs(income - expenses) if money > 0 else 0.0
+    fin_out = {"income": r1(income), "expenses": r1(expenses),
+               "maintenance": r1(maintenance) if maintenance_known else None,
+               "maintenance_known": maintenance_known,
+               "opex_ratio_pct": None if income <= 0 else r1(expenses / income * 100),
+               "maintenance_ratio_pct": None if (income <= 0 or not maintenance_known) else r1(maintenance / income * 100),
+               "weeks_to_bankruptcy": None if runway is None else r1(num(runway))}
+    if mode == "finite":
+        if money < reserve:
+            add("FINITE_CASH_RESERVE_LOW", "high", f"现金 {money:,.0f} < 储备 {reserve:,.0f}", {"money": r1(money)}, "冻结高维护费 CAPEX")
+        if fin_out["weeks_to_bankruptcy"] is not None and fin_out["weeks_to_bankruptcy"] < 8:
+            add("FINITE_BANKRUPTCY_COUNTDOWN", "critical" if fin_out["weeks_to_bankruptcy"] < 4 else "high",
+                f"预计 {fin_out['weeks_to_bankruptcy']} 周耗尽现金", fin_out, "立即削减 OPEX、提高税基/税率，暂停扩张与高维护费项目")
+        if fin_out["opex_ratio_pct"] is not None and fin_out["opex_ratio_pct"] > 85:
+            add("FINITE_OPEX_RATIO_HIGH", "high" if fin_out["opex_ratio_pct"] <= 100 else "critical",
+                f"周支出/收入 = {fin_out['opex_ratio_pct']}%（>85%）", fin_out, "精简高 OPEX 服务，优先低成本分期发育")
+        if fin_out["maintenance_ratio_pct"] is not None and fin_out["maintenance_ratio_pct"] > 35:
+            add("FINITE_MAINTENANCE_HIGH", "medium", f"维护费/收入 = {fin_out['maintenance_ratio_pct']}%（>35%）", fin_out,
+                "新增项目先算维护费；分期建设，避免维护费吞噬预算")
+    else:
+        advise("UNLIMITED_MICRO_POLICY", "无限金钱已解除国库破产拦截；保留并强化微观健康告警",
+               "对低利润/高租金片区精准减税或补贴；公交低票价/免票提高分担率；监测站台满载率避免爆满")
+        if bad_by_district:
+            advise("UNLIMITED_SUBSIDY_TARGET", "存在高租金/低盈利企业聚集区",
+                   "用负税/补贴精准扶持本地供应链与低利润企业，同时增加住房供给平抑地价；不要盲目全城免税")
+
+    # ---------------- 3) education & demographics ----------------
+    edu_raw = data.get("education") or {}
+    edu_out = {}
+    education_unverified = False
+    MANUAL_SUPPLIED_UNVERIFIED = "MANUAL_SUPPLIED_UNVERIFIED"
+    for level in ("elementary", "high_school", "college", "university"):
+        e = edu_raw.get(level) if isinstance(edu_raw, dict) else None
+        if not isinstance(e, dict):
+            continue
+        # education capacity/enrollment is a contract blind field; legacy/manual supplied
+        # values are diagnostic only and must never masquerade as source_direct green.
+        education_unverified = True
+        cap = num(e.get("capacity", 0))
+        stu = num(e.get("students", e.get("enrollment", 0)))
+        sat = (stu / cap) if cap > 0 else (None if stu <= 0 else 99.0)
+        edu_out[level] = {
+            "capacity": r1(cap), "students": r1(stu),
+            "saturation_pct": None if sat is None else r1(sat * 100),
+            "provenance": MANUAL_SUPPLIED_UNVERIFIED,
+            "status": MANUAL_SUPPLIED_UNVERIFIED,
+        }
+        edu_ent = {
+            "level": level, "saturation_pct": None if sat is None else r1(sat * 100),
+            "provenance": MANUAL_SUPPLIED_UNVERIFIED, "status": MANUAL_SUPPLIED_UNVERIFIED,
+        }
+        if sat is not None and sat > 1.0:
+            add("EDUCATION_CAPACITY_OVERFLOW", "critical" if level in ("elementary", "high_school") else "high",
+                f"{level} 学位饱和度 {r1(sat*100)}% > 100%", edu_ent,
+                "立即扩建学校/校区或增加相应阶段学位；小学容量优先保障，防止后续中学/大学断档")
+        elif sat is not None and sat > 0.85:
+            add("EDUCATION_SATURATION_WARN", "medium", f"{level} 学位饱和度 {r1(sat*100)}%（>85% 黄灯）",
+                edu_ent, "纳入下一期 CAPEX 计划，提前规划新校区用地")
+        elif sat is not None and sat < 0.30 and cap > 0 and stu > 0 and level in ("college", "university"):
+            advise("EDUCATION_UNDERUSED", f"{level} 利用率仅 {r1(sat*100)}%", "检查入学链路/学费/交通可达性，避免高阶学位不足或空置")
+    if raw_education_present and not education_unverified:
+        # Source-aligned strict allowlist dropped an unregistered supplemental education block;
+        # record that it was present but unverified instead of silently treating it as green.
+        education_unverified = True
+        for level in ("elementary", "high_school", "college", "university"):
+            if isinstance(raw_education.get(level), dict):
+                edu_out[level] = {
+                    "provenance": MANUAL_SUPPLIED_UNVERIFIED,
+                    "status": MANUAL_SUPPLIED_UNVERIFIED,
+                }
+        edu_out["provenance"] = MANUAL_SUPPLIED_UNVERIFIED
+        edu_out["status"] = MANUAL_SUPPLIED_UNVERIFIED
+    if education_unverified:
+        edu_out.setdefault("provenance", MANUAL_SUPPLIED_UNVERIFIED)
+        edu_out.setdefault("status", MANUAL_SUPPLIED_UNVERIFIED)
+        advise("EDUCATION_MANUAL_SUPPLIED_UNVERIFIED",
+               "education 字段来自 legacy/manual_supplied_unverified 数据，仅供诊断，不得作为 source_direct 绿灯",
+               "正式 build 前以游戏内教育面板实测人工确认；run_audit 必须阻断未核验补充字段")
+
+    demo = data.get("demographics") or data.get("population_details") or {}
+    cohorts = demo.get("age_cohorts") or demo.get("age_groups") or {}
+    age_share = {}
+    total_age = 0.0
+    for k, v in cohorts.items():
+        if isinstance(cohorts, dict):
+            total_age += num(v)
+    if cohorts and total_age > 0:
+        for k, v in cohorts.items():
+            age_share[str(k)] = r1(100.0 * num(v) / total_age)
+    senior_share = None
+    for k, v in age_share.items():
+        if "65" in k or "老年" in k or "senior" in k.lower():
+            senior_share = v
+    births = demo.get("births")
+    deaths = demo.get("deaths")
+    demo_out = {"age_share_pct": age_share, "senior_share_pct": senior_share,
+                "births": births, "deaths": deaths}
+    if senior_share is not None and senior_share > 18.0:
+        add("AGING_PRESSURE", "medium", f"65+ 人口占比 {senior_share}%（>18%）", demo_out, "布局养老/医疗设施；通过合理住房与就业吸引年轻家庭")
+    if deaths is not None and births is not None and num(deaths) > num(births) * 1.2:
+        add("DEATH_WAVE_RISK", "high" if senior_share is not None and senior_share > 18 else "medium",
+            f"死亡数 {deaths} 超过出生数 {births} 的 1.2 倍", demo_out, "增加墓园/火葬/医疗容量；分期开发平滑年龄队列，避免集中老龄死亡潮")
+
+    zh = data.get("zoning_history") or []
+    log_res = parse_city_log_residential_added(city_log)
+    added_vals = []
+    if isinstance(zh, list):
+        for h in zh[-6:]:
+            if isinstance(h, dict):
+                v = h.get("capacity_added", h.get("residential_units_added", h.get("residential_added")))
+                if v is not None:
+                    added_vals.append(num(v))
+    last_added = added_vals[-1] if added_vals else (log_res["last"] if log_res["entries"] else 0)
+    max_added = max(added_vals) if added_vals else log_res["max"]
+    wave_thr_warn = max(1200.0, 0.20 * population)
+    wave_thr_crit = max(2400.0, 0.35 * population)
+    demo_out.update({"last_residential_added": r1(last_added), "max_residential_added": r1(max_added),
+                     "city_log_entries": log_res["entries"][-6:], "moving_wave_threshold": r1(wave_thr_warn)})
+    if last_added >= wave_thr_crit:
+        add("MOVING_WAVE_RISK", "critical",
+            f"单期住宅新增 {r1(last_added)} ≥ 危机阈值 {r1(wave_thr_crit)}（人口 {r1(population)}）", demo_out,
+            "立即停止一次性大批量高密度住宅划区，改为分期小批量；同步扩容水/电/学校/垃圾，防搬家潮与死亡潮")
+    elif last_added >= wave_thr_warn:
+        add("MOVING_WAVE_RISK", "medium",
+            f"单期住宅新增 {r1(last_added)} ≥ 预警阈值 {r1(wave_thr_warn)}（人口 {r1(population)}）", demo_out,
+            "下一期拆分为 2–3 个小批次，并同步补学校/诊所/公交；观察 1 个模拟周期再决定下一批")
+    if len(added_vals) >= 3 and added_vals[-1] > 0 and max(added_vals[:-1]) > 0 and added_vals[-1] > 2.5 * max(added_vals[:-1]):
+        if last_added >= wave_thr_warn:
+            advise("PHASED_ZONING_SUGGESTION", f"单期住宅新增较前期峰值放大 {r1(added_vals[-1]/max(added_vals[:-1]))} 倍",
+                   "采用 Phased Zoning：每期住宅增量 ≤ 现有人口 10%–15%，平滑年龄队列")
+
+    # ---------------- 4) noise, pollution & lifeline safety ----------------
+    receptors_raw = data.get("receptors") or (data.get("pollution") or {}).get("sensitive_receptors") or data.get("sensitive_receptors") or []
+    receptors = []
+    for i, r in enumerate(receptors_raw):
+        if not isinstance(r, dict):
+            continue
+        p = point(r)
+        if p:
+            receptors.append({"id": str(r.get("id", f"r{i}")), "x": p[0], "z": p[1], "kind": _receptor_kind(r)})
+    sources_raw = (data.get("pollution") or {}).get("sources") or data.get("pollution_sources") or []
+    wind_raw = ((data.get("wind") or {}).get("downwind_deg", (data.get("pollution") or {}).get("wind_downwind_deg")))
+    wind = None
+    if wind_raw is not None and not isinstance(wind_raw, bool):
+        try:
+            wind = float(wind_raw)
+        except (TypeError, ValueError):
+            wind = None
+    wind_unknown = wind is None
+    wind_unknown_buffer_m = 1000.0
+    pollution_violations = 0
+    checked_pairs = 0
+    for i, s in enumerate(sources_raw):
+        if not isinstance(s, dict):
+            continue
+        p = point(s)
+        if not p:
+            continue
+        kind = _pkey(s.get("kind", s.get("type", "industry")))
+        base_buf = float(s.get("radius_m", POLLUTION_BUFFER.get(kind, 400.0)))
+        conservative_wind_unknown = bool(wind_unknown and kind in AIR_KINDS)
+        effective_buf = max(base_buf, wind_unknown_buffer_m) if conservative_wind_unknown else base_buf
+        for r in receptors:
+            checked_pairs += 1
+            d = math.hypot(p[0] - r["x"], p[1] - r["z"])
+            if r["kind"] == "water_intake" and kind in WATER_RISK_KINDS and d < 500.0:
+                pollution_violations += 1
+                add("WATER_INTAKE_CONTAMINATION_RISK", "critical",
+                    f"水源取水口 {r['id']} 距 {kind} 仅 {r1(d)} m（<500 m）", {"source": s.get("id", f"p{i}"), "receptor": r["id"], "distance_m": r1(d)},
+                    "取水口上游 500 m / 周边 500 m 禁止污染源；污水厂布置在城区与水体下游")
+                continue
+            if r["kind"] == "water_intake":
+                continue
+            if d < effective_buf:
+                pollution_violations += 1
+                sev = "critical" if (kind in ("landfill", "incinerator", "heavy_industry", "power_plant") and r["kind"] in ("school", "hospital")) else "high"
+                ents = {"source": s.get("id", f"p{i}"), "kind": kind, "receptor": r["id"],
+                        "distance_m": r1(d), "buffer_m": effective_buf}
+                if conservative_wind_unknown:
+                    ents.update({"base_buffer_m": base_buf, "wind_unknown": True,
+                                 "buffer_basis": f"wind_unknown_max_base_{wind_unknown_buffer_m:.0f}m"})
+                    detail = (f"{kind} 污染源至 {r['kind']} {r['id']} 距离 {r1(d)} m < 风向未知保守缓冲 {effective_buf:.0f} m"
+                              f"（基础缓冲 {base_buf:.0f} m）")
+                    fix = "风向未知按 max(基础缓冲,1000 m) 保守退界；人工核对主导风向后可复核，但禁止先按基础半径放行住宅/学校/医院"
+                else:
+                    detail = f"{kind} 污染源至 {r['kind']} {r['id']} 距离 {r1(d)} m < 缓冲红线 {effective_buf:.0f} m"
+                    fix = "按手册防污染缓冲距离外扩隔离带/迁址；缓冲带只允许绿地、道路与市政走廊，不得划住宅/学校/医院"
+                add("POLLUTION_BUFFER_VIOLATION", sev, detail, ents, fix)
+            elif wind is not None and not wind_unknown and kind in AIR_KINDS and d < base_buf * 1.25:
+                ang = math.degrees(math.atan2(r["x"] - p[0], r["z"] - p[1])) % 360.0
+                if _degree_diff(ang, float(wind)) <= 35.0:
+                    pollution_violations += 1
+                    add("DOWNWIND_POLLUTION_RISK", "high",
+                        f"{r['kind']} {r['id']} 位于 {kind} 下风向 {r1(d)} m（< 下风向红线 {base_buf*1.25:.0f} m）",
+                        {"source": s.get("id", f"p{i}"), "kind": kind, "receptor": r["id"], "distance_m": r1(d), "downwind_buffer_m": r1(base_buf * 1.25)},
+                        "污染源移至主导风向居住区下游，或在更远下风侧重新选址")
+
+    noise_sources_raw = data.get("noise_sources") or []
+    if not noise_sources_raw and sources_raw and data.get("noise") is not None:
+        noise_sources_raw = (data.get("noise") or {}).get("sources") or []
+    noise_violations = 0
+    noise_fidelities: set[str] = set()
+    top_geom_fid = _fidelity(data)
+    if top_geom_fid:
+        noise_fidelities.add(top_geom_fid)
+    noise_unverified_sources = 0
+    noise_endpoints_only = False
+    for i, ns in enumerate(noise_sources_raw):
+        if not isinstance(ns, dict):
+            continue
+        p = point(ns)
+        if not p:
+            continue
+        ns_fid = _fidelity(ns)
+        if ns_fid is None and ("x2" in ns and "z2" in ns) and not (ns.get("curve") or ns.get("points")):
+            ns_fid = "ENDPOINTS_ONLY"
+        if ns_fid:
+            noise_fidelities.add(ns_fid)
+        endpoints_only = ns_fid in ("ENDPOINTS_ONLY", "UNOBSERVABLE")
+        if endpoints_only:
+            noise_unverified_sources += 1
+            noise_endpoints_only = True
+        kind = _nkey(ns.get("kind", ns.get("type", "commercial")))
+        buf = float(ns.get("buffer_m", NOISE_BUFFER.get(kind, 50.0)))
+        p2 = None
+        if "x2" in ns and "z2" in ns:
+            p2 = (float(ns["x2"]), float(ns["z2"]))
+        elif isinstance(ns.get("to"), (list, dict)):
+            p2 = point(ns.get("to"))
+        for r in receptors:
+            if r["kind"] not in SENSITIVE_TYPES:
+                continue
+            d = _dist_point_seg((r["x"], r["z"]), p, p2) if p2 else math.hypot(p[0] - r["x"], p[1] - r["z"])
+            if d < buf:
+                noise_violations += 1
+                ents = {"source": ns.get("id", f"n{i}"), "kind": kind, "receptor": r["id"], "distance_m": r1(d), "buffer_m": buf}
+                detail = f"{kind} 噪声源距 {r['kind']} {r['id']} 仅 {r1(d)} m < 退界 {buf:.0f} m"
+                if endpoints_only:
+                    ents.update({"geometry_fidelity": ns_fid or "ENDPOINTS_ONLY", "requires_manual_review": True,
+                                 "distance_basis": "straight_chord_endpoints"})
+                    detail += "（端点弦线近似，弯道/曲线段需人工截图复核）"
+                add("NOISE_BUFFER_VIOLATION", "high" if r["kind"] in ("school", "hospital") else "medium",
+                    detail, ents,
+                    "按 GB 3096 声环境退界布置隔音屏障/绿化带，或调整住宅/学校/医院用地；高噪声源远离 1/2 类声环境敏感区")
+    noise_geometry_unverified = bool(
+        noise_endpoints_only
+        or top_geom_fid in ("ENDPOINTS_ONLY", "UNOBSERVABLE")
+        or (source_aligned and not noise_sources_raw)
+    )
+    if noise_geometry_unverified:
+        advise("NOISE_GEOMETRY_ENDPOINTS_ONLY",
+               f"{noise_unverified_sources} 个噪声源仅有端点/弦线几何（ENDPOINTS_ONLY），直线距离无冲突不代表真实曲线段满足退界",
+               "人工截图/游戏内道路面板复核弯道与曲线段噪声退界；保真不足时不得按直线绿灯光放行")
+
+    # optional municipal service coverage (fire/police/healthcare/garbage)
+    svc_gaps = 0
+    services = data.get("services") or {}
+    if isinstance(services, dict):
+        for svc, spec in services.items():
+            sk = _nkey(svc)
+            if sk not in SCHOOL_RADIUS and svc not in SCHOOL_RADIUS:
+                continue
+            radius = float(spec.get("radius_m", SCHOOL_RADIUS.get(svc, 1000.0))) if isinstance(spec, dict) else SCHOOL_RADIUS[svc]
+            stations = []
+            if isinstance(spec, dict):
+                for st in spec.get("stations") or []:
+                    p = point(st)
+                    if p:
+                        stations.append(p)
+            if not stations:
+                continue
+            for r in receptors:
+                if r["kind"] not in ("residential", "school", "hospital"):
+                    continue
+                if r["kind"] != "residential" and svc not in ("fire", "healthcare"):
+                    continue
+                nearest = min(math.hypot(r["x"] - s[0], r["z"] - s[1]) for s in stations)
+                if nearest > radius:
+                    svc_gaps += 1
+                    add("EMERGENCY_SERVICE_COVERAGE_GAP", "medium",
+                        f"{svc} 站点距 {r['kind']} {r['id']} {r1(nearest)} m > 服务半径 {radius:.0f} m",
+                        {"service": svc, "receptor": r["id"], "nearest_m": r1(nearest), "radius_m": radius},
+                        "分布式多点布设并绑定片区；消防/医疗/环卫按服务半径补点")
+
+    # ---------------- 5) v1.7: 五维污染/含水层资源、健康vs福祉、光伏阴天、非可再生资源、休闲与冷门公交 ----------------
+    res_in = data.get("resources") or {}
+    pollution_zones = []
+    for i, s in enumerate(sources_raw):
+        if isinstance(s, dict):
+            p = point(s)
+            if p:
+                pollution_zones.append({"id": str(s.get("id", f"p{i}")), "kind": _pkey(s.get("kind", "industry")), "x": p[0], "z": p[1],
+                                        "radius_m": float(s.get("radius_m", POLLUTION_BUFFER.get(_pkey(s.get("kind", "industry")), 400.0)))})
+    for i, pz in enumerate(data.get("pollution_zones") or []):
+        if isinstance(pz, dict):
+            p = point(pz)
+            if p:
+                pollution_zones.append({"id": str(pz.get("id", f"pz{i}")), "kind": _pkey(pz.get("kind", "industry")), "x": p[0], "z": p[1],
+                                        "radius_m": float(pz.get("radius_m", 300.0))})
+    resource_sensitivity = []
+    for key, label, minbuf in (("aquifer", "aquifer", 300.0), ("groundwater_aquifers", "aquifer", 300.0),
+                               ("fertile_land", "fertile_land", 150.0), ("fertile", "fertile_land", 150.0),
+                               ("fishing_grounds", "fishing_ground", 300.0), ("fishery", "fishing_ground", 300.0)):
+        for i, pt in enumerate(res_in.get(key) or []):
+            if isinstance(pt, dict):
+                p = point(pt)
+                if p:
+                    resource_sensitivity.append({"id": str(pt.get("id", f"{label}{i}")), "kind": label, "x": p[0], "z": p[1],
+                                                 "radius_m": float(pt.get("radius_m", minbuf)), "minbuf": minbuf})
+    five_dim_hits = 0
+    for pz in pollution_zones:
+        for rs in resource_sensitivity:
+            d = math.hypot(pz["x"] - rs["x"], pz["z"] - rs["z"])
+            buf = max(pz["radius_m"] * 0.5, rs["minbuf"])
+            if d < buf:
+                five_dim_hits += 1
+                add("AQUIFER_OR_RESOURCE_POLLUTION_RISK", "critical" if rs["kind"] == "aquifer" else "high",
+                    f"{pz['kind']} 污染源距 {rs['kind']} {rs['id']} 仅 {r1(d)} m（< {buf:.0f} m）",
+                    {"source": pz["id"], "kind": pz["kind"], "resource": rs["id"], "resource_kind": rs["kind"], "distance_m": r1(d), "buffer_m": buf},
+                    "严禁工业/垃圾/污水紧邻地下含水层、沃土或渔场；重污染源迁至上风向/上游之外并留隔离带")
+    garbage_backlog = data.get("garbage_backlog") or res_in.get("garbage_backlog") or {}
+    util = data.get("utilities") or {}
+    garbage_overflow = bool(garbage_backlog.get("overflow") or garbage_backlog.get("uncollected_tons", 0) > garbage_backlog.get("safe_storage_tons", 1e9) or data.get("garbage_secondary_pollution"))
+    if garbage_overflow or (isinstance(util.get("garbage"), dict) and num(util["garbage"].get("consumption", 0)) > num(util["garbage"].get("capacity", 1e18))):
+        garbage_overflow = True
+        add("GARBAGE_OVERFLOW_SECONDARY_POLLUTION", "critical" if garbage_backlog.get("overflow") else "high",
+            "垃圾积压/未清运触发地表与空气二次污染" + (f"（积压 {r1(num(garbage_backlog.get('uncollected_tons', 0)))} t）" if garbage_backlog else ""),
+            garbage_backlog or {"garbage_overflow": True},
+            "立即扩容垃圾处理/清运，禁止在溢流解除前启用高级工业污染治理或扩大工业/商业；监测地表/空气污染层")
+
+    # Health vs Well-being split
+    wf = data.get("wellbeing") or data.get("happiness_factors") or (data.get("services") or {}).get("happiness_factors") or {}
+    health_keys = {"healthcare", "health", "pollution", "sickness", "water", "sewage", "medical"}
+    well_keys = {"noise", "mail", "post", "leisure", "entertainment", "welfare", "wellbeing", "parks", "recreation", "crime", "traffic"}
+    health_score = 0.0; well_score = 0.0
+    if isinstance(wf, dict):
+        for k, v in wf.items():
+            val = num(v, 0.0)
+            if val >= 0:
+                continue
+            kl = str(k).lower()
+            if any(h in kl for h in health_keys):
+                health_score += abs(val)
+            elif any(w in kl for w in well_keys):
+                well_score += abs(val)
+    diag = "none"
+    mapped = []
+    if source_aligned and not wf:
+        diag = "manual_check"
+    elif health_score > 0 or well_score > 0:
+        if health_score > 0 and well_score > 0:
+            diag = "mixed"
+        else:
+            diag = "health" if health_score > 0 else "wellbeing"
+    if diag in ("health", "mixed"):
+        mapped.append("utilities-grid-agent")
+        add("HEALTH_DEFICIT", "high", f"健康类因子负分合计 {r1(health_score)}（污染/医疗/给排水）", {"health_score": r1(health_score)},
+            "归口 utilities-grid-agent：先治污染源与给排水，再补医疗；不要用加公园/商业掩盖健康问题")
+    if diag in ("wellbeing", "mixed"):
+        mapped.extend(["active-parking-agent", "public-services-agent", "eco-resilience-agent"])
+        add("WELLBEING_DEFICIT", "high", f"福祉类因子负分合计 {r1(well_score)}（噪声/邮政/休闲/福利/犯罪）", {"wellbeing_score": r1(well_score)},
+            "归口 active-parking / public-services / eco-resilience：补邮政、降噪、增休闲与福利院兜底；低福祉→犯罪上升时由福利院精准兜底")
+    if data.get("crime_rate") is not None and well_score > 0 and num(data.get("crime_rate")) >= 40.0:
+        mapped.append("public-services-agent")
+        add("LOW_WELLBEING_CRIME_LINK", "high", f"低福祉({r1(well_score)})叠加犯罪率 {data.get('crime_rate')}%", {"crime_rate": data.get("crime_rate")},
+            "按“低福祉→犯罪率飙升→福利院精准兜底”链路处理：补福利院/休闲/邮政并复查噪声")
+
+    # Solar cloudy derating + winter peak
+    solar_cap = num(el.get("solar_capacity_mw", 0))
+    non_solar = num(el.get("non_solar_capacity_mw", 0))
+    if non_solar <= 0 and solar_cap > 0:
+        non_solar = max(0.0, cap_mw - solar_cap)
+    solar_eff = solar_cap * 0.75  # 阴天 -25%
+    winter_peak_for_solar = winter_peak if winter_peak is not None else winter_peak_estimated_raw
+    if solar_cap > 0 or el.get("cloudy") or el.get("weather") == "cloudy":
+        effective = non_solar + solar_eff
+        solar_reserve = ((effective - winter_peak_for_solar) / winter_peak_for_solar * 100.0) if (winter_peak_for_solar and winter_peak_for_solar > 0) else None
+        elec_summary.update({"solar_capacity_mw": r1(solar_cap), "solar_cloudy_effective_mw": r1(solar_eff),
+                             "effective_capacity_cloudy_mw": r1(effective), "cloudy_winter_reserve_pct": None if solar_reserve is None else r1(solar_reserve)})
+        if source_aligned and measured_winter_peak is None:
+            elec_summary["estimated_cloudy_winter_reserve_pct"] = None if solar_reserve is None else r1(solar_reserve)
+            elec_summary["cloudy_winter_reserve_status"] = source_contract.UNOBSERVABLE
+            if solar_reserve is not None and (solar_reserve < elec_reserve_min * 100.0 or effective < winter_peak_for_solar):
+                advise("SOLAR_CLOUDY_WINTER_ESTIMATE_SHORTFALL",
+                       f"按估算冬季峰值计算的阴天折减后净装机 {r1(effective)} MW、估算备用 {r1(solar_reserve)}% 偏低，需人工核对冬季峰值面板",
+                       "补非光电源/跨区购电通道或储能；冬季峰值须人工实测确认后再判定 T1")
+        elif solar_reserve is not None and (solar_reserve < elec_reserve_min * 100.0 or effective < winter_peak_for_solar):
+            add("SOLAR_CLOUDY_WINTER_SHORTFALL", "critical" if effective < winter_peak_for_solar else "high",
+                f"阴天 -25% 折减后净装机 {r1(effective)} MW（光伏 {r1(solar_cap)}→{r1(solar_eff)} MW），冬季备用 {r1(solar_reserve)}%",
+                {"solar_capacity_mw": r1(solar_cap), "effective_mw": r1(effective), "winter_peak_mw": r1(winter_peak_for_solar)},
+                "按光伏阴天 -25% 出力 + 冬季取暖峰值双压校核；补非光电源/跨区购电通道或储能，保持 ≥20% 备用")
+
+    # Non-renewable resources (ore/oil)
+    res_summary = {}
+    for rk in ("ore", "oil", "coal"):
+        rv = res_in.get(rk)
+        if not isinstance(rv, dict):
+            continue
+        rem_pct = rv.get("remaining_pct")
+        if rem_pct is None and rv.get("remaining_units") is not None and rv.get("total_units"):
+            rem_pct = 100.0 * num(rv["remaining_units"]) / max(1e-9, num(rv["total_units"]))
+        if rem_pct is None:
+            continue
+        rem_pct = num(rem_pct)
+        rate = num(rv.get("depletion_rate_pct_per_period", 0))
+        periods_left = None if rate <= 0 else r1(rem_pct / rate)
+        res_summary[rk] = {"remaining_pct": r1(rem_pct), "depletion_rate_pct_per_period": r1(rate), "periods_left": periods_left}
+        if rem_pct < 10.0:
+            add("NONRENEWABLE_DEPLETION_WARNING", "critical", f"{rk} 剩余储量 {r1(rem_pct)}%（<10%）", res_summary[rk],
+                "立即启动产业转型：从资源开采转向加工/旅游/办公/高教；提前重构货运走廊并向 economy-fiscal-agent 发预警")
+        elif rem_pct < 25.0:
+            add("NONRENEWABLE_DEPLETION_WARNING", "medium", f"{rk} 剩余储量 {r1(rem_pct)}%（<25%）", res_summary[rk],
+                "制定 2–3 期转型预案：限制新开采分区、发展替代产业与货运重构")
+
+    # Leisure capacity & cold transit lines
+    leisure = data.get("leisure") or res_in.get("leisure")
+    venues = []
+    leisure_present = not source_aligned
+    if isinstance(leisure, dict):
+        if any(k in leisure for k in ("venues", "attractions", "parks")):
+            leisure_present = True
+        venues = leisure.get("venues") or leisure.get("attractions") or leisure.get("parks") or []
+    elif isinstance(leisure, list):
+        leisure_present = True
+        venues = leisure
+    leisure_over: int | None = 0 if leisure_present else None
+    leisure_idle: int | None = 0 if leisure_present else None
+    for i, v in enumerate(venues):
+        if not isinstance(v, dict):
+            continue
+        capv = num(v.get("capacity", 0)); vis = num(v.get("visitors", v.get("visitor_count", 0)))
+        if capv <= 0:
+            continue
+        ratio = vis / capv
+        vid = str(v.get("id", v.get("name", f"v{i}")))
+        if ratio > 0.90:
+            leisure_over += 1
+            add("LEISURE_OVERCROWDED", "medium", f"休闲场所 {vid} 使用率 {r1(ratio*100)}% >90%", {"venue": vid, "ratio_pct": r1(ratio * 100)},
+                "扩容或分流；晴雨天在户外公园与室内商业之间平衡休闲容量，避免单点爆满")
+        elif ratio < 0.10:
+            leisure_idle += 1
+            add("LEISURE_UNDERUSED", "low", f"休闲场所 {vid} 使用率 {r1(ratio*100)}% <10%", {"venue": vid, "ratio_pct": r1(ratio * 100)},
+                "检查步行/公交可达性与吸引力；避免盲目新建同质公园/景点，先提升可达性或改为其他用途")
+    transit_lines = data.get("transit_lines") or (data.get("transit") or {}).get("lines") or res_in.get("transit_lines") or []
+    cold_candidates = []
+    for i, ln in enumerate(transit_lines):
+        if not isinstance(ln, dict):
+            continue
+        lid = str(ln.get("id", f"line{i}"))
+        typ = str(ln.get("type", ln.get("mode", "bus"))).lower()
+        veh = ln.get("vehicles")
+        riders = ln.get("daily_riders", ln.get("riders", ln.get("passengers")))
+        cap = ln.get("daily_capacity")
+        cap_veh = ln.get("capacity_per_vehicle")
+        trips = num(ln.get("trips_per_day", 8), 8.0)
+        one_vehicle_cap = (num(cap_veh) * trips) if cap_veh is not None else ((num(cap) / max(1.0, num(veh))) if (cap is not None and veh) else None)
+        if riders is None:
+            continue
+        riders = num(riders)
+        if one_vehicle_cap and riders <= one_vehicle_cap * 1.0 and (typ in ("bus", "tram", "ferry") or typ not in ("metro", "rail", "train")) and (cap_veh is not None or (ln.get("utilization") is not None and num(ln.get("utilization")) <= 1.0)):
+            if veh is not None and num(veh) > 1 or (ln.get("utilization") is not None and num(ln.get("utilization")) < 0.30):
+                cold_candidates.append({"line_id": lid, "type": typ, "vehicles": veh, "daily_riders": r1(riders), "one_vehicle_capacity": r1(one_vehicle_cap)})
+                add("COLD_TRANSIT_SINGLE_VEHICLE_CANDIDATE", "low",
+                    f"冷门接驳线 {lid} 日客流 {r1(riders)} ≤ 单车日运力 {r1(one_vehicle_cap)}", cold_candidates[-1],
+                    "按 v1.7 冷门线路单车运营规则缩编至 1 辆车，节省维护/司机成本；保留基本覆盖面并提高发车间隔")
+
+    # TIA pre-construction admission (driven by optional data['tia'])
+    tia_raw = data.get("tia")
+    tia_res = evaluate_tia_admission(data) if isinstance(tia_raw, dict) else None
+    if tia_res is not None and not tia_res["build_allowed"]:
+        add("TIA_ADMISSION_BLOCKED", "high",
+            "施工前 TIA 准入未通过：" + "；".join(tia_res["reasons"][:4]),
+            {"build_allowed": False, "admission": tia_res["admission"], "violations": tia_res["violations"]},
+            "缩小单次批次至 ≤2 个完整街坊、人口增量 ≤现有人口 10%–15%（0 人口走 bootstrap 上限），并人工确认 v/c≤0.85 后重跑")
+    tia_summary = None
+    if tia_res is not None:
+        tia_summary = {k: tia_res[k] for k in (
+            "build_allowed", "admitted", "admission", "status", "bootstrap", "population",
+            "population_increment", "blocks", "max_blocks", "population_limit_10pct",
+            "population_limit_15pct", "max_allowed_increment", "v_c", "v_c_confirmed",
+            "max_v_c", "reasons", "warnings", "violations")}
+
+    # sort & output
+    issues.sort(key=lambda x: (SEV.get(x["severity"], 9), x["code"]))
+    counts: dict[str, int] = {}
+    for it in issues:
+        counts[it["severity"]] = counts.get(it["severity"], 0) + 1
+    explicit_imports = bool(data.get("imports"))
+    imports_exact = (not source_aligned) or explicit_imports
+    imports_high_out = len(high_imports) if (imports_present and imports_exact) else None
+    local_closure_out = closure if (imports_present and imports_exact) else None
+    estimated_imports_high = len(high_imports) if (source_aligned and not explicit_imports and prod_resources) else None
+    estimated_local_closure = closure if (source_aligned and not explicit_imports and prod_resources) else None
+    bad_company_clusters_out = len(bad_by_district) if companies_present else None
+    imports_status = source_contract.UNOBSERVABLE if not imports_exact else "OBSERVED"
+    companies_status = "OBSERVED" if companies_present else source_contract.UNOBSERVABLE
+    leisure_status = "OBSERVED" if leisure_present else source_contract.UNOBSERVABLE
+    if noise_endpoints_only or top_geom_fid == source_contract.GEOMETRY_FIDELITY_ENDPOINTS_ONLY:
+        noise_geometry_fidelity = "ENDPOINTS_ONLY"
+    elif top_geom_fid == "UNOBSERVABLE":
+        noise_geometry_fidelity = "UNOBSERVABLE"
+    elif "OBSERVED" in noise_fidelities:
+        noise_geometry_fidelity = "OBSERVED"
+    elif noise_sources_raw and not source_aligned:
+        noise_geometry_fidelity = "OBSERVED"
+    else:
+        noise_geometry_fidelity = None
+    noise_violations_status = (source_contract.UNOBSERVABLE
+                               if noise_geometry_unverified
+                               else ("OBSERVED" if noise_sources_raw else None))
+    noise_geometry_status = (source_contract.UNOBSERVABLE if noise_geometry_unverified
+                             else ("OBSERVED" if noise_sources_raw else None))
+    health_ok = _health_ok_from_issues(issues)
+    unverified_manual_fields = ["education"] if education_unverified else []
+    education_status = MANUAL_SUPPLIED_UNVERIFIED if education_unverified else None
+    pollution_source_inventory = (source_contract.UNOBSERVABLE if (source_aligned and not sources_raw)
+                                  else ("OBSERVED" if sources_raw else None))
+    result = {
+        "ok": True, "city": city_name, "mode": mode, "mode_source": mode_source,
+        "health_ok": health_ok, "city_health_ok": health_ok,
+        "manual_review_required": noise_geometry_unverified,
+        "geometry_unverified": noise_geometry_unverified,
+        "geometry_fidelity": noise_geometry_fidelity,
+        "road_centerline_geometry": noise_geometry_fidelity,
+        "geometry_status": noise_geometry_status,
+        "manual_supplied_unverified": unverified_manual_fields,
+        "education_status": education_status,
+        "education_provenance": education_status,
+        "summary": {
+            "issues_total": len(issues), "issues_shown": min(len(issues), max_issues), "by_severity": counts,
+            "health_ok": health_ok, "city_health_ok": health_ok,
+            "manual_review_required": noise_geometry_unverified,
+            "geometry_unverified": noise_geometry_unverified,
+            "geometry_status": noise_geometry_status,
+            "road_centerline_geometry": noise_geometry_fidelity,
+            "manual_supplied_unverified": unverified_manual_fields,
+            "education_status": education_status,
+            "education_provenance": education_status,
+            "electricity": elec_summary, "substation_pressure_events": sub_pressure,
+            "imports_high": imports_high_out, "local_closure_pct": local_closure_out,
+            "imports_status": imports_status,
+            "estimated_imports_high": estimated_imports_high,
+            "estimated_local_closure_pct": estimated_local_closure,
+            "estimated_imports_basis": ("deficit_proxy_from_balance_over_consumption" if estimated_imports_high is not None or estimated_local_closure is not None else None),
+            "bad_company_clusters": bad_company_clusters_out, "companies_status": companies_status,
+            "finance": fin_out, "education": edu_out,
+            "demographics": demo_out,
+            "pollution_pairs_checked": checked_pairs if not source_aligned else (checked_pairs or None),
+            "pollution_violations": pollution_violations if not source_aligned or sources_raw else None,
+            "pollution_source_inventory": pollution_source_inventory,
+            "wind_downwind_deg": wind,
+            "wind_status": source_contract.UNOBSERVABLE if wind_unknown else "OBSERVED",
+            "wind_unknown_conservative_buffer_applied": bool(wind_unknown and sources_raw),
+            "noise_violations": noise_violations if not source_aligned or noise_sources_raw else None,
+            "noise_violations_status": noise_violations_status,
+            "noise_geometry_fidelity": noise_geometry_fidelity,
+            "noise_geometry_unverified_sources": noise_unverified_sources,
+            "noise_manual_review_required": noise_geometry_unverified,
+            "service_gaps": svc_gaps, "garbage_accumulation_rate": data.get("garbage_accumulation_rate"),
+            "gridmaps": data.get("gridmaps_summary") or {},
+            "five_dim_pollution_hits": five_dim_hits if not source_aligned or resource_sensitivity else None,
+            "garbage_overflow": garbage_overflow if not source_aligned or garbage_backlog or (isinstance(util.get("garbage"), dict)) else None,
+            "diagnosis": {"root_cause": source_contract.UNOBSERVABLE if diag == "manual_check" else diag,
+                          "health_score": None if diag == "manual_check" else r1(health_score),
+                          "wellbeing_score": None if diag == "manual_check" else r1(well_score),
+                          "mapped_agents": sorted(set(mapped))},
+            "resources": res_summary, "leisure_overcrowded": leisure_over, "leisure_underused": leisure_idle,
+            "leisure_status": leisure_status,
+            "cold_transit_candidates": cold_candidates[:8],
+            "tia_admission": tia_summary,
+        },
+        "observability": source_contract.observability_for_script("audit_city_systems"),
+        "tia_admission": tia_res,
+        "build_allowed": None if tia_res is None else tia_res["build_allowed"],
+        "admission": None if tia_res is None else tia_res["admission"],
+        "noise_geometry_fidelity": noise_geometry_fidelity,
+        "issues": issues[:max_issues],
+        "advisories": advisories,
+    }
+    return _attach_identity(result, city=city_name, save_id=save_id, run_id=run_id,
+                            synthetic=synthetic, revision=revision)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="六大系统非交通体检：电力/供应链/教育代际/噪声污染/生命线（双轨 finite|unlimited，精简 JSON）")
+    ap.add_argument("--input", "-i", default=None, help="输入 JSON；省略或 - 为 stdin")
+    ap.add_argument("--out", "-o", default=None, help="输出 JSON（默认 stdout）")
+    ap.add_argument("--mode", choices=["finite", "unlimited"], default=None, help="经济模式（缺省按 --save-id 读 --profile）")
+    ap.add_argument("--profile", default=str(DEFAULT_PROFILE), help="画像文件（默认 logs/save-profile.json）")
+    ap.add_argument("--city", default=None, help="城市显示名（仅展示；live 画像按 save_id 匹配）")
+    ap.add_argument("--save-id", default=None, help="存档唯一 ID（画像/审计身份主键）")
+    ap.add_argument("--run-id", default=None, help="本轮运行 ID（缺省自动生成）")
+    ap.add_argument("--synthetic", nargs="?", const="true", default=None,
+                    help="显式 synthetic 标记（--synthetic 或 --synthetic true/false；必填）")
+    ap.add_argument("--revision", default=None, help="存档 revision 元数据（与输入快照核对并原样输出）")
+    ap.add_argument("--allow-legacy", action="store_true",
+                    help="仅诊断：缺省身份场景显式放行旧画像/旧快照，输出 diagnostic_only=true")
+    ap.add_argument("--city-log", default=str(DEFAULT_CITY_LOG), help="施工台账路径（默认 logs/city-log.md）")
+    ap.add_argument("--reserve", type=float, default=100000.0, help="有限模式现金储备红线（默认 100000）")
+    ap.add_argument("--winter-uplift", type=float, default=1.25, help="无冬季峰值数据时峰值放大系数（默认 1.25）")
+    ap.add_argument("--max-issues", type=int, default=60, help="最多输出问题条数（默认 60）")
+    args = ap.parse_args(argv)
+    raw = load_json(args.input)
+    ident_info = _resolve_cli_identity(raw, args, auto_prefix="audit")
+    identity = ident_info["identity"]
+    city_name = identity["city"]
+    save_id = identity["save_id"]
+    run_id = identity["run_id"]
+    synthetic = identity["synthetic"]
+    revision = identity["revision"]
+    missing_only = bool(ident_info["missing"]) and not ident_info["conflicts"]
+    legacy_bypass = bool(missing_only and args.allow_legacy)
+    if ident_info["status"] != "OK" and not legacy_bypass:
+        err = _identity_error_payload(identity, ident_info["errors"], ident_info["details"],
+                                      ident_info["status"], diagnostic_only=bool(args.allow_legacy))
+        err["mode"] = args.mode
+        dump_json(err, args.out)
+        return 2
+    data = source_contract.normalize_snapshot(raw)
+    try:
+        mode, source, _k, _e = resolve_mode(args.mode, args.profile, city=city_name, save_id=save_id,
+                                           synthetic=synthetic, allow_legacy=args.allow_legacy)
+    except ModeUnknown as exc:
+        err = {"ok": False, "status": "NEEDS_MODE_CONFIRMATION", "error": str(exc),
+               "needs_user_confirmation": True, "health_ok": False, "city_health_ok": False,
+               "manual_review_required": False, "geometry_unverified": False,
+               "hint": "先运行 detect_game_mode.py --save-id ... 确认并落盘，或传 --mode finite|unlimited"}
+        if args.allow_legacy:
+            err["legacy_diagnostic"] = True
+            err["diagnostic_only"] = True
+        out = _with_identity_complete(err, identity)
+        if args.allow_legacy:
+            out["legacy_diagnostic"] = True
+            out["diagnostic_only"] = True
+        dump_json(out, args.out)
+        return 2
+    res = audit(data, mode=mode, mode_source=source, reserve=args.reserve, winter_uplift=args.winter_uplift,
+                city_log=args.city_log, max_issues=args.max_issues,
+                save_id=save_id, run_id=run_id, synthetic=synthetic, revision=revision)
+    if args.allow_legacy:
+        res["legacy_diagnostic"] = True
+        res["diagnostic_only"] = True
+        res["identity"] = identity
+    dump_json(res, args.out)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

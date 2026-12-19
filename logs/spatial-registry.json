@@ -1,0 +1,42 @@
+{
+  "schema_version": 2,
+  "city": null,
+  "save_id": null,
+  "run_id": null,
+  "synthetic": null,
+  "identity": {
+    "city": null,
+    "save_id": null,
+    "run_id": null,
+    "synthetic": null
+  },
+  "anchors": {},
+  "districts": [],
+  "reserved_corridors": [],
+  "z_layer_redlines": {
+    "+20m": {
+      "label": "跨水桥与高架（主跨/高架主线）",
+      "use": "跨水桥、高架快速路/主干路、立体交叉上层"
+    },
+    "+10m": {
+      "label": "跨水桥与高架（引桥/匝道）",
+      "use": "跨水桥引桥、高架匝道、轻量立体连廊"
+    },
+    "0m": {
+      "label": "地面超街区/轻轨",
+      "use": "地面道路、超级街区、地面轻轨/有轨电车"
+    },
+    "-10m": {
+      "label": "地下连廊/车行环道",
+      "use": "地下人行连廊、车行下穿环道、地下停车联络"
+    },
+    "-20m": {
+      "label": "常规地铁",
+      "use": "常规地铁区间与地下站厅"
+    },
+    "-30m": {
+      "label": "快轨与货运隧道",
+      "use": "快轨/城际、货运铁路隧道、深层市政干线"
+    }
+  }
+}

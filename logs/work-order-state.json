@@ -1,0 +1,17 @@
+{
+  "schema_version": 2,
+  "city": null,
+  "save_id": null,
+  "run_id": null,
+  "synthetic": null,
+  "identity": {
+    "city": null,
+    "save_id": null,
+    "run_id": null,
+    "synthetic": null
+  },
+  "active_wo": null,
+  "max_retries": 2,
+  "pause_lock": true,
+  "orders": {}
+}

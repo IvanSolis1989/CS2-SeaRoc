@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+"""Atomic Single-Writer work-order lock for CS2-SeaRoc.
+
+The lock file exists ONLY while a builder-ops work order is running.  It is
+created atomically with ``os.O_CREAT | os.O_EXCL`` and records the holder
+identity (owner/token/save_id/run_id/wo_id/synthetic/revision/pid/timestamp).
+Only the holder that presents the exact token (and optional matching owner)
+may release it.
+
+Formal lock acquisition requires complete construction identity:
+- owner must be ``builder-ops`` (the sole Single-Writer)
+- save_id / run_id / wo_id must be non-empty strings
+- synthetic must be an explicit boolean ``True``/``False`` (CLI: true/false)
+- revision must be a positive integer (``>= 1``; bool/float/str rejected)
+
+No OS firewall, process kill or network control is implemented here; this is
+the cooperative filesystem mutex required by the builder-ops runtime contract.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_LOCK_PATH = ROOT / "logs" / "work-order.lock"
+REQUIRED_FIELDS = ("owner", "token", "save_id", "run_id", "wo_id", "synthetic", "revision", "pid", "timestamp")
+FORMAL_OWNER = "builder-ops"
+LOCK_FIELDS = ("owner", "token", "save_id", "run_id", "wo_id", "synthetic", "revision", "pid", "timestamp")
+PUBLIC_FIELDS = ("owner", "save_id", "run_id", "wo_id", "synthetic", "revision", "pid", "timestamp")
+
+
+class LockError(RuntimeError):
+    """Base class for work-order lock failures."""
+
+
+class LockBusyError(LockError):
+    """Raised when another holder already owns the lock file."""
+
+
+class LockOwnershipError(LockError):
+    """Raised when a non-holder tries to release or inspect-invalid lock."""
+
+
+class LockNotHeldError(LockError):
+    """Raised when releasing a lock that does not exist."""
+
+
+def _resolve_lock_path(lock_path: str | os.PathLike[str] | None) -> Path:
+    if lock_path is None:
+        return DEFAULT_LOCK_PATH
+    return Path(lock_path)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _validate_revision(revision: Any) -> int:
+    if type(revision) is not int or revision < 1:
+        raise ValueError("revision must be a positive integer (>= 1; bool/float/str/missing rejected)")
+    return revision
+
+
+def _validate_identity(owner: Any, save_id: Any, run_id: Any, wo_id: Any,
+                       synthetic: Any, revision: Any) -> tuple[str, str, str, str, bool, int]:
+    if owner != FORMAL_OWNER:
+        raise ValueError(f"owner must be {FORMAL_OWNER!r} for the formal work-order lock")
+    values = []
+    for label, value in (("save_id", save_id), ("run_id", run_id), ("wo_id", wo_id)):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{label} must be a non-empty string")
+        values.append(value.strip())
+    if type(synthetic) is not bool:
+        raise ValueError("synthetic must be explicitly True or False (boolean; CLI: true/false)")
+    rev = _validate_revision(revision)
+    return FORMAL_OWNER, values[0], values[1], values[2], synthetic, rev  # type: ignore[return-value]
+
+
+def read_lock(lock_path: str | os.PathLike[str] | None = None) -> dict[str, Any] | None:
+    """Return the parsed lock record, or ``None`` when no lock file exists."""
+    path = _resolve_lock_path(lock_path)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise LockError(f"cannot read lock file {path}: {exc}") from exc
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise LockError(f"corrupt lock file {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise LockError(f"corrupt lock file {path}: root must be an object")
+    for field in REQUIRED_FIELDS:
+        if field not in data:
+            raise LockError(f"corrupt lock file {path}: missing field {field}")
+    for field in ("owner", "token", "save_id", "run_id", "wo_id", "timestamp"):
+        if not isinstance(data.get(field), str) or not data[field].strip():
+            raise LockError(f"corrupt lock file {path}: field {field} must be a non-empty string")
+    if data.get("owner") != FORMAL_OWNER:
+        raise LockError(f"corrupt lock file {path}: owner must be {FORMAL_OWNER!r}")
+    if type(data.get("synthetic")) is not bool:
+        raise LockError(f"corrupt lock file {path}: synthetic must be a boolean")
+    revision = data.get("revision")
+    if type(revision) is not int or revision < 1:
+        raise LockError(f"corrupt lock file {path}: revision must be a positive integer (>= 1)")
+    if not isinstance(data.get("pid"), int) or isinstance(data.get("pid"), bool):
+        raise LockError(f"corrupt lock file {path}: pid must be an integer")
+    return data
+
+
+def is_locked(lock_path: str | os.PathLike[str] | None = None) -> bool:
+    return _resolve_lock_path(lock_path).exists()
+
+
+def acquire(
+    owner: str = FORMAL_OWNER,
+    save_id: str = "",
+    wo_id: str = "",
+    *,
+    run_id: str = "",
+    synthetic: bool | None = None,
+    revision: int | None = None,
+    lock_path: str | os.PathLike[str] | None = None,
+    pid: int | None = None,
+    timestamp: str | None = None,
+    token: str | None = None,
+) -> dict[str, Any]:
+    """Atomically acquire the lock and return the written identity record.
+
+    Identity must be complete: owner=builder-ops, non-empty save_id/run_id/wo_id,
+    an explicit boolean synthetic and a positive integer revision.  Raises
+    LockBusyError when the lock already exists.  The O_EXCL open is the mutex:
+    only one concurrent process can create the file.
+    """
+    owner, save_id, run_id, wo_id, synthetic, revision = _validate_identity(
+        owner, save_id, run_id, wo_id, synthetic, revision)
+    if not isinstance(wo_id, str) or not wo_id:
+        raise ValueError("wo_id must be a non-empty string")
+    final_pid = int(pid if pid is not None else os.getpid())
+    final_timestamp = timestamp if timestamp is not None else _now_iso()
+    if not isinstance(final_timestamp, str) or not final_timestamp.strip():
+        raise ValueError("timestamp must be a non-empty string")
+    final_token = token if token is not None else uuid.uuid4().hex
+    if not isinstance(final_token, str) or not final_token.strip():
+        raise ValueError("token must be a non-empty string")
+    path = _resolve_lock_path(lock_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "owner": owner,
+        "token": final_token,
+        "save_id": save_id,
+        "run_id": run_id,
+        "wo_id": wo_id,
+        "synthetic": synthetic,
+        "revision": revision,
+        "pid": final_pid,
+        "timestamp": final_timestamp,
+    }
+    payload = (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    try:
+        fd = os.open(str(path), flags, 0o600)
+    except FileExistsError as exc:
+        holder = None
+        try:
+            existing = read_lock(path)
+            if existing:
+                holder = {k: existing.get(k) for k in PUBLIC_FIELDS}
+        except LockError:
+            holder = None
+        raise LockBusyError(f"work-order lock already held: {path} holder={holder}") from exc
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except Exception:
+        # We created this new file; remove the partial lock so a failure does
+        # not strand the single-writer lock.
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        raise
+    return record
+
+
+def release(
+    token: str,
+    *,
+    lock_path: str | os.PathLike[str] | None = None,
+    owner: str | None = None,
+) -> dict[str, Any]:
+    """Release the lock only when ``token`` (and optional ``owner``) matches."""
+    if not isinstance(token, str) or not token:
+        raise ValueError("token must be a non-empty string")
+    path = _resolve_lock_path(lock_path)
+    current = read_lock(path)
+    if current is None:
+        raise LockNotHeldError(f"work-order lock is not held: {path}")
+    if current.get("token") != token:
+        raise LockOwnershipError(f"release refused: token does not match lock holder at {path}")
+    if owner is not None and current.get("owner") != owner:
+        raise LockOwnershipError(f"release refused: owner does not match lock holder at {path}")
+    # Re-read immediately before unlink to narrow the check/delete window.
+    current_again = read_lock(path)
+    if current_again is None:
+        raise LockNotHeldError(f"work-order lock is not held: {path}")
+    if current_again.get("token") != token:
+        raise LockOwnershipError(f"release refused: lock holder changed at {path}")
+    try:
+        path.unlink()
+    except FileNotFoundError as exc:
+        raise LockNotHeldError(f"work-order lock is not held: {path}") from exc
+    except OSError as exc:
+        raise LockError(f"cannot remove lock file {path}: {exc}") from exc
+    return current
+
+
+def status(lock_path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
+    path = _resolve_lock_path(lock_path)
+    try:
+        data = read_lock(path)
+    except LockError as exc:
+        return {"locked": path.exists(), "lock_path": str(path), "error": str(exc)}
+    if data is None:
+        return {"locked": False, "lock_path": str(path)}
+    public = {k: data.get(k) for k in PUBLIC_FIELDS}
+    public["locked"] = True
+    public["lock_path"] = str(path)
+    return public
+
+
+class WorkOrderLock:
+    """Context manager: acquire on enter, release in ``__exit__`` on success/error."""
+
+    def __init__(
+        self,
+        owner: str = FORMAL_OWNER,
+        save_id: str = "",
+        wo_id: str = "",
+        *,
+        run_id: str = "",
+        synthetic: bool | None = None,
+        revision: int | None = None,
+        lock_path: str | os.PathLike[str] | None = None,
+        pid: int | None = None,
+        timestamp: str | None = None,
+        token: str | None = None,
+    ) -> None:
+        self.owner = owner
+        self.save_id = save_id
+        self.wo_id = wo_id
+        self.run_id = run_id
+        self.synthetic = synthetic
+        self.revision = revision
+        self.lock_path = _resolve_lock_path(lock_path)
+        self._pid = pid
+        self._timestamp = timestamp
+        self._token = token
+        self.record: dict[str, Any] | None = None
+
+    @property
+    def token(self) -> str | None:
+        return self.record.get("token") if self.record else None
+
+    def acquire(self) -> dict[str, Any]:
+        self.record = acquire(
+            self.owner,
+            self.save_id,
+            self.wo_id,
+            run_id=self.run_id,
+            synthetic=self.synthetic,
+            revision=self.revision,
+            lock_path=self.lock_path,
+            pid=self._pid,
+            timestamp=self._timestamp,
+            token=self._token,
+        )
+        return self.record
+
+    def release(self) -> dict[str, Any]:
+        if not self.record:
+            raise LockNotHeldError("context manager has not acquired the lock")
+        record = release(self.record["token"], lock_path=self.lock_path, owner=self.record["owner"])
+        self.record = None
+        return record
+
+    def __enter__(self) -> "WorkOrderLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        # Always release, including on exceptions inside the work order.
+        if self.record is not None:
+            try:
+                self.release()
+            except Exception:
+                if exc_type is None:
+                    raise
+        return False
+
+
+# Convenience aliases for callers/tests that use explicit names.
+acquire_lock = acquire
+release_lock = release
+
+
+def _parse_bool(value: str) -> bool:
+    low = value.strip().lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    raise argparse.ArgumentTypeError("expected explicit 'true' or 'false'")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="CS2-SeaRoc atomic Single-Writer work-order lock")
+    parser.add_argument("--lock", default=None, help=f"lock file path (default: {DEFAULT_LOCK_PATH})")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_acq = sub.add_parser("acquire", help="atomically acquire the lock and print holder JSON")
+    p_acq.add_argument("--lock", default=argparse.SUPPRESS, help="lock file path")
+    p_acq.add_argument("--owner", default=FORMAL_OWNER)
+    p_acq.add_argument("--save-id", required=True)
+    p_acq.add_argument("--run-id", required=True)
+    p_acq.add_argument("--wo-id", required=True)
+    p_acq.add_argument("--synthetic", required=True, type=_parse_bool, metavar="true|false",
+                       help="explicit true/false construction identity flag")
+    p_acq.add_argument("--revision", required=True, type=int, metavar="N",
+                       help="positive integer save revision (>= 1)")
+    p_acq.add_argument("--pid", type=int, default=None)
+    p_acq.add_argument("--timestamp", default=None)
+    p_acq.add_argument("--token", default=None)
+
+    p_rel = sub.add_parser("release", help="release the lock (holder token required)")
+    p_rel.add_argument("--lock", default=argparse.SUPPRESS, help="lock file path")
+    p_rel.add_argument("--token", required=True)
+    p_rel.add_argument("--owner", default=None)
+
+    p_st = sub.add_parser("status", help="show lock status (token omitted)")
+    p_st.add_argument("--lock", default=argparse.SUPPRESS, help="lock file path")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    lock_path = args.lock
+    try:
+        if args.command == "acquire":
+            record = acquire(
+                args.owner,
+                args.save_id,
+                args.wo_id,
+                run_id=args.run_id,
+                synthetic=args.synthetic,
+                revision=args.revision,
+                lock_path=lock_path,
+                pid=args.pid,
+                timestamp=args.timestamp,
+                token=args.token,
+            )
+            print(json.dumps({"acquired": True, "lock_path": str(_resolve_lock_path(lock_path)), **record}, ensure_ascii=False))
+            return 0
+        if args.command == "release":
+            record = release(args.token, lock_path=lock_path, owner=args.owner)
+            print(json.dumps({"released": True, "lock_path": str(_resolve_lock_path(lock_path)), **record}, ensure_ascii=False))
+            return 0
+        if args.command == "status":
+            print(json.dumps(status(lock_path), ensure_ascii=False))
+            return 0
+    except LockBusyError as exc:
+        print(json.dumps({"error": "LOCK_BUSY", "detail": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 1
+    except LockOwnershipError as exc:
+        print(json.dumps({"error": "LOCK_OWNERSHIP", "detail": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    except LockNotHeldError as exc:
+        print(json.dumps({"error": "LOCK_NOT_HELD", "detail": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 3
+    except (LockError, ValueError) as exc:
+        print(json.dumps({"error": "LOCK_ERROR", "detail": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 4
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
