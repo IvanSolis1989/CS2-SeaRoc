@@ -2,7 +2,7 @@
 
 **SeaRoc 规划院**是一套离线、可审计的《都市：天际线 2》城市体检与规划协作框架。它不是让 AI 盲目堆路盖楼，而是把数据采集、真值校验、路网/轨交/家政/生态/财政等专业会诊、施工前门禁、原子施工与复测串成闭环：**先看证据，再经人类市长审批，最后由唯一施工专员 `builder-ops` 在写锁保护下执行**。
 
-> 当前手册状态：`docs/manual/INDEX.md` 为 `DRAFT / PENDING_REAUDIT`。任何实机施工前先解锁模式画像并经过独立红队复核；不要直接把 `build_allowed` 当成人类审批。
+> 当前手册状态：`docs/manual/INDEX.md` 为 `AUDITED / 已封板`（经独立红队 P0=0/P1=0 与人类市长验收批准，2026-12-20）。任何实机施工前仍须先解锁模式画像并经过人类审批；不要直接把 `build_allowed` 当成人类审批。
 >
 > 本仓库不包含 `vendor/`、PDF 论文/标准原文、运行期快照与演示产物（见 `.gitignore`）；离线演练统一放 `logs/demo/`，正式 `logs/` 保留干净模板。
 
@@ -106,7 +106,7 @@ vendor/                      本地上游源码与构建（Git 忽略，按 lock
 
 - 当前锁定基线：`docs/upstream-lock.json`（CS2MCP commit `d035511273b912bf505aece3f31355f8d370f22d`，83 工具 = 45 只读 + 38 写；游戏 Steam AppID 949230、已安装 build 26404411、7 个 `Locale.cok` 哈希）。
 - 强制联动流程：`docs/upstream-sync-sop.md`。核心顺序是 **源码 diff 核查 → 更新 `scripts/source_contract.py` 与 `docs/capability-truth-matrix.md` → 同步修改受影响 `scripts/*.py`、`docs/manual/01–15`、`docs/agents/` 与三端配置 → `python scripts/sync_agents.py` + `python scripts/sync_agents.py --check` + 全量 `unittest` → 独立 `redteam-auditor` 复审**。
-- `docs/manual/INDEX.md` 在复审 P0 清零前保持 `DRAFT/PENDING_REAUDIT`，不得自行改为 `AUDITED`。
+- `docs/manual/INDEX.md` 当前为 `AUDITED`（2026-12-20 封板）；后续任何标准/脚本/分册变更仍须由 `redteam-auditor` 五维审计，P0 清零并重跑测试后方可重新封板，不得自行改为 `AUDITED`。
 
 ## Git 仓库与自动隐私守卫
 

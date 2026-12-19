@@ -58,4 +58,4 @@
 1. **旧状态如实说明**：此前 01–10 修订只做了“选条款对照”，**不是 100% 全本通读**；扫描 PDF 当时未全量 OCR，HTML 图片表未全部转写，HCM 7 全本为付费缺口，53+ 篇论文未逐篇通读。
 2. 新流程：`scripts/archive_ocr.py` 完成全部扫描页旋转/纠偏/OCR → `scripts/archive_extract.py` 导出逐页纯文本与章节清单 → 每份标准/论文按页/章节写入阅读笔记（核心思想、概念框架、因果机制、规则/数据、CS2 可映射项、excluded_non_cs2、论文局限）→ `docs/standards/READING_LEDGER.json` 登记覆盖 100% 后才允许改对应分册。
 3. 手册必须“**概念层 + 转换层 + 数据层**”三件套：先讲核心思想/原则，再经 `CS2_CONVERSION_MAP.md` 转换，再写 CS2 可操作阈值；CS2 不模拟的工程细节不得出现（已固化进 `AGENTS.md` §7 与 `COLLATION_RULES.md` §7）。
-4. 本轮新增/重组后：`docs/manual/INDEX.md` 继续 `DRAFT / PENDING_REAUDIT`，经独立 `redteam-auditor` 五维复核 P0 清零前不得改 `AUDITED`。
+4. 本轮新增/重组后：`docs/manual/INDEX.md` 先保持 `DRAFT / PENDING_REAUDIT`；2026-12-20 经独立 `redteam-auditor` 五维复核 P0=0/P1=0 并由人类市长验收批准封板，现已更新为 **`AUDITED / 已封板`**（后续变更仍须重新触发五维审计）。

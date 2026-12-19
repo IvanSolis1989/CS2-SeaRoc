@@ -1141,11 +1141,13 @@ class P1RegressionTests(unittest.TestCase):
         t10 = (REPO / "docs/manual/10-aesthetics-policy-perf.md").read_text(encoding="utf-8")
         self.assertIn("DRAFT", t10)
 
-    def test_p1_index_remains_draft_pending_reaudit(self) -> None:
+    def test_index_is_audited_after_human_release_approval(self) -> None:
         idx = (REPO / "docs/manual/INDEX.md").read_text(encoding="utf-8")
-        self.assertIn("DRAFT", idx)
-        self.assertIn("PENDING_REAUDIT", idx)
-        self.assertNotIn("AUDITED", idx.splitlines()[2])
+        status_line = idx.splitlines()[2]
+        self.assertIn("AUDITED", status_line)
+        self.assertNotIn("DRAFT", status_line)
+        self.assertNotIn("PENDING_REAUDIT", status_line)
+        self.assertIn("2026-12-20", status_line)
 
     # --- P1 身份切换 fail-closed + reset ---
     def test_p1_identity_switch_fail_closed_with_reset(self) -> None:

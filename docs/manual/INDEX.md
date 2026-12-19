@@ -1,6 +1,6 @@
 # 规划院手册总路由 INDEX
 
-> 审核状态：**DRAFT / PENDING_REAUDIT**（已按 `docs/standards/TAXONOMY_REVIEW.md` 重组为 15 本分册/19 席；全本阅读台账、转换卡与独立 `redteam-auditor` 五维复核完成前保持 DRAFT，复核 P0 清零前不得变更审核状态；既有记录见 `logs/manual-audit-report.md`）
+> 审核状态：**AUDITED / 已封板**（2026-12-20 人类市长验收并批准封板；独立 `redteam-auditor` 五维复核 P0=0、P1=0，剩余 P2 为非阻断 advisory；已按 `docs/standards/TAXONOMY_REVIEW.md` 重组为 15 本分册/19 席；全本阅读台账 `docs/standards/READING_LEDGER.json`、转换卡 `docs/standards/CS2_CONVERSION_MAP.md`、审计记录 `logs/manual-audit-report.md`。后续任何标准/脚本/分册变更仍须触发五维审计并重新封板。）
 > 加载纪律：严禁通读全部分册；先查本页，按工种仅加载 1–2 本对应分册。1 格 = 8 m，最大可生长地块 6×6 格。[机制: cities2-kb]
 > **CS2 适配铁律（固化）**：手册只写 CS2 真正模拟、能对应游戏面板/快照字段/`scripts/` 工具的机制、规则与概念；CS2 不模拟的现实工程/施工/设备/无字段指标（管道埋深、配筋、压实度、消防水压、dB(A) 直判、L/(人·d) 等）**不得写入手册**。标准/论文入册前必须先按 `docs/standards/COLLATION_RULES.md` 完成全本阅读台账（`READING_LEDGER.json`）与转换卡（`CS2_CONVERSION_MAP.md`）；无法转换的标 `excluded_non_cs2` / `参考概念`。
 > 行限政策（软区间）：分册建议 **200–500 行**，仅作编写建议、不是硬门禁；**严禁为凑行数截断句子或砍关键阈值**，内容与阈值完整性优先于篇幅。
