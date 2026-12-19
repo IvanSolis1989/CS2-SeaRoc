@@ -2512,6 +2512,481 @@
         }
       ]
     },
+    "industry-resources-agent": {
+      "mode": "subagent",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*127.0.0.1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*127.1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*[::1]*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*::1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*localhost*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*CS2_BRIDGE_URL*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*cs2_bridge_url*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8642*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*str(8642)*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8000+642*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8000 + 642*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_search_encyclopedia",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_get_encyclopedia_entry",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_source_status",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "tourism-leisure-agent": {
+      "mode": "subagent",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*127.0.0.1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*127.1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*[::1]*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*::1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*localhost*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*CS2_BRIDGE_URL*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*cs2_bridge_url*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8642*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*str(8642)*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8000+642*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8000 + 642*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_search_encyclopedia",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_get_encyclopedia_entry",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_source_status",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "public-safety-agent": {
+      "mode": "subagent",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*127.0.0.1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*127.1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*[::1]*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*::1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*localhost*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*CS2_BRIDGE_URL*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*cs2_bridge_url*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8642*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*str(8642)*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8000+642*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8000 + 642*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_search_encyclopedia",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_get_encyclopedia_entry",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_source_status",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "aviation-maritime-agent": {
+      "mode": "subagent",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*127.0.0.1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*127.1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*[::1]*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*::1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*localhost*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*CS2_BRIDGE_URL*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*cs2_bridge_url*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8642*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*str(8642)*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8000+642*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8000 + 642*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_search_encyclopedia",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_get_encyclopedia_entry",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_source_status",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "traffic-control-agent": {
+      "mode": "subagent",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*127.0.0.1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*127.1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*[::1]*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*::1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*localhost*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*CS2_BRIDGE_URL*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*cs2_bridge_url*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8642*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*str(8642)*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8000+642*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8000 + 642*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_search_encyclopedia",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_get_encyclopedia_entry",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_source_status",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
     "snapshot-analyst": {
       "mode": "subagent",
       "permissions": [

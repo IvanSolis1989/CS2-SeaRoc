@@ -50,7 +50,8 @@ BUILDER_LOCK_COMMAND_FLAGS = (
 REQUIRED_SKILLS = ["cs2-live-probe", "cs2-city-checkup", "cs2-fix-traffic", "cs2-plan-district"]
 PLANNER_NAMES = ["road-network-agent", "transit-rail-agent", "active-parking-agent", "freight-logistics-agent",
                  "landuse-housing-agent", "economy-fiscal-agent", "utilities-grid-agent", "public-services-agent",
-                 "eco-resilience-agent", "urban-design-perf-agent"]
+                 "eco-resilience-agent", "urban-design-perf-agent", "industry-resources-agent", "tourism-leisure-agent",
+                 "public-safety-agent", "aviation-maritime-agent", "traffic-control-agent"]
 WORKERS = ["snapshot-analyst", "builder-ops", "carto-visual-inspector", "redteam-auditor"]
 ALL_NAMES = PLANNER_NAMES + WORKERS
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch"}
@@ -111,7 +112,7 @@ WEB_DENY_RULES = [
 ]
 REQUIRED_BRIDGE_DENY_TOKENS = ("127.0.0.1", "127.1", "[::1]", "localhost", "8642", "str(8642)", "8000+642")
 CS2_TOP_DENY_RULES = [{"action": "cs2_*", "resource": "*", "effect": "deny"}] + SHELL_DENY_RULES + WEB_DENY_RULES
-# Known runtime/global agents (outside the 14 project seats) whose global config
+# Known runtime/global agents (outside the 19 project seats) whose global config
 # may append a wildcard allow; project config appends these deny rules last so
 # Main and generic agents stay locked out of CS2/bridge while builder-ops keeps
 # its explicit agent-scoped exception.
@@ -156,7 +157,10 @@ def parse_agent(path: Path) -> dict:
 
 def _backup(path: Path, stamp: str) -> None:
     if path.exists():
-        shutil.copy2(path, path.with_name(path.name + f".bak-sync-{stamp}"))
+        backup_dir = ROOT / "logs" / "backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        tag = path.parent.name or "root"
+        shutil.copy2(path, backup_dir / f"{tag}__{path.name}.bak-sync-{stamp}")
 
 
 def _write_bytes_if_changed(path: Path, data: bytes, stamp: str, backup: bool = False) -> bool:
@@ -592,7 +596,7 @@ def build(write: bool = True) -> dict:
     agents: dict[str, dict[str, Any]] = {}
     errors: list[str] = []
 
-    # Fixed 14-seat source check (no add/remove/rename).
+    # Fixed 19-seat source check (no add/remove/rename outside approved taxonomy).
     actual_agent_files = {p.stem for p in AGENTS_DIR.glob("*.md") if p.name != "CONTRACT.md"}
     if actual_agent_files != set(ALL_NAMES):
         missing_files = sorted(set(ALL_NAMES) - actual_agent_files)
@@ -709,6 +713,7 @@ def build(write: bool = True) -> dict:
         if "Bash" not in ca["tools"]:
             errors.append("carto-visual-inspector must keep Bash for local render scripts")
 
+    book_owners: dict[str, str] = {}
     for n in PLANNER_NAMES:
         if n in agents:
             bad = [t for t in agents[n].get("tools", [])
@@ -718,6 +723,13 @@ def build(write: bool = True) -> dict:
             extra = sorted(set(agents[n].get("tools", [])) - PLANNER_TOOLS)
             if extra:
                 errors.append(f"{n}: planner holds unexpected tools {extra}")
+            book = str(agents[n].get("book") or "")
+            if not book or not (ROOT / "docs" / "manual" / book).is_file():
+                errors.append(f"{n}: missing/invalid book binding {book!r}")
+            elif book in book_owners:
+                errors.append(f"{n}: book {book!r} already bound to {book_owners[book]}")
+            else:
+                book_owners[book] = n
 
     # --- Role-specific output limits (builder-ops machine limit is 15, not 20). ---
     for n, a in agents.items():

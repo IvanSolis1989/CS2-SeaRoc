@@ -9,7 +9,7 @@ def run(script,*args):
 class RuntimeTests(unittest.TestCase):
     def test_agent_registry_permissions_and_static_prefix(self):
         res=sync_agents.build(write=False)
-        self.assertTrue(res["ok"],res["errors"]); self.assertEqual(res["agents"],14); self.assertEqual(res["writers"],["builder-ops"])
+        self.assertTrue(res["ok"],res["errors"]); self.assertEqual(res["agents"],19); self.assertEqual(res["writers"],["builder-ops"])
         for name in sync_agents.ALL_NAMES:
             a=sync_agents.parse_agent(ROOT/"docs"/"agents"/f"{name}.md")
             self.assertNotIn("{{",a["prompt"])

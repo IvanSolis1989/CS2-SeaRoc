@@ -7,15 +7,16 @@
     python scripts/fetch_standards.py standards
 
 说明：
-- 只下载公开可访问的 PDF，并在写入前校验 %PDF 文件头与 pypdf 可读性；
-- 对已知返回 403/超时的官方标准站不做无限重试（最多一次尝试），缺失部分以
-  docs/standards/*.md 的公开条文整理版替代，详见 docs/standards/README.md；
-- 依赖：Python 3.10+、pypdf（pip install pypdf）。
+- 标准原文档案以 `docs/standards/sources.json` 为单一清单：每项含完整原文文件名、字节数、SHA-256、页数/章节、来源 URL 与验证证据；
+- `verify` 按清单校验本地完整原文（PDF 校验文件头/页数，HTML/TXT 校验大小与哈希），同时校验 papers 目录 PDF 可读性；
+- 大体积完整原文与 PDF 只保存在本地、由 `.gitignore` 排除，不推送到公开仓库；
+- 重新取得来源以清单中的来源页/URL 为准，不把摘要当原文；依赖：Python 3.10+、pypdf（pip install pypdf）。
 """
 from __future__ import annotations
 
 import argparse
-import os
+import hashlib
+import json
 import sys
 import urllib.request
 from pathlib import Path
@@ -23,11 +24,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 STANDARDS_DIR = ROOT / "docs" / "standards"
 PAPERS_DIR = ROOT / "docs" / "papers"
+STANDARDS_MANIFEST = STANDARDS_DIR / "sources.json"
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 
+# 既有官方公开直链：仅作为重取入口之一；完整档案以 sources.json 为准。
 STANDARDS_PDF = {
     "CJJ37-2012_2016_城市道路工程设计规范.pdf": "https://upload.wikimedia.org/wikipedia/commons/d/d8/CJJ_37-2012_%E5%9F%8E%E5%B8%82%E9%81%93%E8%B7%AF%E5%B7%A5%E7%A8%8B%E8%AE%BE%E8%AE%A1%E8%A7%84%E8%8C%83%28%E7%94%B5%E5%AD%90%E7%89%88%29.pdf",
     "CJJ37-2012_城市道路工程设计规范_2012原版文本.pdf": "https://jtw.beijing.gov.cn/csdlyh/zlybz/202111/P020211109557720142032.pdf",
@@ -51,14 +54,6 @@ PAPERS_PDF = {
     "Relationships_between_Urban_Form_and_Urban_Commuting_2017_MDPI_Sustainability.pdf": "https://www.mdpi.com/2071-1050/9/7/1150/pdf",
 }
 
-# 受反爬/TLS/链接失效影响，仅作记录，不在脚本中循环重试
-BLOCKED_STANDARDS_MD = [
-    "GB/T 51328-2018 城市综合交通体系规划标准",
-    "GB 50180-2018 城市居住区规划设计标准",
-    "GB/T 36670-2018 城市道路交通组织设计规范",
-    "GB 50137-2011 城市用地分类与规划建设用地标准",
-]
-
 
 def download(url: str, out: Path, timeout: int = 90) -> bool:
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/pdf,*/*"})
@@ -77,9 +72,74 @@ def download(url: str, out: Path, timeout: int = 90) -> bool:
         return False
 
 
-def verify(directory: Path) -> int:
-    from pypdf import PdfReader  # 延迟导入，便于 --help 无需安装 pypdf
+def verify_standards() -> int:
+    """按 sources.json 校验全部标准完整原文（字节数、SHA-256；PDF 加查页数可读性）。"""
+    if not STANDARDS_MANIFEST.is_file():
+        print(f"[BAD] missing manifest: {STANDARDS_MANIFEST}")
+        return 1
+    manifest = json.loads(STANDARDS_MANIFEST.read_text(encoding="utf-8"))
+    all_sources = list(manifest.get("sources") or [])
+    entries = list(all_sources) + list(manifest.get("supplemental_files") or [])
+    try:
+        from pypdf import PdfReader
+    except Exception:  # noqa: BLE001
+        PdfReader = None
+    bad = 0
+    gaps = [e for e in all_sources if str(e.get("status") or "").startswith("gap")]
+    skipped = 0
+    for entry in entries:
+        tf = entry.get("target_file")
+        status = str(entry.get("status") or "")
+        if not tf or status.startswith("gap") or status == "excluded_superseded":
+            skipped += 1
+            continue
+        p = ROOT / tf
+        if not p.is_file():
+            print(f"[MISSING] {tf}")
+            bad += 1
+            continue
+        data = p.read_bytes()
+        sha = hashlib.sha256(data).hexdigest()
+        if len(data) != entry.get("bytes") or sha != entry.get("sha256"):
+            print(f"[BAD] {p.relative_to(ROOT)} bytes/sha256 mismatch")
+            bad += 1
+            continue
+        fmt = str(entry.get("format") or "").lower()
+        if fmt == "pdf":
+            if not data.startswith(b"%PDF"):
+                print(f"[BAD] {p.relative_to(ROOT)} missing %PDF header")
+                bad += 1
+                continue
+            pages = None
+            if PdfReader is not None:
+                try:
+                    pages = len(PdfReader(str(p)).pages)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[BAD] {p.relative_to(ROOT)} PDF unreadable: {exc}")
+                    bad += 1
+                    continue
+            expected_pages = entry.get("page_count")
+            if pages is not None and expected_pages and pages != expected_pages:
+                print(f"[BAD] {p.relative_to(ROOT)} pages {pages} != {expected_pages}")
+                bad += 1
+                continue
+            print(f"[OK] {p.name} | {len(data):,} B | {pages if pages is not None else '?'} pages | sha256 {sha[:12]}")
+        else:
+            print(f"[OK] {p.name} | {len(data):,} B | {fmt.upper() or 'TEXT'} | sha256 {sha[:12]}")
+    checked = len(entries) - skipped
+    print(f"standards verified={checked - bad}/{checked}, bad={bad}, skipped_gap_or_optional={skipped}, declared_gaps={len(gaps)}")
+    for gap in gaps:
+        reason = str(gap.get("validation_evidence") or gap.get("note") or "")
+        print(f"[GAP] {gap.get('standard_id')}: {reason[:180]}")
+    return 1 if bad else 0
 
+
+def verify_pdfs(directory: Path) -> int:
+    try:
+        from pypdf import PdfReader  # 延迟导入，便于 --help 无需安装 pypdf
+    except Exception:  # noqa: BLE001
+        print("[BAD] pypdf not installed; pip install pypdf")
+        return 1
     files = sorted(directory.glob("*.pdf"))
     bad = 0
     for pdf in files:
@@ -95,9 +155,10 @@ def verify(directory: Path) -> int:
 
 
 def fetch_standards() -> int:
+    print("标准完整原文清单见 docs/standards/sources.json；第三方镜像链接可能需从 source_page_url 获取。")
     ok = sum(download(url, STANDARDS_DIR / name) for name, url in STANDARDS_PDF.items())
-    print(f"standards PDFs fetched: {ok}/{len(STANDARDS_PDF)}")
-    print("compiled Markdown standards (source blocked/unavailable): " + "; ".join(BLOCKED_STANDARDS_MD))
+    print(f"official/legacy standards PDFs fetched: {ok}/{len(STANDARDS_PDF)}")
+    print("其余标准请按 sources.json 的 source_url/source_page_url 获取完整原文，再运行 verify 校验哈希。")
     return 0
 
 
@@ -109,11 +170,11 @@ def fetch_papers() -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["verify", "papers", "standards"], help="verify: 校验现有 PDF；papers/standards: 下载")
+    parser.add_argument("action", choices=["verify", "papers", "standards"], help="verify: 校验本地原文与清单；papers/standards: 抓取入口")
     args = parser.parse_args()
     if args.action == "verify":
-        rc = verify(STANDARDS_DIR)
-        rc |= verify(PAPERS_DIR)
+        rc = verify_standards()
+        rc |= verify_pdfs(PAPERS_DIR)
         return rc
     if args.action == "papers":
         return fetch_papers()

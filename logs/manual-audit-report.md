@@ -318,3 +318,229 @@
 ## 审计执行偏差披露
 
 早期一次 `run_audit.run` 复现误将现有 `logs/snapshot` 用作 `out_dir`，触发了 9 个派生 `audit_*.json` 的确定性重写；发现后立即停止该入口，后续总控复现均以 `_write_detail` 内存替身抑制落盘。未改业务代码、分册、配置、原始快照，也未写 `audit_summary.json`。该越界不影响上述静态证据，但属于本次审计执行偏差，特此记录，不能将其表述为“全程仅写了本报告”。
+
+---
+
+# 追加审计：2026-12-20 独立红队五维对抗审计（CS2 机制库存→15 分册/19 席 + 原文/OCR/HTML 图表 + 全本阅读/转换卡 + CS2 适配清洗）
+
+- **模式声明：`UNOBSERVABLE_MANUAL_CHECK`（本席未连接实机、未调用任何 CS2 工具、无 Bash 未执行脚本/测试；仅关于离线静态证据的审计）。**
+- 审计角色：`redteam-auditor`（独立只读；唯一写入 `logs/manual-audit-report.md`，未改 INDEX、手册、脚本、台账、配置或 git）。
+- 审计日期：2026-12-20。
+- **封板结论：不放行。P0 = 2，P1 = 4，P2 = 7。`docs/manual/INDEX.md:3` 必须继续保持 `DRAFT / PENDING_REAUDIT`，不得改为 `AUDITED`；既有历史 P0/P1 记录与结论保留在上文。**
+- 执行证据边界：主控称“103 tests passed”属**待复核对象**，本席无 Bash 无法运行 unittest/`sync_agents.py --check`/`archive_ocr.py verify-all`，相关执行结论一律标 **UNVERIFIABLE**；以下仅为源码、清单、台账与文本的只读核对。
+- 已核对一致项（摘要）：15 分册文件名/专职 Agent/`docs/agents/<agent>.md` frontmatter `book`/`REGISTRY.json` 与 `INDEX.md` 路由表一致（15 局 + 4 专员 = 19 席）；脚本常量与手册主要数值一致：`POLLUTION_BUFFER`（400/800/1000/300/100/500/300 m）、`NOISE_BUFFER`（50/30/20/50/300/30/100/150 m）、`SCHOOL_RADIUS`（fire/police/healthcare 1500、clinic 800、garbage 1200 m）、`RULES_M`（300/500/1000/800 m）、`tia_admission`（≤2 街坊、10%/15%、bootstrap 1200、v/c≤0.85）、`forecast_trends.py DEFAULT_TH/T1_REDLINE_METRICS/冷却域`（含垃圾 T1 与按干预域冷却）、`audit_road_hierarchy.py` 默认间距/开口/短段/句法 TopN、非可再生 `<25%/<10%`、高租金两套口径（≥40%/利润≤0/≥3 家/前 4 片 vs ≥35%/投诉≥5）、休闲 `>90%/<10%`、`crime_rate≥40`、光伏×0.75、下风向 1.25×、取水口 500 m、风向未知 1000 m 保守缓冲均可在当前脚本找到对应。HCM 7 完整本 gap、TD/T 1063 与 MH/T 5037、TB 10098、GA/T 527 缺口已诚实披露；Freight MFD 文件错配（实为 Fuad 2022 DQN 论文）已在 `papers/INDEX.md:6`、`papers/sources.json:244`、`manual/04:62,143,208`、`manual/03:209,213` 披露且未被当依据；`removed_summary_files` 列明 30 份摘要已删除。
+
+## 一、P0：阻断封板
+
+### P0-20261220-01　`READING_LEDGER.json` 4 条 `full_read.status=pending`，但 09/10/14 分册已引用对应标准并声称“台账/阅读证据已核对”
+
+**位置**
+- `docs/standards/READING_LEDGER.json:737,806`（`GBT51327-2018_城市综合防灾规划标准.html`、`GBT51346-2019_城市绿地规划标准.html`，`full_read.status="pending", percent=0`）；`:2405,2429`（`GBT51327-2018_..._住建部公开正文.pdf`、`GBT51346-2019_..._住建部公开正文.pdf`，同样 `pending`）。
+- `docs/standards/reading-notes/09-13-disaster-green-html.md:7,30,142` 自述“台账 full_read 原为 pending，由主控回填”；该笔记日期 2026-12-20，晚于 `READING_LEDGER.json.generated_at=2026-12-19T14:53:31Z`。
+- `docs/manual/09-ecology-and-resilience.md:39-40,102,193` 引用 GB/T 51327-2018（5.3.3/5.4.1/6.2.3）与 GB/T 51346-2019（4.3.1–4.3.4/5.1.8/5.2）条款及 12/30 m 数值；`:193` 称“全本阅读台账见 READING_LEDGER.json”。
+- `docs/manual/10-aesthetics-policy-perf.md:48,195` 引用 GB/T 51346-2019 5.1.8/5.2.6；`:194` 仍称 TD/T 1065“待总控登记 READING_LEDGER.json”（实际 ledger 中 TD/T 1065 已 complete），陈旧指针并存。
+- `docs/manual/14-aviation-and-maritime.md:66,248` 引用 GB/T 51327-2018 并列入“已核对的标准清单”。
+
+**问题**
+- 违反 `TAXONOMY_REVIEW.md` §3.2 与 `READING_LEDGER.json.rules.full_read_required`：“每份标准/论文必须完成全文/全章节阅读……覆盖 100% 后 `full_read.status=complete`；未完成不得改入手册”。当前 4 条主/对照 PDF 仍为 `pending/0%`，09/10/14 分册却已引用；轻量模型按 INDEX 指引回查台账会看到“pending”，与正文“已核对/台账已见”直接矛盾；且 `archive_extract.py --verify` 只查提取文件存在，不拦截 `full_read.pending`，因此门禁不会暴露该矛盾。
+- 注意：阅读笔记已存在且声称通读，问题在正式台账/门禁未回填，不是内容空洞；但在回填并重验前不能宣称“全本阅读覆盖 100%”。
+
+**建议修复**
+1. 主控为 4 条 pending 记录回填 `full_read.status="complete"`，写明 note_files（如 `09-13-disaster-green-html.md`，正文 PDF 对照记录）、coverage_units/percent、verified_by/verified_at；或先移除 09/10/14 对 GB/T 51327/51346 的引用。
+2. 升级 `scripts/archive_extract.py --verify`（或新增 check）：发现任一非 `gap` 条目 `full_read.status!="complete"` 时返回非零；并增加回归测试“手册引用的标准不得为 pending”。
+3. 复核 `docs/standards/README.md:13` 与手册来源段的台账指针，回填后重跑 `python scripts/archive_extract.py --verify`、`python scripts/sync_agents.py --check` 与全量 unittest。
+
+### P0-20261220-02　转换卡“先卡后册”强制门禁未执行：多册自述转换卡/台账待回填，`CS2_CONVERSION_MAP.md` 缺新引用来源条目
+
+**位置**
+- `docs/manual/06-economy-and-fiscal.md:201`：“论文 #27/#51/#56/#20 与 D-T #10/#35 的转换卡条目……由主控在 CS2_CONVERSION_MAP.md 补登后再过红队，以补齐‘先转换卡后改手册’的流程留痕。”
+- `docs/manual/04-freight-and-ports.md:208,211`、`08-society-and-services.md:246`、`09-ecology-and-resilience.md:202`、`10-aesthetics-policy-perf.md:194,207`、`12-tourism-and-leisure.md:268`、`13-public-safety-and-emergency.md:217-218`（只列“已核对来源/待复核”，未证明对应转换卡已登记）。
+- `docs/standards/CS2_CONVERSION_MAP.md`：§3.1–3.4 未覆盖现手册引用的多项来源（例如 GB/T 18971-2025、LB/T 034-2014、GB 51192-2016、GB 51143-2015、建标 152-2017/130-2010、MH/T 5002-2020、MH 5001-2021、HJ 87-2023、JTS 165-2025/166-2020/181-2016、GB 50139-2014、TB 10099-2017、CJJ/T 114-2007，以及 #27/#29/#51/#56/#57 等具体论文没有逐条转换卡行）；`CS2_CONVERSION_MAP.md:71` 对通风廊道只写“概念/人工核验”，未登记 100 m 项目口径。
+- 规则依据：`AGENTS.md` §7“标准/论文入册前必须先按 COLLATION_RULES.md 完成原文→CS2 机制/字段→游戏内阈值或概念的转换卡，登记到 CS2_CONVERSION_MAP.md”；`CS2_CONVERSION_MAP.md:87-88`“新增标准/论文入册前……先……追加转换结果到本文件对应表，最后才可改 docs/manual/”。
+
+**问题**
+- 多册在转换卡尚未追加前已完成正文改写，属于流程门禁缺口；当前 `CS2_CONVERSION_MAP.md` 不是可逐条回溯“来源→条款/DOI→CS2 字段→游戏内阈值/概念→定性”的完整转换台账，轻量模型无法从手册条目反查转换卡编号，也无法区分“已登记标准概念”与“项目自拟口径”。
+
+**建议修复**
+1. 在 `CS2_CONVERSION_MAP.md` 逐条补登本轮所有新增标准/论文/项目口径（来源条款/表号/DOI、映射字段/工具、换算与阈值或 `excluded_non_cs2`/参考概念、定性标签）；未登记前从对应手册删除相关条目或标“未验收”。
+2. 增加一致性脚本/测试：抽取手册来源标签中的标准号/DOI，核对转换卡与 `READING_LEDGER.json` 至少存在一条登记（gap 除外）；不通过即阻断 `AUDITED`。
+
+## 二、P1：必须修补
+
+### P1-20261220-01　100 m 通风廊道被标成 `[工具/T4]` 项目脚本口径，但脚本无该常量，且 09 与 10/05/12 格数换算冲突（12.5 vs 13 格）
+
+**位置**
+- `docs/manual/09-ecology-and-resilience.md:45,100,177`（“≥100 m（12.5 格）宽连续开敞绿廊（工具/T4 项目口径，非国标）”，并用于冷启动生态骨架）；`:5` 声明“距离一律 m÷8=格（不取整）”。
+- `docs/manual/10-aesthetics-policy-perf.md:53`（“具体 `≥100 m（13 格）` 项目工具 T4 口径……归 09 分册”）；`:208` 仍列“待红队裁定 100 m（13 格）与论文 30/50 m……50 m→6.25 格取整 7 格差异”。
+- `docs/manual/05-zoning-and-housing.md:60,147`（地价防火墙“约 ≥100 m（13 格）……非国标非脚本硬常量”）；`12-tourism-and-leisure.md:80,138,209`（“≥100 m≈12.5–13 格”）。
+- `scripts/` 全部脚本 grep 无“通风/ventilat/廊道”常量或校验；`CS2_CONVERSION_MAP.md:71` 仅写“通风廊道……概念/人工核验”；`docs/papers/reading-notes/07-ecology-climate-energy.md:46-47,307,315,332` 也仅称“现行手册口径/待主控裁定/未授权修改脚本”。
+
+**问题**
+- 把没有脚本常量/输出码的 100 m 口径标成 `[工具/T4]`，会被轻量模型误当作脚本可验证阈值；且 09（12.5 格）与 10（13 格）、05（13 格）、12（12.5–13 格）不一致，与本轮“m÷8 精确换算”的清洗目标冲突；论文 30/50 m 下限与现行 100 m 的关系仍标“待裁定”，却已写入冷启动骨架红线。
+
+**建议修复**
+- 二选一并统一全册：(a) 在脚本/转换卡正式登记为项目 T4（如 `find_buildable_zone.py` 保留走廊或审计常量），同步 09/10/05/12 为精确 12.5 格；或 (b) 降级为“项目参考概念/T0 审图”，删除 `[工具/T4]` 字样与跨册数值阈值，只保留“预留连续开敞绿廊、禁高层堵口”。
+- 在 `CS2_CONVERSION_MAP.md` 登记通风廊道转换卡并回写 09/10 的“待裁定”项；增加跨册单位串检索测试（`100 m` 对应格数不得出现 12.5 与 13 并存）。
+
+### P1-20261220-02　OCR 数值仍进入正文：手册 12 引用 LB/T 034 附录B 80% 却自称“视觉复核前不引用任何精确数字”；37 份 OCR 全部 `spot_check_verified=false`，手册 02 仍列 GB 50157 OCR 数值
+
+**位置**
+- `docs/standards/READING_LEDGER.json:1812-1840`：LB/T 034-2014 `extraction.method=archive_ocr_pdf/status=extracted_ocr`（`full_read=complete`）；`docs/standards/sources.json:1340` 附近 `spot_check_verified=false`；OCR 原文 `_extracted/LBT034-2014_景区最大承载量核定导则.txt:235` 才出现 80%，属机器 OCR 文本而非视觉复核。
+- `docs/manual/12-tourism-and-leisure.md:15,74,85,134`：“LB/T 034 附录 B 的 80% 资料性建议”作为早干预理念；但 `:89` 又声明“LB/T 034-2014、CJJ/T 85-2017、GB 55014-2021 为 OCR 提取；任何精确数字/表号在视觉复核前不引用”。
+- `docs/manual/02-rail-and-transit.md:77,79,113,125,172`：引用 GB 50157-2013 OCR 数值（站距 1/2 km、线路 15–35 km、100 m 出入口、风亭/冷却塔 30/20/10 m、地上线退让 60/50/40/30 m），虽标“OCR 待视觉复核”，但仍以数值写入正文；`READING_LEDGER.json` GB 50157 为 `extracted_ocr`，`sources.json:319` `spot_check_verified=false`。
+- `docs/standards/sources.json`：全文检索无任何 `"spot_check_verified": true`（所有已 OCR 条目均为 false）；`scripts/archive_ocr.py:718-838` 只维护 `auto_verified`，未完成 `COLLATION_RULES.md` §5.3 人工/视觉抽查闭环；`:1004-1037` `verify-all` 仅校验源 HTML 哈希/图片存在/哈希，`visual_reviewed` 为 0 也返回 0。
+- HTML 资产复核覆盖：5 份 HTML 共 231 张图，仅 15 张 `visual_reviewed/verified_transcription`（GB51143 3/40、GBT51263 0/52、GBT51327 5/25、GBT51346 4/23、GBT51402 3/91；`README.md:123-129`）。手册未引用未复核图片表值（符合），但上述 PDF OCR 文本数值引用不在该保护内。
+
+**问题**
+- 违反 `COLLATION_RULES.md` §5.4“手册中任何来自 OCR 的标准号、阈值、公式或表格数值……必须与高分辨率页面或视觉复核结果一致；OCR 低置信处不得猜测”与 §5.3“全部通过才可把 `spot_check_verified` 设为 true”；手册 12 的“80%”与其自身 §OCR 限制直接自相矛盾；手册 02 的 GB 50157 数字虽标“待复核”，仍会先被轻量模型读取为参考阈值；`verify-all` 绿灯无法区分“资产存在”与“关键图表已复核”。
+
+**建议修复**
+1. 对已引用 OCR 数值的文档（至少 LB/T 034、GB 50157，以及引用条款/表号的 GB/T 51327/51346、CJJ/T 85、GB 55014 等）完成页面级视觉抽查并写入 `sources.json` 的 `ocr.spot_checks` 与 `spot_check_verified=true`；未完成前删除 12 的 80% 与 02 的 GB 50157 数字（改定性“按原文…（待核）”或注明具体页码/表号待核）。
+2. `archive_ocr.py verify-all` 增加“引用状态”校验或至少非零提示：关键 HTML 图 `visual_reviewed=false` 不得被宣称已视觉复核；`archive_extract.py` 输出/校验引用名单与 OCR 复核状态。
+3. 统一 `archive_extract.py` HTML 提取策略：`extract_html:119` 当前用 `a.get("verified_transcription") or a.get("ocr_text")` 把未复核 OCR 初稿并入导出全文，应只并入 `verified_transcription`，未复核 `ocr_text` 放入显式 `[UNVERIFIED_OCR]` 段或单独文件，防止后续“全本通读”笔记误把初稿当已复核原文。
+
+### P1-20261220-03　跨分册口径冲突：手册 13 把“服务预算 50%→约 25% / 150%→约 125% 效率”写成现行机制，手册 06 同组数字列为旧 Wiki/版本敏感数值禁止写死
+
+**位置**
+- `docs/manual/13-public-safety-and-emergency.md:30`：“服务预算可在 50%–150% 调整；50% 时效率约 25%，150% 时效率约 125%……服务预算约在里程碑 3 解锁。[机制: cities2-kb:Services]”
+- `docs/manual/06-economy-and-fiscal.md:130`：“旧 Wiki/版本敏感数值……服务预算 50%→25%/150%→125% 效率映射……仅作旧快照/版本敏感说明，不写死为规则；以当前面板……为准”；`:26` 只写可调 50%–150% 影响效率/车辆/容量。
+
+**问题**
+- 同一组精确效率百分比在两册定性相反：06 将其排除为版本敏感旧快照，13 作为当前机制数值；虽 13 用“约”，仍会误导轻量模型把旧 Wiki 映射当作可计算规则，属于跨册冲突与版本敏感数值处理不一致。
+
+**建议修复**
+- 以最新 `cities2-kb`/游戏面板为准统一：若不能实测确认，13:30 删除 25%/125% 与里程碑精确值，只保留“可调 50%–150%、低预算降低效率/容量与覆盖（方向性，以面板为准）”并标版本敏感；在 13 与 06 互加“口径以 06 §1/§2 及实机面板为准”的交叉声明，并加文本回归测试禁止该百分比映射出现在手册硬规则中。
+
+### P1-20261220-04　档案/台账校验脚本存在门禁漏洞：`archive_extract.py` 把未复核 OCR 并入 HTML 导出全文，`--verify` 不拦截 pending/未复核；`archive_ocr.py verify-all` 不要求关键图表视觉复核
+
+**位置**
+- `scripts/archive_extract.py:119-123`：`verified_transcription or ocr_text` 无条件并入 HTML 派生全文，并加 `visual_reviewed=False/True` 行；`:207-219` `--verify` 只检查输出路径存在与 `needs_ocr/error/missing_file`，对 `full_read.status="pending"`（当前 4 条）与 gap/关键图表未复核均返回 0。
+- `scripts/archive_ocr.py:1004-1037`：`verify_html_assets` 统计 `visual_reviewed` 但不判定；`verify-all` 只要文件/hash/count 一致即 0。
+- `scripts/archive_extract.py:190` HTML 提取 `units` 按原始 `<h[1-4]` 计数，无法发现 HTML 源内嵌表格图片 OCR 未复核但 heading 齐全的假“100%”状态。
+
+**问题**
+- “全本阅读/验证通过”的脚本证据可被误导为已覆盖视觉复核；若后续子 Agent 直接读 `_extracted/*.txt`，未复核 `ocr_text` 与已复核原文混在同一正文，违背 `COLLATION_RULES.md` §5–§6 的“OCR 初稿不得直接代替复核稿”；`archive_extract --verify` 无法阻止 P0-01 的 pending 状态进入封板。
+
+**建议修复**
+- `extract_html` 分离 `verified_transcription` 与 `ocr_text`（未复核段显式加 `[UNVERIFIED_OCR_DO_NOT_CITE]` 或默认不并入正文）；
+- `archive_extract.py --verify` 增加：非 gap 条目 `full_read.status=="complete"`、`extraction.status` 合法、被手册引用来源存在转换卡登记；失败返回非零；
+- `archive_ocr.py verify-all` 输出每个 HTML 的 `visual_reviewed/required_key_tables` 缺口并（在严格模式）返回非零；补充对应 unittest 与 `README` 命令说明。
+
+## 三、P2：优化建议与口径修正
+
+### P2-20261220-01　能力边界描述漂移：05/08/12 仍把“逐户/户数/岗位”全列为盲区，未写 `cs2_inspect` 可读部分租户/员工计数
+
+- **位置**：`docs/manual/05-zoning-and-housing.md:51,70,120`、`08-society-and-services.md:158,171`、`12-tourism-and-leisure.md:54,174`；对照 `docs/capability-truth-matrix.md:18,47,169` 与 `scripts/source_contract.py:233-234`：`cs2_inspect` 可给 `renterCount/renters[{prefab,citizens,employees}]/employees`（部分租户摘要），仅入住容量/入住率/总户数/总岗位仍盲。
+- **问题**：保守不等于准确；轻量模型会错过可用的部分 inspect 证据，且与真值矩阵/源码说明不一致。
+- **建议修复**：三册统一改为“列表/快照无入住容量/入住率/总户数/总岗位；逐实体 `cs2_inspect` 仅可得部分租户/市民/员工计数（需同 revision 实体索引与人工核验），仍不得推断全城入住率或作为绿灯”。
+
+### P2-20261220-02　无出处的历史项目参考数值仍散布在正文：08/12 的户外 85%/室内空置 70%，10 的 50–100 m 滨水带/400–800 m 移高/每级高差≤50%/≥3 条视廊/≥80 m
+
+- **位置**：`docs/manual/08-society-and-services.md:144,172,222`、`12-tourism-and-leisure.md:44,135,149,211,265`（“旧稿规划口径”户外 85%/室内空置 >70%）；`10-aesthetics-policy-perf.md:47,52,137,167`（“历史沿用”滨水形态参考包、视廊数量/宽度）；`05-zoning-and-housing.md:60,147`、`12:80,138,209`（≥100 m 地价防火墙为“既有项目规划参考”）。
+- **问题**：均已标非国标/非脚本，但缺转换卡编号、原文/案例出处或公式，属于“未验证项目口径”，跨册反复引用后被当作背景阈值；尤其 85%/70% 连旧稿出处都未给出，容易在轻量模型上下文中漂白成默认规则。
+- **建议修复**：能补出处的登记 `CS2_CONVERSION_MAP.md` 的“项目参考/概念”并注明非脚本；无出处的删除数值或改为定性审查项（如“高峰前早干预/预留滨水开放带”），不在手册正文保留数字。
+
+### P2-20261220-03　README/CONTRACT 与手册的来源指针/计数陈旧不一致
+
+- **位置**：`docs/standards/README.md:9` 称“主清单 84 项：完整原文 73 + 既有完整 4；明确缺口/可选/废止 6 项”，但 `docs/standards/sources.json` 含 7 个非完整状态（HCM7/TD/T 1063/MH/T 5037/TB 10098/GA/T 527 5 个 `gap` + `gap_optional` GB 5768.2-2022 + `excluded_superseded` GB 5768.3-2009），73+4+7=84，缺口小节表也只列 6 行未含废止项。
+- `docs/agents/CONTRACT.md:2` 仍写“比对 14 个 Agent 正文”，同文件 `:3` 已写 19 席；实际 `sync_agents.py` 校验 19 个。
+- `docs/manual/10-aesthetics-policy-perf.md:194` 称 TD/T 1065“待总控登记 READING_LEDGER.json”，而 `READING_LEDGER.json` 中 TD/T 1065 已 `complete`；`:195` 将 GB/T 51346 阅读证据指向 `reading-notes/05/07`，实际 HTML 笔记为 `docs/standards/reading-notes/09-13-disaster-green-html.md`。
+- **建议修复**：同步修正计数/表项、14→19、手册陈旧指针；将这些索引一致性检查（README 计数 = sources.json 状态统计、CONTRACT 席位数、手册来源路径存在）加入测试。
+
+### P2-20261220-04　`sync_agents.py --check` 未校验 `book` 绑定与手册文件存在性；当前 15 册映射一致但无机器门禁
+
+- **位置**：`scripts/sync_agents.py:353-367` 只把 `a.get("book","none")` 抄入 REGISTRY；`build()` 的校验段（`:585-810`）校验工具/权限/锁/桥接标记，未校验每个 planner 的 `book` 是否等于 INDEX 路由表、文件是否存在；`test_offline_assembly.py:69-86` 也只查权限/Skills。
+- **问题**：本轮静态核对 15 个 `docs/agents/*.md` `book`、`REGISTRY.json` `book` 与 `INDEX.md` 路由表全部一致，但未来改名/搬册不会被 `--check` 拦截。
+- **建议修复**：在 `sync_agents.py` 增加硬校验：planner `book` 文件名必须存在于 `docs/manual/`、与 INDEX 路由表映射一致、且每个 book 只绑定 1 个 planner；加入测试。
+
+### P2-20261220-05　15 分册 122 行低于 200–500 行建议软区间；测试只以 120 行为地板且仅告警
+
+- **位置**：`docs/manual/15-traffic-control-and-lanes.md` 共 122 行（`docs/manual/15...:1-122`），内容结构完整但明显薄于其余分册；`scripts/tests/test_redteam_regressions.py:1108-1122` 与 `test_offline_assembly.py:88-102` 仅在 `<120` 失败、区间外 `warnings.warn`。
+- **问题**：符合 INDEX“行限为软区间、不得为凑行截断”的政策，不构成阻断；但 15 册承担 01/15 拆分后的信号/车道/运营/事故养护/寻路大量边界，篇幅接近地板，轻量模型执行时可能缺细节；同时软告警在非 warning-as-error 下容易被忽略。
+- **建议修复**：不为凑行截断，补充 15 册的 15↔01/02/03/04/13 接口案例、更多未确认项判定示例与冷启动交通组织清单到建议区间；测试保留软告警但可在 CI 输出显式 advisory 列表。
+
+### P2-20261220-06　根目录残留 8 个同步备份 `opencode.jsonc.bak-sync-*`，与根目录卫生约束不符
+
+- **位置**：仓库根 `<REPO_ROOT>\opencode.jsonc.bak-sync-20261219-*`（8 个）；`AGENTS.md` §7“根目录只保留 `AGENTS.md` 与必要隐藏配置目录”；`README.md:113` 将同步备份列为本地忽略项。
+- **问题**：虽大概率被 `.gitignore` 排除，不污染版本库，但根目录与规则不一致、容易误读旧权限配置（其中可能含旧桥接/CS2 权限规则）。
+- **建议修复**：将 `_backup` 输出移至 `logs/backups/` 或 `.sync-backups/`（并在 `.gitignore` 覆盖），清理根目录现存备份；同步更新 `sync_agents._backup` 路径与测试。
+
+### P2-20261220-07　测试与执行证据缺口：103 tests passed 本席 UNVERIFIABLE；现有测试未覆盖本轮 P0/P1 门禁与跨册一致性
+
+- **位置**：`scripts/tests/test_redteam_regressions.py`、`test_offline_assembly.py`、`test_runtime.py`、`test_toolbox.py`、`test_privacy_guard.py`：从源码可见覆盖上轮 P0×6 回归、权限 hook、manual 行数/重复/截断等；但无测试读取 `READING_LEDGER.json` 的 `full_read.pending`、无测试核对 `CS2_CONVERSION_MAP.md` 对引用来源的覆盖、无测试校验 `book` 与 INDEX 映射、无测试覆盖 `archive_ocr.py/archive_extract.py` 的 verify 门禁、无跨册数值/单位冲突（100 m=12.5 vs 13 格）或“OCR 数值引用必须已 spot_check/visual_reviewed”检查。
+- **问题**：主控报告“103 tests passed”本次无法由本席复跑，执行结论标 **UNVERIFIABLE**；即使通过，也不能证明本轮 P0-01/02 与 P1-01/02/03/04 已解决（tests 不会失败于这些项）；`test_p1_manuals...` 的软地板与 `warnings.warn` 也不覆盖矛盾。
+- **建议修复**：把上述门禁写入 `test_redteam_regressions.py`/新增 `test_docs_parity.py`；CI 运行 `python scripts/archive_extract.py --verify`、`python scripts/archive_ocr.py verify-all`、`python scripts/sync_agents.py --check` 与全量 unittest，并在报告中附真实退出码/失败用例数；需由主控/独立仅读复核在真实命令执行后补证。
+
+## 四、五维结论与放行裁定
+
+1. **① 溯源防幻觉：不通过（P0×2 + P1-02/P2-02）**。缺口（HCM 7、TD/T 1063、MH/T 5037、TB 10098、GA/T 527）与 Freight MFD 文件错配、30 份摘要删除记录均已披露；但 4 条 full_read 仍 pending、转换卡未先行登记、LB/T 034 80% 与 GB 50157 OCR 数值在视觉抽查完成前进入正文且 0/37 OCR 文档 `spot_check_verified=true`。
+2. **② 引擎/MCP 能力边界：基本通过（P1-03/P2-01 需修）**。正文未把 dB(A)、管径/埋深/水压/配筋/压实度、相位/配时/绿波/LPI/公交信号优先、逐路段 km/h、消防车道/避难工程参数写成 CS2 硬规则（均在 `excluded_non_cs2` 或概念层）；信号控制模式、道路速度档、`Roadside Parking Fee`/`Parking Fee`、`Heavy Traffic Ban`（高速豁免/配送豁免未确认）、`Combustion Engine Ban`、DLC/Mod/版本敏感项及 `ENDPOINTS_ONLY` 边界与 `cs2-traffic-mechanics.md`/脚本口径基本一致；遗留 13 册旧 Wiki 效率映射冲突与 05/08/12 对 `cs2_inspect` 部分租户/员工能力漏述。
+3. **③ 跨分册冲突压力测试：基本通过（P1-01/P1-03/P2-02）**。15 册主责边界与 19 席映射一致；01/15、04/14、09/13、05/06/10、11/12 的主责划分在正文与 INDEX 中清楚；TIA、`POLLUTION_BUFFER`/`NOISE_BUFFER`/`RULES_M`/`SCHOOL_RADIUS` 与各册引用一致；但 100 m→格数（12.5 vs 13）、服务预算效率（13 vs 06）、无出处旧口径（85%/70%、50–100 m 等）构成可复现跨册冲突。
+4. **④ Doc-Code Parity：不通过（P0-01/P0-02/P1-01/P1-04/P2-03/P2-04）**。主要脚本常量与手册已核数值一致；但 100 m 通风廊道无脚本常量却标 T4、台账 pending、转换卡缺失、档案校验脚本存在未复核 OCR 混入与 pending 不拦截、README/CONTRACT 计数与指针陈旧、`book` 未纳入 `sync_agents --check`。
+5. **⑤ 轻量模型可执行性：有条件通过（P2-05/P2-07/P1-03）**。15 册均保留 ≤20 行提案卡字段（`builder-ops` 回执 ≤15 行）、T0/T1 审批与 `UNOBSERVABLE_MANUAL_CHECK` 盲区纪律、跨局联动表与 0–5000 人冷启动段；但 15 册 122 行偏薄（低于建议区间，无截断）、正文仍有 pending/矛盾/无出处数值，轻量模型按“先查 INDEX→读单册→必要时查台账”路径会遇到自相矛盾证据；在 P0/P1 清零前不得作为正式施工放行依据。
+
+**裁定：`docs/manual/INDEX.md` 保持 `DRAFT / PENDING_REAUDIT`（本次审计未修改 INDEX）；P0×2 与 P1×4 清零、补登台账/转换卡、视觉复核/撤回未核 OCR 数值、统一冲突口径，并在真实环境重跑 `python scripts/archive_extract.py --verify`、`python scripts/archive_ocr.py verify-all`、`python scripts/sync_agents.py --check` 与全量 unittest（附退出码与本报告独立复核）后，才可由主控改 `AUDITED`。**
+
+---
+
+# 2026-12-20 复查（独立只读，针对 P0/P1/P2 修复）
+
+- **模式声明：`UNOBSERVABLE_MANUAL_CHECK`（本席未连接实机、未调用 CS2 工具、无 Bash；下列命令执行结果均 UNVERIFIABLE，仅核读源码/产物/文本）。**
+- 角色：`redteam-auditor`（独立只读；仅追加本报告，未改 INDEX、手册、脚本、配置、台账或 git）。
+- **复查结论：P0 = 0，P1 = 0，残余 P2 = 4；`docs/manual/INDEX.md:3` 保持 `DRAFT / PENDING_REAUDIT`（本席未改状态；主控可按流程决定是否另行收口，但建议先清理下列 P2）。**
+- 执行证据边界：主控回报 `sync_agents.py/--check`、`archive_extract.py --verify`（152/bad 0）、`archive_ocr.py verify-all`、`fetch_standards.py verify`、全量 unittest（106 OK）均为 rc0，属**待复核对象**；本席无 Bash 无法复跑，一律标 **UNVERIFIABLE**。
+
+## 1. 上轮 P0/P1 修复核验（静态通过）
+
+1. **P0-01（台账 pending）→ 已关闭**：`READING_LEDGER.json` 全文检索无 `"status": "pending"`，非缺口条目均 `full_read.status=complete`、`percent=100`、`note_files` 非空且指向现有阅读笔记（含 GBT51327/51346 HTML 与两住建部正文 PDF 均改为 complete，note_files=`09-13-disaster-green-html.md`；`verified_at`/`generated_at` 与本地 UTC 日期一致）；`archive_extract.py:214-245` 新增 pending/缺 note/缺 extraction/conversion map 标记的非零门禁，`--verify` 不再放行 pending。
+2. **P0-02（转换卡先于手册）→ 已关闭**：`CS2_CONVERSION_MAP.md` 新增 §6（§6.1 官方标准逐组、§6.2 论文分组、§6.3 项目参考/T0 与版本敏感口径），覆盖上轮列出的 GB/T 18971、LB/T 034、GB 51192/55014、CJJ/T 85、HJ 131、工业用地指标、GB 51143、建标 152/130、MH/T 5002/MH 5001/HJ 87、JTS 165/166/181、GB 50139、TB 10099、CJJ/T 114/15/136、GB/T 21334、GB 51157、CJJ 27、GB 14886、GB 5768.3/5/7/8、MUTCD、FHWA 信号导则、NCHRP 672、GB/T 51327/51346、论文 #27/#51/#56/#20/#08/#29/#57/#44/#49/#54/#59/#55/#10/#35/#32 等；新增 `scripts/tests/test_docs_parity.py`（ledger 无 pending、转换卡标记、book+INDEX 绑定）。
+3. **P1-01（100 m 通风廊道假 T4/单位冲突）→ 已关闭**：09:45/100/177、10:53/199/208、05:60/147、12:80/138/209 全部统一为 **100 m = 12.5 格**，删除 `[工具/T4]`/“项目工具 T4”，改“项目参考概念/T0 人工审图（非国标、非脚本常量）”；`CS2_CONVERSION_MAP.md:139` 明确“不得写成 13 格或 T4 脚本红线”；上轮 12.5 vs 13 格冲突已无残留（定向检索手册无 `100 m（13 格）`/`12.5–13 格`）。
+4. **P1-02（OCR 数值进入正文/门禁漏洞）→ 已关闭**：12:15/74/85/134/135 删除 LB/T 034 附录 B 80% 与旧 85%/70% 精确数（改“具体数值视觉复核前不引用”，只保留 T4 >90%/<10% 代理）；02:77/79/93/113/125/172/238/243 删除 GB 50157 OCR 的 1/2 km、15–35 km、100 m、风亭/冷却塔 30/20/10 m、地上线 60/50/40/30 m 等数值，仅留概念并注明待原图复核；`archive_extract.py:114-131` 把 `verified_transcription` 与 `[UNVERIFIED_OCR_DO_NOT_CITE]` 分离；`archive_ocr.py:1024-1045` 对 0 张视觉复核的 HTML 判失败并打印 unreviewed 警告；`_ocr/spot_check_report.json` 存在（13 指定页 +1 补充页：true 3/partial 9/false 2），`sources.json` 写入 `spot_check_report` 指针与说明，全部 `spot_check_verified=false`（因报告为 partial/false，符合“不得把未复核当已验证”）；GBT51263 manifest 已含 img 视觉复核 `visual_reviewed=true` + `verified_transcription`（工程几何，excluded_non_cs2）。
+5. **P1-03（13 vs 06 服务预算效率映射）→ 已关闭**：13:30 已删 25%/125% 与里程碑 3 精确映射，改为“50%–150% 方向性、版本敏感、以当前面板与 06 §1/§2 为准”。
+6. **P1-04（档案校验脚本漏洞）→ 已关闭**：`archive_extract.py` HTML 导出未复核 OCR 隔离、`--verify` 增加 full_read complete/note_files/extraction/conversion 标记校验；`archive_ocr.py verify-all` 补 0 视觉复核失败逻辑；`archive_extract.py` 与 `archive_ocr.py` 源码核对通过（执行结果 UNVERIFIABLE）。
+7. **P2 修复核验**：05:232、08:248、12:273 均补 `cs2_inspect` 部分 renter/employee 读取边界（保留容量/入住率/总户数/总岗位盲区）；`CONTRACT.md:2` 改 19 个 Agent；`README.md:9` 缺口计数改 5 gap +1 optional +1 superseded = 84；`manual/10:194-195` 指针修正为 ledger complete 与 `09-13-disaster-green-html.md`；`sync_agents.py:716-733` 新增 planner book 存在/唯一校验，`test_docs_parity.py` 增 INDEX 绑定；`sync_agents._backup` 改 `logs/backups/`，根目录已无 `opencode.jsonc.bak-sync-*`；15 册已扩充（由 122→143 行，增加跨册接口/误判纠正/未确认项）；主控 8+ 备份清理与 root 无残留已核实。
+
+## 2. 残余 P2（不阻断 P0/P1 清零，但建议收口前清理）
+
+### P2-20261220-R1　多册仍残留陈旧“待回填/未回填/pending”表述与 04 一处编辑残句
+- **位置**：`docs/manual/04-freight-and-ports.md:208` 句尾残留“规则。md` 补读后再评估。”（替换残句）；`01-highway-and-grid.md:3,227`（“全本台账/转换卡回填”“主控回填 READING_LEDGER”）；`03-active-and-parking.md:213`（“转换卡条目由主控回填”）；`04:3`（“台账回填、转换卡追补……完成前”）；`08-society-and-services.md:246④`（“转换卡/阅读台账回填与审核……由主控收口”）；`09-ecology-and-resilience.md:202④⑤`（“待主控裁定并登记转换卡”“下次台账刷新时复核”，与 §6.3 已登记矛盾）；`11-industry-and-resources.md:3,208`（“full_read 回填与转换卡追加由主控补做”）；`12-tourism-and-leisure.md:3`（“READING_LEDGER/转换卡尚未回填”）与 `:89`（`[工具: READING_LEDGER; 待办]`）；`14-aviation-and-maritime.md:3,251-254,257`（台账回填/待独立复核/范围声明“本任务仅改本文件”）；`INDEX.md:68`（“待完成回填后才可进入手册精炼”）。
+- **问题**：实质台账/转换卡已完成，但这些可见状态/来源段仍让轻量模型误以为 pending 或“未完成”；`test_docs_parity.py:47` 的 stale 正则只覆盖少量固定短语，未能捕获上述残句，故测试通过不能证明文案清零。
+- **建议修复**：清理以上残句/旧状态模板（04:208 删除残尾；状态统一“台账/转换卡已登记，待独立复核/主控收口”），扩大 `test_docs_parity.py` stale 检查（如“待主控回填/待主控补登/尚未回填/待完成回填/下次台账刷新/待主控裁定并登记/由主控回填/回填与”等），删除 04 残句后重跑 unittest。
+
+### P2-20261220-R2　`README.md` HTML 复核表仍写 GBT51263 为 0 张，与 manifest 已复核 1 张不一致
+- **位置**：`docs/standards/README.md:127` “GBT51263-2017……0 张已完成 verified_transcription”；`docs/standards/_html_assets/GBT51263-2017_轻轨交通设计标准/assets_manifest.json:449-450` 已 `visual_reviewed=true` 且有 `verified_transcription`（最小曲线半径表，注明工程几何不入手册）；`archive_ocr.py verify-all` 现要求每份 HTML 至少 1 张视觉复核才能通过。
+- **问题**：README 统计与 manifest/主控摘要不一致；读者会误以为 GBT51263 未复核而 verify-all 却依赖该 1 张通过。
+- **建议修复**：README 表更新为 “1 张已完成 verified_transcription（工程几何，excluded_non_cs2；其余 51 张未复核）”；主控回报的“visual_reviewed 1-5/每个”与文档对齐。
+
+### P2-20261220-R3　08 册正文仍保留旧稿 85%/70% 数值，与“仅排除清单/已删除”声明不一致
+- **位置**：`docs/manual/08-society-and-services.md:144` 仍写“旧稿户外休闲 85% 饱和补室内、室内空置 >70% 查公交/天气/票价仅作规划参考口径，非脚本阈值”；`:172` 排除清单亦提 85%/70%；对照 `12-tourism-and-leisure.md:135,211` 称旧 85%/70% 不再写入/已删除。
+- **问题**：虽已标“非脚本/参考口径”，仍把无出处的旧稿百分比留在 08 正文主段，与主控“08/12 旧 85%/70% 删除/仅排除清单”及 12 册口径不一致；未登记 §6.3（§6.3 只写 12/08 T4 >90%/<10% 与旧稿 85%/70% 不再写入手册，见 `CS2_CONVERSION_MAP.md:142`）。
+- **建议修复**：删除 08:144 的 85%/70% 数值（只留“有数据时按工具 T4 >90%/<10%；无数据人工核验”），排除清单保留“旧稿 85%/70% 不使用”一句即可；同步删 12:15 仍出现的“100% 停止售票”精确百分比表述（LB/T 034 OCR 原文为“达到最大承载量时”，非“100%”数字，可改“满载停止售票（CS2 不模拟票务系统）”）。
+
+### P2-20261220-R4　15 册实际 143 行（非主控摘要所称 165+ 行），仍低于 200–500 行建议软区间
+- **位置**：`docs/manual/15-traffic-control-and-lanes.md` 实测 143 行（`read` 末行计数；新增 §6.2 跨册接口 8 场景与 §6.3 误判纠正 5 条后由 122→143）；`test_docs_parity.py:55` 与既有测试仍只要求 ≥120 行；INDEX 行限为软建议。
+- **问题**：不构成截断/阻断（内容完整、无重复、无截断阈值），但主控回报“165+ 行”不实；15 册承担 01/15 拆分后的运营/信号/车道/事故/养护边界，篇幅仍偏薄，建议区间外。
+- **建议修复**：校正回报数字；如需达到建议区间，优先补充“路口控制模式决策树/单行配对/环岛试运行/事故养护/慢行与应急通道案例”而非凑行；或在报告接受 advisory。
+
+## 3. 复查裁定
+
+- 上轮 **P0×2、P1×4 已全部静态关闭（P0=0，P1=0）**；与主控 106 tests/verify rc0 相关的执行结论仍属 **UNVERIFIABLE**（本席无 Bash，未复跑）。
+- **残余 P2=4**（R1 陈旧表述/04 残句、R2 README GBT51263 计数、R3 08 85%/70% 正文残留、R4 15 册 143 行与回报不符），均不改变实质规则阈值；建议清理后由主控收口。
+- **`docs/manual/INDEX.md` 保持 `DRAFT / PENDING_REAUDIT`（本席未改；亦不要求主控现在改状态）。**
+
+---
+
+# 2026-12-20 复查确认（残余 P2 清理后，独立只读）
+
+- **模式声明：`UNOBSERVABLE_MANUAL_CHECK`（未连接实机、未调用 CS2；无 Bash，命令执行结论均 UNVERIFIABLE，仅核读产物/源码）。**
+- **结论：P0 = 0，P1 = 0；残余非阻断 P2 = 2（文案残留与 15 册软区间 advisory，均不阻断）。`docs/manual/INDEX.md:3` 保持 `DRAFT / PENDING_REAUDIT`（本席未改）。**
+- R1 已核实：`04:208` 残句已清理，句尾完整；`01:3/227`、`04:3`、`08:246`、`09:202④`、`11:3/208`、`12:3/15/89`、`14:3/251-257`、`INDEX:68` 的旧 pending/回填/“100% 停止售票”表述已改为台账/转换卡已登记与“达到最大承载量时”概念；`test_docs_parity.py` 静态检查存在（执行结果 UNVERIFIABLE）。
+- R2 已核实：`docs/standards/README.md:127` GBT51263 改为 **1 张** 已完成 `verified_transcription`，与 `assets_manifest.json`（`visual_reviewed=true`、工程几何 excluded）一致。
+- R3 已核实：`08:144/172` 已删除旧稿 85%/70% 数值；`12:15` 已改“达到最大承载量时的票务/入口调控属概念”；全手册定向检索无旧“需求回填”残留（仅 `15:42` “全本阅读笔记已回填”为完成态）。
+- R4 已核实：`15-traffic-control-and-lanes.md` 143 行（高于 120 地板、低于 200 软建议；按软区间政策仅作 advisory，无截断/重复）。
+- 残余 P2（非阻断）：① `13-public-safety-and-emergency.md:218` 仍保留“⑤待主控运行……后交独立 redteam-auditor……本子会话只改本分册”的旧流程句；`09-ecology-and-resilience.md:202⑤` 仍有“下次台账刷新时复核”旧措辞（均可清为“已登记/待独立复核”）；② `15` 册 143 行低于 200 行建议软区间（接受 advisory 或后续增补，不阻断）。
+- 执行证据：主控回报 `sync_agents --check` rc0、`archive_extract.py --verify` 152/bad0、`archive_ocr.py verify-all` 37/37+5/5 rc0、`fetch_standards.py verify` 80/80 rc0、unittest 106 OK 均标 **UNVERIFIABLE**（本席无 Bash 未复跑）；`privacy guard` 仅报告 audit report 一处本机路径、提交前 hook 脱敏已知，不构成权限/发布门禁缺陷。
+- **最终复查：无阻断项，`INDEX.md` 维持 `DRAFT / PENDING_REAUDIT`；是否改 `AUDITED` 由主控按流程决定，本席未改状态。**
+
+
+

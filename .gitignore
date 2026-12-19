@@ -1,6 +1,12 @@
-# ---- Large offline reference archives (keep Markdown indexes/summaries) ----
+# ---- Large offline reference archives (keep indexes/manifests only) ----
 docs/papers/*.pdf
 docs/standards/*.pdf
+docs/standards/*.html
+docs/standards/*.txt
+docs/standards/_ocr/
+docs/standards/_html_assets/
+docs/standards/_extracted/
+docs/papers/_extracted/
 
 # ---- Local upstream checkouts (pin commits in docs/upstream-lock.json) ----
 vendor/

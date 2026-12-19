@@ -1,0 +1,74 @@
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts"))
+
+import sync_agents  # noqa: E402
+
+
+class DocsParityTests(unittest.TestCase):
+    def test_reading_ledger_has_no_pending_non_gap_items(self):
+        ledger_path = REPO / "docs/standards/READING_LEDGER.json"
+        self.assertTrue(ledger_path.is_file(), "READING_LEDGER.json missing")
+        led = json.loads(ledger_path.read_text(encoding="utf-8"))
+        bad = []
+        for group in ("standards", "papers"):
+            rows = led.get(group) or {}
+            self.assertTrue(rows, group)
+            for key, row in rows.items():
+                ex = row.get("extraction") or {}
+                if ex.get("status") == "gap":
+                    continue
+                if ex.get("output") and not (REPO / ex["output"]).is_file():
+                    bad.append(f"{key}: missing extraction output")
+                if ex.get("status") in ("needs_ocr", "error", "missing_file", "pending", "unsupported"):
+                    bad.append(f"{key}: extraction status {ex.get('status')}")
+                fr = row.get("full_read") or {}
+                if fr.get("status") != "complete" or fr.get("percent") != 100:
+                    bad.append(f"{key}: full_read={fr.get('status')} pct={fr.get('percent')}")
+                for nf in fr.get("note_files") or []:
+                    if not (REPO / nf).is_file():
+                        bad.append(f"{key}: missing note {nf}")
+        self.assertFalse(bad, bad[:20])
+
+    def test_conversion_map_registry_and_no_stale_pending_manuals(self):
+        conv = (REPO / "docs/standards/CS2_CONVERSION_MAP.md").read_text(encoding="utf-8")
+        for token in (
+            "## 6.", "GB/T 18971-2025", "LB/T 034-2014", "GB 51143-2015", "MH 5001-2021",
+            "JTS 165-2025", "NCHRP Report 672", "Land Value Tax", "项目参考概念",
+        ):
+            self.assertIn(token, conv)
+        manuals = sorted((REPO / "docs/manual").glob("[0-9][0-9]-*.md"))
+        self.assertEqual(len(manuals), 15)
+        stale = re.compile(r"仍为 `pending`|待主控补登|待主控回填|未在本任务追加/更新转换卡|12\.5[–-]13 格|100 m（13 格）")
+        bad = []
+        for p in manuals:
+            text = p.read_text(encoding="utf-8")
+            if stale.search(text):
+                bad.append(p.name)
+            if "DRAFT" not in text or "PENDING_REAUDIT" not in text:
+                bad.append(f"{p.name}: missing DRAFT/PENDING_REAUDIT")
+            self.assertGreaterEqual(len(text.splitlines()), 120, p.name)
+        self.assertFalse(bad, bad)
+
+    def test_agent_books_bound_unique_and_exist_with_index(self):
+        res = sync_agents.build(write=False)
+        self.assertTrue(res["ok"], res["errors"][:10])
+        index = (REPO / "docs/manual/INDEX.md").read_text(encoding="utf-8")
+        seen = {}
+        for name in sync_agents.PLANNER_NAMES:
+            agent = sync_agents.parse_agent(REPO / "docs/agents" / f"{name}.md")
+            book = str(agent.get("book") or "")
+            self.assertTrue(book, f"{name}: missing book")
+            self.assertTrue((REPO / "docs/manual" / book).is_file(), f"{name}: book missing {book}")
+            self.assertNotIn(book, seen, f"{name}: duplicate book {book} (also {seen.get(book)})")
+            seen[book] = name
+            self.assertRegex(index, re.escape(f"| {book} | {name} |"))
+
+
+if __name__ == "__main__":
+    unittest.main()

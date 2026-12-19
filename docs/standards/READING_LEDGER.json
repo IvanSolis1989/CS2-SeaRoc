@@ -1,0 +1,4602 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-19T15:41:36Z",
+  "rules": {
+    "full_read_required": "每份标准/论文必须完成全文/全章节阅读并写派生笔记，覆盖 100% 单元后 full_read.status=complete；未完成不得改入手册。",
+    "notes_dir": "docs/standards/reading-notes/ 与 docs/papers/reading-notes/",
+    "conversion_map": "docs/standards/CS2_CONVERSION_MAP.md",
+    "collation_rules": "docs/standards/COLLATION_RULES.md"
+  },
+  "standards": {
+    "docs/standards/CJJ129-2009_城市快速路设计规程.pdf": {
+      "source_id": "CJJ 129-2009",
+      "target_file": "docs/standards/CJJ129-2009_城市快速路设计规程.pdf",
+      "status_declared": "full",
+      "bytes": 1834312,
+      "sha256": "b4b5dd3e61625aede896674ecd4d299dc5988419c1fe2cc237efadef4caea7f2",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 76,
+        "unit_kind": "logical_pages",
+        "substantive_units": 76,
+        "chars": 42547,
+        "output": "docs/standards/_extracted/CJJ129-2009_城市快速路设计规程.txt",
+        "ocr_manifest": "docs/standards/_ocr/CJJ129-2009_城市快速路设计规程/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/01-road-geometry.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/CJJ152-2010_城市道路交叉口设计规程.pdf": {
+      "source_id": "CJJ 152-2010",
+      "target_file": "docs/standards/CJJ152-2010_城市道路交叉口设计规程.pdf",
+      "status_declared": "full",
+      "bytes": 4859112,
+      "sha256": "3b9a322e2b4861980f98dbee96d29f50213d969779603cb2c9450327148faf1b",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 127,
+        "unit_kind": "pages",
+        "substantive_units": 124,
+        "chars": 81971,
+        "output": "docs/standards/_extracted/CJJ152-2010_城市道路交叉口设计规程.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-intersections-traffic-org.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/CJJ193-2012_城市道路路线设计规范.pdf": {
+      "source_id": "CJJ 193-2012",
+      "target_file": "docs/standards/CJJ193-2012_城市道路路线设计规范.pdf",
+      "status_declared": "full",
+      "bytes": 6186713,
+      "sha256": "de9d2104088240b96657b23326e3460fe92602d2cac2f9f6e84f8e321fee05eb",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 117,
+        "unit_kind": "pages",
+        "substantive_units": 116,
+        "chars": 75000,
+        "output": "docs/standards/_extracted/CJJ193-2012_城市道路路线设计规范.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/01-road-geometry.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/CJJ221-2015_城市地下道路工程设计规范.pdf": {
+      "source_id": "CJJ 221-2015",
+      "target_file": "docs/standards/CJJ221-2015_城市地下道路工程设计规范.pdf",
+      "status_declared": "full",
+      "bytes": 10329293,
+      "sha256": "39281c575ca1600098dc2dc89756570ffeed44383c95ddd31dff2c0600139f0c",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 122,
+        "unit_kind": "pages",
+        "substantive_units": 121,
+        "chars": 78763,
+        "output": "docs/standards/_extracted/CJJ221-2015_城市地下道路工程设计规范.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/01-road-geometry.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/CJJT141-2010_建设项目交通影响评价技术标准.pdf": {
+      "source_id": "CJJ/T 141-2010",
+      "target_file": "docs/standards/CJJT141-2010_建设项目交通影响评价技术标准.pdf",
+      "status_declared": "full",
+      "bytes": 394787,
+      "sha256": "eeea3e41ebfa3209a0af6a9727dec68cc8354169ab311188813bf7042bb46fa5",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 54,
+        "unit_kind": "pages",
+        "substantive_units": 52,
+        "chars": 36210,
+        "output": "docs/standards/_extracted/CJJT141-2010_建设项目交通影响评价技术标准.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/05-landuse-housing-tia.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB50137-2011_城市用地分类与规划建设用地标准.pdf": {
+      "source_id": "GB 50137-2011",
+      "target_file": "docs/standards/GB50137-2011_城市用地分类与规划建设用地标准.pdf",
+      "status_declared": "full",
+      "bytes": 378085,
+      "sha256": "4bd011a8c0c0c7e206f6a5eae18a191e4c6270f5744d74e4d9ab9500afc23be4",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 34,
+        "unit_kind": "pages",
+        "substantive_units": 34,
+        "chars": 38014,
+        "output": "docs/standards/_extracted/GB50137-2011_城市用地分类与规划建设用地标准.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/05-landuse-housing-tia.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB50180-2018_城市居住区规划设计标准.pdf": {
+      "source_id": "GB 50180-2018",
+      "target_file": "docs/standards/GB50180-2018_城市居住区规划设计标准.pdf",
+      "status_declared": "full",
+      "bytes": 4994795,
+      "sha256": "78c0b54c96b52bcbaba59fb141cac2432df3e40e7865703cc1c06dad6ed943f8",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 43,
+        "unit_kind": "logical_pages",
+        "substantive_units": 43,
+        "chars": 24668,
+        "output": "docs/standards/_extracted/GB50180-2018_城市居住区规划设计标准.txt",
+        "ocr_manifest": "docs/standards/_ocr/GB50180-2018_城市居住区规划设计标准/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/05-landuse-housing-tia.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT36670-2018_城市道路交通组织设计规范.pdf": {
+      "source_id": "GB/T 36670-2018",
+      "target_file": "docs/standards/GBT36670-2018_城市道路交通组织设计规范.pdf",
+      "status_declared": "full",
+      "bytes": 4469189,
+      "sha256": "ccda2cc133be3f128e86d7ed2b29d32fb5bb18e80197a92d8e4ea3cbe92204c0",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 20,
+        "unit_kind": "logical_pages",
+        "substantive_units": 20,
+        "chars": 18204,
+        "output": "docs/standards/_extracted/GBT36670-2018_城市道路交通组织设计规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/GBT36670-2018_城市道路交通组织设计规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-intersections-traffic-org.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT51328-2018_城市综合交通体系规划标准.pdf": {
+      "source_id": "GB/T 51328-2018",
+      "target_file": "docs/standards/GBT51328-2018_城市综合交通体系规划标准.pdf",
+      "status_declared": "full",
+      "bytes": 3761761,
+      "sha256": "e174c3a9f8805c702b1c76f22cae21dc9b3e32ddad6892bb5e316c526c151037",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 62,
+        "unit_kind": "logical_pages",
+        "substantive_units": 62,
+        "chars": 37705,
+        "output": "docs/standards/_extracted/GBT51328-2018_城市综合交通体系规划标准.txt",
+        "ocr_manifest": "docs/standards/_ocr/GBT51328-2018_城市综合交通体系规划标准/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/05-landuse-housing-tia.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB3096-2008_声环境质量标准.pdf": {
+      "source_id": "GB 3096-2008",
+      "target_file": "docs/standards/GB3096-2008_声环境质量标准.pdf",
+      "status_declared": "full",
+      "bytes": 694678,
+      "sha256": "59bac5c26c78daf9ea4d782735f16cd25055c03697ed544a3ee6538a0032be74",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 15,
+        "unit_kind": "pages",
+        "substantive_units": 13,
+        "chars": 9227,
+        "output": "docs/standards/_extracted/GB3096-2008_声环境质量标准.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-09-13-municipal-eco-safety.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB50157-2013_地铁设计规范.pdf": {
+      "source_id": "GB 50157-2013",
+      "target_file": "docs/standards/GB50157-2013_地铁设计规范.pdf",
+      "status_declared": "full",
+      "bytes": 13121213,
+      "sha256": "506b02139965a76a5fb3cfca2a04498742011d71307115b88cc9b4ffc15d9734",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 643,
+        "unit_kind": "logical_pages",
+        "substantive_units": 642,
+        "chars": 479022,
+        "output": "docs/standards/_extracted/GB50157-2013_地铁设计规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/GB50157-2013_地铁设计规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/02-rail-tod.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB55033-2022_城市轨道交通工程项目规范.pdf": {
+      "source_id": "GB 55033-2022",
+      "target_file": "docs/standards/GB55033-2022_城市轨道交通工程项目规范.pdf",
+      "status_declared": "full",
+      "bytes": 4242640,
+      "sha256": "3fcc222b774b5658ca5280a54e6b25b41e13526f5d8f69d6c18a53fe1dd2e7ff",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 97,
+        "unit_kind": "pages",
+        "substantive_units": 94,
+        "chars": 67574,
+        "output": "docs/standards/_extracted/GB55033-2022_城市轨道交通工程项目规范.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/02-rail-tod.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB50282-2016_城市给水工程规划规范.pdf": {
+      "source_id": "GB 50282-2016",
+      "target_file": "docs/standards/GB50282-2016_城市给水工程规划规范.pdf",
+      "status_declared": "full",
+      "bytes": 2004340,
+      "sha256": "baa59b6fb76621b5457ac938eca5348e7942e655eebb498564a77a99fbf61d2f",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 48,
+        "unit_kind": "pages",
+        "substantive_units": 47,
+        "chars": 25640,
+        "output": "docs/standards/_extracted/GB50282-2016_城市给水工程规划规范.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-09-13-municipal-eco-safety.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB50318-2017_城市排水工程规划规范.pdf": {
+      "source_id": "GB 50318-2017",
+      "target_file": "docs/standards/GB50318-2017_城市排水工程规划规范.pdf",
+      "status_declared": "full",
+      "bytes": 4073664,
+      "sha256": "bbe525b2c6039bbea7306811384d6c9d5bb0e632f0c6916badd8eb4506006693",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 60,
+        "unit_kind": "pages",
+        "substantive_units": 56,
+        "chars": 34253,
+        "output": "docs/standards/_extracted/GB50318-2017_城市排水工程规划规范.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-09-13-municipal-eco-safety.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB50647-2011_城市道路交叉口规划规范.pdf": {
+      "source_id": "GB 50647-2011",
+      "target_file": "docs/standards/GB50647-2011_城市道路交叉口规划规范.pdf",
+      "status_declared": "full",
+      "bytes": 6611059,
+      "sha256": "4afeca498b5684fb4dabc49068cf5fd4aca5180acb8170e1257b50e213923977",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 154,
+        "unit_kind": "logical_pages",
+        "substantive_units": 153,
+        "chars": 79938,
+        "output": "docs/standards/_extracted/GB50647-2011_城市道路交叉口规划规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/GB50647-2011_城市道路交叉口规划规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-intersections-traffic-org.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB51080-2015_城市消防规划规范.pdf": {
+      "source_id": "GB 51080-2015",
+      "target_file": "docs/standards/GB51080-2015_城市消防规划规范.pdf",
+      "status_declared": "full",
+      "bytes": 1703212,
+      "sha256": "760131680f17524d4db1b0f5a12eff19a57c2c96619fea804f913530a03ad12d",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 37,
+        "unit_kind": "pages",
+        "substantive_units": 36,
+        "chars": 20567,
+        "output": "docs/standards/_extracted/GB51080-2015_城市消防规划规范.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-09-13-municipal-eco-safety.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT33171-2016_城市交通运行状况评价规范.pdf": {
+      "source_id": "GB/T 33171-2016",
+      "target_file": "docs/standards/GBT33171-2016_城市交通运行状况评价规范.pdf",
+      "status_declared": "full",
+      "bytes": 333399,
+      "sha256": "d3d260e07bbeb518bfb2c4bfffe6a798586cb0ae0d183e47324cb38400ea59b0",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 15,
+        "unit_kind": "pages",
+        "substantive_units": 15,
+        "chars": 8720,
+        "output": "docs/standards/_extracted/GBT33171-2016_城市交通运行状况评价规范.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-intersections-traffic-org.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT50293-2014_城市电力规划规范.pdf": {
+      "source_id": "GB/T 50293-2014",
+      "target_file": "docs/standards/GBT50293-2014_城市电力规划规范.pdf",
+      "status_declared": "full",
+      "bytes": 8577167,
+      "sha256": "f61a8f8630478ea9bbe1a605c880f71aafd0aec4cdd37200644023679f6b7d6a",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 61,
+        "unit_kind": "logical_pages",
+        "substantive_units": 61,
+        "chars": 39241,
+        "output": "docs/standards/_extracted/GBT50293-2014_城市电力规划规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/GBT50293-2014_城市电力规划规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-09-13-municipal-eco-safety.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT50337-2018_城市环境卫生设施规划标准.pdf": {
+      "source_id": "GB/T 50337-2018",
+      "target_file": "docs/standards/GBT50337-2018_城市环境卫生设施规划标准.pdf",
+      "status_declared": "full",
+      "bytes": 3943710,
+      "sha256": "708f7f2800e207e767aea221442a445a333f7abf7915dba292e73ec2e9354e5f",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 53,
+        "unit_kind": "pages",
+        "substantive_units": 49,
+        "chars": 28749,
+        "output": "docs/standards/_extracted/GBT50337-2018_城市环境卫生设施规划标准.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-09-13-municipal-eco-safety.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT50546-2018_城市轨道交通线网规划标准.pdf": {
+      "source_id": "GB/T 50546-2018",
+      "target_file": "docs/standards/GBT50546-2018_城市轨道交通线网规划标准.pdf",
+      "status_declared": "full",
+      "bytes": 2495619,
+      "sha256": "3e432235c9811944b917043484a0fda49712d330fc2f48428f9e686af640da88",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 82,
+        "unit_kind": "pages",
+        "substantive_units": 80,
+        "chars": 52222,
+        "output": "docs/standards/_extracted/GBT50546-2018_城市轨道交通线网规划标准.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/02-rail-tod.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT51149-2016_城市停车规划规范.pdf": {
+      "source_id": "GB/T 51149-2016",
+      "target_file": "docs/standards/GBT51149-2016_城市停车规划规范.pdf",
+      "status_declared": "full",
+      "bytes": 1888435,
+      "sha256": "d5924a5bc6b3bc988b81f6aaf670891c4df9d5a841c8c4510e2d43bd3aa4ad9a",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 44,
+        "unit_kind": "pages",
+        "substantive_units": 43,
+        "chars": 23595,
+        "output": "docs/standards/_extracted/GBT51149-2016_城市停车规划规范.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/03-active-parking-street.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT51263-2017_轻轨交通设计标准.html": {
+      "source_id": "GB/T 51263-2017",
+      "target_file": "docs/standards/GBT51263-2017_轻轨交通设计标准.html",
+      "status_declared": "full",
+      "bytes": 10165305,
+      "sha256": "dc98f9a3d21a7498d0d0f1d91ab95ef4b979a642ff830f48dd2518b4d060f39a",
+      "extraction": {
+        "method": "beautifulsoup_html_text+embedded_asset_ocr",
+        "format": "html",
+        "units": 231,
+        "unit_kind": "headings",
+        "substantive_units": 231,
+        "chars": 116610,
+        "headings": [
+          "轻轨交通设计标准",
+          "目次",
+          "前言",
+          "轻轨交通设计标准",
+          "GB/T 51263-2017",
+          "1 总则",
+          "2 术语",
+          "3 运营组织",
+          "3.1 一般规定",
+          "3.2 运营规模",
+          "3.3 行车组织",
+          "3.4 配线",
+          "3.5 运营管理",
+          "4 车辆",
+          "4.1 一般规定",
+          "4.2 车辆型式与列车编组",
+          "4.3 车体",
+          "4.4 转向架",
+          "4.5 制动系统",
+          "4.6 电气系统",
+          "4.7 空调与供暖装置",
+          "4.8 安全设施和应急措施",
+          "4.9 控制和诊断系统",
+          "4.10 通信与乘客信息系统",
+          "5 限界",
+          "5.1 一般规定",
+          "5.2 基本参数",
+          "5.3 设备限界",
+          "5.4 建筑限界",
+          "5.5 轨道区管线设备布置",
+          "6 线路",
+          "6.1 一般规定",
+          "6.2 线路平面",
+          "6.3 线路纵断面",
+          "7 轨道",
+          "7.1 一般规定",
+          "7.2 基本技术参数",
+          "7.3 轨道设备",
+          "7.4 道床结构",
+          "7.5 无缝线路",
+          "7.6 轨道减振",
+          "7.7 轨道安全及附属设备",
+          "8 路基",
+          "8.1 一般规定",
+          "8.2 基床",
+          "8.3 路堤",
+          "8.4 路堑",
+          "8.5 工后沉降",
+          "8.6 路基变形观测",
+          "8.7 路基防护",
+          "9 车站建筑",
+          "9.1 一般规定",
+          "9.2 地面站",
+          "9.3 站台",
+          "9.4 站亭",
+          "9.5 人行天桥和地道",
+          "9.6 服务设施",
+          "10 工程结构",
+          "10.1 一般规定",
+          "10.2 区间桥涵结构",
+          "10.3 车站结构",
+          "11 交通组织",
+          "11.1 一般规定",
+          "11.2 交通调查与客流预测",
+          "11.3 线路与道路",
+          "11.4 车站与道路",
+          "11.5 平交路口交通组织",
+          "11.6 平交路口信号控制",
+          "11.7 交通衔接",
+          "12 供电系统",
+          "12.1 一般规定",
+          "12.2 外部电源",
+          "12.3 中压供电网络",
+          "12.4 牵引变电所与牵引充电站",
+          "12.5 牵引网",
+          "12.6 杂散电流腐蚀防护与接地",
+          "13 机电设备",
+          "13.1 一般规定",
+          "13.2 通风空调与供暖",
+          "13.3 给水与排水"
+        ],
+        "output": "docs/standards/_extracted/GBT51263-2017_轻轨交通设计标准.txt",
+        "status": "extracted_html"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/02-rail-tod.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT51327-2018_城市综合防灾规划标准.html": {
+      "source_id": "GB/T 51327-2018",
+      "target_file": "docs/standards/GBT51327-2018_城市综合防灾规划标准.html",
+      "status_declared": "full",
+      "bytes": 4978668,
+      "sha256": "e830699de719baa6e154d43fd221a376212ec1f0e5382577d8cfcf54ff5c12a7",
+      "extraction": {
+        "method": "beautifulsoup_html_text+embedded_asset_ocr",
+        "format": "html",
+        "units": 46,
+        "unit_kind": "headings",
+        "substantive_units": 46,
+        "chars": 96348,
+        "headings": [
+          "城市综合防灾规划标准",
+          "目次",
+          "前言",
+          "1 总则",
+          "2 术语",
+          "3 基本规定",
+          "4 综合防灾评估",
+          "4.1 一般规定",
+          "4.2 重大危险源调查评估",
+          "4.3 灾害风险评估",
+          "4.4 用地安全评估",
+          "4.5 应急保障和服务能力评估",
+          "5 城市防灾安全布局",
+          "5.1 一般规定",
+          "5.2 用地安全布局",
+          "5.3 防灾分区",
+          "5.4 防灾设施和重要公共设施布局",
+          "6 应急保障基础设施",
+          "6.1 一般规定",
+          "6.2 技术要求",
+          "7 应急服务设施",
+          "7.1 一般规定",
+          "7.2 技术要求",
+          "附录A 城市用地防灾适宜性评估要求",
+          "附录B 城市用地地质灾害分级",
+          "附录C 防灾管控技术要求",
+          "附录D 重大危险源评价与规划",
+          "本标准用词说明",
+          "引用标准名录",
+          "【前言】",
+          "【1 总则】",
+          "【2 术语】",
+          "【3 基本规定】",
+          "【4.1 一般规定】",
+          "【4.2 重大危险源调查评估】",
+          "【4.3 灾害风险评估】",
+          "【4.4 用地安全评估】",
+          "【4.5 应急保障和服务能力评估】",
+          "【5.1 一般规定】",
+          "【5.2 用地安全布局】",
+          "【5.3 防灾分区】",
+          "【5.4 防灾设施和重要公共设施布局】",
+          "【6.1 一般规定】",
+          "【6.2 技术要求】",
+          "【7.1 一般规定】",
+          "【7.2 技术要求】"
+        ],
+        "output": "docs/standards/_extracted/GBT51327-2018_城市综合防灾规划标准.txt",
+        "status": "extracted_html"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/09-13-disaster-green-html.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT51346-2019_城市绿地规划标准.html": {
+      "source_id": "GB/T 51346-2019",
+      "target_file": "docs/standards/GBT51346-2019_城市绿地规划标准.html",
+      "status_declared": "full",
+      "bytes": 5282564,
+      "sha256": "04217b50d0742e70770908316a49e24cc7537a8fc0b93fce56eef9ad2fffdf78",
+      "extraction": {
+        "method": "beautifulsoup_html_text+embedded_asset_ocr",
+        "format": "html",
+        "units": 44,
+        "unit_kind": "headings",
+        "substantive_units": 44,
+        "chars": 47182,
+        "headings": [
+          "城市绿地规划标准",
+          "目次",
+          "前言",
+          "2019年 第99号",
+          "1 总则",
+          "2 术语",
+          "3 基本规定",
+          "4 系统规划",
+          "4.1 市域绿色生态空间",
+          "4.2 市域绿地系统规划",
+          "4.3 城区绿地系统规划",
+          "4.4 城区绿地指标",
+          "5 分类规划",
+          "5.1 公园绿地",
+          "5.2 防护绿地",
+          "5.3 广场用地",
+          "5.4 附属绿地",
+          "6 专业规划",
+          "6.1 一般规定",
+          "6.2 树种规划",
+          "6.3 防灾避险功能绿地规划",
+          "6.4 绿地景观风貌规划",
+          "6.5 生态修复规划",
+          "附录A 技术指标计算方法",
+          "附录B 城区绿地统计表",
+          "本标准用词说明",
+          "引用标准名录",
+          "【前言】",
+          "【1 总则】",
+          "【2 术语】",
+          "【3 基本规定】",
+          "【4.1 市域绿色生态空间】",
+          "【4.2 市域绿地系统规划】",
+          "【4.3 城区绿地系统规划】",
+          "【4.4 城区绿地指标】",
+          "【5.1 公园绿地】",
+          "【5.2 防护绿地】",
+          "【5.3 广场用地】",
+          "【5.4 附属绿地】",
+          "【6.1 一般规定】",
+          "【6.2 树种规划】",
+          "【6.3 防灾避险功能绿地规划】",
+          "【6.4 绿地景观风貌规划】",
+          "【6.5 生态修复规划】"
+        ],
+        "output": "docs/standards/_extracted/GBT51346-2019_城市绿地规划标准.txt",
+        "status": "extracted_html"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/09-13-disaster-green-html.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT51439-2021_城市步行和自行车交通系统规划标准.pdf": {
+      "source_id": "GB/T 51439-2021",
+      "target_file": "docs/standards/GBT51439-2021_城市步行和自行车交通系统规划标准.pdf",
+      "status_declared": "full",
+      "bytes": 26118589,
+      "sha256": "89fea0581c479fe6e4a30d2256cebbb76a4f4cedfc185c8d6fcff72ece7c0fe1",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 66,
+        "unit_kind": "pages",
+        "substantive_units": 64,
+        "chars": 34612,
+        "output": "docs/standards/_extracted/GBT51439-2021_城市步行和自行车交通系统规划标准.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/03-active-parking-street.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/HCM_Edition_7.1_Nov2025_Replacement_Chapters_13_14_27_28_NAP.pdf": {
+      "source_id": "TRB HCM 7th Edition (HCM7)",
+      "target_file": "docs/standards/HCM_Edition_7.1_Nov2025_Replacement_Chapters_13_14_27_28_NAP.pdf",
+      "status_declared": "gap",
+      "extraction": {
+        "method": "gap",
+        "status": "gap"
+      },
+      "full_read": {
+        "status": "gap"
+      }
+    },
+    "docs/standards/ITDP_TOD_Standard_3.0_2017_EN.pdf": {
+      "source_id": "ITDP TOD Standard 3.0 (3rd ed., 2017)",
+      "target_file": "docs/standards/ITDP_TOD_Standard_3.0_2017_EN.pdf",
+      "status_declared": "full",
+      "bytes": 15777432,
+      "sha256": "0f37e34d342ffefad9091eacc021b0cdd9db279e53ec1864fe8592afe9a1e8fa",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 120,
+        "unit_kind": "pages",
+        "substantive_units": 112,
+        "chars": 156934,
+        "output": "docs/standards/_extracted/ITDP_TOD_Standard_3.0_2017_EN.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/02-rail-tod.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/NACTO_Transit_Street_Design_Guide_Official_Web_FullText.txt": {
+      "source_id": "NACTO Transit Street Design Guide",
+      "target_file": "docs/standards/NACTO_Transit_Street_Design_Guide_Official_Web_FullText.txt",
+      "status_declared": "full",
+      "bytes": 449349,
+      "sha256": "25ecc208842eff5cdf974f4d22e08fec929f9bb43844772741cb3dc159741ea8",
+      "extraction": {
+        "method": "txt_copy",
+        "format": "txt",
+        "units": 1,
+        "unit_kind": "pages_or_sections",
+        "substantive_units": 1,
+        "chars": 448203,
+        "output": "docs/standards/_extracted/NACTO_Transit_Street_Design_Guide_Official_Web_FullText.txt",
+        "status": "extracted_txt"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/03-active-parking-street.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/NACTO_Urban_Street_Design_Guide_Official_Web_FullText.txt": {
+      "source_id": "NACTO Urban Street Design Guide",
+      "target_file": "docs/standards/NACTO_Urban_Street_Design_Guide_Official_Web_FullText.txt",
+      "status_declared": "full",
+      "bytes": 481835,
+      "sha256": "b30d345375c2fe86d2c1afb3dda94a1d998307592f90df75eb191d30725bd21f",
+      "extraction": {
+        "method": "txt_copy",
+        "format": "txt",
+        "units": 1,
+        "unit_kind": "pages_or_sections",
+        "substantive_units": 1,
+        "chars": 479287,
+        "output": "docs/standards/_extracted/NACTO_Urban_Street_Design_Guide_Official_Web_FullText.txt",
+        "status": "extracted_txt"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/03-active-parking-street.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/FHWA_Freeway_Management_and_Operations_Handbook_2003_FHWA-OP-04-003.pdf": {
+      "source_id": "FHWA-OP-04-003",
+      "target_file": "docs/standards/FHWA_Freeway_Management_and_Operations_Handbook_2003_FHWA-OP-04-003.pdf",
+      "status_declared": "full",
+      "bytes": 10748454,
+      "sha256": "ae7d3743d04a4a979ec11d9dce47b811b64e8f1702593e3a08d0d6df66a1eba2",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 565,
+        "unit_kind": "pages",
+        "substantive_units": 565,
+        "chars": 1608405,
+        "output": "docs/standards/_extracted/FHWA_Freeway_Management_and_Operations_Handbook_2003_FHWA-OP-04-003.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-fhwa-freeway-ramp.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/FHWA_Ramp_Management_and_Control_Handbook_2006_FHWA-HOP-06-001.pdf": {
+      "source_id": "FHWA-HOP-06-001",
+      "target_file": "docs/standards/FHWA_Ramp_Management_and_Control_Handbook_2006_FHWA-HOP-06-001.pdf",
+      "status_declared": "full",
+      "bytes": 7515661,
+      "sha256": "0621e28560a252183b453145f132d8ca9b7aa67ed4699d89545b11109f6c3477",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 342,
+        "unit_kind": "pages",
+        "substantive_units": 329,
+        "chars": 845673,
+        "output": "docs/standards/_extracted/FHWA_Ramp_Management_and_Control_Handbook_2006_FHWA-HOP-06-001.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-fhwa-freeway-ramp.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/FHWA_Access_Management_in_the_Vicinity_of_Intersections_FHWA-SA-10-002.pdf": {
+      "source_id": "FHWA-SA-10-002",
+      "target_file": "docs/standards/FHWA_Access_Management_in_the_Vicinity_of_Intersections_FHWA-SA-10-002.pdf",
+      "status_declared": "existing_full",
+      "bytes": 4676681,
+      "sha256": "9695a77799fb737e61ff4365d78a2a2033477b5b4eef611c57a3c40d11485395",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 20,
+        "unit_kind": "pages",
+        "substantive_units": 20,
+        "chars": 55115,
+        "output": "docs/standards/_extracted/FHWA_Access_Management_in_the_Vicinity_of_Intersections_FHWA-SA-10-002.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-intersections-traffic-org.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/FHWA_Highway_Functional_Classification.pdf": {
+      "source_id": "FHWA Highway Functional Classification (2023 Edition)",
+      "target_file": "docs/standards/FHWA_Highway_Functional_Classification.pdf",
+      "status_declared": "existing_full",
+      "bytes": 6635563,
+      "sha256": "904bf279b10def02de5eb48e09e4cae3dee5a86a190fd5b060038f33da9456f1",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 69,
+        "unit_kind": "pages",
+        "substantive_units": 69,
+        "chars": 169395,
+        "output": "docs/standards/_extracted/FHWA_Highway_Functional_Classification.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-intersections-traffic-org.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/CJJ37-2012_2016_城市道路工程设计规范.pdf": {
+      "source_id": "CJJ 37-2012",
+      "target_file": "docs/standards/CJJ37-2012_2016_城市道路工程设计规范.pdf",
+      "status_declared": "existing_full",
+      "bytes": 10261190,
+      "sha256": "8c87ef0bf2e51dd4758c53241a1152f6801490be47dddc154d8f0db40b8eba0a",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 75,
+        "unit_kind": "logical_pages",
+        "substantive_units": 75,
+        "chars": 46445,
+        "output": "docs/standards/_extracted/CJJ37-2012_2016_城市道路工程设计规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/CJJ37-2012_2016_城市道路工程设计规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/01-road-geometry.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/CJJ37-2012_城市道路工程设计规范_2012原版文本.pdf": {
+      "source_id": "CJJ 37-2012",
+      "target_file": "docs/standards/CJJ37-2012_城市道路工程设计规范_2012原版文本.pdf",
+      "status_declared": "existing_full",
+      "bytes": 1696027,
+      "sha256": "9399c924502142ff2853aefdd95f885c6f07b7956af158d85cd892563cc4e708",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 118,
+        "unit_kind": "pages",
+        "substantive_units": 117,
+        "chars": 128301,
+        "output": "docs/standards/_extracted/CJJ37-2012_城市道路工程设计规范_2012原版文本.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/01-road-geometry.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB55011-2021_城市道路交通工程项目规范.pdf": {
+      "source_id": "GB 55011-2021",
+      "target_file": "docs/standards/GB55011-2021_城市道路交通工程项目规范.pdf",
+      "status_declared": "full",
+      "bytes": 4734556,
+      "sha256": "4329faf0f6c5d393b23fdd33e70aa99781653f74c1f32320a306afa5489d8d57",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 34,
+        "unit_kind": "logical_pages",
+        "substantive_units": 34,
+        "chars": 18899,
+        "output": "docs/standards/_extracted/GB55011-2021_城市道路交通工程项目规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/GB55011-2021_城市道路交通工程项目规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/01-road-geometry.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB55026-2022_城市给水工程项目规范.pdf": {
+      "source_id": "GB 55026-2022",
+      "target_file": "docs/standards/GB55026-2022_城市给水工程项目规范.pdf",
+      "status_declared": "full",
+      "bytes": 3218861,
+      "sha256": "f15f0f24e5cb3b5df821e570cf79a93e73558525281cde395e251d031f0b9e04",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 22,
+        "unit_kind": "logical_pages",
+        "substantive_units": 22,
+        "chars": 12906,
+        "output": "docs/standards/_extracted/GB55026-2022_城市给水工程项目规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/GB55026-2022_城市给水工程项目规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-09-13-municipal-eco-safety.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB55027-2022_城乡排水工程项目规范.pdf": {
+      "source_id": "GB 55027-2022",
+      "target_file": "docs/standards/GB55027-2022_城乡排水工程项目规范.pdf",
+      "status_declared": "full",
+      "bytes": 3471371,
+      "sha256": "60bfe78380e9533e32ef659b054daf9fa7f072557824b7ae759b51371f1ca41f",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 20,
+        "unit_kind": "logical_pages",
+        "substantive_units": 20,
+        "chars": 13034,
+        "output": "docs/standards/_extracted/GB55027-2022_城乡排水工程项目规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/GB55027-2022_城乡排水工程项目规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-09-13-municipal-eco-safety.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB55014-2021_园林绿化工程项目规范.pdf": {
+      "source_id": "GB 55014-2021",
+      "target_file": "docs/standards/GB55014-2021_园林绿化工程项目规范.pdf",
+      "status_declared": "full",
+      "bytes": 3352540,
+      "sha256": "03a03e335a40c88b7c922bdc5d34a2195965a63baeb1a187231c8eeef29d9793",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 23,
+        "unit_kind": "logical_pages",
+        "substantive_units": 23,
+        "chars": 13638,
+        "output": "docs/standards/_extracted/GB55014-2021_园林绿化工程项目规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/GB55014-2021_园林绿化工程项目规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-09-13-municipal-eco-safety.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB55012-2021_生活垃圾处理处置工程项目规范.pdf": {
+      "source_id": "GB 55012-2021",
+      "target_file": "docs/standards/GB55012-2021_生活垃圾处理处置工程项目规范.pdf",
+      "status_declared": "full",
+      "bytes": 4164203,
+      "sha256": "6d055e3d86533ace01e4b0f84fc1fcc81abe45ae45bebc756db8b0c6767916ab",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 27,
+        "unit_kind": "logical_pages",
+        "substantive_units": 27,
+        "chars": 16052,
+        "output": "docs/standards/_extracted/GB55012-2021_生活垃圾处理处置工程项目规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/GB55012-2021_生活垃圾处理处置工程项目规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-09-13-municipal-eco-safety.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB55013-2021_市容环卫工程项目规范.pdf": {
+      "source_id": "GB 55013-2021",
+      "target_file": "docs/standards/GB55013-2021_市容环卫工程项目规范.pdf",
+      "status_declared": "full",
+      "bytes": 3355908,
+      "sha256": "eb59eb36ba707ea68a9c91f8a07b66b5cb2553565aaf35e02e74640c405c6181",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 23,
+        "unit_kind": "logical_pages",
+        "substantive_units": 23,
+        "chars": 13163,
+        "output": "docs/standards/_extracted/GB55013-2021_市容环卫工程项目规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/GB55013-2021_市容环卫工程项目规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-09-13-municipal-eco-safety.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "gap::TD/T 1063-2021": {
+      "source_id": "TD/T 1063-2021",
+      "target_file": "",
+      "status_declared": "gap",
+      "extraction": {
+        "method": "gap",
+        "status": "gap"
+      },
+      "full_read": {
+        "status": "gap"
+      }
+    },
+    "docs/standards/TDT1065-2021_国土空间规划城市设计指南.pdf": {
+      "source_id": "TD/T 1065-2021",
+      "target_file": "docs/standards/TDT1065-2021_国土空间规划城市设计指南.pdf",
+      "status_declared": "full",
+      "bytes": 5464317,
+      "sha256": "082128f0335a56d9f6530f9872eab452bf8ba40ae105fdd3925151afd4a9e841",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 13,
+        "unit_kind": "logical_pages",
+        "substantive_units": 13,
+        "chars": 10072,
+        "output": "docs/standards/_extracted/TDT1065-2021_国土空间规划城市设计指南.txt",
+        "ocr_manifest": "docs/standards/_ocr/TDT1065-2021_国土空间规划城市设计指南/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/05-landuse-housing-tia.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/自然资发2023-234号_国土空间调查规划用途管制用地用海分类指南.pdf": {
+      "source_id": "自然资发〔2023〕234号",
+      "target_file": "docs/standards/自然资发2023-234号_国土空间调查规划用途管制用地用海分类指南.pdf",
+      "status_declared": "full",
+      "bytes": 567865,
+      "sha256": "032dc5269617f18f98c4008a7df90685b463d3056a2df435ed955767d65307e0",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 32,
+        "unit_kind": "pages",
+        "substantive_units": 30,
+        "chars": 22586,
+        "output": "docs/standards/_extracted/自然资发2023-234号_国土空间调查规划用途管制用地用海分类指南.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/05-landuse-housing-tia.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/CJJT85-2017_城市绿地分类标准.pdf": {
+      "source_id": "CJJ/T 85-2017",
+      "target_file": "docs/standards/CJJT85-2017_城市绿地分类标准.pdf",
+      "status_declared": "full",
+      "bytes": 1874414,
+      "sha256": "b2a25160122a73502fe3d7a779085b26b722a20cf357fd7ec17c133825da0a61",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 34,
+        "unit_kind": "logical_pages",
+        "substantive_units": 34,
+        "chars": 18132,
+        "output": "docs/standards/_extracted/CJJT85-2017_城市绿地分类标准.txt",
+        "ocr_manifest": "docs/standards/_ocr/CJJT85-2017_城市绿地分类标准/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/11-12-14-industry-tourism-transport.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT51150-2016_城市轨道交通客流预测规范.pdf": {
+      "source_id": "GB/T 51150-2016",
+      "target_file": "docs/standards/GBT51150-2016_城市轨道交通客流预测规范.pdf",
+      "status_declared": "full",
+      "bytes": 2533361,
+      "sha256": "b75143aa73ad256a9346e9cf6cc1d2fdd16be800e8eff7847a2f686d88d841eb",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 46,
+        "unit_kind": "logical_pages",
+        "substantive_units": 45,
+        "chars": 25187,
+        "output": "docs/standards/_extracted/GBT51150-2016_城市轨道交通客流预测规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/GBT51150-2016_城市轨道交通客流预测规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/02-rail-tod.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/CJJT114-2007_城市公共交通分类标准.pdf": {
+      "source_id": "CJJ/T 114-2007",
+      "target_file": "docs/standards/CJJT114-2007_城市公共交通分类标准.pdf",
+      "status_declared": "full",
+      "bytes": 543397,
+      "sha256": "183259688330fabd16eb2f227cbfa5ab07609daf07f26af8b013d8b3775787ff",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 29,
+        "unit_kind": "logical_pages",
+        "substantive_units": 29,
+        "chars": 16415,
+        "output": "docs/standards/_extracted/CJJT114-2007_城市公共交通分类标准.txt",
+        "ocr_manifest": "docs/standards/_ocr/CJJT114-2007_城市公共交通分类标准/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/02-rail-tod.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/CJJ27-2012_环境卫生设施设置标准.pdf": {
+      "source_id": "CJJ 27-2012",
+      "target_file": "docs/standards/CJJ27-2012_环境卫生设施设置标准.pdf",
+      "status_declared": "full",
+      "bytes": 2584066,
+      "sha256": "5e9f0788e4aefd5a0e9766223872ffc0032cc39b3e82ff5d25861bc53569d57a",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 48,
+        "unit_kind": "logical_pages",
+        "substantive_units": 48,
+        "chars": 30227,
+        "output": "docs/standards/_extracted/CJJ27-2012_环境卫生设施设置标准.txt",
+        "ocr_manifest": "docs/standards/_ocr/CJJ27-2012_环境卫生设施设置标准/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-04-02-gap2-special.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT21334-2017_物流园区分类与规划基本要求.pdf": {
+      "source_id": "GB/T 21334-2017",
+      "target_file": "docs/standards/GBT21334-2017_物流园区分类与规划基本要求.pdf",
+      "status_declared": "full",
+      "bytes": 2076300,
+      "sha256": "875336aa6b1e511c06dcff1a9ce7729eea22ef5f254365e759edebf055d78268",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 6,
+        "unit_kind": "logical_pages",
+        "substantive_units": 6,
+        "chars": 4914,
+        "output": "docs/standards/_extracted/GBT21334-2017_物流园区分类与规划基本要求.txt",
+        "ocr_manifest": "docs/standards/_ocr/GBT21334-2017_物流园区分类与规划基本要求/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-04-02-gap2-special.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT51402-2021_城市客运交通枢纽设计标准.html": {
+      "source_id": "GB/T 51402-2021",
+      "target_file": "docs/standards/GBT51402-2021_城市客运交通枢纽设计标准.html",
+      "status_declared": "full",
+      "bytes": 26672148,
+      "sha256": "de73885bfaa5c305d8239a9f006c1452b365143009d5596b0452da8badf4b30a",
+      "extraction": {
+        "method": "beautifulsoup_html_text+embedded_asset_ocr",
+        "format": "html",
+        "units": 42,
+        "unit_kind": "headings",
+        "substantive_units": 42,
+        "chars": 72222,
+        "headings": [
+          "城市客运交通枢纽设计标准",
+          "目次",
+          "前言",
+          "城市客运交通枢纽设计标准",
+          "GB/T51402-2021",
+          "1 总则",
+          "2 术语和符号",
+          "2.1 术语",
+          "2.2 符号",
+          "3 枢纽分类分级与客流预测",
+          "3.1 分类分级",
+          "3.2 客流预测与分析",
+          "4 总体设计",
+          "4.1 一般规定",
+          "4.2 总平面布置",
+          "5 枢纽内部道路及交通设施",
+          "5.1 一般规定",
+          "5.2 内部道路",
+          "5.3 基地出入口",
+          "5.4 停车区及停靠站",
+          "6 建筑与环境",
+          "6.1 一般规定",
+          "6.2 换乘空间",
+          "6.3 水平及垂直交通设施",
+          "6.4 防灾设计",
+          "6.5 建筑环境",
+          "7 建筑设备",
+          "7.1 给水排水",
+          "7.2 暖通空调",
+          "7.3 电气",
+          "8 枢纽信息化系统",
+          "8.1 一般规定",
+          "8.2 应急管理系统",
+          "8.3 综合管理信息化系统",
+          "8.4 交通管理系统",
+          "8.5 客流信息系统",
+          "8.6 安全防范系统",
+          "8.7 建筑智能化系统",
+          "附录A 不同类型枢纽交通设施基本配置要求",
+          "附录B 不同类型枢纽信息化系统配置要求",
+          "本标准用词说明",
+          "引用标准名录"
+        ],
+        "output": "docs/standards/_extracted/GBT51402-2021_城市客运交通枢纽设计标准.txt",
+        "status": "extracted_html"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/02-rail-tod.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/CJJT15-2011_城市道路公共交通站场厂工程设计规范.pdf": {
+      "source_id": "CJJ/T 15-2011",
+      "target_file": "docs/standards/CJJT15-2011_城市道路公共交通站场厂工程设计规范.pdf",
+      "status_declared": "full",
+      "bytes": 2258969,
+      "sha256": "c573a1040345bfc40913f8680b15437c88614418a2727fd5edef57545517eb0f",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 68,
+        "unit_kind": "pages",
+        "substantive_units": 67,
+        "chars": 45101,
+        "output": "docs/standards/_extracted/CJJT15-2011_城市道路公共交通站场厂工程设计规范.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-04-02-gap2-special.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB51192-2016_公园设计规范.pdf": {
+      "source_id": "GB 51192-2016",
+      "target_file": "docs/standards/GB51192-2016_公园设计规范.pdf",
+      "status_declared": "full",
+      "bytes": 4606090,
+      "sha256": "b91f2e8649d5ba6ea2cb083c0bb6cf41aab9c4d72578effc2dffbe7b73fb75f9",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 92,
+        "unit_kind": "pages",
+        "substantive_units": 91,
+        "chars": 56580,
+        "output": "docs/standards/_extracted/GB51192-2016_公园设计规范.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/11-12-14-industry-tourism-transport.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB51157-2016_物流建筑设计规范.pdf": {
+      "source_id": "GB 51157-2016",
+      "target_file": "docs/standards/GB51157-2016_物流建筑设计规范.pdf",
+      "status_declared": "full",
+      "bytes": 8000489,
+      "sha256": "ff3f93a6c013e79b64a401a0978721688187731d9c5466e05f7bba93122fb92b",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 145,
+        "unit_kind": "pages",
+        "substantive_units": 145,
+        "chars": 94132,
+        "output": "docs/standards/_extracted/GB51157-2016_物流建筑设计规范.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-04-02-gap2-special.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/CJJ136-2010_快速公共汽车交通系统设计规范.pdf": {
+      "source_id": "CJJ 136-2010",
+      "target_file": "docs/standards/CJJ136-2010_快速公共汽车交通系统设计规范.pdf",
+      "status_declared": "full",
+      "bytes": 1804115,
+      "sha256": "344bd545fe3e05e02aade63044b4746abfda6550d2ad1a2be3f1df5061205d4e",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 75,
+        "unit_kind": "pages",
+        "substantive_units": 73,
+        "chars": 46203,
+        "output": "docs/standards/_extracted/CJJ136-2010_快速公共汽车交通系统设计规范.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-04-02-gap2-special.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT18971-2025_旅游规划通则.pdf": {
+      "source_id": "GB/T 18971-2025",
+      "target_file": "docs/standards/GBT18971-2025_旅游规划通则.pdf",
+      "status_declared": "full",
+      "bytes": 383630,
+      "sha256": "054b6b9ab055eeacfa2b33ca9f0ec47c9f9af721d5bdf7a021f4ef2f89e3fb58",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 15,
+        "unit_kind": "pages",
+        "substantive_units": 12,
+        "chars": 8185,
+        "output": "docs/standards/_extracted/GBT18971-2025_旅游规划通则.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/11-12-14-industry-tourism-transport.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/LBT034-2014_景区最大承载量核定导则.pdf": {
+      "source_id": "LB/T 034-2014",
+      "target_file": "docs/standards/LBT034-2014_景区最大承载量核定导则.pdf",
+      "status_declared": "full",
+      "bytes": 774720,
+      "sha256": "eaa123bb873a17c372bdc580e113099d56a31b3158697b2046df2eaa3f54a9d4",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 12,
+        "unit_kind": "logical_pages",
+        "substantive_units": 12,
+        "chars": 6779,
+        "output": "docs/standards/_extracted/LBT034-2014_景区最大承载量核定导则.txt",
+        "ocr_manifest": "docs/standards/_ocr/LBT034-2014_景区最大承载量核定导则/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/11-12-14-industry-tourism-transport.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/工业项目建设用地控制指标_2023.pdf": {
+      "source_id": "工业项目建设用地控制指标（2023）",
+      "target_file": "docs/standards/工业项目建设用地控制指标_2023.pdf",
+      "status_declared": "full",
+      "bytes": 23794765,
+      "sha256": "86b5c1a1c51cf98f7c9e650eee9015aa9f5d7ac2182c35b9ac90e43148cb227f",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 25,
+        "unit_kind": "logical_pages",
+        "substantive_units": 25,
+        "chars": 16941,
+        "output": "docs/standards/_extracted/工业项目建设用地控制指标_2023.txt",
+        "ocr_manifest": "docs/standards/_ocr/工业项目建设用地控制指标_2023/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/11-12-14-industry-tourism-transport.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/HJ131-2021_规划环境影响评价技术导则_产业园区.pdf": {
+      "source_id": "HJ 131-2021",
+      "target_file": "docs/standards/HJ131-2021_规划环境影响评价技术导则_产业园区.pdf",
+      "status_declared": "full",
+      "bytes": 2548036,
+      "sha256": "85b041b5ae17f41d240ef318b76bf5c0bd1c5e88a712bcfbbcafe9e00b2370a4",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 15,
+        "unit_kind": "pages",
+        "substantive_units": 15,
+        "chars": 15685,
+        "output": "docs/standards/_extracted/HJ131-2021_规划环境影响评价技术导则_产业园区.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/11-12-14-industry-tourism-transport.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/建标152-2017_城市消防站建设标准.pdf": {
+      "source_id": "建标 152-2017",
+      "target_file": "docs/standards/建标152-2017_城市消防站建设标准.pdf",
+      "status_declared": "full",
+      "bytes": 4412714,
+      "sha256": "ac7760d42e0c2a3d93ed4e841135f2e8cf12395ebb4cc128cbf95c749bbebea1",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 77,
+        "unit_kind": "logical_pages",
+        "substantive_units": 77,
+        "chars": 41140,
+        "output": "docs/standards/_extracted/建标152-2017_城市消防站建设标准.txt",
+        "ocr_manifest": "docs/standards/_ocr/建标152-2017_城市消防站建设标准/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-09-13-municipal-eco-safety.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/建标130-2010_公安机关业务技术用房建设标准.pdf": {
+      "source_id": "建标 130-2010",
+      "target_file": "docs/standards/建标130-2010_公安机关业务技术用房建设标准.pdf",
+      "status_declared": "full",
+      "bytes": 326994,
+      "sha256": "c07b2e015037203efdf3d5560350b4b6e6286233f33b4c8a494b8796a88889e3",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 22,
+        "unit_kind": "logical_pages",
+        "substantive_units": 22,
+        "chars": 16991,
+        "output": "docs/standards/_extracted/建标130-2010_公安机关业务技术用房建设标准.txt",
+        "ocr_manifest": "docs/standards/_ocr/建标130-2010_公安机关业务技术用房建设标准/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-09-13-municipal-eco-safety.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB51143-2015_2021年版_防灾避难场所设计规范_全文.html": {
+      "source_id": "GB 51143-2015（2021年版）",
+      "target_file": "docs/standards/GB51143-2015_2021年版_防灾避难场所设计规范_全文.html",
+      "status_declared": "full",
+      "bytes": 223574,
+      "sha256": "08fe85468a14fd70a7551cd33134af9d0160121c676e82f80002ec46c4646464",
+      "extraction": {
+        "method": "beautifulsoup_html_text+embedded_asset_ocr",
+        "format": "html",
+        "units": 40,
+        "unit_kind": "headings",
+        "substantive_units": 40,
+        "chars": 80019,
+        "headings": [
+          "防灾避难场所设计规范 GB 51143-2015（2021年版）全文（含条文说明）",
+          "[PAGE 1/39] 前言",
+          "[PAGE 2/39] 住房和城乡建设部关于发布国家标准《防灾避难场所设计规范》局部修订的公告",
+          "[PAGE 3/39] 1 总则",
+          "[PAGE 4/39] 2 术语",
+          "[PAGE 5/39] 3 基本规定",
+          "[PAGE 6/39] 3.1 一般规定",
+          "[PAGE 7/39] 3.2 设防要求",
+          "[PAGE 8/39] 3.3 应急保障要求",
+          "[PAGE 9/39] 4 避难场所设置",
+          "[PAGE 10/39] 4.1 场地选择",
+          "[PAGE 11/39] 4.2 紧急避难场所",
+          "[PAGE 12/39] 4.3 固定避难场所",
+          "[PAGE 13/39] 4.4 中心避难场所",
+          "[PAGE 14/39] 5 总体设计",
+          "[PAGE 15/39] 5.1 一般规定",
+          "[PAGE 16/39] 5.2 责任区设计",
+          "[PAGE 17/39] 5.3 总体布局设计",
+          "[PAGE 18/39] 5.4 应急交通",
+          "[PAGE 19/39] 5.5 消防疏散",
+          "[PAGE 20/39] 6 避难场地设计",
+          "[PAGE 21/39] 6.1 避难宿住区",
+          "[PAGE 22/39] 6.2 专业救灾队伍场地",
+          "[PAGE 23/39] 6.3 应急医疗卫生救护",
+          "[PAGE 24/39] 6.4 直升机使用区",
+          "[PAGE 25/39] 7 避难建筑设计",
+          "[PAGE 26/39] 7.1 一般规定",
+          "[PAGE 27/39] 7.2 建筑设计",
+          "[PAGE 28/39] 7.3 结构设计",
+          "[PAGE 29/39] 7.4 建筑设备与环境",
+          "[PAGE 30/39] 8 避难设施设计",
+          "[PAGE 31/39] 8.1 电气",
+          "[PAGE 32/39] 8.2 给水与排水",
+          "[PAGE 33/39] 8.3 标识",
+          "[PAGE 34/39] 附录A 避难场所项目有分类要求",
+          "[PAGE 35/39] 附录B 避难场所项目设置要求",
+          "[PAGE 36/39] 附录C 避难场所应急启用转换评估",
+          "[PAGE 37/39] 附录D 应急避难标识",
+          "[PAGE 38/39] 本规范用词说明",
+          "[PAGE 39/39] 引用标准名录"
+        ],
+        "output": "docs/standards/_extracted/GB51143-2015_2021年版_防灾避难场所设计规范_全文.txt",
+        "status": "extracted_html"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-09-13-municipal-eco-safety.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB51143-2015_2021局部修订_住建部公告附件.pdf": {
+      "source_id": "GB 51143-2015（2021局部修订）",
+      "target_file": "docs/standards/GB51143-2015_2021局部修订_住建部公告附件.pdf",
+      "status_declared": "full",
+      "bytes": 1316124,
+      "sha256": "f835476f9b7703d4f7680493053bdf9cd36b56242b330891a1b1a3b44ea5ceea",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 9,
+        "unit_kind": "logical_pages",
+        "substantive_units": 9,
+        "chars": 4972,
+        "output": "docs/standards/_extracted/GB51143-2015_2021局部修订_住建部公告附件.txt",
+        "ocr_manifest": "docs/standards/_ocr/GB51143-2015_2021局部修订_住建部公告附件/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/07-09-13-municipal-eco-safety.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/MHT5002-2020_运输机场总体规划规范.pdf": {
+      "source_id": "MH/T 5002-2020",
+      "target_file": "docs/standards/MHT5002-2020_运输机场总体规划规范.pdf",
+      "status_declared": "full",
+      "bytes": 2049989,
+      "sha256": "bac88550f91985bf682b7238460bfacbad1d363b72b6f71a90cac787783acf61",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 104,
+        "unit_kind": "pages",
+        "substantive_units": 101,
+        "chars": 73757,
+        "output": "docs/standards/_extracted/MHT5002-2020_运输机场总体规划规范.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/11-12-14-industry-tourism-transport.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/MH5001-2021_民用机场飞行区技术标准.pdf": {
+      "source_id": "MH 5001-2021",
+      "target_file": "docs/standards/MH5001-2021_民用机场飞行区技术标准.pdf",
+      "status_declared": "full",
+      "bytes": 16227618,
+      "sha256": "d16892bd2248086cc2086ffff456df37506acc0f32d8bc542afa66c9399bf8da",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 281,
+        "unit_kind": "pages",
+        "substantive_units": 280,
+        "chars": 211862,
+        "output": "docs/standards/_extracted/MH5001-2021_民用机场飞行区技术标准.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/11-12-14-industry-tourism-transport.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/HJ87-2023_环境影响评价技术导则_民用机场建设工程.pdf": {
+      "source_id": "HJ 87-2023",
+      "target_file": "docs/standards/HJ87-2023_环境影响评价技术导则_民用机场建设工程.pdf",
+      "status_declared": "full",
+      "bytes": 2076394,
+      "sha256": "f4ca53e80f2062db38f6e4387209cd294802deab6d28a11c273aa00020bfd187",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 43,
+        "unit_kind": "pages",
+        "substantive_units": 43,
+        "chars": 44143,
+        "output": "docs/standards/_extracted/HJ87-2023_环境影响评价技术导则_民用机场建设工程.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/11-12-14-industry-tourism-transport.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/JTS165-2025_海港总体设计规范.pdf": {
+      "source_id": "JTS 165-2025",
+      "target_file": "docs/standards/JTS165-2025_海港总体设计规范.pdf",
+      "status_declared": "full",
+      "bytes": 81408402,
+      "sha256": "652b94f98777968d21e36e9b171574cd53333e4fc1eeaa783529cceee9173801",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 318,
+        "unit_kind": "logical_pages",
+        "substantive_units": 312,
+        "chars": 330322,
+        "output": "docs/standards/_extracted/JTS165-2025_海港总体设计规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/JTS165-2025_海港总体设计规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/11-12-14-industry-tourism-transport.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/JTS166-2020_河港总体设计规范.pdf": {
+      "source_id": "JTS 166-2020",
+      "target_file": "docs/standards/JTS166-2020_河港总体设计规范.pdf",
+      "status_declared": "full",
+      "bytes": 50981535,
+      "sha256": "1bd0e2f58a318f7c7a3e9eccf38b852148eb3fc65c788b7ca2c38029446244e4",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 160,
+        "unit_kind": "logical_pages",
+        "substantive_units": 155,
+        "chars": 136792,
+        "output": "docs/standards/_extracted/JTS166-2020_河港总体设计规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/JTS166-2020_河港总体设计规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/11-12-14-industry-tourism-transport.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/JTS181-2016_航道工程设计规范.pdf": {
+      "source_id": "JTS 181-2016",
+      "target_file": "docs/standards/JTS181-2016_航道工程设计规范.pdf",
+      "status_declared": "full",
+      "bytes": 5763603,
+      "sha256": "45dbdd5d07e714b9e48a4a4c378b1db28445d45d97db9877ae324a846143cb2f",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 112,
+        "unit_kind": "logical_pages",
+        "substantive_units": 111,
+        "chars": 93073,
+        "output": "docs/standards/_extracted/JTS181-2016_航道工程设计规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/JTS181-2016_航道工程设计规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/11-12-14-industry-tourism-transport.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB50139-2014_内河通航标准.pdf": {
+      "source_id": "GB 50139-2014",
+      "target_file": "docs/standards/GB50139-2014_内河通航标准.pdf",
+      "status_declared": "full",
+      "bytes": 3077502,
+      "sha256": "96957c390e22f88238a83f316ab9ccc189c2fc1558c3783c25fa6d0ff3898786",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 65,
+        "unit_kind": "logical_pages",
+        "substantive_units": 62,
+        "chars": 39198,
+        "output": "docs/standards/_extracted/GB50139-2014_内河通航标准.txt",
+        "ocr_manifest": "docs/standards/_ocr/GB50139-2014_内河通航标准/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/11-12-14-industry-tourism-transport.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/TB10099-2017_铁路车站及枢纽设计规范.pdf": {
+      "source_id": "TB 10099-2017",
+      "target_file": "docs/standards/TB10099-2017_铁路车站及枢纽设计规范.pdf",
+      "status_declared": "full",
+      "bytes": 55811488,
+      "sha256": "effedb2cac590744f0141df2cd87f0247fb6ad3ce4ccf69213b7f0e8525f511a",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 429,
+        "unit_kind": "logical_pages",
+        "substantive_units": 427,
+        "chars": 324560,
+        "output": "docs/standards/_extracted/TB10099-2017_铁路车站及枢纽设计规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/TB10099-2017_铁路车站及枢纽设计规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/11-12-14-industry-tourism-transport.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "gap::MH/T 5037-2019": {
+      "source_id": "MH/T 5037-2019",
+      "target_file": "",
+      "status_declared": "gap",
+      "extraction": {
+        "method": "gap",
+        "status": "gap"
+      },
+      "full_read": {
+        "status": "gap"
+      }
+    },
+    "gap::TB 10098-2017": {
+      "source_id": "TB 10098-2017",
+      "target_file": "",
+      "status_declared": "gap",
+      "extraction": {
+        "method": "gap",
+        "status": "gap"
+      },
+      "full_read": {
+        "status": "gap"
+      }
+    },
+    "docs/standards/GB14886-2016_道路交通信号灯设置与安装规范.pdf": {
+      "source_id": "GB 14886-2016",
+      "target_file": "docs/standards/GB14886-2016_道路交通信号灯设置与安装规范.pdf",
+      "status_declared": "full",
+      "bytes": 2851579,
+      "sha256": "21255b716535c6b2176d0299e592d0cb0cfa658295059357572b6332cfd490c4",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 58,
+        "unit_kind": "pages",
+        "substantive_units": 51,
+        "chars": 32627,
+        "output": "docs/standards/_extracted/GB14886-2016_道路交通信号灯设置与安装规范.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-gb-signals-markings.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB5768.3-2025_道路交通标志和标线_第3部分_道路交通标线.pdf": {
+      "source_id": "GB 5768.3-2025",
+      "target_file": "docs/standards/GB5768.3-2025_道路交通标志和标线_第3部分_道路交通标线.pdf",
+      "status_declared": "full",
+      "bytes": 14106231,
+      "sha256": "687ed0f61506130485e7c9cb69c39d2c3fd887b7a3bd3daa3ace8ce91285ee1d",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 123,
+        "unit_kind": "logical_pages",
+        "substantive_units": 119,
+        "chars": 43875,
+        "output": "docs/standards/_extracted/GB5768.3-2025_道路交通标志和标线_第3部分_道路交通标线.txt",
+        "ocr_manifest": "docs/standards/_ocr/GB5768.3-2025_道路交通标志和标线_第3部分_道路交通标线/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-gb-signals-markings.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB5768.5-2017_道路交通标志和标线_第5部分_限制速度.pdf": {
+      "source_id": "GB 5768.5-2017",
+      "target_file": "docs/standards/GB5768.5-2017_道路交通标志和标线_第5部分_限制速度.pdf",
+      "status_declared": "full",
+      "bytes": 5229652,
+      "sha256": "131f6cd1834d2b5447498fbbb035f55599995987f9c32aa9bfcee8ffbfc804eb",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 14,
+        "unit_kind": "logical_pages",
+        "substantive_units": 14,
+        "chars": 6885,
+        "output": "docs/standards/_extracted/GB5768.5-2017_道路交通标志和标线_第5部分_限制速度.txt",
+        "ocr_manifest": "docs/standards/_ocr/GB5768.5-2017_道路交通标志和标线_第5部分_限制速度/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-gb-signals-markings.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB5768.7-2018_道路交通标志和标线_第7部分_非机动车和行人.pdf": {
+      "source_id": "GB 5768.7-2018",
+      "target_file": "docs/standards/GB5768.7-2018_道路交通标志和标线_第7部分_非机动车和行人.pdf",
+      "status_declared": "full",
+      "bytes": 14049036,
+      "sha256": "788f963790ecd323c1b98e79e1580d8c952e88e8b84f3cf7f2b19658a7f89063",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 17,
+        "unit_kind": "logical_pages",
+        "substantive_units": 17,
+        "chars": 6554,
+        "output": "docs/standards/_extracted/GB5768.7-2018_道路交通标志和标线_第7部分_非机动车和行人.txt",
+        "ocr_manifest": "docs/standards/_ocr/GB5768.7-2018_道路交通标志和标线_第7部分_非机动车和行人/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-gb-signals-markings.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GB5768.8-2018_道路交通标志和标线_第8部分_学校区域.pdf": {
+      "source_id": "GB 5768.8-2018",
+      "target_file": "docs/standards/GB5768.8-2018_道路交通标志和标线_第8部分_学校区域.pdf",
+      "status_declared": "full",
+      "bytes": 4997113,
+      "sha256": "4e2d77060a0cb7888cf2f2af1f2ded69a861527a184c31527f44db75f87fe6f5",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 7,
+        "unit_kind": "logical_pages",
+        "substantive_units": 7,
+        "chars": 2356,
+        "output": "docs/standards/_extracted/GB5768.8-2018_道路交通标志和标线_第8部分_学校区域.txt",
+        "ocr_manifest": "docs/standards/_ocr/GB5768.8-2018_道路交通标志和标线_第8部分_学校区域/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-gb-signals-markings.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/FHWA_MUTCD_11th_Edition_Dec2023.pdf": {
+      "source_id": "FHWA MUTCD 11th Edition (December 2023)",
+      "target_file": "docs/standards/FHWA_MUTCD_11th_Edition_Dec2023.pdf",
+      "status_declared": "full",
+      "bytes": 24096072,
+      "sha256": "a3fd296d8fe2e4747085b4fb758da9794e089c74cf7144416927aed36b40684b",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 1161,
+        "unit_kind": "pages",
+        "substantive_units": 1157,
+        "chars": 2770587,
+        "output": "docs/standards/_extracted/FHWA_MUTCD_11th_Edition_Dec2023.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-mutcd.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/FHWA_Traffic_Signal_Timing_Manual_FHWA-HOP-08-024_2008.pdf": {
+      "source_id": "FHWA-HOP-08-024",
+      "target_file": "docs/standards/FHWA_Traffic_Signal_Timing_Manual_FHWA-HOP-08-024_2008.pdf",
+      "status_declared": "full",
+      "bytes": 8579220,
+      "sha256": "675df7afec87adcef9a6218c14be35a58d153476e0a422a67d734b8634a6df7b",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 274,
+        "unit_kind": "pages",
+        "substantive_units": 272,
+        "chars": 741607,
+        "output": "docs/standards/_extracted/FHWA_Traffic_Signal_Timing_Manual_FHWA-HOP-08-024_2008.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-fhwa-signal-control.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/FHWA_Signalized_Intersections_Informational_Guide_FHWA-HRT-04-091_2004.pdf": {
+      "source_id": "FHWA-HRT-04-091",
+      "target_file": "docs/standards/FHWA_Signalized_Intersections_Informational_Guide_FHWA-HRT-04-091_2004.pdf",
+      "status_declared": "full",
+      "bytes": 11366433,
+      "sha256": "ef69d6fae007bd051004db10d3f64c372d0493d0ce5a4ae1e4edad0943b8cd74",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 372,
+        "unit_kind": "pages",
+        "substantive_units": 356,
+        "chars": 896382,
+        "output": "docs/standards/_extracted/FHWA_Signalized_Intersections_Informational_Guide_FHWA-HRT-04-091_2004.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-fhwa-signal-control.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/NCHRP_Report_672_Roundabouts_Informational_Guide_2nd_Ed_2010.pdf": {
+      "source_id": "NCHRP Report 672",
+      "target_file": "docs/standards/NCHRP_Report_672_Roundabouts_Informational_Guide_2nd_Ed_2010.pdf",
+      "status_declared": "full",
+      "bytes": 21577603,
+      "sha256": "b4f12927027476c392d6274ccd267607b5400f4cdfba0ff01f7480d9e0acc979",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 407,
+        "unit_kind": "pages",
+        "substantive_units": 406,
+        "chars": 849805,
+        "output": "docs/standards/_extracted/NCHRP_Report_672_Roundabouts_Informational_Guide_2nd_Ed_2010.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/15-roundabouts.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "gap::GA/T 527 系列": {
+      "source_id": "GA/T 527 系列",
+      "target_file": "",
+      "status_declared": "gap",
+      "extraction": {
+        "method": "gap",
+        "status": "gap"
+      },
+      "full_read": {
+        "status": "gap"
+      }
+    },
+    "gap::GB 5768.2-2022": {
+      "source_id": "GB 5768.2-2022",
+      "target_file": "",
+      "status_declared": "gap_optional",
+      "extraction": {
+        "method": "gap",
+        "status": "gap"
+      },
+      "full_read": {
+        "status": "gap"
+      }
+    },
+    "gap::GB 5768.3-2009": {
+      "source_id": "GB 5768.3-2009",
+      "target_file": "",
+      "status_declared": "excluded_superseded",
+      "extraction": {
+        "method": "gap",
+        "status": "gap"
+      },
+      "full_read": {
+        "status": "gap"
+      }
+    },
+    "docs/standards/GBT51327-2018_城市综合防灾规划标准_住建部公开正文.pdf": {
+      "source_id": "GB/T 51327-2018",
+      "target_file": "docs/standards/GBT51327-2018_城市综合防灾规划标准_住建部公开正文.pdf",
+      "status_declared": null,
+      "bytes": 4228426,
+      "sha256": "998b853793ed3ab828e64166dac7bef29316b2e2742848ccabe215c694e534e7",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 62,
+        "unit_kind": "logical_pages",
+        "substantive_units": 62,
+        "chars": 41419,
+        "output": "docs/standards/_extracted/GBT51327-2018_城市综合防灾规划标准_住建部公开正文.txt",
+        "ocr_manifest": "docs/standards/_ocr/GBT51327-2018_城市综合防灾规划标准_住建部公开正文/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/09-13-disaster-green-html.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT51346-2019_城市绿地规划标准_住建部公开正文.pdf": {
+      "source_id": "GB/T 51346-2019",
+      "target_file": "docs/standards/GBT51346-2019_城市绿地规划标准_住建部公开正文.pdf",
+      "status_declared": null,
+      "bytes": 4608031,
+      "sha256": "f0d80e4356be679f73e3bab0de1fa536aab36fdbbbef289d603cc660d86f1453",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 33,
+        "unit_kind": "logical_pages",
+        "substantive_units": 33,
+        "chars": 19935,
+        "output": "docs/standards/_extracted/GBT51346-2019_城市绿地规划标准_住建部公开正文.txt",
+        "ocr_manifest": "docs/standards/_ocr/GBT51346-2019_城市绿地规划标准_住建部公开正文/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/09-13-disaster-green-html.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/standards/GBT51402-2021_城市客运交通枢纽设计标准_住建部公开正文.pdf": {
+      "source_id": "GB/T 51402-2021",
+      "target_file": "docs/standards/GBT51402-2021_城市客运交通枢纽设计标准_住建部公开正文.pdf",
+      "status_declared": null,
+      "bytes": 7294926,
+      "sha256": "a0ac14eef0dce54466975da843498fc41ddb36bc53b551827962c6f82c89f7df",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 59,
+        "unit_kind": "logical_pages",
+        "substantive_units": 59,
+        "chars": 33633,
+        "output": "docs/standards/_extracted/GBT51402-2021_城市客运交通枢纽设计标准_住建部公开正文.txt",
+        "ocr_manifest": "docs/standards/_ocr/GBT51402-2021_城市客运交通枢纽设计标准_住建部公开正文/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/standards/reading-notes/02-rail-tod.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    }
+  },
+  "papers": {
+    "docs/papers/Braess_paradox_generalised_traffic_network_2014_JAT.pdf": {
+      "source_id": "Braess paradox generalised traffic network 2014 JAT",
+      "target_file": "docs/papers/Braess_paradox_generalised_traffic_network_2014_JAT.pdf",
+      "status_declared": "existing_full",
+      "bytes": 294423,
+      "sha256": "3ab645922b2e5d494a0ef6108df7c214b99a4464c6b000f4345b270403340fa8",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 23,
+        "unit_kind": "pages",
+        "substantive_units": 23,
+        "chars": 44790,
+        "output": "docs/papers/_extracted/Braess_paradox_generalised_traffic_network_2014_JAT.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/01-traffic-flow-networks.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Built_environment_urban_vitality_scale_heterogeneity_2026_Buildings.pdf": {
+      "source_id": "Unraveling the Impact Mechanisms of Built Environment on Urban Vitality: Integrating Scale, Heterogeneity, and Interaction Effects",
+      "target_file": "docs/papers/Built_environment_urban_vitality_scale_heterogeneity_2026_Buildings.pdf",
+      "status_declared": "full",
+      "bytes": 5524872,
+      "sha256": "a1bc39b0aa31ea300a6527be9c605cc017816a1c37cd35fa0c3dc4e89aa3bc9e",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 27,
+        "unit_kind": "pages",
+        "substantive_units": 27,
+        "chars": 91154,
+        "output": "docs/papers/_extracted/Built_environment_urban_vitality_scale_heterogeneity_2026_Buildings.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/08-services-safety-waste.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/CFD_GIS_urban_ventilation_corridors_2018_MDPI.pdf": {
+      "source_id": "CFD GIS urban ventilation corridors 2018 MDPI",
+      "target_file": "docs/papers/CFD_GIS_urban_ventilation_corridors_2018_MDPI.pdf",
+      "status_declared": "existing_full",
+      "bytes": 11496154,
+      "sha256": "21bc623bacb4dbedfdc8944daf508f007fb721978c9ef1848446cb94c4775e4b",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 16,
+        "unit_kind": "pages",
+        "substantive_units": 16,
+        "chars": 36199,
+        "output": "docs/papers/_extracted/CFD_GIS_urban_ventilation_corridors_2018_MDPI.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/07-ecology-climate-energy.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Chaos_in_motion_visual_pollution_tangential_view_2020_Land.pdf": {
+      "source_id": "Chaos in motion visual pollution tangential view 2020 Land",
+      "target_file": "docs/papers/Chaos_in_motion_visual_pollution_tangential_view_2020_Land.pdf",
+      "status_declared": "existing_full",
+      "bytes": 7678374,
+      "sha256": "faa7f6bb9337acf3aa2ee251e581d7fab06beffd4cd5abdd4936c24134680a65",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 21,
+        "unit_kind": "pages",
+        "substantive_units": 21,
+        "chars": 75584,
+        "output": "docs/papers/_extracted/Chaos_in_motion_visual_pollution_tangential_view_2020_Land.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/07-ecology-climate-energy.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Commercial_Gentrification_Displacement_2.pdf": {
+      "source_id": "Commercial Gentrification Displacement 2",
+      "target_file": "docs/papers/Commercial_Gentrification_Displacement_2.pdf",
+      "status_declared": "existing_full",
+      "bytes": 1973456,
+      "sha256": "7a149ad355d9d7e89f8073f74d3e93ea43166822ca2593b385e79968176d55dd",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 55,
+        "unit_kind": "pages",
+        "substantive_units": 55,
+        "chars": 107148,
+        "output": "docs/papers/_extracted/Commercial_Gentrification_Displacement_2.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/05-landuse-housing-commuting.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Comparative_Analysis_Topological_Structures_Urban_Street_Network_2017_IJGI.pdf": {
+      "source_id": "Comparative Analysis Topological Structures Urban Street Network 2017 IJGI",
+      "target_file": "docs/papers/Comparative_Analysis_Topological_Structures_Urban_Street_Network_2017_IJGI.pdf",
+      "status_declared": "existing_full",
+      "bytes": 24894122,
+      "sha256": "564389263abe9ce34be95d30ec95c8994eb02400b3ceda822a455526c73bad83",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 13,
+        "unit_kind": "pages",
+        "substantive_units": 13,
+        "chars": 34204,
+        "output": "docs/papers/_extracted/Comparative_Analysis_Topological_Structures_Urban_Street_Network_2017_IJGI.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/02-network-form-geometry.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Continuous_time_link_based_kinematic_wave_spillback_2015_arXiv.pdf": {
+      "source_id": "Continuous time link based kinematic wave spillback 2015 arXiv",
+      "target_file": "docs/papers/Continuous_time_link_based_kinematic_wave_spillback_2015_arXiv.pdf",
+      "status_declared": "existing_full",
+      "bytes": 1684755,
+      "sha256": "e8f9b7339b1fcf44d306afb04cb5a3587702dd2b6b2f7cde743276e856650a9d",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 39,
+        "unit_kind": "pages",
+        "substantive_units": 39,
+        "chars": 95849,
+        "output": "docs/papers/_extracted/Continuous_time_link_based_kinematic_wave_spillback_2015_arXiv.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/01-traffic-flow-networks.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Crowding_Perception_Tulum_Sustainable_Cultural_Tourism_2022_Land.pdf": {
+      "source_id": "Crowding Perception at the Archaeological Site of Tulum, Mexico: A Key Indicator for Sustainable Cultural Tourism",
+      "target_file": "docs/papers/Crowding_Perception_Tulum_Sustainable_Cultural_Tourism_2022_Land.pdf",
+      "status_declared": "full",
+      "bytes": 1776569,
+      "sha256": "b81208c35b46bb8bd68e9f3656af4fd128dab5f67bbc4dc2376c1a6ce4326f50",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 12,
+        "unit_kind": "pages",
+        "substantive_units": 12,
+        "chars": 38554,
+        "output": "docs/papers/_extracted/Crowding_Perception_Tulum_Sustainable_Cultural_Tourism_2022_Land.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/06-industry-tourism-economy.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Digital_twin_game_engine_traffic_simulations_visualizations_2023_Frontiers.pdf": {
+      "source_id": "Digital twin game engine traffic simulations visualizations 2023 Frontiers",
+      "target_file": "docs/papers/Digital_twin_game_engine_traffic_simulations_visualizations_2023_Frontiers.pdf",
+      "status_declared": "existing_full",
+      "bytes": 3860974,
+      "sha256": "fbdfafc0bbbedef4a03afa0310039e76a1eef8baf95a11b00bc7834c368ec48a",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 13,
+        "unit_kind": "pages",
+        "substantive_units": 13,
+        "chars": 47330,
+        "output": "docs/papers/_extracted/Digital_twin_game_engine_traffic_simulations_visualizations_2023_Frontiers.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/10-digitaltwin-waterfront.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Downs_Thomson_Paradox_responsive_transit_service_2014.pdf": {
+      "source_id": "Downs Thomson Paradox responsive transit service 2014",
+      "target_file": "docs/papers/Downs_Thomson_Paradox_responsive_transit_service_2014.pdf",
+      "status_declared": "existing_full",
+      "bytes": 610401,
+      "sha256": "17b6c293ff9a4d54114183156874e0821f0cc3073fb95ac4d609ed405bf4d091",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 42,
+        "unit_kind": "pages",
+        "substantive_units": 42,
+        "chars": 74347,
+        "output": "docs/papers/_extracted/Downs_Thomson_Paradox_responsive_transit_service_2014.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/04-transit-active-tod.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Driver_factors_on_street_parking_choice_SP_RP_2025_Applied_Sciences.pdf": {
+      "source_id": "Influence of Driver Factors on On-Street Parking Choice: Evidence from a Hybrid SP–RP Survey with Binary Logistic Analysis",
+      "target_file": "docs/papers/Driver_factors_on_street_parking_choice_SP_RP_2025_Applied_Sciences.pdf",
+      "status_declared": "full",
+      "bytes": 1402940,
+      "sha256": "3e9066952acbedb189525e694b8e40e100bff9d6e56b9e7561b12d1d02c38559",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 26,
+        "unit_kind": "pages",
+        "substantive_units": 26,
+        "chars": 65175,
+        "output": "docs/papers/_extracted/Driver_factors_on_street_parking_choice_SP_RP_2025_Applied_Sciences.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/03-parking-freight-superblock.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Driving_risks_geometric_parameters_urban_underground_roads_2025_MDPI.pdf": {
+      "source_id": "Driving risks geometric parameters urban underground roads 2025 MDPI",
+      "target_file": "docs/papers/Driving_risks_geometric_parameters_urban_underground_roads_2025_MDPI.pdf",
+      "status_declared": "existing_full",
+      "bytes": 13326532,
+      "sha256": "fdaff1742a03440f758a450937dcb53f5f896dd21fe72614ed8c0a602ca8d4fe",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 27,
+        "unit_kind": "pages",
+        "substantive_units": 27,
+        "chars": 71216,
+        "output": "docs/papers/_extracted/Driving_risks_geometric_parameters_urban_underground_roads_2025_MDPI.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/02-network-form-geometry.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Empirical_evidence_on_cruising_for_parking_2011.pdf": {
+      "source_id": "Empirical evidence on cruising for parking 2011",
+      "target_file": "docs/papers/Empirical_evidence_on_cruising_for_parking_2011.pdf",
+      "status_declared": "existing_full",
+      "bytes": 262359,
+      "sha256": "c64de55282b5611dccba9e40b83c797292c68c3cfb8510d14e2f3b578d355732",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 18,
+        "unit_kind": "pages",
+        "substantive_units": 17,
+        "chars": 28151,
+        "output": "docs/papers/_extracted/Empirical_evidence_on_cruising_for_parking_2011.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/03-parking-freight-superblock.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Existence_of_urban_scale_MFD_2008_TRB.pdf": {
+      "source_id": "Existence of urban scale MFD 2008 TRB",
+      "target_file": "docs/papers/Existence_of_urban_scale_MFD_2008_TRB.pdf",
+      "status_declared": "existing_full",
+      "bytes": 636149,
+      "sha256": "f71c7b5cf47433ecb3cba04381e8ddd7e0b81c36eb8ee1ce1817432957d04f07",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 12,
+        "unit_kind": "pages",
+        "substantive_units": 12,
+        "chars": 33948,
+        "output": "docs/papers/_extracted/Existence_of_urban_scale_MFD_2008_TRB.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/01-traffic-flow-networks.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Framework_robustness_analysis_road_networks_short_term_variations_2012.pdf": {
+      "source_id": "Framework robustness analysis road networks short term variations 2012",
+      "target_file": "docs/papers/Framework_robustness_analysis_road_networks_short_term_variations_2012.pdf",
+      "status_declared": "existing_full",
+      "bytes": 364788,
+      "sha256": "e475ae87f9fbb6f0c14998bcc566ee58666f58926e693638dd75fd7e1c2aa729",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 21,
+        "unit_kind": "pages",
+        "substantive_units": 21,
+        "chars": 75474,
+        "output": "docs/papers/_extracted/Framework_robustness_analysis_road_networks_short_term_variations_2012.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/01-traffic-flow-networks.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Freight_Macroscopic_Fundamental_Diagram_1.pdf": {
+      "source_id": "Deep Q-Network-Based Traffic Signal Control (misfiled source; not Freight MFD)",
+      "target_file": "docs/papers/Freight_Macroscopic_Fundamental_Diagram_1.pdf",
+      "status_declared": "existing_full",
+      "bytes": 4389822,
+      "sha256": "fb4606536c33fe5dc7c5bcb7e4933f977dabf49dc994047b49687366b7ea33de",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 20,
+        "unit_kind": "pages",
+        "substantive_units": 20,
+        "chars": 61952,
+        "output": "docs/papers/_extracted/Freight_Macroscopic_Fundamental_Diagram_1.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/03-parking-freight-superblock.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/From_axial_to_road_centre_lines_space_syntax_2007.pdf": {
+      "source_id": "From axial to road centre lines space syntax 2007",
+      "target_file": "docs/papers/From_axial_to_road_centre_lines_space_syntax_2007.pdf",
+      "status_declared": "existing_full",
+      "bytes": 969510,
+      "sha256": "6d64a85f515739bea33240c0af2dfe11f606531c06fdc1c8c6c95b0e0238e69b",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 19,
+        "unit_kind": "pages",
+        "substantive_units": 19,
+        "chars": 45052,
+        "output": "docs/papers/_extracted/From_axial_to_road_centre_lines_space_syntax_2007.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/02-network-form-geometry.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Geometric_design_turbo_roundabouts_2017.pdf": {
+      "source_id": "Geometric design turbo roundabouts 2017",
+      "target_file": "docs/papers/Geometric_design_turbo_roundabouts_2017.pdf",
+      "status_declared": "existing_full",
+      "bytes": 1714746,
+      "sha256": "46fd39b8055382af8dc5717884acb7af7470fc1b5ce9456f6506e17fec85eeaf",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 10,
+        "unit_kind": "pages",
+        "substantive_units": 10,
+        "chars": 57247,
+        "output": "docs/papers/_extracted/Geometric_design_turbo_roundabouts_2017.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/02-network-form-geometry.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Green_spaces_blue_spaces_human_health_umbrella_review_2025_Frontiers.pdf": {
+      "source_id": "Green spaces, blue spaces and human health: an updated umbrella review of epidemiological meta-analyses",
+      "target_file": "docs/papers/Green_spaces_blue_spaces_human_health_umbrella_review_2025_Frontiers.pdf",
+      "status_declared": "full",
+      "bytes": 3065021,
+      "sha256": "126a5fdec8c7b19b9deb8ca1d317b65f7b517899bdcc2e78bde7a1faa2546fee",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 31,
+        "unit_kind": "pages",
+        "substantive_units": 31,
+        "chars": 117451,
+        "output": "docs/papers/_extracted/Green_spaces_blue_spaces_human_health_umbrella_review_2025_Frontiers.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/07-ecology-climate-energy.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Inefficient_Industrial_Land_Resource_Exhausted_Cities_Hegang_2025_Land.pdf": {
+      "source_id": "Identification and Redevelopment of Inefficient Industrial Land in Resource-Exhausted Cities: A Case Study of Hegang, China",
+      "target_file": "docs/papers/Inefficient_Industrial_Land_Resource_Exhausted_Cities_Hegang_2025_Land.pdf",
+      "status_declared": "full",
+      "bytes": 6102430,
+      "sha256": "1b69ddbc582e0a3746094a71e60c9cc8dc5bcfb72d873dbe033236149cbd84c0",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 32,
+        "unit_kind": "pages",
+        "substantive_units": 32,
+        "chars": 106896,
+        "output": "docs/papers/_extracted/Inefficient_Industrial_Land_Resource_Exhausted_Cities_Hegang_2025_Land.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/06-industry-tourism-economy.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Influence_extreme_weather_climate_change_power_resilience_2015.pdf": {
+      "source_id": "Influence extreme weather climate change power resilience 2015",
+      "target_file": "docs/papers/Influence_extreme_weather_climate_change_power_resilience_2015.pdf",
+      "status_declared": "existing_full",
+      "bytes": 386784,
+      "sha256": "3c4a9e2fa48bc051aa9ef4b069b1ada0102785df78896820340568d031d35ffc",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 30,
+        "unit_kind": "pages",
+        "substantive_units": 30,
+        "chars": 73880,
+        "output": "docs/papers/_extracted/Influence_extreme_weather_climate_change_power_resilience_2015.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/07-ecology-climate-energy.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Informational_Braess_Paradox_2018_Operations_Research.pdf": {
+      "source_id": "Informational Braess Paradox 2018 Operations Research",
+      "target_file": "docs/papers/Informational_Braess_Paradox_2018_Operations_Research.pdf",
+      "status_declared": "existing_full",
+      "bytes": 693661,
+      "sha256": "eedd5a20098c285d9a604032f5111a4843e28896450f9ae59df7c9579e19a3ba",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 50,
+        "unit_kind": "pages",
+        "substantive_units": 50,
+        "chars": 126102,
+        "output": "docs/papers/_extracted/Informational_Braess_Paradox_2018_Operations_Research.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/01-traffic-flow-networks.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Integrated_model_downtown_parking_traffic_congestion_2006.pdf": {
+      "source_id": "Integrated model downtown parking traffic congestion 2006",
+      "target_file": "docs/papers/Integrated_model_downtown_parking_traffic_congestion_2006.pdf",
+      "status_declared": "existing_full",
+      "bytes": 402230,
+      "sha256": "2286d31070b1820b4f5ef395767a21a175129bc64ad333f9d7dbd01eca2c0731",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 32,
+        "unit_kind": "pages",
+        "substantive_units": 32,
+        "chars": 71608,
+        "output": "docs/papers/_extracted/Integrated_model_downtown_parking_traffic_congestion_2006.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/03-parking-freight-superblock.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Jobs_housing_balance_Beijing_commuting_2009_JTG.pdf": {
+      "source_id": "Jobs housing balance Beijing commuting 2009 JTG",
+      "target_file": "docs/papers/Jobs_housing_balance_Beijing_commuting_2009_JTG.pdf",
+      "status_declared": "existing_full",
+      "bytes": 613261,
+      "sha256": "7382d74f166503c75be89c8ba5fec98dc0510abd8e5e9f64389a9af903d18291",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 12,
+        "unit_kind": "pages",
+        "substantive_units": 12,
+        "chars": 73639,
+        "output": "docs/papers/_extracted/Jobs_housing_balance_Beijing_commuting_2009_JTG.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/05-landuse-housing-commuting.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Jobs_housing_balance_vs_retail_housing_mixing_2006_JAPA.pdf": {
+      "source_id": "Jobs housing balance vs retail housing mixing 2006 JAPA",
+      "target_file": "docs/papers/Jobs_housing_balance_vs_retail_housing_mixing_2006_JAPA.pdf",
+      "status_declared": "existing_full",
+      "bytes": 6529200,
+      "sha256": "1d5d5118656ffe898a36b1c0c10ddb5bd3813f9e5c1c9fe2d7316fab5d92b3cc",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 18,
+        "unit_kind": "pages",
+        "substantive_units": 17,
+        "chars": 61221,
+        "output": "docs/papers/_extracted/Jobs_housing_balance_vs_retail_housing_mixing_2006_JAPA.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/05-landuse-housing-commuting.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Land_use_transport_interaction_modeling_review_2015_JTLU.pdf": {
+      "source_id": "Land use transport interaction modeling review 2015 JTLU",
+      "target_file": "docs/papers/Land_use_transport_interaction_modeling_review_2015_JTLU.pdf",
+      "status_declared": "existing_full",
+      "bytes": 475506,
+      "sha256": "dde8e768e71104cc0cde7bae4b346d4a5b33c037afade19df181d72b393000e4",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 28,
+        "unit_kind": "pages",
+        "substantive_units": 28,
+        "chars": 102187,
+        "output": "docs/papers/_extracted/Land_use_transport_interaction_modeling_review_2015_JTLU.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/05-landuse-housing-commuting.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Land_Value_Tax_Ecological_Impact_Agent_Based_Model_2024_Land.pdf": {
+      "source_id": "Land Stewardship and Development Behaviors Under an Ecological-Impact-Weighted Land Value Tax Scheme: A Proof-of-Concept Agent-Based Model",
+      "target_file": "docs/papers/Land_Value_Tax_Ecological_Impact_Agent_Based_Model_2024_Land.pdf",
+      "status_declared": "full",
+      "bytes": 4657114,
+      "sha256": "89c6216c181f2d98d9c85f6f25fd6e859508d96e4b474f98d4c73c0204d72ddc",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 25,
+        "unit_kind": "pages",
+        "substantive_units": 25,
+        "chars": 88184,
+        "output": "docs/papers/_extracted/Land_Value_Tax_Ecological_Impact_Agent_Based_Model_2024_Land.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/06-industry-tourism-economy.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Last_mile_logistics_innovations_externalities_2018_MDPI.pdf": {
+      "source_id": "Last mile logistics innovations externalities 2018 MDPI",
+      "target_file": "docs/papers/Last_mile_logistics_innovations_externalities_2018_MDPI.pdf",
+      "status_declared": "existing_full",
+      "bytes": 274630,
+      "sha256": "81f0a44317a9854777988891d556bf5c03c4db4fb0fa4808284d4eb845f0e738",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 18,
+        "unit_kind": "pages",
+        "substantive_units": 18,
+        "chars": 74247,
+        "output": "docs/papers/_extracted/Last_mile_logistics_innovations_externalities_2018_MDPI.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/03-parking-freight-superblock.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Light_Dark_Crime_London_Built_Environment_2024_IJGI.pdf": {
+      "source_id": "Exploring the Effects of Light and Dark on Crime in London",
+      "target_file": "docs/papers/Light_Dark_Crime_London_Built_Environment_2024_IJGI.pdf",
+      "status_declared": "full",
+      "bytes": 1740024,
+      "sha256": "1a13c0d478247bc58bff640c58cf7a065811add5894da1180e56e3552d8d4656",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 17,
+        "unit_kind": "pages",
+        "substantive_units": 17,
+        "chars": 63359,
+        "output": "docs/papers/_extracted/Light_Dark_Crime_London_Built_Environment_2024_IJGI.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/08-services-safety-waste.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Macroscopic_relations_urban_traffic_2010_TRB.pdf": {
+      "source_id": "Macroscopic relations urban traffic 2010 TRB",
+      "target_file": "docs/papers/Macroscopic_relations_urban_traffic_2010_TRB.pdf",
+      "status_declared": "existing_full",
+      "bytes": 692888,
+      "sha256": "5ae5b0fa2c2ef6168804cadd0264155e8f47fa6cb905a9c30c364f5fb21143ce",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 18,
+        "unit_kind": "pages",
+        "substantive_units": 18,
+        "chars": 33933,
+        "output": "docs/papers/_extracted/Macroscopic_relations_urban_traffic_2010_TRB.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/01-traffic-flow-networks.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Modeling_multimodal_urban_networks_limited_parking_2015.pdf": {
+      "source_id": "Modeling multimodal urban networks limited parking 2015",
+      "target_file": "docs/papers/Modeling_multimodal_urban_networks_limited_parking_2015.pdf",
+      "status_declared": "existing_full",
+      "bytes": 1827905,
+      "sha256": "2bf01eb947535652c9c8de82285520cc12452334a4f1b6c237e067215ff7f627",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 23,
+        "unit_kind": "pages",
+        "substantive_units": 23,
+        "chars": 115503,
+        "output": "docs/papers/_extracted/Modeling_multimodal_urban_networks_limited_parking_2015.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/03-parking-freight-superblock.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Multimodal_urban_mobility_multilayer_transport_networks_2022.pdf": {
+      "source_id": "Multimodal urban mobility multilayer transport networks 2022",
+      "target_file": "docs/papers/Multimodal_urban_mobility_multilayer_transport_networks_2022.pdf",
+      "status_declared": "existing_full",
+      "bytes": 1278646,
+      "sha256": "489320837384b190004ef3a4281337e720fba8afc1fdc14c4d19b24d20d2b92c",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 33,
+        "unit_kind": "pages",
+        "substantive_units": 33,
+        "chars": 124310,
+        "output": "docs/papers/_extracted/Multimodal_urban_mobility_multilayer_transport_networks_2022.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/04-transit-active-tod.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Neighborhood_heatwave_burden_30pct_tree_cover_2025_npj_Urban_Sustainability.pdf": {
+      "source_id": "Neighborhood-scale reductions in heatwave burden projected under a 30% minimum tree cover scenario",
+      "target_file": "docs/papers/Neighborhood_heatwave_burden_30pct_tree_cover_2025_npj_Urban_Sustainability.pdf",
+      "status_declared": "full",
+      "bytes": 3697508,
+      "sha256": "6ddf36ba9ccdea45bf8eb1b7d01a26d07d13a35043a11e9087f45b04c2f02304",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 15,
+        "unit_kind": "pages",
+        "substantive_units": 15,
+        "chars": 73864,
+        "output": "docs/papers/_extracted/Neighborhood_heatwave_burden_30pct_tree_cover_2025_npj_Urban_Sustainability.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/07-ecology-climate-energy.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Optimal_Perimeter_Control_MFD_2012_IEEE_TITS.pdf": {
+      "source_id": "Optimal Perimeter Control MFD 2012 IEEE TITS",
+      "target_file": "docs/papers/Optimal_Perimeter_Control_MFD_2012_IEEE_TITS.pdf",
+      "status_declared": "existing_full",
+      "bytes": 2116464,
+      "sha256": "574efd67e370f01b700014f6b07b672ac767fcfa330a4f20c7342426305a2ed6",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 12,
+        "unit_kind": "pages",
+        "substantive_units": 12,
+        "chars": 56979,
+        "output": "docs/papers/_extracted/Optimal_Perimeter_Control_MFD_2012_IEEE_TITS.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/01-traffic-flow-networks.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Overcoming_Downs_Thomson_Paradox_transit_subsidy_2016.pdf": {
+      "source_id": "Overcoming Downs Thomson Paradox transit subsidy 2016",
+      "target_file": "docs/papers/Overcoming_Downs_Thomson_Paradox_transit_subsidy_2016.pdf",
+      "status_declared": "existing_full",
+      "bytes": 2072457,
+      "sha256": "296e45ed0390f4886cbcdde21e0a5e2834ada112423996c74b42f135b9b56b84",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 34,
+        "unit_kind": "pages",
+        "substantive_units": 34,
+        "chars": 69607,
+        "output": "docs/papers/_extracted/Overcoming_Downs_Thomson_Paradox_transit_subsidy_2016.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/04-transit-active-tod.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Pedestrian_Access_1.pdf": {
+      "source_id": "Pedestrian Access 1",
+      "target_file": "docs/papers/Pedestrian_Access_1.pdf",
+      "status_declared": "existing_full",
+      "bytes": 2487154,
+      "sha256": "bf27bd51e4ffb500f4ec159a8df2bc5097747a0312f7d08980238d8e1fe08879",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 17,
+        "unit_kind": "pages",
+        "substantive_units": 17,
+        "chars": 50416,
+        "output": "docs/papers/_extracted/Pedestrian_Access_1.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/04-transit-active-tod.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Pedestrian_Access_2.pdf": {
+      "source_id": "Pedestrian Access 2",
+      "target_file": "docs/papers/Pedestrian_Access_2.pdf",
+      "status_declared": "existing_full",
+      "bytes": 4803190,
+      "sha256": "53e798cb70a7b9ed98f7ce09fc5390f89b6376c91ff7ddf53380e24caf581c96",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 18,
+        "unit_kind": "pages",
+        "substantive_units": 18,
+        "chars": 57115,
+        "output": "docs/papers/_extracted/Pedestrian_Access_2.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/04-transit-active-tod.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Percolation_Urban_Road_Network_Resilience_1.pdf": {
+      "source_id": "Percolation Urban Road Network Resilience 1",
+      "target_file": "docs/papers/Percolation_Urban_Road_Network_Resilience_1.pdf",
+      "status_declared": "existing_full",
+      "bytes": 1550889,
+      "sha256": "ccaf80d3d4fae3c8bd99934835c804c5e4f5e367980dcb84a061a970352de414",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 8,
+        "unit_kind": "pages",
+        "substantive_units": 8,
+        "chars": 35105,
+        "output": "docs/papers/_extracted/Percolation_Urban_Road_Network_Resilience_1.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/01-traffic-flow-networks.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Planning_urban_waterfront_transformation_2021_Water.pdf": {
+      "source_id": "Planning urban waterfront transformation 2021 Water",
+      "target_file": "docs/papers/Planning_urban_waterfront_transformation_2021_Water.pdf",
+      "status_declared": "existing_full",
+      "bytes": 968063,
+      "sha256": "317353dc64a9e61889715077315cccb76dbff014e1fb05460fff54de10536446",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 25,
+        "unit_kind": "pages",
+        "substantive_units": 25,
+        "chars": 89645,
+        "output": "docs/papers/_extracted/Planning_urban_waterfront_transformation_2021_Water.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/10-digitaltwin-waterfront.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Population_Ageing_Public_Facilities_1.pdf": {
+      "source_id": "Population Ageing Public Facilities 1",
+      "target_file": "docs/papers/Population_Ageing_Public_Facilities_1.pdf",
+      "status_declared": "existing_full",
+      "bytes": 9073445,
+      "sha256": "c8376aa65e7a1928a5e1cd3e5624edb1b29003c4c3aad893fe6c4febfa12cdbe",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 23,
+        "unit_kind": "pages",
+        "substantive_units": 23,
+        "chars": 76054,
+        "output": "docs/papers/_extracted/Population_Ageing_Public_Facilities_1.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/08-services-safety-waste.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Population_Ageing_Public_Facilities_2.pdf": {
+      "source_id": "Population Ageing Public Facilities 2",
+      "target_file": "docs/papers/Population_Ageing_Public_Facilities_2.pdf",
+      "status_declared": "existing_full",
+      "bytes": 4243351,
+      "sha256": "83d2ca5caee336a108a994734c288c578e38b534a44eedf00737c59094ec6382",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 17,
+        "unit_kind": "pages",
+        "substantive_units": 17,
+        "chars": 76209,
+        "output": "docs/papers/_extracted/Population_Ageing_Public_Facilities_2.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/08-services-safety-waste.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Potential_implementing_superblocks_multifunctional_street_use_2022.pdf": {
+      "source_id": "Potential implementing superblocks multifunctional street use 2022",
+      "target_file": "docs/papers/Potential_implementing_superblocks_multifunctional_street_use_2022.pdf",
+      "status_declared": "existing_full",
+      "bytes": 1854179,
+      "sha256": "0e0881be4b08f4dafda5974354af6859ce9cfaea57f9935409d12477d59d9533",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 24,
+        "unit_kind": "pages",
+        "substantive_units": 24,
+        "chars": 55924,
+        "output": "docs/papers/_extracted/Potential_implementing_superblocks_multifunctional_street_use_2022.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/03-parking-freight-superblock.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Power_grid_vulnerabilities_stochastic_loads_2018.pdf": {
+      "source_id": "Power grid vulnerabilities stochastic loads 2018",
+      "target_file": "docs/papers/Power_grid_vulnerabilities_stochastic_loads_2018.pdf",
+      "status_declared": "existing_full",
+      "bytes": 6447773,
+      "sha256": "ab565d6766da6ff96ddfca85c5d51e66581cee2a0c6fcc9f60edbc967ab7c991",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 35,
+        "unit_kind": "pages",
+        "substantive_units": 35,
+        "chars": 75899,
+        "output": "docs/papers/_extracted/Power_grid_vulnerabilities_stochastic_loads_2018.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/07-ecology-climate-energy.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Quest_for_proximity_15_minute_cities_computational_review_2023_Architecture.pdf": {
+      "source_id": "The Quest for Proximity: A Systematic Review of Computational Approaches towards 15-Minute Cities",
+      "target_file": "docs/papers/Quest_for_proximity_15_minute_cities_computational_review_2023_Architecture.pdf",
+      "status_declared": "full",
+      "bytes": 4009705,
+      "sha256": "300221f92d97839906828130bed3047862ad210c1163f3b2a0fbd3b6c171c3a6",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 17,
+        "unit_kind": "pages",
+        "substantive_units": 17,
+        "chars": 59876,
+        "output": "docs/papers/_extracted/Quest_for_proximity_15_minute_cities_computational_review_2023_Architecture.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/08-services-safety-waste.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Relationships_between_Urban_Form_and_Urban_Commuting_2017_MDPI_Sustainability.pdf": {
+      "source_id": "Relationships between Urban Form and Urban Commuting 2017 MDPI Sustainability",
+      "target_file": "docs/papers/Relationships_between_Urban_Form_and_Urban_Commuting_2017_MDPI_Sustainability.pdf",
+      "status_declared": "existing_full",
+      "bytes": 2792529,
+      "sha256": "845e9439f2a320172a932000680c03e7cad431c6ae82ec98cb4ddca6b4cdf76c",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 17,
+        "unit_kind": "pages",
+        "substantive_units": 17,
+        "chars": 52652,
+        "output": "docs/papers/_extracted/Relationships_between_Urban_Form_and_Urban_Commuting_2017_MDPI_Sustainability.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/05-landuse-housing-commuting.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Resilience_of_Self_Organised_and_Top_Down_Planned_Cities_2015_PLoS_ONE.pdf": {
+      "source_id": "Resilience of Self Organised and Top Down Planned Cities 2015 PLoS ONE",
+      "target_file": "docs/papers/Resilience_of_Self_Organised_and_Top_Down_Planned_Cities_2015_PLoS_ONE.pdf",
+      "status_declared": "existing_full",
+      "bytes": 6690285,
+      "sha256": "d773e22714c74d282aeaf493dea9fe277c89ac49fd55248f74bc5f9adf174e72",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 20,
+        "unit_kind": "pages",
+        "substantive_units": 20,
+        "chars": 54410,
+        "output": "docs/papers/_extracted/Resilience_of_Self_Organised_and_Top_Down_Planned_Cities_2015_PLoS_ONE.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/02-network-form-geometry.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Resilient_by_design_2024_arXiv2403.10636.pdf": {
+      "source_id": "Resilient by design 2024 arXiv2403.10636",
+      "target_file": "docs/papers/Resilient_by_design_2024_arXiv2403.10636.pdf",
+      "status_declared": "existing_full",
+      "bytes": 2255271,
+      "sha256": "a24cab76ed3b7533d52ce496aca90f5cfa843ed5ada6641bf4039172305910ec",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 22,
+        "unit_kind": "pages",
+        "substantive_units": 22,
+        "chars": 64585,
+        "output": "docs/papers/_extracted/Resilient_by_design_2024_arXiv2403.10636.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/02-network-form-geometry.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Risk_Factors_Urban_Weaving_Sections_2019_IJERPH.pdf": {
+      "source_id": "Risk Factors Urban Weaving Sections 2019 IJERPH",
+      "target_file": "docs/papers/Risk_Factors_Urban_Weaving_Sections_2019_IJERPH.pdf",
+      "status_declared": "existing_full",
+      "bytes": 849695,
+      "sha256": "e43bec3178297f3eaf89630bc127e7f5933380ef9cd5b6d807cc937d986f8e1a",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 17,
+        "unit_kind": "pages",
+        "substantive_units": 17,
+        "chars": 53528,
+        "output": "docs/papers/_extracted/Risk_Factors_Urban_Weaving_Sections_2019_IJERPH.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/02-network-form-geometry.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Social_spatial_accessibility_urban_educational_resources_2018_MDPI.pdf": {
+      "source_id": "Social spatial accessibility urban educational resources 2018 MDPI",
+      "target_file": "docs/papers/Social_spatial_accessibility_urban_educational_resources_2018_MDPI.pdf",
+      "status_declared": "existing_full",
+      "bytes": 2344112,
+      "sha256": "8d01e880ae7ec56cbc5dd0f533dd13cedd4184d837e6df7687314a7b29899e29",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 16,
+        "unit_kind": "pages",
+        "substantive_units": 16,
+        "chars": 57165,
+        "output": "docs/papers/_extracted/Social_spatial_accessibility_urban_educational_resources_2018_MDPI.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/08-services-safety-waste.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Topological_Structure_of_Urban_Street_Networks_2014_arXiv1308.1533.pdf": {
+      "source_id": "Topological Structure of Urban Street Networks 2014 arXiv1308.1533",
+      "target_file": "docs/papers/Topological_Structure_of_Urban_Street_Networks_2014_arXiv1308.1533.pdf",
+      "status_declared": "existing_full",
+      "bytes": 583739,
+      "sha256": "b87fe18655606336e3f28bad3f7f076ee4fa902b355b9494c3fbbf8194114af5",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 15,
+        "unit_kind": "pages",
+        "substantive_units": 15,
+        "chars": 42782,
+        "output": "docs/papers/_extracted/Topological_Structure_of_Urban_Street_Networks_2014_arXiv1308.1533.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/02-network-form-geometry.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Tourism_Activity_Urban_Land_Housing_Market_Croatia_2024_Economies.pdf": {
+      "source_id": "Impact of Tourism Activity on Urban Land and Housing Market Activity: Evidence from Croatia",
+      "target_file": "docs/papers/Tourism_Activity_Urban_Land_Housing_Market_Croatia_2024_Economies.pdf",
+      "status_declared": "full",
+      "bytes": 503491,
+      "sha256": "e9fc1910b905388501db3d2e3993abb1e9170561086cb6f9ef36652cc959d7a1",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 13,
+        "unit_kind": "pages",
+        "substantive_units": 13,
+        "chars": 54217,
+        "output": "docs/papers/_extracted/Tourism_Activity_Urban_Land_Housing_Market_Croatia_2024_Economies.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/06-industry-tourism-economy.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Traffic_Noise_Residential_Buffer_1.pdf": {
+      "source_id": "Traffic Noise Residential Buffer 1",
+      "target_file": "docs/papers/Traffic_Noise_Residential_Buffer_1.pdf",
+      "status_declared": "existing_full",
+      "bytes": 8777004,
+      "sha256": "963ef245fe5ebbb4b9f7b690231fcaaaac522c0e479ae59b38182159dd6f4a2d",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 23,
+        "unit_kind": "pages",
+        "substantive_units": 23,
+        "chars": 78778,
+        "output": "docs/papers/_extracted/Traffic_Noise_Residential_Buffer_1.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/07-ecology-climate-energy.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Traffic_simulation_analysis_bicycle_highways_urban_2021_MDPI.pdf": {
+      "source_id": "Traffic simulation analysis bicycle highways urban 2021 MDPI",
+      "target_file": "docs/papers/Traffic_simulation_analysis_bicycle_highways_urban_2021_MDPI.pdf",
+      "status_declared": "existing_full",
+      "bytes": 8832370,
+      "sha256": "4bae4c3092ab52f35416a9f23e5dba658481d220719d3f0d2468ffceec212284",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 25,
+        "unit_kind": "pages",
+        "substantive_units": 25,
+        "chars": 84741,
+        "output": "docs/papers/_extracted/Traffic_simulation_analysis_bicycle_highways_urban_2021_MDPI.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/04-transit-active-tod.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Transforming_municipal_solid_waste_into_value_circularity_review_2026_Recycling.pdf": {
+      "source_id": "Transforming Municipal Solid Waste into Value: A Critical Review of Technologies from Bin to Circularity",
+      "target_file": "docs/papers/Transforming_municipal_solid_waste_into_value_circularity_review_2026_Recycling.pdf",
+      "status_declared": "full",
+      "bytes": 6605552,
+      "sha256": "5b1ce950425a8529ae0b9ade51a2ff056288f8b06a41375be64d8905a18acbd1",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 53,
+        "unit_kind": "pages",
+        "substantive_units": 53,
+        "chars": 214893,
+        "output": "docs/papers/_extracted/Transforming_municipal_solid_waste_into_value_circularity_review_2026_Recycling.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/08-services-safety-waste.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Transit_Oriented_Development_Sustainability_2022_MDPI.pdf": {
+      "source_id": "Transit Oriented Development Sustainability 2022 MDPI",
+      "target_file": "docs/papers/Transit_Oriented_Development_Sustainability_2022_MDPI.pdf",
+      "status_declared": "existing_full",
+      "bytes": 10401876,
+      "sha256": "7ac5ec151193f3d715671838c26b6635c6ad3e9dc983ee47a954d8477ec55032",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 17,
+        "unit_kind": "pages",
+        "substantive_units": 17,
+        "chars": 65246,
+        "output": "docs/papers/_extracted/Transit_Oriented_Development_Sustainability_2022_MDPI.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/04-transit-active-tod.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Trends_determinants_China_industrial_agglomeration_2008.pdf": {
+      "source_id": "Trends determinants China industrial agglomeration 2008",
+      "target_file": "docs/papers/Trends_determinants_China_industrial_agglomeration_2008.pdf",
+      "status_declared": "existing_full",
+      "bytes": 380524,
+      "sha256": "23a5e919faa2138a3000a6e9b86b037293f72ac53d43619cf5b12814a9751af9",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 39,
+        "unit_kind": "pages",
+        "substantive_units": 39,
+        "chars": 101635,
+        "output": "docs/papers/_extracted/Trends_determinants_China_industrial_agglomeration_2008.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/06-industry-tourism-economy.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Urban_Flooding_EMS_Equity_Nursing_Homes_Shanghai_2025_Land.pdf": {
+      "source_id": "Influence of Urban Flooding on the Spatial Equity of Access to Emergency Medical Services Among Nursing Homes in Shanghai",
+      "target_file": "docs/papers/Urban_Flooding_EMS_Equity_Nursing_Homes_Shanghai_2025_Land.pdf",
+      "status_declared": "full",
+      "bytes": 15282264,
+      "sha256": "b11dcf583dfd0b518ad39f697d70066bd14aff97467e879909481e75f7803549",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 22,
+        "unit_kind": "pages",
+        "substantive_units": 22,
+        "chars": 73637,
+        "output": "docs/papers/_extracted/Urban_Flooding_EMS_Equity_Nursing_Homes_Shanghai_2025_Land.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/08-services-safety-waste.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Urban_greening_heatwaves_stormwater_mitigation_Karlsruhe_2025_Scientific_Reports.pdf": {
+      "source_id": "Mitigation potential of urban greening during heatwaves and stormwater events: a modeling study for Karlsruhe, Germany",
+      "target_file": "docs/papers/Urban_greening_heatwaves_stormwater_mitigation_Karlsruhe_2025_Scientific_Reports.pdf",
+      "status_declared": "full",
+      "bytes": 3371966,
+      "sha256": "7e5651e9217bf40e950b2b49294f964cf621d285381d3bdfc63a67a65327a85a",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 16,
+        "unit_kind": "pages",
+        "substantive_units": 16,
+        "chars": 80021,
+        "output": "docs/papers/_extracted/Urban_greening_heatwaves_stormwater_mitigation_Karlsruhe_2025_Scientific_Reports.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/07-ecology-climate-energy.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Waste_to_energy_technologies_municipal_solid_waste_2026_Recycling.pdf": {
+      "source_id": "Waste-to-Energy Technologies and Their Role in Municipal Solid Waste Management",
+      "target_file": "docs/papers/Waste_to_energy_technologies_municipal_solid_waste_2026_Recycling.pdf",
+      "status_declared": "full",
+      "bytes": 1387492,
+      "sha256": "bbbabe303f310a57eae5a17743fd4a1e5afe717fed20512e4406fe16d92065e5",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 29,
+        "unit_kind": "pages",
+        "substantive_units": 29,
+        "chars": 112517,
+        "output": "docs/papers/_extracted/Waste_to_energy_technologies_municipal_solid_waste_2026_Recycling.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/08-services-safety-waste.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/RL_Traffic_Signal_Control_Review_2025_Infrastructures.pdf": {
+      "source_id": "Traffic Signal Control via Reinforcement Learning: A Review on Applications and Innovations",
+      "target_file": "docs/papers/RL_Traffic_Signal_Control_Review_2025_Infrastructures.pdf",
+      "status_declared": "full",
+      "bytes": 3452801,
+      "sha256": "0c55d34007fa49aa980421a5887a698bd902a793616d695af272fdb5f61e082e",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 41,
+        "unit_kind": "pages",
+        "substantive_units": 41,
+        "chars": 154344,
+        "output": "docs/papers/_extracted/RL_Traffic_Signal_Control_Review_2025_Infrastructures.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/09-traffic-signals-lanes-papers.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Combined_BRT_Buses_Dedicated_Bus_Lane_2021_Sustainability.pdf": {
+      "source_id": "Using Combined Bus Rapid Transit and Buses in a Dedicated Bus Lane to Enhance Urban Transportation Sustainability",
+      "target_file": "docs/papers/Combined_BRT_Buses_Dedicated_Bus_Lane_2021_Sustainability.pdf",
+      "status_declared": "full",
+      "bytes": 28892962,
+      "sha256": "2227c6decb05aef19910f6477030768fb663ce3b6eed1b752175bb019e2b4fe3",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 18,
+        "unit_kind": "pages",
+        "substantive_units": 18,
+        "chars": 46969,
+        "output": "docs/papers/_extracted/Combined_BRT_Buses_Dedicated_Bus_Lane_2021_Sustainability.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/09-traffic-signals-lanes-papers.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Single_Lane_to_Turbo_Roundabout_Conversion_2025_Sensors.pdf": {
+      "source_id": "Enhancing Intersection Efficiency: A Comparative Analysis of Converting Single-Lane Roundabout to Turbo Roundabout",
+      "target_file": "docs/papers/Single_Lane_to_Turbo_Roundabout_Conversion_2025_Sensors.pdf",
+      "status_declared": "full",
+      "bytes": 5297021,
+      "sha256": "caeb71cce7e10a2b8bdf905dd65711de469f7c5fc26f962ccab67b2f452968ad",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 29,
+        "unit_kind": "pages",
+        "substantive_units": 29,
+        "chars": 87021,
+        "output": "docs/papers/_extracted/Single_Lane_to_Turbo_Roundabout_Conversion_2025_Sensors.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/09-traffic-signals-lanes-papers.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Road_Marking_Sign_Visibility_Driver_Reaction_Time_2026_Vehicles.pdf": {
+      "source_id": "The Influence of Road Marking and Sign Visibility on Driver Reaction Time: A Systematic Review",
+      "target_file": "docs/papers/Road_Marking_Sign_Visibility_Driver_Reaction_Time_2026_Vehicles.pdf",
+      "status_declared": "full",
+      "bytes": 7228516,
+      "sha256": "67db25c5d408c8505057cf07ec2afe6accbae0f5a45780ed45525ecf12063840",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 37,
+        "unit_kind": "pages",
+        "substantive_units": 37,
+        "chars": 134636,
+        "output": "docs/papers/_extracted/Road_Marking_Sign_Visibility_Driver_Reaction_Time_2026_Vehicles.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/09-traffic-signals-lanes-papers.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Commuter_Route_Choice_Habit_vs_Traffic_Info_2022_Sensors.pdf": {
+      "source_id": "Analysis of the Conflict between Car Commuter’s Route Choice Habitual Behavior and Traffic Information Search Behavior",
+      "target_file": "docs/papers/Commuter_Route_Choice_Habit_vs_Traffic_Info_2022_Sensors.pdf",
+      "status_declared": "full",
+      "bytes": 3849447,
+      "sha256": "9389ad935ff9e4de2e8a9abc98aac3ec58fe1380a7b317124c53021d35af55e2",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 17,
+        "unit_kind": "pages",
+        "substantive_units": 17,
+        "chars": 57272,
+        "output": "docs/papers/_extracted/Commuter_Route_Choice_Habit_vs_Traffic_Info_2022_Sensors.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/09-traffic-signals-lanes-papers.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    },
+    "docs/papers/Traffic_Calming_SPEIR_Methodology_2022_Sustainability.pdf": {
+      "source_id": "Evaluation of the Effectiveness of Traffic Calming Measures by SPEIR Methodology: Framework and Case Studies",
+      "target_file": "docs/papers/Traffic_Calming_SPEIR_Methodology_2022_Sustainability.pdf",
+      "status_declared": "full",
+      "bytes": 4720139,
+      "sha256": "76c71968b97ea37e34463d1f2c805a6fb28fbf80db16e7f0bfc4c0bb87d99815",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 18,
+        "unit_kind": "pages",
+        "substantive_units": 18,
+        "chars": 58284,
+        "output": "docs/papers/_extracted/Traffic_Calming_SPEIR_Methodology_2022_Sustainability.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/09-traffic-signals-lanes-papers.md"
+        ],
+        "coverage_units": [
+          "per note coverage table (100%)"
+        ],
+        "percent": 100,
+        "verified_by": "subagent full-text reading notes",
+        "verified_at": "2026-12-19T15:13:24Z"
+      }
+    }
+  }
+}

@@ -22,8 +22,8 @@ description: 新区开荒总规：先查可建地块与坡度分级、定模式�
    - >12% 生态禁建护坡：不建设，保留生态与排水廊道。
    同时核对水域/污染栅格/保留走廊（`spatial-registry.json`）、污染源下风向（风向未知时人工提供源按 `max(基础缓冲,1000 m)`，污染源不可见保持 `UNOBSERVABLE_MANUAL_CHECK`）与 `z_layer`（相对地形抬升米数，非绝对海拔；`cs2_road_graph` start/end 含 x,y,z 按地形高差容差判定，跨层/超差/缺数据不硬贴标签；`check X Z --z-layer <层>` 必做跨层检查并报告同层/跨层冲突）。
 3. 主控走 System 2 慢深思，两波会诊均含轨交局：
-   - 第一波硬约束：road-network-agent + **transit-rail-agent** + landuse-housing-agent + utilities-grid-agent；
-   - 第二波按需专项：active-parking / freight-logistics / economy-fiscal / public-services / eco-resilience / urban-design-perf，TOD/轨道加密时 transit-rail-agent 继续参与；输出 ≤20 行提案卡。
+   - 第一波硬约束：road-network-agent + **traffic-control-agent** + **transit-rail-agent** + landuse-housing-agent + utilities-grid-agent；
+   - 第二波按需专项：active-parking / freight-logistics / economy-fiscal / public-services / eco-resilience / urban-design-perf / industry-resources / tourism-leisure / public-safety / aviation-maritime，TOD/轨道加密时 transit-rail-agent 继续参与；输出 ≤20 行提案卡。
 4. TIA 施工前判定（批准前硬门禁，脚本 `audit_city_systems.py` 的 `tia_admission`）：须同时满足单次高密住宅 ≤2 个完整街坊、新增人口 ≤现有人口 10%–15%（10% 进入警戒带，15% 硬上限）、周边交叉口 v/c 经人工确认且 ≤0.85；0 人口白纸开荒走 bootstrap 固定上限（默认 ≤1200，以脚本常量为准），不机械套 10%–15%=0。
    - 任一缺失、未人工确认（`UNOBSERVABLE_MANUAL_CHECK`）或超限即 DENY；脚本事后 `max(1200,20%)` / `max(2400,35%)` 搬家潮告警不是准入绿灯。
    - `run_audit.py --manual-check-confirm METRIC` 仅用于逐项人工查面板后标记对应 blind observability，不可用 `all`/通配批量清空，`synthetic` 不自动豁免，且**不可覆盖 TIA 拒绝（`TIA_ADMISSION_BLOCKED`）、T1/breached、身份阻断**；TIA 的 v/c 人工证明须按施工前判定单独留证。严禁为凑绿灯批量确认。

@@ -69,7 +69,7 @@ class ContractAndPermissionTests(unittest.TestCase):
     def test_sync_agents_permission_fix_and_skills(self):
         res = sync_agents.build(write=False)
         self.assertTrue(res["ok"], res["errors"])
-        self.assertEqual(res["agents"], 14)
+        self.assertEqual(res["agents"], 19)
         self.assertEqual(res["writers"], ["builder-ops"])
         self.assertEqual(res["cs2_non_writer_users"], ["carto-visual-inspector", "snapshot-analyst"])
         self.assertEqual(res["skills"], sorted(["cs2-live-probe", "cs2-city-checkup", "cs2-fix-traffic", "cs2-plan-district"]))
@@ -89,7 +89,7 @@ class ContractAndPermissionTests(unittest.TestCase):
         self.assertFalse((REPO / "CLAUDE.md").exists())
         self.assertLessEqual(len((REPO / "AGENTS.md").read_text(encoding="utf-8").splitlines()), 240)
         manuals = sorted((REPO / "docs/manual").glob("[0-9][0-9]-*.md"))
-        self.assertEqual(len(manuals), 10, "必须保留 10 本规划分册")
+        self.assertEqual(len(manuals), 15, "必须保留 15 本按 CS2 模拟系统划分的规划分册")
         for p in manuals:
             text = p.read_text(encoding="utf-8")
             n = len(text.splitlines())
@@ -267,7 +267,7 @@ class SchemaAndSourceAlignedTests(unittest.TestCase):
             ident = ["--save-id", "sl-save", "--synthetic", "true"]
             self.assertEqual(session_ledger.main(["--file", fp, "init"]), 0)
             data = json.loads(Path(fp).read_text(encoding="utf-8"))
-            self.assertEqual(len(data["agents"]), 14)
+            self.assertEqual(len(data["agents"]), 19)
             # 写操作必须带身份
             self.assertEqual(session_ledger.main(["--file", fp, "record", "--agent", "road-network-agent",
                                                   "--session-id", "ses_a", "--turn-count", "11"]), 2)

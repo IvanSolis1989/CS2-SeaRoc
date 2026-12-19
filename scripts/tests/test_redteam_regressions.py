@@ -1109,7 +1109,7 @@ class P1RegressionTests(unittest.TestCase):
         import re
         import warnings
         manuals = sorted((REPO / "docs/manual").glob("[0-9][0-9]-*.md"))
-        self.assertEqual(len(manuals), 10)
+        self.assertEqual(len(manuals), 15)
         for p in manuals:
             text = p.read_text(encoding="utf-8")
             lines = text.splitlines()
@@ -1133,12 +1133,13 @@ class P1RegressionTests(unittest.TestCase):
         # 已修截断的具体回归
         t02 = (REPO / "docs/manual/02-rail-and-transit.md").read_text(encoding="utf-8")
         self.assertFalse([l for l in t02.splitlines() if l.rstrip().endswith("换乘")])
-        self.assertIn("换乘步行距离 ≤250–300 m", t02)
+        self.assertIn("同 hub ≤150 m", t02)
         t05 = (REPO / "docs/manual/05-zoning-and-housing.md").read_text(encoding="utf-8")
         self.assertIn("1200", t05)
         self.assertFalse(re.search(r"(?<!\d)120(?!\d)", t05))
+        self.assertIn("TIA_DEFAULT_MAX_VC=0.85", t05)
         t10 = (REPO / "docs/manual/10-aesthetics-policy-perf.md").read_text(encoding="utf-8")
-        self.assertIn("v/c ≤0.85", t10)
+        self.assertIn("DRAFT", t10)
 
     def test_p1_index_remains_draft_pending_reaudit(self) -> None:
         idx = (REPO / "docs/manual/INDEX.md").read_text(encoding="utf-8")

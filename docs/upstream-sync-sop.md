@@ -40,7 +40,7 @@ git -C vendor/cities-skylines-2-mcp rev-parse HEAD
 1. 先更新 `scripts/source_contract.py`：`READ_ONLY_TOOLS`、`WRITE_TOOLS`、`METRICS` 分类（`source_direct` / `derived` / `blind`）、字段说明、矩阵汇总、盲区面板提示；保持“源码不可见字段不得把 0 当正常”的契约。
 2. 同步修订 `docs/capability-truth-matrix.md` 的工具表、指标矩阵、字段/嵌套与盲区统计；保持 `source_contract.py` 与文档/测试一致。
 3. 更新受影响的 `scripts/*.py` 及 `scripts/tests/`（数据校验、归一化、审计规则、地图/驾驶舱、冷却/健康门禁与回归夹具）；不要只改真值表而放任脚本读取旧字段。
-4. 如果新增/修改游戏机制或分册阈值：同步修改受影响的 `docs/manual/01–10`（建议 200–500 行软区间，保留关键阈值与溯源标签，不得截断或灌水）与 `docs/agents/*.md` 静态前缀/绑定分册。
+4. 如果新增/修改游戏机制或分册阈值：同步修改受影响的 `docs/manual/01–15`（建议 200–500 行软区间，保留关键阈值与溯源标签，不得截断或灌水）与 `docs/agents/*.md` 静态前缀/绑定分册。
 5. 如权限/桥接端点/工具白名单变化：同步检查 `scripts/bridge_guard.py`、`scripts/sync_agents.py`、`.claude/settings.json`、`opencode.jsonc`、各角色 `tools` 清单与 SOP Skill；重新运行同步生成，不手改三端副本。
 6. 更新 `docs/upstream-sync-sop.md`（仅在流程本身变化时）与 `logs/lessons-learned.md`（若有新教训，单行格式）。
 
@@ -52,7 +52,7 @@ python scripts/sync_agents.py --check
 python -m unittest discover -s scripts/tests -p "test_*.py"
 ```
 
-- `sync_agents.py` 必须 `ok: true`，`--check` 必须 `ok: true`（14 席、权限域、HTTP 守卫、Registry、四端 Skills 一致）。
+- `sync_agents.py` 必须 `ok: true`，`--check` 必须 `ok: true`（19 席、权限域、HTTP 守卫、Registry、四端 Skills 一致）。
 - 全量 `unittest` 必须 0 FAIL / 0 ERROR；新增或变更契约必须有永久回归，不得删除或放宽旧反例来消红。
 - 额外核对：`docs/manual/INDEX.md` 在有未完成审计时保持 `DRAFT/PENDING_REAUDIT`，不得自行标回 `AUDITED`。
 
@@ -67,7 +67,7 @@ python -m unittest discover -s scripts/tests -p "test_*.py"
 
 - [ ] `docs/upstream-lock.json` 已记录新的本地 CS2MCP commit、83/45/38 工具口径与游戏/Locale 基线（若工具数变化，已同步修订矩阵与所有受影响断言）。
 - [ ] `source_contract.py` 与 `capability-truth-matrix.md` 一致，字段/盲区分类有源码证据。
-- [ ] 受影响的 `scripts/*`、`docs/manual/01–10`、`docs/agents/*`、权限/桥接配置与 Skill 已同步。
+- [ ] 受影响的 `scripts/*`、`docs/manual/01–15`、`docs/agents/*`、权限/桥接配置与 Skill 已同步。
 - [ ] `python scripts/sync_agents.py` 与 `python scripts/sync_agents.py --check` 通过。
 - [ ] `python -m unittest discover -s scripts/tests -p "test_*.py"` 全部通过。
 - [ ] `redteam-auditor` 五维复审报告已落盘，P0 清零，`INDEX.md` 状态由复审流程决定。

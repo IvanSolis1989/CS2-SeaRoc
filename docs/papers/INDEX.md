@@ -1,109 +1,74 @@
 # 科研论文索引（docs/papers）
 
-- 采集日期：2026-12-19
-- 数量：**13 篇开放获取（OA）论文 PDF**，覆盖 4 个方向；全部通过 OpenAlex / arXiv / 期刊官方 OA 链接直接下载，已用 pypdf 校验可读、页码与标题。
-- 方向代码：① 路网拓扑与韧性；② 瓶颈、死锁与 MFD 调控；③ 布雷斯悖论（Braess）；④ 职住平衡、TOD、路网密度与通勤效率。
-- 引用格式中的年份、期刊、DOI 已与 OpenAlex 元数据或 PDF 首页交叉核对；核心结论基于摘要/正文提取，CS2 启发为本项目转译，不代表原作者观点。
+- 数量：**65 篇完整 PDF**（既有归档 45 篇 + 2026-12-19 缺口审计新增 20 篇：15分钟/绿地健康/热岛/停车/固废/活力/产业/旅游/治安/应急公平 + 交通信号/车道/环岛/标线/宁静化）。
+- 全部 PDF 为本地完整原文（本地忽略入库），清单/哈希/DOI/页数/验证证据见 `docs/papers/sources.json`；全本阅读概念笔记见 `docs/papers/reading-notes/`；阅读状态见 `docs/standards/READING_LEDGER.json`。
+- CS2 转换遵循 `docs/standards/COLLATION_RULES.md` 与 `docs/standards/CS2_CONVERSION_MAP.md`：论文只提供概念/机制/证据，不得把回归系数、问卷/模型数值直接写成游戏硬阈值；不可映射项标 `excluded_non_cs2`/`参考概念`。
+- 已知档案错配：`Freight_Macroscopic_Fundamental_Diagram_1.pdf` 实际为 Fuad et al. 2022 DQN 信号控制论文（DOI 10.3390/su142114590），**不能作为 04 货运 MFD 依据**，已在 sources.json 标注 mismatch 并待补采正确货运 MFD 原文。
 
-| # | 方向 | 标题（年份） | 来源 / 作者 | PDF 文件 | 核心结论 | 对 CS2 建城的可迁移启发 |
-|---|---|---|---|---|---|---|
-| 1 | ① | *Resilient by Design: Simulating Street Network Disruptions across Every Urban Area in the World*（2024） | Transportation Research Part A；Geoff Boeing, Jaehyun Ha；DOI `10.1016/j.tra.2024.104016`；arXiv:2403.10636 | `Resilient_by_design_2024_arXiv2403.10636.pdf` | 模拟全球 8,000+ 城市 24 亿次出行及洪水、地震、定向攻击中断：高中心性节点被破坏对网络功能打击最大；连通性更高、瓶颈更少、绕行系数更低的网络更不脆弱。 | 不要把所有跨区交通压到一座桥/一个立交/一条主干路；每个片区至少 2 条独立对外通道，网格化次干路/支路提供冗余，杜绝单点瓶颈。 |
-| 2 | ① | *Topological Structure of Urban Street Networks from the Perspective of Degree Correlations*（2014） | Environment and Planning B；Bin Jiang, Yingying Duan, Feng Lu 等；DOI `10.1068/b39110`；arXiv:1308.1533 | `Topological_Structure_of_Urban_Street_Networks_2014_arXiv1308.1533.pdf` | 6 个欧美城市路网的度相关性不显著，与生物/技术/社交网络不同；保留度分布重洗后的替代拓扑普遍偏离小世界特性，初始度相关性对网络性能无显著正负影响。 | 不要迷信“方格网/环放射”某种形状本身；更应关注实际连通度、交叉口密度与关键节点冗余，避免出现大量断头路和树状尽端路。 |
-| 3 | ① | *Resilience of Self-Organised and Top-Down Planned Cities—A Case Study on London and Beijing Street Networks*（2015） | PLoS ONE；Jiaqiu Wang；DOI `10.1371/journal.pone.0141736` | `Resilience_of_Self_Organised_and_Top_Down_Planned_Cities_2015_PLoS_ONE.pdf` | 对比自组织伦敦与自上而下规划北京路网在随机/定向失效下的稳健性：北京在最大连通子图与网络效率指标上更稳健，得益于更高的对偶平均度与原空间同配性。 | 有规划地建立“主次干路+支路”高连通层级网格优于放任式蔓延；地方道路要接入干路形成网络，避免大片只有一条进出通道的“树枝状”小区。 |
-| 4 | ① | *Comparative Analysis on Topological Structures of Urban Street Networks*（2017） | ISPRS International Journal of Geo-Information；Jingyi Lin, Yifang Ban；DOI `10.3390/ijgi6100295` | `Comparative_Analysis_Topological_Structures_Urban_Street_Network_2017_IJGI.pdf` | 用 α、β、γ 指数、密度与度/介数/接近中心性比较斯德哥尔摩、多伦多、南京路网，不同历史、规模与增长机制形成不同拓扑结构与中心性分布。 | 不同路网形态会产生不同的高介数瓶颈；建城/审图时用“介数中心性”思维找关键交叉口（全城交通都绕不开的路口），优先扩容或分流。 |
-| 5 | ② | *Existence of urban-scale macroscopic fundamental diagrams: Some experimental findings*（2008） | Transportation Research Part B；Nikolas Geroliminis, Carlos F. Daganzo；DOI `10.1016/j.trb.2008.02.002` | `Existence_of_urban_scale_MFD_2008_TRB.pdf` | 横滨实测表明整个城市区域存在稳定的宏观基本图（MFD）：路网平均流量、密度、速度呈单峰关系；单个检测器散点杂乱，但区域聚合后规律清晰。 | 拥堵是“片区级”现象：以片区为单位监测在途车辆/拥堵，密度超过 MFD 峰值后继续加车只会让全片区流量下降；先稳片区总量，再谈单点优化。 |
-| 6 | ② | *Macroscopic Relations of Urban Traffic Variables: An Analysis of Instability*（2010） | Transportation Research Part B；Carlos F. Daganzo, Vikash V. Gayah, Eric J. Gonzales；DOI `10.1016/j.trb.2010.06.006` | `Macroscopic_relations_urban_traffic_2010_TRB.pdf` | 即使完全均匀的网络，高密度下的对称均衡也不稳定，会自发分岔为畅通/拥堵并存的非均衡态；多路径重叠导致拥堵时流量低于理论值、在远低于平均阻塞密度时即死锁。 | 路网存在“临界密度”，跨过后小扰动即可触发死锁且难以自行恢复；控制片区开发强度与路网容量匹配，避免在过少主干路上重复叠加路径（减少交织冲突）。 |
-| 7 | ② | *Optimal Perimeter Control for Two Urban Regions With Macroscopic Fundamental Diagrams: A Model Predictive Approach*（2013，在线 2012） | IEEE Transactions on Intelligent Transportation Systems；Nikolas Geroliminis, Jack Haddad, Mohsen Ramezani；DOI `10.1109/TITS.2012.2216877` | `Optimal_Perimeter_Control_MFD_2012_IEEE_TITS.pdf` | 基于两区域 MFD 建立模型预测边界控制，通过调控跨区流量比例最大化到达目的地的出行数；对 MFD 误差和噪声具鲁棒性。 | 对拥堵核心区采用“边界节流”而非继续往核心塞车：用环路/河道/铁路把城市划成若干交通小区，通过边界路口信号/单行/限速控制进入核心区的流量。 |
-| 8 | ② / ③ | *Informational Braess' Paradox: The Effect of Information on Traffic Congestion*（2018） | Operations Research；Daron Acemoglu, Ali Makhdoumi, Azarakhsh Malekian, Asu Ozdaglar；DOI `10.1287/opre.2017.1712`；arXiv:1601.02039 | `Informational_Braess_Paradox_2018_Operations_Research.pdf` | 提出“信息受限 Wardrop 均衡”，证明给部分用户更多路径信息可能反而增加其自身或他人的均衡出行成本（信息型布雷斯悖论）。 | “捷径”与过度诱导会把车流吸到次级道路造成反噬；保持清晰的道路层级，避免修出让所有导航车辆蜂拥抄近路的捷径；单行/绕行方案需全网络评估。 |
-| 9 | ③ | *Braess' paradox in a generalised traffic network*（2014） | Journal of Advanced Transportation；Vadim E. Zverovich, Erel Avineri；DOI `10.1002/atr.1269`；arXiv:1207.3251 | `Braess_paradox_generalised_traffic_network_2014_JAT.pdf` | 将经典布雷斯悖论推广到非对称、一般化交通网络，给出新增路段使均衡总出行时间上升的一般条件，说明悖论并非仅存在于教科书四节点网络。 | 新建道路/匝道/桥梁不是天然利好：动工前用 `dryRun`、绕行模拟和事后监测评估；扩容前先确认拥堵是“容量不足”还是“路径选择陷阱”。 |
-| 10 | ④ | *Impact of the jobs-housing balance on urban commuting in Beijing in the transformation era*（2009，期刊卷期 2011） | Journal of Transport Geography 19(1):59-69；Pengjun Zhao, Bin Lü, Gert de Roo；DOI `10.1016/j.jtrangeo.2009.09.008` | `Jobs_housing_balance_Beijing_commuting_2009_JTG.pdf` | 控制可达性、人口密度和社会经济特征后，北京职住平衡越高，劳动者通勤时间显著越短。 | 职住平衡是缩短通勤最直接的用地杠杆：每个片区（尤其外围新区）同步配置就业岗位（商业/办公/工业）与住宅，避免睡城和单向潮汐交通。 |
-| 11 | ④ | *Which Reduces Vehicle Travel More: Jobs-Housing Balance or Retail-Housing Mixing?*（2006） | Journal of the American Planning Association；Robert Cervero, Michael Duncan；DOI `10.1080/01944360608976767` | `Jobs_housing_balance_vs_retail_housing_mixing_2006_JAPA.pdf` | 旧金山湾区数据：职住平衡对减少小汽车出行的作用显著大于零售—住宅混合；就业可达性与工作出行减少强相关。 | 优先把“工作地”放到住宅旁边（工业园/办公/商业就业与住宅同片区平衡），其减堵效果大于只加便利店/商业；职住比建议纳入片区审图指标。 |
-| 12 | ④ | *Transit-Oriented Development: Towards Achieving Sustainable Transport and Urban Development in Jakarta Metropolitan, Indonesia*（2022） | Sustainability 14(9):5244；Hayati Sari Hasibuan, Mari Mulyani；DOI `10.3390/su14095244` | `Transit_Oriented_Development_Sustainability_2022_MDPI.pdf` | 雅加达 TOD 8 年追踪：站点 1 km 内居住功能多样性提高，但通勤者选房更受亲属关系与成本约束；公共设施增加挤占了绿地；费用是选择公交的首要因素；TOD 对出行行为改变有限。 | TOD 不能只画高密度圈子：站点周边要同时保证可负担住房、绿地/公共设施不被挤占、公交频次与票价有吸引力；否则居民仍开车。 |
-| 13 | ④ | *The Relationships between Urban Form and Urban Commuting: An Empirical Study in China*（2017） | Sustainability 9(7):1150；Yu Song, Guofan Shao, Xiaodong Song 等；DOI `10.3390/su9071150` | `Relationships_between_Urban_Form_and_Urban_Commuting_2017_MDPI_Sustainability.pdf` | 中国 35 城实证：较小的建成区面积、较高的空间集聚度和更高的人均铺装道路面积缩短通勤时间；东部城市空间分散、通勤更长；公交出行与建成区规模和通勤时间正相关。 | 紧凑连片开发 + 足够的人均道路面积（路网供给）能缩短通勤；反对飞地式跳建与超大街区；城市规模扩大时同步补强公交，避免摊大饼。 |
-
-## 按方向汇总
-
-- **① 路网拓扑与抗拥堵韧性**：第 1–4 篇（全球中断模拟、度相关性、伦敦/北京稳健性、三国城市中心性比较）。
-- **② 瓶颈、死锁传播与 MFD 调控**：第 5–7 篇（MFD 实证存在性、高密度失稳/死锁机理、两区域边界控制）；第 8 篇兼跨信息型悖论。
-- **③ 布雷斯悖论与扩容误区**：第 8–9 篇（信息型 Braess、一般化 Braess）。
-- **④ 职住平衡、TOD、路网密度与通勤效率**：第 10–13 篇（北京职住平衡、湾区职住 vs 零售混合、雅加达 TOD、中国 35 城城市形态与通勤）。
-
-## 直接下载来源（便于复核）
-
-| # | 原始 PDF URL |
-|---|---|
-| 1 | https://arxiv.org/pdf/2403.10636 |
-| 2 | https://arxiv.org/pdf/1308.1533 |
-| 3 | https://journals.plos.org/plosone/article/file?id=10.1371/journal.pone.0141736&type=printable |
-| 4 | https://www.mdpi.com/2220-9964/6/10/295/pdf |
-| 5 | https://infoscience.epfl.ch/bitstreams/bbc0520c-3c35-4649-a933-5f0aee5a175b/download |
-| 6 | https://www.escholarship.org/uc/item/7qd590bv.pdf |
-| 7 | https://infoscience.epfl.ch/bitstreams/fba2a57a-d2fe-41b0-8be8-18102ace386e/download |
-| 8 | https://arxiv.org/pdf/1601.02039 |
-| 9 | https://arxiv.org/pdf/1207.3251 |
-| 10 | https://pure.rug.nl/ws/files/144253475/Impact_of_the_jobs_housing_balance_on_urban_commuting_in_Beijing.pdf |
-| 11 | https://escholarship.org/content/qt1s110395/qt1s110395.pdf?t=lan6f0 |
-| 12 | https://www.mdpi.com/2071-1050/14/9/5244/pdf |
-| 13 | https://www.mdpi.com/2071-1050/9/7/1150/pdf |
-
-> 声明：各论文版权归原作者/期刊所有，均为开放获取版本（arXiv 预印本、PLoS/MDPI 金色 OA、eScholarship/机构库作者稿等），仅用于本项目研究参考。
-
----
-
-# 二期—终期增补文献索引（按专题分组）
-> 累计 OA PDF 见 `docs/papers/` 目录（下表示例为核心新增；全部已校验 PDF 头与页数）。`T1–T4` 为专题组。
-
-## T1 多层耦合交通网络
-| 论文/文件 | 年份/来源 | 核心结论 | CS2 落地 |
-|---|---|---|---|
-| Multimodal_urban_mobility_multilayer_transport_networks_2022.pdf | 2022, ITU | 多层（步行/公交/道路）耦合决定可达性与换乘效率 | 建多层线路叠合，以换乘≤1次检验 |
-| Risk_Factors_Urban_Weaving_Sections_2019_IJERPH.pdf | 2019, MDPI | 城市交织区风险随交织长度缩短/换道增多上升 | 交织区<300m设集散车道或合并匝道 |
-
-## T2 Downs-Thomson 与诱发需求
-| Downs_Thomson_Paradox_responsive_transit_service_2014.pdf | 2014 | 道路扩容吸引公交客流流失→均衡时间不降反升；公交服务响应可逆转 | 先保公交专用道/频次，再谈扩路 |
-| Overcoming_Downs_Thomson_Paradox_transit_subsidy_2016.pdf | 2016 | 公交补贴/服务提升可克服悖论 | 低票价+加密班次+独立路权压低均衡通勤时间 |
-
-## T3 寻泊与 P+R
-| Empirical_evidence_on_cruising_for_parking_2011.pdf | 2011 | 停车短缺导致寻泊巡游，制造隐性拥堵 | 中心区停车上限+收费+P+R |
-| Integrated_model_downtown_parking_traffic_congestion_2006.pdf | 2006 | 停车定价与供给共同决定拥堵 | 外围低费/免费 P+R，核心高费 |
-| Modeling_multimodal_urban_networks_limited_parking_2015.pdf | 2015 | 停车与多模式路网耦合，P+R 可截流 | 轨道外围枢纽预埋 P+R（高峰客流5%–15%） |
-
-## T4 人车冲突与立体慢行
-| Pedestrian_Access_1.pdf / Pedestrian_Access_2.pdf | 2022/2021, MDPI | 信号交叉口非机动车/行人过街服务水平与天桥价值 | 高密路口天桥/地下通道消除斑马线阻断（`[人工接管]` 近似） |
-| Traffic_Noise_Residential_Buffer_1.pdf | 2026 | 交通噪声与绿化视听调节影响心理福祉 | 声屏障/退界优先，树带仅辅助 |
-
-## T5 客货分离、物流与 MFD
-| Last_mile_logistics_innovations_externalities_2018_MDPI.pdf | 2018 | 末端配送外部性高，需城市配送中心+小货车 | 外环设配送中心，重卡不穿城 |
-| Freight_Macroscopic_Fundamental_Diagram_1.pdf | 2022 | 学习型交通控制/货运效率 | 货运廊道独立接入高速；重卡禁行配替代通道 |
-
-## T6 地下道路、微观溢出与韧性
-| Continuous_time_link_based_kinematic_wave_spillback_2015_arXiv.pdf | 2015 | 排队溢出（spillback）由短路段存储不足触发 | 短路段<80m/10格报警，Q>L 红灯 |
-| Geometric_design_turbo_roundabouts_2017.pdf | 2017 | 涡轮环岛通过渠化提高容量、减少冲突 | 高流量环岛需曲化/信号，不盲目常规环岛 |
-| Percolation_Urban_Road_Network_Resilience_1.pdf | 2025 | 渗流理论识别路网连通相变与关键连边 | 割边/割点检测，关键通道冗余 |
-| Framework_robustness_analysis_road_networks_short_term_variations_2012.pdf | 2012 | 行程时间可靠性与网络鲁棒性评估 | 治堵 KPI 加行程时间波动/可靠性 |
-| Underground_transport_overview_2019 相关（见 docs/papers 新增 2025 MDPI 地下道路几何风险） | 2025, MDPI | 地下道路几何参数与驾驶风险阈值 | 地下环道接地距交叉口≥50–100m，防回堵缓冲≥100–200m |
-| Driving_risks_geometric_parameters_urban_underground_roads_2025_MDPI.pdf | 2025, MDPI | 地下道路纵坡/曲率影响行车风险 | 地下道路30–50 km/h，`[人工接管]` |
-
-## T7 能源、热岛与生态
-| Influence_extreme_weather_climate_change_power_resilience_2015.pdf | 2015 | 极端天气冲击电力系统，N-1/备用关键 | 冬季峰值+20%备用，高压环网 |
-| Power_grid_vulnerabilities_stochastic_loads_2018.pdf | 2018 | 随机负荷+极端天气放大电网脆弱性 | 多点变电站+光伏阴天-25%校核 |
-| CFD_GIS_urban_ventilation_corridors_2018_MDPI.pdf | 2018 | 通风廊道缓解热岛与污染 | 留≥100m连续绿廊，禁止高层板楼堵死 |
-| Planning_urban_waterfront_transformation_2021_Water.pdf | 2021 | 滨水公共空间更新提升宜居与公平 | 滨水50–100m低密退界与公共开放带 |
-| Chaos_in_motion_visual_pollution_tangential_view_2020_Land.pdf | 2020 | 视觉污染/视线通廊量化 | 保留≥3条视线通廊，地标限高 |
-
-## T8 产业、教育、代际与绅士化
-| Trends_determinants_China_industrial_agglomeration_2008.pdf | 2008 | 产业集聚受市场/资源/政策驱动 | 农林矿油→加工→商业闭环，降低进口依赖 |
-| Commercial_Gentrification_Displacement_2.pdf | 2021 | TOD 需配套防置换/可负担住房政策 | 站点圈层配≥30%小地块/福利院兜底 |
-| Social_spatial_accessibility_urban_educational_resources_2018_MDPI.pdf | 2018 | 教育资源空间可达性不平衡 | 小学500m/中学1000m盲区清零 |
-| Population_Ageing_Public_Facilities_1.pdf / _2.pdf | 2023/2025 | 适老户外空间与社区公园需求 | 老龄化>18%补养老/医疗；分期平滑年龄队列 |
-| World_report_on_ageing_and_health 相关内容（见人口手册） | 2015 | 老龄化带来健康/长期照护压力 | 福利院/医疗/墓园冗余 |
-
-## T9 超级街区、空间句法与自行车快线
-| Potential_implementing_superblocks_multifunctional_street_use_2022.pdf | 2022 | 3×3 超级街区减少过境交通、释放公共空间 | 3×3 街坊单元内部限速20，外围干路分流 |
-| From_axial_to_road_centre_lines_space_syntax_2007.pdf | 2007 | 道路中心线模型可直接计算整合度/穿行度 | `audit_road_hierarchy.py` 空间句法清单：高穿行度禁开口、高整合度设枢纽 |
-| Traffic_simulation_analysis_bicycle_highways_urban_2021_MDPI.pdf | 2021 | 自行车高速路提升骑行分担 | 独立慢行廊道4–6m，Bike+Rail |
-
-## T10 数字孪生、LUTI 与其他
-| Digital_twin_game_engine_traffic_simulations_visualizations_2023_Frontiers.pdf | 2023 | 游戏引擎数字孪生支持 What-if 与可视化闭环 | 基准档→施工→模拟→脚本KPI→恶化回滚 |
-| Land_use_transport_interaction_modeling_review_2015_JTLU.pdf | 2015 | LUTI 闭环反馈是长期交通预测核心 | 新增住宅/就业前跑 TIA 与预测 |
-| 其余已下载 PDF | — | 见 `docs/papers/` 目录 | 按需加载，禁止整本 PDF 进上下文 |
+| # | PDF 文件 | 题名（年份/期刊/DOI） | CS2 机制/主题 | 状态 |
+|---|---|---|---|---|
+| 1 | `Braess_paradox_generalised_traffic_network_2014_JAT.pdf` | Braess paradox generalised traffic network 2014 JAT（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 2 | `Built_environment_urban_vitality_scale_heterogeneity_2026_Buildings.pdf` | Unraveling the Impact Mechanisms of Built Environment on Urban Vitality: Integrating Scale, Heterogeneity, and Interaction Effects（2026；Buildings；DOI 10.3390/buildings16010029） | 建成环境与城市活力：密度、功能混合、街道与公共空间等尺度和交互效应，支撑商业/休闲/步行活力、混合用地与公共空间配置。 | full |
+| 3 | `CFD_GIS_urban_ventilation_corridors_2018_MDPI.pdf` | CFD GIS urban ventilation corridors 2018 MDPI（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 4 | `Chaos_in_motion_visual_pollution_tangential_view_2020_Land.pdf` | Chaos in motion visual pollution tangential view 2020 Land（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 5 | `Commercial_Gentrification_Displacement_2.pdf` | Commercial Gentrification Displacement 2（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 6 | `Comparative_Analysis_Topological_Structures_Urban_Street_Network_2017_IJGI.pdf` | Comparative Analysis Topological Structures Urban Street Network 2017 IJGI（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 7 | `Continuous_time_link_based_kinematic_wave_spillback_2015_arXiv.pdf` | Continuous time link based kinematic wave spillback 2015 arXiv（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 8 | `Crowding_Perception_Tulum_Sustainable_Cultural_Tourism_2022_Land.pdf` | Crowding Perception at the Archaeological Site of Tulum, Mexico: A Key Indicator for Sustainable Cultural Tourism（2022；Land；DOI 10.3390/land11101651） | 既有归档（手写笔记/主题见 reading-notes） | full |
+| 9 | `Digital_twin_game_engine_traffic_simulations_visualizations_2023_Frontiers.pdf` | Digital twin game engine traffic simulations visualizations 2023 Frontiers（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 10 | `Downs_Thomson_Paradox_responsive_transit_service_2014.pdf` | Downs Thomson Paradox responsive transit service 2014（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 11 | `Driver_factors_on_street_parking_choice_SP_RP_2025_Applied_Sciences.pdf` | Influence of Driver Factors on On-Street Parking Choice: Evidence from a Hybrid SP–RP Survey with Binary Logistic Analysis（2025；Applied Sciences；DOI 10.3390/app151910715） | 路内停车选择与停车收费：停车月费、步行距离、寻泊与政策满意度等驾驶者因素，支撑路内停车、停车供给/限供、差异化收费与寻泊拥堵机制。 | full |
+| 12 | `Driving_risks_geometric_parameters_urban_underground_roads_2025_MDPI.pdf` | Driving risks geometric parameters urban underground roads 2025 MDPI（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 13 | `Empirical_evidence_on_cruising_for_parking_2011.pdf` | Empirical evidence on cruising for parking 2011（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 14 | `Existence_of_urban_scale_MFD_2008_TRB.pdf` | Existence of urban scale MFD 2008 TRB（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 15 | `Framework_robustness_analysis_road_networks_short_term_variations_2012.pdf` | Framework robustness analysis road networks short term variations 2012（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 16 | `Freight_Macroscopic_Fundamental_Diagram_1.pdf` | Deep Q-Network-Based Traffic Signal Control (misfiled source; not Freight MFD)（2022；Sustainability 14:14590；DOI 10.3390/su142114590） | 本地文件名误标为 Freight_Macroscopic_Fundamental_Diagram_1，实际 PDF 为 Fuad et al. 2022 DQN 信号控制论文；不得作为 04 货运 MFD 依据，需另补采正确货运 MFD 原 | existing_full |
+| 17 | `From_axial_to_road_centre_lines_space_syntax_2007.pdf` | From axial to road centre lines space syntax 2007（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 18 | `Geometric_design_turbo_roundabouts_2017.pdf` | Geometric design turbo roundabouts 2017（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 19 | `Green_spaces_blue_spaces_human_health_umbrella_review_2025_Frontiers.pdf` | Green spaces, blue spaces and human health: an updated umbrella review of epidemiological meta-analyses（2025；Frontiers in Public Health；DOI 10.3389/fpubh.2025.1505292） | 绿地/蓝水空间与居民健康：公园、绿地与水体对全因/心血管死亡率、代谢与心理健康的影响，支撑公园休闲、医疗健康与居民幸福度机制。 | full |
+| 20 | `Inefficient_Industrial_Land_Resource_Exhausted_Cities_Hegang_2025_Land.pdf` | Identification and Redevelopment of Inefficient Industrial Land in Resource-Exhausted Cities: A Case Study of Hegang, China（2025；Land；DOI 10.3390/land14061292） | 既有归档（手写笔记/主题见 reading-notes） | full |
+| 21 | `Influence_extreme_weather_climate_change_power_resilience_2015.pdf` | Influence extreme weather climate change power resilience 2015（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 22 | `Informational_Braess_Paradox_2018_Operations_Research.pdf` | Informational Braess Paradox 2018 Operations Research（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 23 | `Integrated_model_downtown_parking_traffic_congestion_2006.pdf` | Integrated model downtown parking traffic congestion 2006（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 24 | `Jobs_housing_balance_Beijing_commuting_2009_JTG.pdf` | Jobs housing balance Beijing commuting 2009 JTG（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 25 | `Jobs_housing_balance_vs_retail_housing_mixing_2006_JAPA.pdf` | Jobs housing balance vs retail housing mixing 2006 JAPA（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 26 | `Land_use_transport_interaction_modeling_review_2015_JTLU.pdf` | Land use transport interaction modeling review 2015 JTLU（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 27 | `Land_Value_Tax_Ecological_Impact_Agent_Based_Model_2024_Land.pdf` | Land Stewardship and Development Behaviors Under an Ecological-Impact-Weighted Land Value Tax Scheme: A Proof-of-Concept Agent-Based Model（2024；Land；DOI 10.3390/land13111795） | 既有归档（手写笔记/主题见 reading-notes） | full |
+| 28 | `Last_mile_logistics_innovations_externalities_2018_MDPI.pdf` | Last mile logistics innovations externalities 2018 MDPI（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 29 | `Light_Dark_Crime_London_Built_Environment_2024_IJGI.pdf` | Exploring the Effects of Light and Dark on Crime in London（2024；ISPRS International Journal of Geo-Information；DOI 10.3390/ijgi13060182） | 既有归档（手写笔记/主题见 reading-notes） | full |
+| 30 | `Macroscopic_relations_urban_traffic_2010_TRB.pdf` | Macroscopic relations urban traffic 2010 TRB（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 31 | `Modeling_multimodal_urban_networks_limited_parking_2015.pdf` | Modeling multimodal urban networks limited parking 2015（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 32 | `Multimodal_urban_mobility_multilayer_transport_networks_2022.pdf` | Multimodal urban mobility multilayer transport networks 2022（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 33 | `Neighborhood_heatwave_burden_30pct_tree_cover_2025_npj_Urban_Sustainability.pdf` | Neighborhood-scale reductions in heatwave burden projected under a 30% minimum tree cover scenario（2025；npj Urban Sustainability；DOI 10.1038/s42949-025-00219-7） | 城市树木/树冠覆盖与热浪降温：30%树冠覆盖情景、i-Tree Cool Air、热浪度日与65岁以上死亡负担，支撑行道树/公园降温、绿地配置与健康韧性。 | full |
+| 34 | `Optimal_Perimeter_Control_MFD_2012_IEEE_TITS.pdf` | Optimal Perimeter Control MFD 2012 IEEE TITS（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 35 | `Overcoming_Downs_Thomson_Paradox_transit_subsidy_2016.pdf` | Overcoming Downs Thomson Paradox transit subsidy 2016（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 36 | `Pedestrian_Access_1.pdf` | Pedestrian Access 1（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 37 | `Pedestrian_Access_2.pdf` | Pedestrian Access 2（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 38 | `Percolation_Urban_Road_Network_Resilience_1.pdf` | Percolation Urban Road Network Resilience 1（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 39 | `Planning_urban_waterfront_transformation_2021_Water.pdf` | Planning urban waterfront transformation 2021 Water（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 40 | `Population_Ageing_Public_Facilities_1.pdf` | Population Ageing Public Facilities 1（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 41 | `Population_Ageing_Public_Facilities_2.pdf` | Population Ageing Public Facilities 2（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 42 | `Potential_implementing_superblocks_multifunctional_street_use_2022.pdf` | Potential implementing superblocks multifunctional street use 2022（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 43 | `Power_grid_vulnerabilities_stochastic_loads_2018.pdf` | Power grid vulnerabilities stochastic loads 2018（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 44 | `Quest_for_proximity_15_minute_cities_computational_review_2023_Architecture.pdf` | The Quest for Proximity: A Systematic Review of Computational Approaches towards 15-Minute Cities（2023；Architecture；DOI 10.3390/architecture3030021） | 15分钟生活圈与服务设施可达性：步行/骑行/公交15分钟阈值、多模式可达与设施覆盖评估，支撑服务覆盖半径、生活圈规划与设施选址。 | full |
+| 45 | `Relationships_between_Urban_Form_and_Urban_Commuting_2017_MDPI_Sustainability.pdf` | Relationships between Urban Form and Urban Commuting 2017 MDPI Sustainability（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 46 | `Resilience_of_Self_Organised_and_Top_Down_Planned_Cities_2015_PLoS_ONE.pdf` | Resilience of Self Organised and Top Down Planned Cities 2015 PLoS ONE（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 47 | `Resilient_by_design_2024_arXiv2403.10636.pdf` | Resilient by design 2024 arXiv2403.10636（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 48 | `Risk_Factors_Urban_Weaving_Sections_2019_IJERPH.pdf` | Risk Factors Urban Weaving Sections 2019 IJERPH（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 49 | `Social_spatial_accessibility_urban_educational_resources_2018_MDPI.pdf` | Social spatial accessibility urban educational resources 2018 MDPI（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 50 | `Topological_Structure_of_Urban_Street_Networks_2014_arXiv1308.1533.pdf` | Topological Structure of Urban Street Networks 2014 arXiv1308.1533（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 51 | `Tourism_Activity_Urban_Land_Housing_Market_Croatia_2024_Economies.pdf` | Impact of Tourism Activity on Urban Land and Housing Market Activity: Evidence from Croatia（2024；Economies；DOI 10.3390/economies12120337） | 既有归档（手写笔记/主题见 reading-notes） | full |
+| 52 | `Traffic_Noise_Residential_Buffer_1.pdf` | Traffic Noise Residential Buffer 1（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 53 | `Traffic_simulation_analysis_bicycle_highways_urban_2021_MDPI.pdf` | Traffic simulation analysis bicycle highways urban 2021 MDPI（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 54 | `Transforming_municipal_solid_waste_into_value_circularity_review_2026_Recycling.pdf` | Transforming Municipal Solid Waste into Value: A Critical Review of Technologies from Bin to Circularity（2026；Recycling；DOI 10.3390/recycling11060110） | 垃圾分类/回收与循环经济：源头分类、政策框架、分选与预处理、材料回收和资源化路径，支撑回收中心、分类政策、垃圾减量与循环设施。 | full |
+| 55 | `Transit_Oriented_Development_Sustainability_2022_MDPI.pdf` | Transit Oriented Development Sustainability 2022 MDPI（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 56 | `Trends_determinants_China_industrial_agglomeration_2008.pdf` | Trends determinants China industrial agglomeration 2008（） | 既有归档（手写笔记/主题见 reading-notes） | existing_full |
+| 57 | `Urban_Flooding_EMS_Equity_Nursing_Homes_Shanghai_2025_Land.pdf` | Influence of Urban Flooding on the Spatial Equity of Access to Emergency Medical Services Among Nursing Homes in Shanghai（2025；Land；DOI 10.3390/land14020309） | 既有归档（手写笔记/主题见 reading-notes） | full |
+| 58 | `Urban_greening_heatwaves_stormwater_mitigation_Karlsruhe_2025_Scientific_Reports.pdf` | Mitigation potential of urban greening during heatwaves and stormwater events: a modeling study for Karlsruhe, Germany（2025；Scientific Reports；DOI 10.1038/s41598-025-89842-z） | 绿地基础设施与洪涝/热浪韧性：树冠截留、生物滞留带下渗与蒸散降温，量化极端热浪小时与径流削减，支撑绿地-排水协同、雨洪/水污染与气候韧性。 | full |
+| 59 | `Waste_to_energy_technologies_municipal_solid_waste_2026_Recycling.pdf` | Waste-to-Energy Technologies and Their Role in Municipal Solid Waste Management（2026；Recycling；DOI 10.3390/recycling11030056） | 垃圾焚烧/热解/气化与能源回收：焚烧、热解、气化、水热碳化及灰渣资源化，支撑垃圾焚烧厂、填埋替代、能源回收与污染控制。 | full |
+| 60 | `RL_Traffic_Signal_Control_Review_2025_Infrastructures.pdf` | Traffic Signal Control via Reinforcement Learning: A Review on Applications and Innovations（2025；Infrastructures；DOI 10.3390/infrastructures10050114） | 自适应交通信号控制（强化学习/多智能体/奖励设计/仿真评估）综述：可映射CS2路口信号灯控制策略、相位/配时自适应、拥堵与排放缓解、交通流波动响应等概念；CS2不模拟RL训练、检测器布设、信号控制器硬件与实时在线优化算法。 | full |
+| 61 | `Combined_BRT_Buses_Dedicated_Bus_Lane_2021_Sustainability.pdf` | Using Combined Bus Rapid Transit and Buses in a Dedicated Bus Lane to Enhance Urban Transportation Sustainability（2021；Sustainability；DOI 10.3390/su13063052） | 公交专用道与BRT/普通公交共用车道（CBBD）的出行时间收益、乘客受益/受损距离阈值、运营时段与发车组织；可映射CS2公交专用道、线路重叠优化、公交吸引力/客流与交通可持续性概念。CS2不模拟具体票务/运营调度算法、车辆油耗排放细算与乘客 | full |
+| 62 | `Single_Lane_to_Turbo_Roundabout_Conversion_2025_Sensors.pdf` | Enhancing Intersection Efficiency: A Comparative Analysis of Converting Single-Lane Roundabout to Turbo Roundabout（2025；Sensors；DOI 10.3390/s25227002） | 单车道环岛改造为涡轮环岛的实地流量/转向矩阵、通行能力计算与标定微观仿真对比：延误、排队、饱和度、冲突点与交织行为；可映射CS2环岛/无信号交叉口型式选择、通行效率与安全评估、慢行影响与适用条件。CS2不模拟具体几何渠化、冲突点计算与事故预 | full |
+| 63 | `Road_Marking_Sign_Visibility_Driver_Reaction_Time_2026_Vehicles.pdf` | The Influence of Road Marking and Sign Visibility on Driver Reaction Time: A Systematic Review（2026；Vehicles；DOI 10.3390/vehicles8110279） | 道路标线与交通标志可见性对驾驶人反应时间的影响（PRISMA 2020系统综述，114项研究，含实地/模拟器/实验室/事故数据分析，讨论标线磨损、雨天、眩光与ADAS）；可映射CS2道路标线/标志可视化、道路安全与驾驶行为、慢行/学校区域识 | full |
+| 64 | `Commuter_Route_Choice_Habit_vs_Traffic_Info_2022_Sensors.pdf` | Analysis of the Conflict between Car Commuter’s Route Choice Habitual Behavior and Traffic Information Search Behavior（2022；Sensors；DOI 10.3390/s22124382） | 通勤者路径选择习惯与交通信息搜索行为的行为实验：对比per-trip与en-route交通信息对习惯路径/最优路径切换、响应时间与信息搜索的影响及时间衰减；可映射CS2 agent寻路、习惯路径/拥堵反馈、路径重规划与信息诱导策略。CS2不 | full |
+| 65 | `Traffic_Calming_SPEIR_Methodology_2022_Sustainability.pdf` | Evaluation of the Effectiveness of Traffic Calming Measures by SPEIR Methodology: Framework and Case Studies（2022；Sustainability；DOI 10.3390/su14127325） | 30 km/h宁静化区（Zone 30）交通宁静化措施评估方法SPEIR（速度剖面、有效性指标、结果）及案例：限速合规、速度均匀性、不同宁静化设施（减速带/抬升交叉口等）的安全绩效比较；可映射CS2交通宁静化/道路限速/路口减速/慢行优先与 | full |
