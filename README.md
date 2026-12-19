@@ -103,8 +103,11 @@ vendor/                      本地上游源码与构建（Git 忽略，按 lock
 - 强制联动流程：`docs/upstream-sync-sop.md`。核心顺序是 **源码 diff 核查 → 更新 `scripts/source_contract.py` 与 `docs/capability-truth-matrix.md` → 同步修改受影响 `scripts/*.py`、`docs/manual/01–10`、`docs/agents/` 与三端配置 → `python scripts/sync_agents.py` + `python scripts/sync_agents.py --check` + 全量 `unittest` → 独立 `redteam-auditor` 复审**。
 - `docs/manual/INDEX.md` 在复审 P0 清零前保持 `DRAFT/PENDING_REAUDIT`，不得自行改为 `AUDITED`。
 
-## Git 私有仓库备注
+## Git 仓库与自动隐私守卫
 
-- `.gitignore` 已排除 `docs/papers/*.pdf`、`docs/standards/*.pdf`、`vendor/`、`logs/snapshot/`、`logs/maps/*.png`、`logs/backups/`、`logs/demo/`、`logs/dashboard.html`、`logs/work-order.lock`、`__pycache__/`、构建二进制与本地同步备份。
-- 版本库保留干净的 `logs/` 模板（画像/台账/空间注册表/账本/经验教训/红队报告）与 Markdown 文档；克隆后只需按 `docs/upstream-sync-sop.md` 恢复本地 `vendor/` 与可选 PDF 档案库。
-- 创建 GitHub 私有仓库与推送由人类市长确认后执行；不把凭据写入仓库。
+- 本仓库为公开仓库；`.gitignore` 排除 `docs/papers/*.pdf`、`docs/standards/*.pdf`、`vendor/`、`logs/snapshot/`、`logs/maps/*.png`、`logs/backups/`、`logs/demo/`、`logs/dashboard.html`、`logs/work-order.lock`、`__pycache__/`、构建二进制、同步备份、`.env`/私钥与本地状态目录。
+- 版本库保留干净的 `logs/` 模板（画像/台账/空间注册表/账本/经验教训/红队报告）与 Markdown 文档；克隆后按 `docs/upstream-sync-sop.md` 恢复本地 `vendor/` 与可选 PDF 档案库。
+- 新克隆或更换机器后先启用自动隐私守卫：`python scripts/git_privacy_guard.py install`（设置 `core.hooksPath=.githooks`）。
+- 提交前 `.githooks/pre-commit` 会自动把本机用户目录、项目绝对路径、当前用户名/邮箱替换为 `<USER_HOME>` / `<REPO_ROOT>` / `<LOCAL_PATH>` / `<LOCAL_USER>` 占位符并重新暂存；凭据模式（API Key/Token/私钥等）不会自动写入，而是阻断提交并要求移除/轮换。
+- 推送前 `.githooks/pre-push` 会扫描所有即将外发的提交历史；若历史中仍有本机路径或凭据字面量则阻断推送，不会静默改写已提交历史。
+- 不把凭据写入仓库；推送前请确认 `python scripts/git_privacy_guard.py scan` 返回 `clean`。
