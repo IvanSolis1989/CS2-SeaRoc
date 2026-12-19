@@ -382,7 +382,7 @@
 5. 过境交通反作用（Arnott & Inci 脚注）：治堵/降寻泊释放的通行能力可能被诱增过境车流吃掉，监测跨区/高速/干路流量（CS2 无清晰 OD，只能看 `traffic` 与路网流量/人工面板）。
 6. 观测口径纪律：`traffic`（flowPercent、volume、瓶颈车道，无 v/c/延误/米制排队）、`vehicles`（等待原因、queueHeads、deadlocks）、`road_graph`（连接、TrafficLights、Roundabout）；停车场/车库占用率、寻泊时间、MFD、排队长度都没有直接字段→`UNOBSERVABLE_MANUAL_CHECK` 或人工面板/截图；`v/c≤0.85/0.90` 只能作规划/TIA人工核验，不是 CS2 字段。
 
-**规则数据（建议 §2 表格替换“待回填”行，按下列口径）**
+**规则数据（已回填 §2 表格，按下列口径）**
 | 来源 | 可保留内容 | 转换到 CS2 | 定性 |
 |---|---|---|---|
 | Jiang 2025 | 停车价格/寻位时间是停车选择首因；目的异质性；步行容忍中位 5–10 min | 区/建筑停车费率 + 路侧泊位布局 + 公交替代；无权重/系数移植 | `参考概念` + `机制` |
@@ -436,7 +436,7 @@
 
 ---
 
-## 10. 待办与来源缺口
+## 10. 收口记录与来源缺口
 
 - [x] 选题 16：原误名 PDF 已按实际论文改名归档（`Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf`），`sources.json`/`INDEX.md` 已同步更新；真正 *Freight Macroscopic Fundamental Diagram* 原文未取得合法公开全文，已登记 `known_gaps`，04 不引用 Freight MFD。
 - [x] 选题 42 Table 1（密度/建筑覆盖/几何阈值）文字层抽取不完整：已按局限处理，手册不引用该表具体数值，无需视觉 OCR 复核。

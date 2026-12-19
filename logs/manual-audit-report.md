@@ -542,5 +542,11 @@
 - 执行证据：主控回报 `sync_agents --check` rc0、`archive_extract.py --verify` 152/bad0、`archive_ocr.py verify-all` 37/37+5/5 rc0、`fetch_standards.py verify` 80/80 rc0、unittest 106 OK 均标 **UNVERIFIABLE**（本席无 Bash 未复跑）；`privacy guard` 仅报告 audit report 一处本机路径、提交前 hook 脱敏已知，不构成权限/发布门禁缺陷。
 - **最终复查：无阻断项，`INDEX.md` 维持 `DRAFT / PENDING_REAUDIT`；是否改 `AUDITED` 由主控按流程决定，本席未改状态。**
 
+---
 
+# 2026-12-20 人类批准封板与主控收口记录（主控追加，非独立审计结论）
 
+- 人类市长已验收并明确认可独立 `redteam-auditor` 复查结论（P0=0、P1=0；残余 P2 为非阻断 advisory），正式批准封板。上列各轮报告中的 `DRAFT / PENDING_REAUDIT` 表述均为封板前历史记录。
+- `docs/manual/INDEX.md` 已更新为 `AUDITED / 已封板`；15 本分册页首与复核段已同步为 `AUDITED / 已封板`，并清理残留的旧待复核/待办流程语句（含 13/09 的残留文案；15 册 143 行按人类批准作为非阻断 advisory 保留）。
+- 封板后档案清理：原误名 `docs/papers/Freight_Macroscopic_Fundamental_Diagram_1.pdf` 实为 Fuad et al. (2022) DQN 信号控制论文，已按实际题名 `Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf` 归档；`sources.json`、`INDEX.md`、`READING_LEDGER.json` 与阅读笔记同步更新；Freight MFD 原文登记 `known_gaps`，04 分册不引用。以上为档案/状态文案清理，未改任何游戏阈值或规则。
+- 最后门禁：`sync_agents.py --check`（19 席 / 15 规划局 / 4 平台专员）、`archive_extract.py --verify`（152 条 bad=0）、`archive_ocr.py verify-all`、`fetch_standards.py verify`、全量 unittest（107 tests OK）均通过；`git_privacy_guard.py scan` clean。本段为历史报告后的状态收口说明，不更改上列各轮独立审计的原始结论。

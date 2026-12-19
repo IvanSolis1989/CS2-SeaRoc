@@ -136,8 +136,9 @@
 - **“多装几个灯/多拓一条车道就好”**：可能把瓶颈移到下游或引发交织与过街困难；先查需求/网络/事故/停靠/路内停车与转弯，按单变量小步验证。
 - **“低流量/flowPercent 低就是有余量”**：可能是事故/死锁/禁行导致车流消失；必须结合 `vehicles` 等待原因/deadlocks、路况与人工面板核对。
 
-## 7. 来源与待办
+## 7. 来源与复核记录
 
 - 完整原文入口：`docs/standards/sources.json`；转换卡：`docs/standards/CS2_CONVERSION_MAP.md`；研究底稿：`docs/research/cs2-traffic-mechanics.md`；标准笔记：`docs/standards/reading-notes/15-intersections-traffic-org.md`、`15-gb-signals-markings.md`、`15-mutcd.md`、`15-fhwa-signal-control.md`、`15-roundabouts.md`；论文笔记：`docs/papers/reading-notes/01-traffic-flow-networks.md`、`02-network-form-geometry.md`、`09-traffic-signals-lanes-papers.md`。
+- 复核状态：相关标准/论文全本阅读笔记已登记 `READING_LEDGER.json`（`full_read=complete`），转换卡见 `CS2_CONVERSION_MAP.md` §6；已通过独立 `redteam-auditor` 五维复核（P0=0/P1=0）并于 2026-12-20 随 `INDEX.md` 封板为 **AUDITED / 已封板**。
 - 持续复核关注项：原版信号自动状态机随版本变化；未确认项 Q1–Q12 见研究底稿 §11；本册只保留游戏内真实操作与概念，现实工程/配时/算法细节列 excluded_non_cs2。
 

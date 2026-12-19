@@ -197,16 +197,16 @@
 - **向制造业过渡**：先升级既有工业/加工并补仓储/货运，按 `production` 缺口与 `resources` 剩余引加工；非可再生剩余 <25% 即筹转型，不等枯竭；DLC 渔区/海上石油仅在明确拥有且岸线/航道/缓冲核验后分期引入。[机制: cities2-kb; 工具:T4]
 - **人机手操接力**：人类操作清单——① 游戏内『选项/难度』确认 finite/unlimited；② 自然资源/生产面板核对资源剩余与缺口；③ 预算/服务预算维护费分项；④ 企业利润/租金/投诉面板；⑤ 工业/污水/垃圾设施人工截图复核；不支持的复杂拆改/地形平整/水坝海岸由人类完成并留证。[人工接管]
 
-## 8. 来源、待办与独立复核
+## 8. 来源、复核记录与已知边界
 
 - **来源（已归档）**：
   - 标准/导则：HJ 131-2021（阅读笔记 15/15 页已读，见 `docs/standards/reading-notes/11-12-14-industry-tourism-transport.md` §3）；《工业项目建设用地控制指标（2023）》（OCR 25/25 页已读，表 1–4 逐行业数值未逐格核验，仅取概念并列入排除）；GB 3096-2008、GB/T 50337-2018、GB 50318-2017（09/07 分册与转换卡已有口径）；GB/T 18971-2025（12 分册工业旅游接口，概念参考）。
-  - 论文：`Trends_determinants_China_industrial_agglomeration_2008`；`Inefficient_Industrial_Land_Resource_Exhausted_Cities_Hegang_2025_Land`；供应链/旅游接口论文见 `docs/papers/INDEX.md`（`docs/papers/reading-notes/06-industry-tourism-economy.md` 不存在，不引用未成文笔记）。
+  - 论文：`Trends_determinants_China_industrial_agglomeration_2008`；`Inefficient_Industrial_Land_Resource_Exhausted_Cities_Hegang_2025_Land`；供应链/旅游接口论文见 `docs/papers/INDEX.md` 与 `docs/papers/reading-notes/06-industry-tourism-economy.md`。
   - 游戏机制：`cities2-kb` 页面 Natural_resources、Zoning、Economy、Pollution、Policies、Supply_Chains（2025-12-03 Content Creator Pack）、Bridges_and_Ports（DLC，渔区/渔场/海上石油按“若拥有”标注）。
   - 工具与字段：`scripts/audit_city_systems.py`（POLLUTION_BUFFER/NOISE_BUFFER/资源敏感性/NONRENEWABLE_DEPLETION_WARNING）、`scripts/source_contract.py`（production_resources/natural_resource_maps/labor_market/tax_rates）、`scripts/city_growth_check.py`（RCI/进口依赖/失业/技能）、`scripts/validate_snapshot_schema.py`（production.resources 覆盖校验）、`scripts/find_buildable_zone.py`、`scripts/check_service_coverage.py`。
-- **待办/缺口**：
+- **复核记录与已知边界**：
   1. 本分册来源已全本阅读并登记 `READING_LEDGER.json`（`full_read=complete`）；`CS2_CONVERSION_MAP.md` §6 已登记 HJ 131、2023 指标、产业集聚/资源枯竭论文、供应链概念等转换卡；已于 2026-12-20 随 INDEX 封板为 AUDITED。
-  2. 2023 工业用地控制指标 OCR 表 1–4 的 `>`/`≥` 与数字需回看 PDF 原图核验后再决定是否补充概念层引用（不入游戏硬阈值）。
+  2. 2023 工业用地控制指标 OCR 表 1–4 的 `>`/`≥` 与数字未逐格视觉复核；本册仅取概念并全部排除数值，不引用该表作规则。
   3. Bridges & Ports 渔业/海上石油详细解锁、污染/噪声/枯竭与税收口径，以及 Supply Chains 内容包解锁与增益数值随补丁变动；需实机/最新文档复核，不把内容包数值当基线。
   4. 快照字段实测：`resources` 中 `coal` 与五类资源的映射、`production.resources[]` 实际资源清单与 `imports`/企业利润缺失口径；真实企业利润/投资强度/税收强度/进口精确占比/资源剩余%与枯竭速率需人工面板留证，缺失标 `UNOBSERVABLE_MANUAL_CHECK`。
   5. 已通过独立只读 `redteam-auditor` 五维复核（P0=0/P1=0）并于 2026-12-20 随 `INDEX.md` 封板为 `AUDITED`；后续修订须重新触发五维审计与回归。

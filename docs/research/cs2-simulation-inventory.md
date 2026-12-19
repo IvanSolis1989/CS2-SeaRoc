@@ -627,7 +627,7 @@ Park tiers（Free Entry、Small Park、Standard Park、Premium Park）、Aggress
 
 ---
 
-## 14. 待办与人工核对建议（按优先级）
+## 14. 实机核对与版本校准清单（离线封板不依赖；按优先级）
 
 1. **实机校准版本**：确认当前游戏 build（`1.7.0f1` 及后续热修/DLC 拥有状态），对照 `cs2_policies`/`cs2_list_zones`/`cs2_service_budgets`/`cs2_get_taxes` 输出，补齐政策清单与“当前里程碑/费用/容量”。
 2. **修正/补证 manual 13 的“洪水”**：若保留洪水，必须给出官方灾害事件证据；否则改为“水模拟 Water damage/Flood alert（非灾害事件）”并移出灾害清单。

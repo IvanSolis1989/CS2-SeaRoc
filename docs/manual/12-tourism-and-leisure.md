@@ -257,17 +257,17 @@
 - [ ] `services` 水电/垃圾/污水余量与 `budget` OPEX 不超过观察/停止线；`traffic` 无旅游/新增商业导致的新瓶颈；基础公交站/慢行连通已核对。
 - [ ] 盲区项全部标 `UNOBSERVABLE_MANUAL_CHECK` 并附人工面板提示，未按 0/绿灯处理；未超 5000 人口误用 BOOTSTRAP 伪称覆盖达标。
 
-## 8. 来源、阅读证据与待办
+## 8. 来源、阅读证据与已知边界
 
 - 资料入口：`docs/standards/sources.json`、`docs/standards/READING_LEDGER.json`、`docs/papers/sources.json`、`docs/papers/INDEX.md`；标准/论文全本阅读笔记：`docs/standards/reading-notes/11-12-14-industry-tourism-transport.md`（本册引用其中 GB/T 18971-2025、LB/T 034-2014、CJJ/T 85-2017、GB 51192-2016、GB 55014-2021 五份）；转换总表：`docs/standards/CS2_CONVERSION_MAP.md` §3.3；整理规则：`docs/standards/COLLATION_RULES.md` §7–§8；索引：`docs/manual/INDEX.md`。
-- 论文证据：`Crowding_Perception_Tulum_Sustainable_Cultural_Tourism_2022_Land.pdf`（DOI:10.3390/land11101651）、`Tourism_Activity_Urban_Land_Housing_Market_Croatia_2024_Economies.pdf`（DOI:10.3390/economies12120337）、`Land_Value_Tax_Ecological_Impact_Agent_Based_Model_2024_Land.pdf`（DOI:10.3390/land13111795）；本册只取摘要/结论与关键段核心思想，未移植回归系数、模型或问卷量值。
+- 论文证据：`Crowding_Perception_Tulum_Sustainable_Cultural_Tourism_2022_Land.pdf`（DOI:10.3390/land11101651）、`Tourism_Activity_Urban_Land_Housing_Market_Croatia_2024_Economies.pdf`（DOI:10.3390/economies12120337）、`Land_Value_Tax_Ecological_Impact_Agent_Based_Model_2024_Land.pdf`（DOI:10.3390/land13111795）；本册按全本阅读笔记提炼核心思想、概念与边界，未移植回归系数、模型或问卷量值。
 - 游戏机制与字段证据：`cities2-kb`（`cities2-docs:tourism`、`cities2-docs:landmarks`、`cities2-docs:park-adventures`、`cities2-docs:info-views`、百科 `tourism`/`parksandrecreation`/`passengertransportation`/`commercialzones`、Patch 1.1.10f1 说明）；`docs/capability-truth-matrix.md`；`scripts/source_contract.py`、`validate_snapshot_schema.py`、`audit_city_systems.py`、`check_service_coverage.py`、`audit_multimodal_transit.py`、`audit_road_hierarchy.py`、`forecast_trends.py`、`city_growth_check.py`。
 - 与相邻分册口径对齐：08 分册（公园层级/服务半径/休闲 >90%/<10% T4 代理与福祉/15 分钟）、05 分册（TIA、地价防火墙、小地块/住房阶梯）、06 分册（预算/OPEX、旅游吸引力与酒店条目、冷却、土地税理念）、02/03 分册（接驳/换乘/P+R）、10 分册（T0/视觉/性能）、14 分册（机场/港口噪声/缓冲/集疏运）。
 - 阅读状态：相关标准与三篇论文的全本阅读笔记已登记，`READING_LEDGER.json` 对应条目 `full_read.status=complete`；转换卡已登记于 `CS2_CONVERSION_MAP.md` §3.3/§6，本册已于 2026-12-20 随 INDEX 封板为 **AUDITED / 已封板**。
-- 待办（不在本次单文件编纂范围内，由主控/资料员/红队推进）：
+- 复核与边界记录：
   - `READING_LEDGER.json` 已登记完整阅读覆盖与论文笔记 `docs/papers/reading-notes/06-industry-tourism-economy.md`；OCR 标准（LB/T 034、CJJ/T 85、GB 55014）仍仅使用概念、不引用未视觉复核的精确数值。
   - 转换卡已追加到 `CS2_CONVERSION_MAP.md` §3.3/§6；已通过独立红队五维复核（P0=0/P1=0）并封板，后续变更须重新审计。
-  - 实机核验（按当前存档版本/DLC）：酒店在低/高密商业与 Signature 商业建筑中的实际生成/面板客房使用；Park Adventures 是否拥有及实际公园经济/票价/员工/维护/评分机制；`demand.commercial.factors.Tourists`、`gridmaps.landValue` 摘要、`leisure` 审计输入与 `land_value_index`/`high_rent_pct` 的产出链路；季节/天气对游客量与休闲使用的影响；补齐 `cs2_statistics` 是否有可用旅游统计类型（如无则固定人工面板流程）。
-  - 后续变更分册/角色/技能后按项目流程运行 `python scripts/sync_agents.py`、`python scripts/sync_agents.py --check` 与全量 `unittest`，并由独立只读 `redteam-auditor` 复核后再议审核状态更新。
+  - 实机核验（按当前存档版本/DLC；盲区/版本敏感项，不阻断离线封板）：酒店在低/高密商业与 Signature 商业建筑中的实际生成/面板客房使用；Park Adventures 是否拥有及实际公园经济/票价/员工/维护/评分机制；`demand.commercial.factors.Tourists`、`gridmaps.landValue` 摘要、`leisure` 审计输入与 `land_value_index`/`high_rent_pct` 的产出链路；季节/天气对游客量与休闲使用的影响；补齐 `cs2_statistics` 是否有可用旅游统计类型（如无则固定人工面板流程）。
+  - 后续变更分册/角色/技能后须重新运行 `python scripts/sync_agents.py`、`python scripts/sync_agents.py --check` 与全量 `unittest`，并由独立只读 `redteam-auditor` 复核后更新审核状态。
 
 - **数据边界补充（`cs2_inspect`）**：逐实体 `cs2_inspect` 可读取部分租户/住户摘要（`renterCount`/`renters[]`/`employees`），但 list/快照仍无完整入住容量、入住率、总户数/总岗位；需同 revision 实体索引与人工核验，不得据此推断全城入住率/就业或报绿灯。

@@ -189,7 +189,7 @@
 
 ## 10. 来源与复核记录
 
-- **状态**：本册为 **AUDITED / 已封板（2026-12-20）**；本次仅精炼改写本 manual（不修改其他分册/脚本/ledger/git）。进入 `AUDITED` 前须完成独立只读 `redteam-auditor` 五维复核（溯源防幻觉、引擎/MCP 能力边界、跨分册冲突压力测试、Doc-Code Parity、轻量模型可执行性）并清零 P0。
+- **状态**：本册为 **AUDITED / 已封板（2026-12-20）**；已完成独立只读 `redteam-auditor` 五维复核（溯源防幻觉、引擎/MCP 能力边界、跨分册冲突压力测试、Doc-Code Parity、轻量模型可执行性，P0=0/P1=0）并经人类市长验收批准；后续修订须重新触发五维审计与回归。
 - **标准/指南概念来源**：
   - TD/T 1065-2021《国土空间规划城市设计指南》（3.1、4.1–4.3、5.3–5.4、6.1–6.3、7、8.2/8.4、附录 A.5–A.8、附录 B）：原则性/导向性、**无定量阈值**，本册只取城市设计治理/舒适空间/重点控制区/滨水山前历史保护概念；全本阅读台账见 `READING_LEDGER.json`（complete）与 `docs/standards/reading-notes/05-landuse-housing-tia.md` §5。
   - GB/T 51346-2019 5.1.8（带状公园绿地 ≥12 m、宜 >30 m）、5.2.6（按 GB/T 51163）仅作规划参考原文；不支撑 50–100 m/限高项目参考数值；阅读证据见 `docs/standards/reading-notes/09-13-disaster-green-html.md` 与 `sources.json`。

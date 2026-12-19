@@ -46,7 +46,8 @@ class DocsParityTests(unittest.TestCase):
         self.assertEqual(len(manuals), 15)
         stale = re.compile(
             r"仍为 `pending`|待主控补登|待主控回填|未在本任务追加/更新转换卡|12\.5[–-]13 格|100 m（13 格）|"
-            r"DRAFT|PENDING_REAUDIT|PENDING_FULLTEXT|待独立复核|待独立红队|待主控收口|待完成回填"
+            r"DRAFT|PENDING_REAUDIT|PENDING_FULLTEXT|待独立复核|待独立红队|待主控收口|待完成回填|"
+            r"待办|待复核|待补图|未成文|当前不存在|再议审核状态"
         )
         bad = []
         for p in manuals:

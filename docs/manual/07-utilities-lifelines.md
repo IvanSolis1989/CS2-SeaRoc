@@ -3,7 +3,7 @@
 > 状态：**AUDITED / 已封板**（2026-12-20 经独立 `redteam-auditor` 五维复核 P0=0/P1=0 并由人类市长验收批准封板；后续任何标准/脚本/分册变更须按 `AGENTS.md` §7 重新触发五维审计）。
 > 尺度：**1 格 = 8 m**（m÷8=格；1 格²=64 m²）；最大可生长地块 6×6 格。
 > 标签：`[机制]`=游戏真实机制/字段；`[工具:T4]`=本仓脚本常量/阈值；`[标准参考]`=经转换卡登记的概念/空间换算，非游戏硬判据；`[人工接管]`=需人工摆放/截图/面板核验；`UNOBSERVABLE_MANUAL_CHECK`=无快照字段，必须人工看面板/截图/覆盖图层，禁止按 0 或绿灯上报。
-> 脚本常量以 `scripts/audit_city_systems.py`、`scripts/city_growth_check.py`、`scripts/forecast_trends.py`、`scripts/source_contract.py` 为准；证据来源与待复核项见 §8。
+> 脚本常量以 `scripts/audit_city_systems.py`、`scripts/city_growth_check.py`、`scripts/forecast_trends.py`、`scripts/source_contract.py` 为准；证据来源与复核/局限记录见 §8。
 
 ## 0. 核心思想
 
@@ -112,7 +112,7 @@
 - **闭环链条**：垃圾产生 → 垃圾车收集 → 填埋/焚烧/回收/工业废物处理；焚烧发电但产空气/地面污染；填埋缓慢处理并产地面/空气污染；回收分拣产生可出售材料与收入；工业废物处理场降低全城工业地面污染；污水厂处理残渣进入垃圾链需垃圾清运承接。[机制: cities2-kb service-buildings / services]
 - **处理能力与红线（T4）**：仅 `garbage.accumulationRate` 可直读；处理能力/积压/溢流 blind，必须查垃圾面板并标 `UNOBSERVABLE_MANUAL_CHECK`；若快照/工具提供积压或容量数据：`garbage_load_pct >95%` 触发 T1 前馈（`forecast_trends.py` T1_REDLINE_METRICS），80%/85%/95% 分级扩容/限载；`GARBAGE_OVERFLOW_SECONDARY_POLLUTION` 必须清零；溢流解除前不启用“高级工业污染治理”政策（该政策增加垃圾）。[工具: forecast_trends.py / audit_city_systems.py][机制: cities2-kb]
 - **污染边界与选址（T4）**：回收/污水 `300 m=37.5 格`；焚烧/填埋 `1000 m=125 格`；距住宅/学校/医院不得越线；缓冲带只放绿地/道路/市政/停车；优先布置在建成区外/下风向/避开饮用水水源保护区、洪泛区、低洼与地质敏感区（GB 55012-2021 2.1.3 概念）；风向未知保守退界同 §3.2。[工具: audit_city_systems.py][标准参考]
-- **覆盖面与可达性**：服务覆盖表 `garbage` 兜底半径 `1200 m=150 格`（`SCHOOL_RADIUS`，仅覆盖初筛，不是焚烧/填埋设计缓冲）；回收中心/焚烧/填埋实际覆盖以游戏垃圾覆盖图层与面板为准（旧稿 800 m 覆盖数字待复核，不作硬阈值）；清运路线避开拥堵主干路，垃圾车不可达会造成积压与二次污染，联动 15/01 查瓶颈与道路等级。[工具: audit_city_systems.py / check_service_coverage.py][机制: cities2-kb]
+- **覆盖面与可达性**：服务覆盖表 `garbage` 兜底半径 `1200 m=150 格`（`SCHOOL_RADIUS`，仅覆盖初筛，不是焚烧/填埋设计缓冲）；回收中心/焚烧/填埋实际覆盖以游戏垃圾覆盖图层与面板为准（旧稿 800 m 覆盖数字未经脚本/转换卡证据，不作硬阈值）；清运路线避开拥堵主干路，垃圾车不可达会造成积压与二次污染，联动 15/01 查瓶颈与道路等级。[工具: audit_city_systems.py / check_service_coverage.py][机制: cities2-kb]
 
 ### 3.4 邮政/电信/卫星规则
 
@@ -178,7 +178,7 @@
 - **严禁用加公园/商业/娱乐掩盖健康负分** → `HEALTH_DEFICIT` 仍在（污染/给排水问题持续）→ 先治污染源与给排水，再按需补医疗/休闲。[工具: audit_city_systems.py]
 - **严禁把 `garbage` 1200 m 兜底覆盖当焚烧/填埋设计缓冲，或忽略垃圾清运干线拥堵** → 敏感建筑贴邻污染设施/垃圾积压 → 设计缓冲取回收 37.5 格、焚烧/填埋 125 格（T4），回收/污水同样 37.5 格；清运绕开拥堵主干路并查 `audit_road_hierarchy.py`；覆盖表 150 格仅初筛。[工具][机制: cities2-kb]
 - **严禁人工改道路/管线/变电站/地形/政策后沿用旧 revision 的 audit/地图/spatial 结论，或用弦线判曲线噪声/缓冲** → 旧结论与实际错位误放行 → 递增 `revision` 全量重扫、旧产物作废；`ENDPOINTS_ONLY/UNOBSERVABLE` 必须人工截图复核并单独传 `--manual-check-confirm road_centerline_geometry`。[工具: source_contract.py][人工接管]
-- **严禁把缺字段按 0/空白当正常，或把旧稿无依据数字（邮政 1000 m/80%/95%/85% 等）当硬阈值** → 掩盖供水/污水/垃圾/邮政/电信缺口或误判 → 输出 `UNOBSERVABLE_MANUAL_CHECK` + 人工面板/截图，补录实测后重跑；未固化数字降级参考待复核。[工具: source_contract.py]
+- **严禁把缺字段按 0/空白当正常，或把旧稿无依据数字（邮政 1000 m/80%/95%/85% 等）当硬阈值** → 掩盖供水/污水/垃圾/邮政/电信缺口或误判 → 输出 `UNOBSERVABLE_MANUAL_CHECK` + 人工面板/截图，补录实测后重跑；未固化数字仅作参考、不设阈值。[工具: source_contract.py]
 - **严禁 `finite` 模式提前建高维护费冗余或无视服务费/维护费权衡** → 现金流击穿/服务费扭曲消费与效率 → 先算 CAPEX/OPEX 与预算面板，只建当期必要容量；`unlimited` 预留站址/走廊但不空转高维护费资产；服务费调整按面板影响评估。[机制: T3 双轨][工具: city_growth_check.py]
 
 ## 7. 冷启动 0–5000 人（开荒与人机接力）
@@ -196,12 +196,12 @@
 ## 8. 来源、复核与封板记录
 
 - **全本阅读笔记**：`docs/standards/reading-notes/07-09-13-municipal-eco-safety.md`（GB 50282-2016、GB 50318-2017、GB/T 50293-2014、GB/T 50337-2018、GB 51080-2015 等全本已读；GB 55026/55027/55012/55013/55014-2021/2022 项目规范补读 complete；GB/T 50293 与 55026/55027/55012/55013 为 OCR，表值未视觉复核，本册不引用其工程数值）；`docs/papers/reading-notes/07-ecology-climate-energy.md`（论文 21/43/33/58 仅概念参考）；转换总表 `docs/standards/CS2_CONVERSION_MAP.md` §3.4。
-- **CS2 机制证据**：`docs/research/cs2-traffic-mechanics.md` §10.6（普通道路水/污/40 MW 低压电缆；高速无 utility；桥不带水/污；独立 bus lane 照明升级输电 1.2.5）；`cities2-kb`：`cities2-docs:roads`（道路资产 40.0 MW 低压线、水污管）、`services`（水/污水/垃圾/邮政/电信/服务费）、`pollution`（污水/地下水/未清运垃圾/地面空气污染）、`service-buildings`（建筑表 v1.6：电厂/抽水站/水塔/污水厂/垃圾设施/邮政/电信/服务器农场/卫星上行站）、`post`、`info-views`、`notifications`、`climate`；`docs/research/cs2-simulation-inventory.md` 当前不存在（未使用）。
+- **CS2 机制证据**：`docs/research/cs2-traffic-mechanics.md` §10.6（普通道路水/污/40 MW 低压电缆；高速无 utility；桥不带水/污；独立 bus lane 照明升级输电 1.2.5）；`cities2-kb`：`cities2-docs:roads`（道路资产 40.0 MW 低压线、水污管）、`services`（水/污水/垃圾/邮政/电信/服务费）、`pollution`（污水/地下水/未清运垃圾/地面空气污染）、`service-buildings`（建筑表 v1.6：电厂/抽水站/水塔/污水厂/垃圾设施/邮政/电信/服务器农场/卫星上行站）、`post`、`info-views`、`notifications`、`climate`；`docs/research/cs2-simulation-inventory.md` 已归档（全系统库存与版本差异研究）。
 - **脚本真值**：`scripts/audit_city_systems.py`（40 MW/变电站 85%/95%/90%、冬季实测与估算、光伏 ×0.75、季节提示、`POLLUTION_BUFFER`/`NOISE_BUFFER`/`WATER_RISK_KINDS`/`SCHOOL_RADIUS`（含 garbage 1200 m）、取水口 500 m、下风向 1.25×、风向未知 1000 m 保守、垃圾溢流）；`scripts/city_growth_check.py`（80/85/95 与容量 0 critical）；`scripts/forecast_trends.py`（`power_reserve_pct`/`water_reserve_pct` <20、`garbage_load_pct` >95、T1_REDLINE_METRICS）；`scripts/source_contract.py`（`winter_peak_solar_split`、`substation_loads_hv_ring_40mw`、`water_intake_sewage_flow`、`garbage_processing_backlog`、`downwind_weather_temperature`、`pollution_source_inventory`、`service_actual_coverage_capacity`、`maintenance_cost_exact`、`infrastructure_skeleton_flags` 等盲区项）；`scripts/check_service_coverage.py`（`RULES_M` 服务覆盖半径，不含垃圾；垃圾覆盖兜底在 `SCHOOL_RADIUS['garbage']`）。
 - **复核与已知缺口记录**：
   1. **盲区人工证据**：冬季峰值、变电站负载/高压环网/40 MW、取水口/排污口与流向、垃圾处理能力/积压/溢流、邮政/电信覆盖率与带宽、风向/温度/污染源清单均无快照直读字段，必须附游戏面板/覆盖图层/截图 + 时间 + revision；禁止按 0/绿灯放行或据估算值判定。
   2. **邮政/电信旧数字**：旧稿的邮局 1000 m（125 格）、高密区每 2–3 km² 1 处、80% 扩容、高密办公/商业 ≥95%、住宅/工业 ≥85% 等缺少脚本字段/转换卡 T4 证据，当前仅作规划参考、不设 T4 脚本阈值，也不写入转换卡作为已证实标准口径；不得当硬阈值。
-  3. **垃圾 800 m 回收覆盖**：旧稿 800 m=100 格覆盖未纳入脚本常量，当前以游戏垃圾覆盖图层与 `SCHOOL_RADIUS['garbage']=1200 m` 覆盖初筛为准，待复核。
+  3. **垃圾 800 m 回收覆盖**：旧稿 800 m=100 格覆盖未纳入脚本常量，当前以游戏垃圾覆盖图层与 `SCHOOL_RADIUS['garbage']=1200 m` 覆盖初筛为准，不作额外硬阈值。
   4. **资产表数值漂移**：cities2-kb 建筑表（v1.6）的无线电/电信塔/服务器农场范围与带宽、卫星上行站加成、电厂/垃圾设施产能与维护费随补丁/平衡可能变动，只作选型与面板核验线索，不写死为脚本阈值。
-  5. **未视觉复核标准表**：GB/T 50293-2014、GB 55026/55027/55012/55013 的 OCR 表格与部分数值未视觉复核；本册仅用其概念与原则，未引用表内数值，后续如需引用须原图复核。
+  5. **未视觉复核标准表**：GB/T 50293-2014、GB 55026/55027/55012/55013 的 OCR 表格与部分数值未视觉复核；本册仅用其概念与原则，未引用表内数值，未复核表值不进入规则。
    6. **验收与封板记录**：本册已于 2026-12-20 随 INDEX 封板为 **AUDITED / 已封板**（独立 `redteam-auditor` 五维复核 P0=0/P1=0，人类市长批准；`sync_agents.py --check`、`archive_extract.py --verify`、`archive_ocr.py verify-all` 与全量 `unittest` 均通过）；后续修订须重新触发五维审计。
