@@ -28,7 +28,7 @@ class FullRoadCoverageTests(unittest.TestCase):
 
         data["roads"].update(roads=[], returned=0, totalMatches=0)
         data["road_graph"].update(roads=[], junctions=[], roadsMatched=0)
-        data["traffic"].update(roadsInArea=0, roadsWithTraffic=0, worstRoads=[])
+        data["traffic"].update(roadsInArea=0, roadsWithTraffic=0, cityRoadsAveraged=0, worstRoads=[])
         self.assertTrue(schema.validate(data, scope="full")["full_city_coverage"])
 
     def test_graph_count_can_match_local_query_and_still_miss_city_roads(self):
@@ -98,12 +98,138 @@ class FullRoadCoverageTests(unittest.TestCase):
                       if item["status"] == "UNOBSERVABLE_MANUAL_CHECK"]
             normal = run_audit.run(data=data, manual_confirmed_metrics=manual, **kwargs)
             self.assertTrue(normal["build_allowed"], normal["build_blockers"])
+            mode = normal["steps"]["mode"]
+            self.assertIsNone(mode["unlock_all"])
+            self.assertEqual(mode["unlock_all_status"], "UNOBSERVABLE_MANUAL_CHECK")
+            self.assertTrue(mode["unlock_all_manual_check_hint"])
+            details = json.loads((root / "audit" / "audit_mode.json").read_text(encoding="utf-8"))
+            self.assertIsNone(details["unlock_all"])
+            self.assertEqual(details["unlock_all_status"], mode["unlock_all_status"])
 
             data["road_graph"]["roads"].pop(0)
             data["road_graph"]["roadsMatched"] -= 1
             partial = run_audit.run(data=data, manual_confirmed_metrics=manual, **kwargs)
             self.assertEqual(partial["coverage_status"], "COVERAGE_INCOMPLETE")
             self.assertFalse(partial["build_allowed"])
+
+    def test_only_complete_empty_network_has_no_existing_curves_to_review(self):
+        data = load_base_sample()
+        original = copy.deepcopy(data["road_graph"])
+        data["roads"].update(roads=[], returned=0, totalMatches=0)
+        data["road_graph"].update(roads=[], junctions=[], roadsMatched=0)
+        data["traffic"].update(roadsInArea=0, roadsWithTraffic=0, cityRoadsAveraged=0, worstRoads=[])
+        non_road = dict(original["roads"][0], prefab="Train Track", flowPercent=None, volume=None)
+        track = copy.deepcopy(data)
+        track["road_graph"].update(roads=[non_road], roadsMatched=1)
+        partial = copy.deepcopy(data)
+        partial["traffic"]["roadsInArea"] = 1
+        contradictory = copy.deepcopy(data)
+        contradictory["traffic"]["cityRoadsAveraged"] = 1
+        flagged = copy.deepcopy(data)
+        flagged["road_graph"]["manual_review_required"] = True
+        explicit_geometry = copy.deepcopy(data)
+        explicit_geometry["road_graph"]["geometry_status"] = "UNOBSERVABLE_MANUAL_CHECK"
+
+        identity = {"save_id": "road-coverage", "run_id": "geometry", "synthetic": False, "revision": 1}
+        cases = (("complete empty", data, "full", "OK", "NOT_APPLICABLE"),
+                 ("non-road curve", track, "full", "OK", "UNOBSERVABLE_MANUAL_CHECK"),
+                 ("partial graph", partial, "full", "COVERAGE_INCOMPLETE", "UNOBSERVABLE_MANUAL_CHECK"),
+                 ("contradictory traffic", contradictory, "full", "OK", "UNOBSERVABLE_MANUAL_CHECK"),
+                 ("explicit review", flagged, "full", "OK", "UNOBSERVABLE_MANUAL_CHECK"),
+                 ("explicit geometry", explicit_geometry, "full", "OK", "UNOBSERVABLE_MANUAL_CHECK"),
+                 ("diagnostic", data, "probe", "OK", "UNOBSERVABLE_MANUAL_CHECK"))
+        for label, snapshot, suite, coverage, status in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                result = run_audit.run(data=dict(snapshot, **identity), suite=suite, mode_arg="unlimited",
+                                       state_profile=root / "profile.json", timeseries=root / "empty.jsonl",
+                                       out_dir=root / "audit", **identity)
+                geometry = next(item for item in result["observability"]
+                                if item["metric"] == "road_centerline_geometry")
+                self.assertEqual(geometry["status"], status, result["steps"])
+                self.assertEqual(result["coverage_status"], coverage)
+                needs_review = status == "UNOBSERVABLE_MANUAL_CHECK"
+                self.assertEqual(result["geometry_manual_review_required"], needs_review)
+                self.assertEqual("road_centerline_geometry" in result["runtime_blind_metrics"], needs_review)
+                if not needs_review:
+                    self.assertEqual(result["steps"]["forecast"]["status"], "NO_DATA")
+                    self.assertFalse(result["build_allowed"])
+
+    def test_live_full_cli_cannot_supply_missing_snapshot_identity(self):
+        identity = {"save_id": "road-coverage", "run_id": "live-capture", "synthetic": False, "revision": 1}
+        data = dict(build_healthy_snapshot(), **identity)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "snapshot.json"
+            summary = root / "summary.json"
+            out_dir = root / "audit"
+            args = ["--input", str(source), "--out", str(summary), "--out-dir", str(out_dir),
+                    "--mode", "finite", "--state-profile", str(root / "profile.json"),
+                    "--timeseries", str(root / "empty.jsonl"), "--save-id", identity["save_id"],
+                    "--run-id", identity["run_id"], "--synthetic", "false", "--revision", "1"]
+            for key in identity:
+                with self.subTest(missing=key):
+                    snapshot = dict(data)
+                    del snapshot[key]
+                    source.write_text(json.dumps(snapshot), encoding="utf-8")
+                    self.assertEqual(run_audit.main(args), 1)
+                    result = json.loads(summary.read_text(encoding="utf-8"))
+                    self.assertEqual(result["status"], "IDENTITY_REQUIRED")
+                    self.assertIn(f"MISSING_{key.upper()}", result["identity_errors"])
+                    self.assertFalse(result["build_allowed"])
+                    self.assertFalse(out_dir.exists())
+
+            for key, value, code in (("synthetic", "false", "INVALID_SYNTHETIC"),
+                                     ("revision", 0, "INVALID_REVISION"),
+                                     ("save_id", {}, "INVALID_SAVE_ID"),
+                                     ("run_id", "older-capture", "RUN_ID_MISMATCH")):
+                with self.subTest(invalid=key):
+                    source.write_text(json.dumps(dict(data, **{key: value})), encoding="utf-8")
+                    self.assertEqual(run_audit.main(args), 1)
+                    result = json.loads(summary.read_text(encoding="utf-8"))
+                    self.assertEqual(result["status"], "IDENTITY_MISMATCH")
+                    self.assertIn(code, result["identity_errors"])
+                    self.assertFalse(result["build_allowed"])
+                    self.assertFalse(out_dir.exists())
+
+            source.write_text(json.dumps(data), encoding="utf-8")
+            run_audit.main(args)
+            result = json.loads(summary.read_text(encoding="utf-8"))
+            self.assertTrue(result["identity_ok"], result["identity_errors"])
+            self.assertTrue(result["steps"]["schema"]["ok"])
+
+    def test_diagnostic_and_synthetic_compatibility_with_older_unbound_inputs(self):
+        data = load_base_sample()
+        cases = (("probe", False, data, "source_aligned"),
+                 ("full", True, data, "source_aligned"),
+                 ("full", False, {"city": {"name": "Legacy"}, "roads": []}, "legacy"))
+        for suite, synthetic, snapshot, schema_kind in cases:
+            with self.subTest(suite=suite, synthetic=synthetic, schema_kind=schema_kind), \
+                    tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                result = run_audit.run(data=snapshot, suite=suite, mode_arg="unlimited",
+                                       state_profile=root / "profile.json", timeseries=root / "empty.jsonl",
+                                       out_dir=root / "audit", save_id="road-coverage", run_id="older-setup",
+                                       synthetic=synthetic, revision="1")
+                self.assertTrue(result["identity_ok"], result["identity_errors"])
+                self.assertEqual(result["steps"]["schema"]["schema_kind"], schema_kind)
+
+    def test_probe_retains_explicit_false_unlock_from_confirmed_profile(self):
+        data = load_base_sample()
+        identity = {"save_id": "road-coverage", "run_id": "confirm-unlock", "synthetic": True, "revision": 1}
+        data.update(identity)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            profile = root / "profile.json"
+            confirmation = run_audit.detect_game_mode.detect(data, confirm="finite", unlock_all=False,
+                                                            profile_path=profile, save=True, **identity)
+            self.assertIs(confirmation["unlock_all"], False)
+            result = run_audit.run(data=data, suite="probe", state_profile=profile,
+                                   timeseries=root / "empty.jsonl", out_dir=root / "audit", **identity)
+            mode = result["steps"]["mode"]
+            self.assertEqual(mode["economy_mode"], "finite")
+            self.assertIs(mode["unlock_all"], False)
+            self.assertNotIn("unlock_all_manual_check_hint", mode)
 
 
 if __name__ == "__main__":

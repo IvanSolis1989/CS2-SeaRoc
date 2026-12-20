@@ -80,7 +80,7 @@
 ## 4. 六级冲突仲裁金字塔（T0 → T5）
 - **T0 人类市长审批**：安全/红线/美学/拆改/留白/水坝海岸/新片区总规；一票否决。
 - **T1 硬性安全与生命线底线**：40 MW 低压、冬季电力、给排流向、污染/噪声红线、防灾、单点故障通道。
-- **T2 上位国标强制条文**：CJJ 37、GB 50180、GB 3096、GB 50137、GB/T 51328 等公开条文。
+- **T2 已转换的国标规则**：CJJ 37、GB 50180、GB 3096、GB 50137、GB/T 51328 等标准按 §7 转换卡对应到 CS2 能力和适用范围。约束按分册标注的游戏机制或项目规则执行，现实参数仅保存在原文档案和转换记录。
 - **T3 双轨模式纪律**：`finite` 现金流/OPEX/维护费/禁止高维护费提前建设；`unlimited` 骨架先行 + 微观健康告警。
 - **T4 分册专项阈值与论文结论**：分册硬指标、脚本常量（不一致以脚本常量为准并立即回写手册）。
 - **T5 效率与体验优化**：成本/舒适/美观优化，冲突时让位 T0–T4。
@@ -91,21 +91,21 @@
 - 快照/体检：`snapshot-analyst` 只读采数 → 一键 `run_audit.py --profile full|traffic|economy|utility|probe` → `logs/snapshot/audit_summary.json` + `audit_*.json`；`validate_snapshot_schema.py` 契约失败即阻断上报。
 - 盲区纪律：`[当前盲区/人工盯面板]` 项（v/c、排队米数、冬季峰值/光伏拆分、变电站负载、学校饱和度、出生/死亡、企业租金/利润、垃圾处理能力/积压、日客流、休闲容量、风向/温度、经济模式/全解锁等）统一输出 `status: "UNOBSERVABLE_MANUAL_CHECK"` 并附 `manual_check_hint` 提醒人工看游戏内对应面板；严禁按 `0` 报正常/绿灯。
 - 源码对齐：体检脚本与 `validate_snapshot_schema.py` 以 `vendor/cities-skylines-2-mcp/` 真实字段/嵌套为准；离线回归夹具 `scripts/tests/fixtures/source_aligned_sample.json`。
-- 空间语言：主控与 15 个规划局只用 `logs/spatial-registry.json` 的语义锚点（anchors/districts/reserved_corridors + `z_layer`）；`find_buildable_zone.py` 自动剔除 reserved_corridors。
+- 空间语言：主控与 15 个规划局只用 `logs/spatial-registry.json` 的语义锚点（anchors/districts/reserved_corridors + `z_layer`）。选址工具仅在专项输入显式提供排除范围时执行剔除；正式快照候选须按同 revision 与保留走廊叠图核对后才可采用。
 - Z 轴三维分层红线：`+20m/+10m` 跨水桥与高架；`0m` 地面超街区/轻轨；`-10m` 地下连廊/车行环道；`-20m` 常规地铁；`-30m` 快轨与货运隧道。
 - 地形分级：`≤6%` 核心平地；`6%–12%` 等高线顺坡低密台地；`>12%` 生态禁建护坡。
 - 每次施工/治堵/审图后必须更新 `logs/city-log.md`（时间、片区坐标、道路层级、执行依据、量化 KPI 前后、隐患、`residential_added=N`）与 `logs/spatial-registry.json`。
 
 ## 6. 标准闭环流水线与防震荡
-1. 锁定模式（finite/unlimited）→ 2. `snapshot-analyst` 采数：契约校验 → `run_audit.py` 全套体检/前馈 → `audit_*.json` + `logs/snapshot/audit_summary.json` → 追加 `logs/metrics/timeseries.jsonl`（含 `interventions` 干预事件）。
+1. 锁定模式（finite/unlimited）。`snapshot-analyst` 采集并校验原生快照，登记同身份的真实时序及干预后运行 `run_audit.py` 全套体检。如果先跑诊断再得出指标，登记后重新生成并读回本轮 `audit_summary.json`。
 2. 稀疏唤醒对口规划局并行提 ≤20 行提案卡；主控按 T0–T5 仲裁；重大/跨册项唤 `redteam-auditor` 压测。
 3. 需人类审批项暂停并给 2 个备选方案。
 4. 批准后 `builder-ops` 原子工单施工（Single-Writer）：先核对批准记录、full 体检和适用的 TIA 回执，再用 `scripts/work_order_lock.py` 原子获取 `logs/work-order.lock` 并写身份（失败即停，`finally` 释放）→ 暂停锁（0 倍速）→ 5 槽滚动基准档 `pre_wo_slot_1`…`pre_wo_slot_5` → 对支持预演的步骤执行 dryRun 并记录实际检查范围 → **先路后楼两阶段**（Phase A 铺路验收并回读真实 `road_id`/路肩坐标 → Phase B 再挂建筑与划区）→ 超 2 次失败熔断 → 清弹窗 → 释放工单锁并确认空闲无锁文件 → 更新台账/注册表。需要预演且工具未提供的建设步骤标 `[人工接管]`。道路预演仅提供吸附端点等前置信息，落地后仍须回读和校验碰撞。
-5. 验收：`snapshot-analyst` 复测 + `carto-visual-inspector` 出 2D 图到 `logs/maps/` 并刷新 `logs/dashboard.html`；对比治堵前后 KPI（flowPercent/bottlenecks/deadlocks/公交 usage/现金流/福祉等），恶化则用对应滚动槽回滚。
+5. 验收：`snapshot-analyst` 复测、`carto-visual-inspector` 更新审计图和驾驶舱。比较改造前后同口径 KPI，按下述冷却期和 T1 例外判断回滚；需恢复时核对对应滚动基准槽。
 - **What-If Rollback**：重大改线/税制切换前必存基准槽；不得在主档盲改。
 - **干预冷却期防震荡**：调税/票价 2 月、新轨交/立交 3 月、小学/大学 6 月；记录在 `timeseries.jsonl` 的 `interventions`，`forecast_trends.py` 在冷却期内标记 `IN_COOLDOWN`、`rollback_blocked=true`，禁止因短期阵痛误判回滚或反向反复微调；T1 存亡红线输出 `T1_REDLINE_OVERRIDE` 立即处置。
 - **前馈优先**：优先响应击穿倒计时（小学学位/发电余量/地价/垃圾/现金）。
-- **TIA 准入**：单次高密度住宅 ≤2 个完整街坊且新增 ≤现有人口 10%–15%（预警 max(1200,20%)、红灯 max(2400,35%)）；放大型地标/枢纽/商业前必跑周边余量，v/c >0.85 不得放行（v/c 为盲区时人工查道路面板）。
+- **TIA 准入**：按 §2 和 [TIA 准入](docs/tia-admission.md) 核对适用类型。高密住宅的 10% 警戒、15% 上限和零人口上限属于施工前规则；搬家潮 max(1200,20%)／max(2400,35%) 是有本轮人口增量证据时的事后告警。适用方案逐路口核对同一时段、同口径的实际 v/c，缺证维持 DENY。
 
 ## 7. 工具、复核与交付纪律
 - **CS2 适配铁律（固化）**：`docs/manual/` 只写 CS2 真正模拟、能对应游戏面板/快照字段/`scripts/` 工具的机制、规则与概念；CS2 不模拟的现实工程/施工/设备/无字段指标（管道埋深、配筋、压实度、消防水压、dB(A) 直判、L/(人·d) 等）**不得写入手册**。标准/论文入册前必须先按 `docs/standards/COLLATION_RULES.md` 完成“原文→CS2 机制/字段→游戏内阈值或概念”的转换卡，登记到 `docs/standards/CS2_CONVERSION_MAP.md`；无法转换的条目标 `excluded_non_cs2` 或 `参考概念`，不得冒充游戏硬判据。全文先读完（阅读台账见 `docs/standards/READING_LEDGER.json`），提炼概念思想+规则数据后再改写对应分册。

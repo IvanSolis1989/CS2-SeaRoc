@@ -1,6 +1,6 @@
 # 01 高速、高架与路网骨架（road-network-agent）
 
-> 状态：**DRAFT / 待本轮五维复核**。本机 Steam build `26983845`，对应 [1.7.0f1 官方补丁](https://store.steampowered.com/news/app/949230/view/704412002724873322)。2026-12-20 的封板适用当时版本。
+> 状态：**DRAFT / 五维复核及离线回归通过，待实机验收**。本机 Steam build `26983845`，对应 [1.7.0f1 官方补丁](https://store.steampowered.com/news/app/949230/view/704412002724873322)。2026-12-20 的封板适用当时版本。
 > 生效模式：全模式（finite / unlimited）；每次回报首行声明当前锁定模式，模式未锁定前不得派发建设类提案。
 > 尺度与边界：1 格 = 8 m，1 格² = 64 m²，最大可生长地块 6×6 格；本册只管路网功能分级/几何骨架/立交匝道/曲线保真/Z 轴分层/连通冗余。信号与路口控制、单行/车道/限速政策、事故养护归 15；停车/慢行运营归 03；公交轨道归 02；陆路货运归 04；港口机场与船舶飞机归 14；生态韧性归 09；应急响应归 13。
 > 加载纪律：仅本册 + `INDEX.md` 仲裁金字塔；标准/论文只按 §2 转换卡定性使用；工程构造与无字段指标一律按 §6 排除。
@@ -14,7 +14,7 @@
 - **线形视觉连续**：线形应顺适、均衡、少极限组合，避免急弯接陡坡、短直线反复转向、隧道洞口内外突变；现实半径/视距/纵坡数值不是 CS2 字段，真实曲线线形必须截图复核。[概念参考: CJJ 129-2009 6 章；CJJ 221-2015 5–6 章；机制: ENDPOINTS_ONLY]
 - **地下道路系统观**：地下道路是城市路网与地下空间体系的一部分，不是独立“快通道”；洞口/匝道必须与地面路网层级衔接、避开交叉口功能区与排队回溢，并按层位与周边地下设施协调。CS2 只模拟隧道资产、Z 轴与洞口拓扑，不模拟通风/防灾/管线工程。[概念参考: CJJ 221-2015 3.2/6 章；机制: Z 轴 + 人工接管]
 - **冗余**：通过 `audit_road_hierarchy.py` 定位割边和割点。应急和跨河通道按项目 T1 检查独立替代路径，确认真实车辆方向。
-- **Braess / 伪悖论 / 回溢**：并非所有加路、加匝道或开捷径都改善系统；新增通道可能诱导需求或把瓶颈推移，短路段与下游供给不足会把排队反压上游甚至锁死路口。必须基准档→dryRun→改后同口径复测→恶化回滚。[概念参考: 论文 #01/#07/#22/#30；机制: traffic/vehicles]
+- **Braess / 伪悖论 / 回溢**：并非所有加路、加匝道或开捷径都改善系统；新增通道可能诱导需求或把瓶颈推移，短路段与下游供给不足会把排队反压上游甚至锁死路口。先存基准档。工具支持且适用才做 `dryRun`，需预演但工具不支持的步骤标 `[人工接管]`。改后同口径复测，按项目回滚规则处理恶化。[概念参考: 论文 #01/#07/#22/#30；机制: traffic/vehicles]
 - **T0/T1 优先与规划公平**：拆改建成区、主干路、立交、桥隧、滨水/地形与开启桥属 T0 人类市长审批；消防、救护、垃圾清运、公交、服务车与生命线通道优先于小汽车效率，避免把拥堵转移到居住区或弱势片区。[规则: INDEX 仲裁金字塔；机制: cities2-kb]
 
 ## 1. CS2 实际机制与字段
@@ -31,7 +31,7 @@
 - **道路选型**：原版含普通、单向、不对称、分隔、步行街及高速等资产族，速度和车道以选定资产与面板为准。既有资料里的速度档和 `Highway rules` 不能替代 1.7.0f1 的具体资产核对；锁定路网接口无逐段限速字段。 [本机百科: Roads、Road Types]
 - **路口**：`cs2_set_junction_control` 按节点执行可用模式，不能设置相位或逐车道限速。交通灯、环岛逐点读 `trafficLights` 与 `roundabout`，从实际资产和节点确认适用性。1.7 编辑器的 `Car Lane` 车辆类型限制与 `Net Object Restrictions` 供资产创建使用。 [本机百科: Traffic Lights；官方补丁 Editor]
 - **编辑与替换**：1.7.0f1 原版新增平行副本网侧切换、定向道路的反向和 Replace 中的翻转/反向。锁定 MCP `cs2_replace_road` 的 `invert` 仅翻转绘制方向；替换会重建车道和区划格，拓宽可能碰到既有建筑。手改或施工后复核转向、出入口、人行接续、分区格与受影响线路。 [官方补丁；`mcp-server/src/index.ts`: cs2_replace_road]
-- 地形与坡度：`cs2_terrain` 提供高程插值与坡度基础；`find_buildable_zone.py` 默认 `core_slope_pct=6`、`terrace_slope_pct=12`、`max_slope_pct=12`、`min_side_cells=12`（96 m）、`top_k=5`；自动剔除已登记 `reserved_corridors`，未登记保护走廊不会被自动规避。[工具: find_buildable_zone.py；机制: terrain]
+- 地形与坡度：`cs2_terrain` 提供高程插值与坡度基础；`find_buildable_zone.py` 默认 `core_slope_pct=6`、`terrace_slope_pct=12`、`max_slope_pct=12`、`min_side_cells=12`、`top_k=5`。最小边按地形采样格计，按结果 `grid.cell_m` 换算。原生全图默认 64×64，采样格宽 224 m，12 个采样格覆盖 2,688 m，建设格仍为 8 m。脚本自动剔除已登记 `reserved_corridors`，未登记保护走廊不会被自动规避。[工具: find_buildable_zone.py；机制: terrain]
 
 ### 1.3 立体、曲线与 Z 轴机制
 
@@ -42,7 +42,7 @@
 
 ### 1.4 工具、身份与审批边界
 
-- `audit_road_hierarchy.py` 读取 `nodes`/`edges` 或 `road_graph.edges`、开口、用地和外部连接；可选的 `v_c`/`queue_m`、货运流等需另有证据，属于原生快照盲区。由 v/c 估出的回溢长度仅作诊断。 `right_in_right_out`、`signalized`、`opening` 等标记须与资产/实景对照。 [工具: audit_road_hierarchy.py]
+- `audit_road_hierarchy.py` 读取归一化的 `nodes`/`edges`、开口、用地和外部连接。原生道路图的 `road_graph.roads[]`、`junctions[]` 经契约归一化。可选的 `v_c`、实测 `queue_m` 和货运流需另有取证。由 v/c 估出的 `estimated_queue_m` 仅作诊断。`right_in_right_out`、`signalized`、`opening` 等标记须与资产/实景对照。[工具: audit_road_hierarchy.py]
 - 身份/版本：显式 `--save-id`/`--run-id`/`--synthetic`/`--revision`；人类手改曲线、立交、隧道、桥、地形或开启桥后必须递增 `revision` 并全量重扫，旧 revision 的 audit、2D 地图与 `spatial-registry` 空间项失效，不得增量拼接；模式画像跨 revision 持久，但 current 产物必须同 revision。[规则: 身份契约；工具: run_audit.py]
 - 角色边界：road-network-agent 只出几何方案、≤20 行提案卡与审计解读；施工由 builder-ops 持工单锁执行；出图与多模态复核由 carto-visual-inspector；重大争议与新标准由 redteam-auditor 独立复核；规划局与主控不得直接调用 CS2 写工具。[规则: AGENTS §0–§1]
 
@@ -124,13 +124,13 @@
 ### 5.1 图论筛查与 `audit_road_hierarchy.py`（工具T4）
 
 - 默认常量：`min_arterial_spacing=400 m`（50 格）、`min_expressway_opening=1000 m`（125 格）、`min_arterial_opening=150 m`（19 格）、`short_link_max_m=80 m`（10 格）、`center_radius_m=600 m`、`min_saving_pct=3.0%`、`min_isolated_nodes=3`、`syntax_top_n=5`、`syntax_samples=200`、`max_issues=40`；全部为 `[工具T4]`，不得冒充国标；`min_arterial_spacing` 仅检查两端均为主干节点（≥2 条主干或信号化）且无匝道的 `arterial` 路段，不等于全城街区尺度。[工具: audit_road_hierarchy.py]
-- 主要问题码：`ARTERIAL_INTERSECTION_SPACING_LOW`（high）；`LOCAL_DIRECTLY_CONNECTS_EXPRESSWAY`（critical）/`LOCAL_DIRECTLY_CONNECTS_ARTERIAL`（右进右出 medium、否则 high）；`DEAD_END_ROAD`（low，external/cul_de_sac_allowed 豁免）；`EXPRESSWAY_OPENING_TOO_CLOSE`（high）/`ARTERIAL_OPENING_TOO_CLOSE`（medium）；`SINGLE_POINT_OF_FAILURE_BRIDGE`（隔离片区 critical、隔离≥3 节点 high；**图论割边 bridge edge ≠ 跨河实体桥**）；`ARTICULATION_POINT_RISK`（跨片区 high、否则 medium）；`THROUGH_TRAFFIC_SHORTCUT`（high，无绕行 critical）；`FREIGHT_THROUGH_RESIDENTIAL`（high，可选工业流线≥50 辆/日穿居住片区）。`health_ok=false` 条件为存在 critical 或 T1 项。[工具: audit_road_hierarchy.py]
-- 短路段回溢脚本口径：`short = length < 80 m`；`queue_over = queue_m > 0.8 × length`；`high_vc = v_c ≥ 0.85`；触发条件 `(short 且邻接干路/高流量节点或 high_vc) 或 (queue_over 且邻接干路) 或 (high_vc 且 length <120 m)`；严重度 critical 当 `queue_m ≥ length` 或 `length <40 m`，否则 high/medium。`queue_m` 缺测而仅有 `v_c` 时 `est_queue=min(240, max(0,(v_c−0.7)×500))` 仅为诊断估算，不是实测排队；两者缺失不报绿灯，按 `UNOBSERVABLE_MANUAL_CHECK` 人工查道路面板并与 `traffic`（flowPercent/volume/bottleneck）/`vehicles`（等待原因/queueHeads/deadlocks）对照。[工具: audit_road_hierarchy.py；研究: §8]
+- 主要问题码：`ARTERIAL_INTERSECTION_SPACING_LOW`（high）；`LOCAL_DIRECTLY_CONNECTS_EXPRESSWAY`（critical）/`LOCAL_DIRECTLY_CONNECTS_ARTERIAL`（右进右出 medium、否则 high）；`DEAD_END_ROAD`（low，external/cul_de_sac_allowed 豁免）；`EXPRESSWAY_OPENING_TOO_CLOSE`（high）/`ARTERIAL_OPENING_TOO_CLOSE`（medium）；`SINGLE_POINT_OF_FAILURE_BRIDGE`（完整图中仅一侧有已知外联且断边隔离另一侧的片区为 critical，其余符合片区或至少 3 个节点触发条件的割边为 high，含仅拓扑筛查）；`ARTICULATION_POINT_RISK`（跨片区 high、否则 medium）；`THROUGH_TRAFFIC_SHORTCUT`（high，无绕行 critical）；`FREIGHT_THROUGH_RESIDENTIAL`（high，可选工业流线≥50 辆/日穿居住片区）。`health_ok=false` 条件为存在 critical 或 T1 项。[工具: audit_road_hierarchy.py]
+- 短路段回溢脚本默认口径为 `short = length < 80 m`、`queue_over = 实测 queue_m > 0.8 × length`、`high_vc = v_c ≥ 0.85`。短段且邻接干路或 v/c 偏高、实测排队超过 0.8 倍段长且邻接干路、或 v/c 偏高且段长不足 120 m，任一成立即触发。触发后实测队列达到段长或段长不足 40 m 为 critical，其余为 high/medium。缺实测时 `queue_m=null`、`queue_status=UNOBSERVABLE_MANUAL_CHECK`，有合格 v/c 时可另列 `estimated_queue_m=min(240, max(0,(v_c−0.7)×500))` 作为诊断线索。人工查路段实景和可用面板，对照 `traffic`（flowPercent/volume/bottleneck）与 `vehicles`（等待原因/queueHeads/deadlocks）。[工具: audit_road_hierarchy.py；研究: §8]
 - 空间句法口径：脚本 `_space_syntax` 为 primal 图上的长度加权边介数（Brandes，按 `syntax_samples` 采样近似）+ 加权接近中心性（整合度），输出 `high_betweenness_arteries`/`high_integration_centers`，不是 Depthmap 轴线 ASA（后者需转角/长度/度量半径加权）；正文统一写“Top-N 高穿行度动脉（默认 N=5）”。高穿行度动脉禁高密沿街开口/临时施工/开启桥，优先立体分流或公交专用道；高整合度中心优先轨交枢纽/CBD/公交枢纽选址，避免重污染或纯低密住宅。[工具: audit_road_hierarchy.py；概念参考: 论文 #17/#50]
 
 ### 5.2 连通、冗余与韧性规则
 
-- 排查独立通道与割边/割点。`SINGLE_POINT_OF_FAILURE_BRIDGE`、`ARTICULATION_POINT_RISK` 用于定位潜在隔离；图上连通之后还需核单行方向与应急车可行驶路线。修复可选补第二通道、跨接、环路或应急绕行，涉及拆改立交、桥隧走 System 2 + T0。 [工具: audit_road_hierarchy.py]
+- 排查独立通道与割边/割点。覆盖完整且有已知外联时，`KNOWN_GATEWAYS_IN_GRAPH` 取断开后失去已知外联的一侧，即使它节点更多；两侧各有外联则不报这一网关隔离。覆盖不全或无已知外联时，`TOPOLOGY_ONLY` 只标较小一侧供筛查。`ARTICULATION_POINT_RISK` 同样用于定位潜在隔离。应急通行须另核单行、禁转、车辆可驶方向与实际替代路线。修复可选补第二通道、跨接、环路或应急绕行，涉及拆改立交、桥隧走 System 2 + T0。[工具: audit_road_hierarchy.py]
 - 鲁棒性五要素：预防、冗余、分区隔离、恢复、灵活性；鲁棒性不是可靠性。低 `flowPercent` 可能是已锁死/无备用容量，不是“有余量可分流”；验收看 `traffic` 瓶颈空间分布与 `vehicles` deadlocks/queueHeads/等待原因的多时段变化，不能只看全城均值。[概念参考: 论文 #15/#38；机制: traffic/vehicles]
 - 过境捷径核对：外部出入口对最短路穿越市中心（`city_center_m` 或片区质心/路网包围盒中心，半径 600 m）且比绕行外环短 ≥3% 或无绕行路径 → `THROUGH_TRAFFIC_SHORTCUT`；治理用外环绕城 + 中心区阻力（信号/单行/禁转/限速档/重卡禁行由 15/04 执行，停车费归 03）；缺 `external_connections`/gateways 时说明外部通道判断不完整，须补采或人工标注后复算。[工具: audit_road_hierarchy.py；工具T4]
 - **路网改造复测**：改线、扩建或新增捷径后，比对改造前后路段与下游节点的 `traffic`、`vehicles`，核是否把瓶颈移到相邻入口。按项目规定保存基准档、执行适用预演与回滚，跨对应时段复测。
@@ -172,14 +172,14 @@
 - 立体与地形：`z_layer`（六层之一）与起终点 `z_offset`/状态（`OK`/`AMBIGUOUS_LAYER`/`OUT_OF_TOLERANCE`/`UNKNOWN`）、坡度分级（≤6%/6–12%/>12%）、是否高架/隧道/地下环道/开桥；复杂工程标 `[人工接管]` + 2 个备选方案。
 - 体检证据：`audit_road_hierarchy` 触发的割边/割点/过境捷径/主干间距/开口间距/短段溢出/几何保真状态（`ENDPOINTS_ONLY` 或 `UNOBSERVABLE` 必须列人工截图复核）；`traffic` flowPercent/volume/bottleneck 车道、`vehicles` 等待原因/queueHeads/deadlocks；v/c、米制排队、pcu 容量、事故率等盲区不得填 0，列 `UNOBSERVABLE_MANUAL_CHECK` 与道路面板人工核对项。
 - 跨册联审项：15（信号/单行/禁转/限速/事故养护）、02（公交轨道接驳/TOD）、04（重卡/替代货运走廊）、14（港口机场/可动桥船优先）、09（坡度/噪声/污染/蓝绿）、13（消防应急通道/事故响应），以及 05（TIA）、07（40 MW 低压/垃圾）、08（学校/医疗覆盖）、06（财政模式/预算与冷却）；缺任一项不得放行。
-- 审批与验收：T0 人类市长审批项（拆改建成区/主干路/立交/桥隧/滨水天际线/绿地留白/地形平整/水坝海岸/开片区/开启桥，须给 2 个备选）；T1 生命线红线；先存基准槽/`dryRun`，施工后同口径 KPI 复测（`traffic`/`vehicles`/公交/财政/福祉），恶化则回滚；冷却期：调税/票价 2 月、新轨交/立交 3 月、小学/大学 6 月（`forecast_trends.py`）。
+- 审批与验收：T0 人类市长审批项（拆改建成区/主干路/立交/桥隧/滨水天际线/绿地留白/地形平整/水坝海岸/开片区/开启桥，须给 2 个备选）；T1 生命线红线。先存基准槽，按工具能力逐步判断 `dryRun`；需预演但无对应能力的步骤交 `[人工接管]`。施工后同口径 KPI 复测（`traffic`/`vehicles`/公交/财政/福祉），按项目回滚规则处理恶化。冷却期：调税/票价 2 月、新轨交/立交 3 月、小学/大学 6 月（`forecast_trends.py`）。
 
 ### 审批硬检查清单
 
 - [ ] 模式已由 `detect_game_mode`/`save-profile.json` 锁定并首行声明；仅 `--profile full` 且 19 个必选块齐全、计数一致、无 `health_ok=false` 专项；身份 `save_id`/`run_id`/`synthetic`/`revision` 完整且 current 审计/地图/时序/决策同 revision。
-- [ ] 高密住宅、地标、枢纽或商业加密按 [施工前 TIA 准入](../tia-admission.md) 核查，受影响的各路口须有人工核实的 v/c 证据；高密住宅另查所提街坊和人口。搬家潮指标用于事后监测。
+- [ ] 高密住宅、地标、枢纽或商业加密按 [施工前 TIA 准入](../tia-admission.md) 核查。逐一核实受影响路口同地点、同方向及同一游戏时段的实际流量和通行容量，保留可核的 v/c 原件或同口径计算依据，各处 v/c 均须 ≤0.85。无可信依据标 `UNOBSERVABLE_MANUAL_CHECK`，TIA 拒绝准入。`flowPercent`、队首或截图中的拥堵外观只能辅助诊断。高密住宅另查街坊和人口，搬家潮指标用于事后监测。
 - [ ] 07 电力：总峰值 >40 MW 且变电站 <2 座或无高压环网触发 `LOW_VOLTAGE_40MW_BOTTLENECK_RISK`；变电站负载 >85% 黄灯/>95% 红灯；垃圾积压/未清运触发 `GARBAGE_OVERFLOW_SECONDARY_POLLUTION` 时不得扩大工业或用高级工业污染治理政策；应急/清运/消防通道不被封堵。[工具: audit_city_systems.py]
-- [ ] 08 公共服务：核 `check_service_coverage.py` 的设施点几何缺口，并查实际步行连通与游戏面板容量。无需求点且确认 0–5000 人才是 `BOOTSTRAP`，人口缺失或超额见 `DATA_MISSING`。 [工具: check_service_coverage.py]
+- [ ] 08 公共服务：核 `check_service_coverage.py` 的设施点几何缺口，并查实际步行连通与游戏面板容量。明确零居民且无需求点才是 `BOOTSTRAP`；已有居民却无需求点或人口缺证见 `DATA_MISSING`。 [工具: check_service_coverage.py]
 - [ ] 06 经济财政与 10 设计治理：按 06 核预算/月支出收入/维护费与模式财政约束，按 10 核滨水天际线/景观/形态 T0；重大或跨册争议先交 `redteam-auditor` 压测；施工必须由 builder-ops 持 `logs/work-order.lock`（完整身份、revision 正整数）Single-Writer 执行，01-agent 不直接施工。[规则: AGENTS §0–§2]
 
 ## 8. Anti-Patterns（严禁→连锁后果→正确替代）
@@ -189,7 +189,7 @@
 - 严禁主干路频繁开口、支路左进左出或匝道出口紧贴信号/交叉口功能区 → 冲突叠加、排队回溢、事故风险 → 合并/共享开口、支路改接次干路、例外仅右进右出并避功能区，匝道落点按 CJJ129 8.5.3 参考与人工复核。[国标: CJJ 129-2009；CJJ 37-2012]
 - 拓宽或新增通道前记录下游入口和备用通路；改后同口径复测瓶颈与等候，变化较差按项目回滚规则处理。
 - 严禁把 `Highway rules` 等同现实全封闭高速、在快速路资产上平交或直接接支路 → 冲突与单点排队锁死 → 立交/匝道转换，主辅路分离，脚本 `LOCAL_DIRECTLY_CONNECTS_EXPRESSWAY` critical 必须清零；`Highway rules` 语义未确认前以实机面板核对。[机制: cities2-kb；研究: §3.2]
-- 严禁把 v/c、pcu/h、米制排队、HCM LOS、事故系数当 CS2 字段，或把缺测按 0 报绿 → 伪精确误批高密项目 → 统一 `UNOBSERVABLE_MANUAL_CHECK` + 道路面板/截图；只用 `traffic`/`vehicles`/`road_graph` 原生观测；脚本可选 `v_c`/`queue_m` 只作诊断，`est_queue` 不冒充实测。[规则: COLLATION_RULES §7；研究: §8–9]
+- v/c、pcu/h、米制排队、HCM LOS 和事故系数无原生快照直读。原生观察使用 `traffic`、`vehicles`、`road_graph`。需数值时另取可核原件，缺证标 `UNOBSERVABLE_MANUAL_CHECK`；回溢估算记在 `estimated_queue_m`，实测另列 `queue_m`，TIA 核可独立验证的 v/c。[规则: COLLATION_RULES §7；研究: §8–9]
 - 严禁在 `ENDPOINTS_ONLY`/`UNOBSERVABLE` 下用端点弦线判断弯道线形、视距、噪声距离或视觉合规 → 实际曲线穿敏感区却放行 → carto-visual-inspector 截图 + `run_audit.py --manual-check-confirm road_centerline_geometry`，确认前保持人工复核标记。[工具: run_audit.py/source_contract.py]
 - 严禁在 Top-N 高穿行度动脉或唯一跨河通道上设开启桥、高密沿街开口或临时施工 → 船舶通过/事故/封路造成片区隔离 → 开启桥仅支路慢行景观并经 T0；每片区/跨河通道 ≥2 条独立通道；高穿行度动脉优先立体分流/信号与开口管控（15）。[机制: cities2-kb；工具: audit_road_hierarchy.py]
 - 用现实互通、分隔带开口和匝道设计值给 CS2 判绿会掩盖实际冲突。按 §3.3、§3.4 用同走廊几何、资产可用转向、回堵位置和替代通道验收；来源条文见转换表。
@@ -201,7 +201,7 @@
 ## 9. 冷启动 0–5000 人（road-network-agent 开荒骨架）
 
 - 前置：先读 `logs/lessons-learned.md`，主控锁定并声明 `finite`/`unlimited`；按 `save_id`/`run_id`/`synthetic`/`revision` 完整身份采样；模式未锁定或快照块不全不进入建设提案；禁止要求人类市长在提示词里写脚本名/技术参数。[规则: AGENTS §5–§6]
-- 首期选址：由 snapshot-analyst 内部跑 `find_buildable_zone.py`（`core_slope_pct=6`、`terrace_slope_pct=12`、`min_side_cells=12` 格=96 m、`top_k=5`），优先 `core_flat`，避开 >12% 陡坡、水域、生态禁建与已登记保留走廊；先把未来主干路/轨交/管线走廊显式登记 `spatial_registry.json`（每条写 `z_layer`），未登记走廊不会被工具自动剔除。[工具: find_buildable_zone.py；spatial_registry.py]
+- 首期选址：由 snapshot-analyst 内部跑 `find_buildable_zone.py`（`core_slope_pct=6`、`terrace_slope_pct=12`、默认最小边 12 个地形采样格、`top_k=5`），按 `grid.cell_m` 和候选米制坐标核实际尺度。优先 `core_flat`，避开 >12% 陡坡、水域、生态禁建与已登记保留走廊；先把未来主干路/轨交/管线走廊显式登记 `spatial_registry.json`（每条写 `z_layer`），未登记走廊不会被工具自动剔除。[工具: find_buildable_zone.py；spatial_registry.py]
 - 先路后楼：首期用地面集散和支路形成可达街坊，保留独立绕行；用道路层级/开口/短路段工具筛查并复核真实平交转向、过街和尽端可达性。 [工具: audit_road_hierarchy.py]
 - 首期防回堵：`short_link_max_m=80 m` 是短路段筛查值，结合 `traffic` 和 `vehicles.queueHeads` 查是否回溢至主干路；出入口避开过街和堵点，改转向归 15，弯道和洞口由截图验收。 [工具: audit_road_hierarchy.py]
 - 首期不碰高难工程：0–5000 人不主动上复杂非节点立交、定向匝道、大规模地形平整、真实地下环道、开启桥；确需跨河/跨铁路先做 2 个备选（桥/绕行）并交人类市长 T0，AI 只出 dryRun 坐标与缓冲范围；开启桥仅支路慢行景观且 T0。[机制: cities2-kb；人工接管]

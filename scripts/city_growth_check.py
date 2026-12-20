@@ -30,6 +30,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (DEFAULT_PROFILE, ModeUnknown, clean_id, dump_json, load_json, num, parse_bool, r1,  # noqa: E402
                      raw_identity_values, resolve_mode, with_identity)
+from finance_period import cash_runway_weeks, expense_ratio  # noqa: E402
 import source_contract as sc  # noqa: E402
 
 SEV = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
@@ -290,21 +291,21 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
     loan_payment = num(_pick(data, "finance.loan_payment", "budget.loan_payment", default=0.0))
     weeks_to_bankrupt = _pick(data, "finance.weeks_to_bankruptcy", "budget.weeks_to_bankruptcy", default=None)
     balance = income - expenses
-    if _pick(data, "finance.balance", "budget.balance", default=None) is not None and not income and not expenses:
-        balance = num(_pick(data, "finance.balance", "budget.balance"))
-        income = max(income, abs(balance) if balance > 0 else 0.0)
+    reported_balance = _pick(data, "finance.balance", "budget.balance")
+    if reported_balance is not None:
+        if source_aligned:
+            balance = num(reported_balance)
+        elif not income and not expenses:
+            balance = num(reported_balance)
+            income = max(income, abs(balance) if balance > 0 else 0.0)
     # Source budget rates are monthly. Preserve the legacy weekly fallback convention.
     weekly_balance = balance / sc.WEEKS_PER_MONTH if source_aligned else balance
-    opex_ratio = (expenses / income) if income > 0 else (None if expenses <= 0 else 9.99)
-    maint_ratio = (maintenance / income) if (maint_known and income > 0) else None
-    if weeks_to_bankrupt is None and balance < 0:
-        runway = money / abs(balance) if money > 0 else 0.0
-        if source_aligned:
-            runway = round(runway * sc.WEEKS_PER_MONTH, 1)
-    elif weeks_to_bankrupt is not None:
-        runway = num(weeks_to_bankrupt)
-    else:
-        runway = None
+    opex_ratio = expense_ratio(expenses, income)
+    maint_ratio = expense_ratio(maintenance, income) if maint_known else None
+    runway = cash_runway_weeks(
+        money, balance, source_aligned=source_aligned,
+        reported_weeks=num(weeks_to_bankrupt) if weeks_to_bankrupt is not None else None,
+    )
 
     demand = _pick(data, "demand", "rci", "demand_raw", default={}) or {}
     rci = _rci(demand)
@@ -318,19 +319,45 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
         "garbage": ("garbage", "garbage_capacity", "garbage_units", "", "80"),
     }
     util_status: dict[str, dict] = {}
-    util_critical = False
+    utility_limits_zoning = False
     for name, (uk, cap_k, use_k, _suffix, _pct) in util_checks.items():
         u = util.get(uk)
         if not isinstance(u, dict):
             continue
-        cap = num(_pick(u, "capacity_mw", "capacity", "production_mw", "production", default=0.0))
-        use = num(_pick(u, "consumption_mw", "consumption", "demand", "load", default=0.0))
+        cap_raw = _pick(u, "capacity_mw", "capacity", "production_mw", "production")
+        cap = num(cap_raw)
+        use_raw = _pick(u, "consumption_mw", "consumption", "demand", "load")
+        use = num(use_raw)
         load = (use / cap) if cap > 0 else (1.0 if use > 0 else 0.0)
         util_status[name] = {"capacity": r1(cap), "consumption": r1(use), "load_pct": r1(load * 100)}
-        if cap <= 0 or load >= 0.95:
-            util_critical = True
+        source_electricity = source_aligned and name == "electricity"
+        fulfilled = u.get("fulfilled_consumption") if source_electricity else None
+        # The game totals wanted and fulfilled consumption in the same simulation statistics.
+        # Trade is a separate flow and does not get added to the already fulfilled total.
+        short_supply = (type(use_raw) in (int, float) and type(fulfilled) in (int, float)
+                        and 0 <= fulfilled < use_raw < float("inf"))
+        local_limit = cap <= 0 or load >= 0.95
+        if short_supply:
+            utility_limits_zoning = True
+            add("P0", "UTILITY_ELECTRICITY_CRITICAL", "critical",
+                f"电力欠供（实供 {fulfilled:g} / 需求 {use_raw:g}，游戏原始刻度）",
+                "核对断电片区线路、变电站及外部连接。恢复供电前不要新增住宅/工业分区")
+        elif local_limit:
+            utility_limits_zoning = True
+            imported, exported = u.get("import"), u.get("export")
+            if (source_electricity
+                    and all(type(v) in (int, float) for v in (cap_raw, use_raw, fulfilled, imported, exported))
+                    and 0 <= cap_raw < float("inf")
+                    and 0 < use_raw == fulfilled < float("inf")
+                    and 0 <= exported < imported < float("inf")):
+                util_status[name]["load_pct"] = None
+                add("P1", "UTILITY_ELECTRICITY_IMPORT_RELIANCE", "high",
+                    f"电力当前足额供应（实供 {fulfilled:g} / 需求 {use_raw:g}，净购电 {imported - exported:g}，游戏原始刻度）",
+                    "新增负荷前核对外联线路容量、备用供电与冬季峰值")
+                continue
+            supply_basis = "当期生产" if source_electricity else "容量"
             add("P0", f"UTILITY_{name.upper()}_CRITICAL", "critical",
-                f"{name} 负载 {r1(load*100)}%（容量 {r1(cap)} / 用量 {r1(use)}）",
+                f"{name} 负载 {r1(load*100)}%（{supply_basis} {r1(cap)} / 用量 {r1(use)}）",
                 f"立即扩容 {name} 或检修；在解决前不要新增住宅/工业分区")
         elif load >= 0.85:
             add("P1", f"UTILITY_{name.upper()}_HIGH", "high",
@@ -398,17 +425,24 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
             blocked.extend(["build_metro", "build_landmark", "build_university_hospital_big"])
         if runway is not None:
             if runway < 4:
-                add("P0", "BANKRUPTCY_RISK", "critical", f"预计 {round(runway,1)} 周耗尽现金（周平衡 {weekly_balance:,.0f}）",
+                add("P0", "BANKRUPTCY_RISK", "critical",
+                    f"预计不到 4 周耗尽现金（周数显示 {r1(runway)}，周平衡 {weekly_balance:,.0f}）",
                     "立即冻结非关键支出、提高税率/削减高 OPEX 服务；禁止新的高维护费建设")
                 blocked.extend(["new_high_density_district", "build_metro", "build_landmark", "build_university_hospital_big", "build_toll_free_transit"])
             elif runway < 8:
-                add("P1", "CASH_RUNWAY_LOW", "high", f"现金仅够约 {round(runway,1)} 周", "延期高维护费项目，只做低成本分期发育")
+                add("P1", "CASH_RUNWAY_LOW", "high", f"现金预计仅够 4 至不足 8 周（周数显示 {r1(runway)}）",
+                    "延期高维护费项目，只做低成本分期发育")
                 blocked.extend(["build_metro", "build_landmark"])
-        if opex_ratio is not None:
-            if opex_ratio > 1.0:
-                add("P0", "OPEX_EXCEEDS_INCOME", "critical", f"支出/收入 = {r1(opex_ratio*100)}% > 100%", "削减服务预算或提高税基；冻结所有扩张性支出")
-            elif opex_ratio > 0.85:
-                add("P1", "OPEX_RATIO_HIGH", "high", f"支出/收入 = {r1(opex_ratio*100)}%（>85% 红线）", "停止新增高维护费设施，优先提高就业/税基")
+        if expenses > 0 and expenses > income:
+            if opex_ratio is None:
+                message = f"收入 {income:,.0f}，支出 {expenses:,.0f}，收入无正值，无法计算支出/收入比"
+            else:
+                message = f"支出/收入超过 100%（约 {r1(opex_ratio*100)}%）"
+            add("P0", "OPEX_EXCEEDS_INCOME", "critical", message, "削减服务预算或提高税基；冻结所有扩张性支出")
+        elif opex_ratio is not None:
+            if opex_ratio > 0.85:
+                add("P1", "OPEX_RATIO_HIGH", "high", f"支出/收入超过 85%（约 {r1(opex_ratio*100)}%）",
+                    "停止新增高维护费设施，优先提高就业/税基")
             elif opex_ratio > 0.70:
                 add("P2", "OPEX_RATIO_WATCH", "medium", f"支出/收入 = {r1(opex_ratio*100)}%", "监控月度现金流，保持 ≥15% 盈余")
         if maint_ratio is not None and income > 0:
@@ -417,7 +451,7 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
             elif maint_ratio > 0.35:
                 add("P2", "MAINTENANCE_RATIO_HIGH", "medium", f"维护费/收入 = {r1(maint_ratio*100)}%（>35%）", "新增项目必须先算 OPEX；优先低成本分期建设")
         # cheap phased growth suggestions
-        if not util_critical and cash_ok(money, reserve, runway, balance):
+        if not utility_limits_zoning and cash_ok(money, reserve, runway, balance):
             if rci.get("residential", 0) >= 60:
                 add("P2", "ZONE_RESIDENTIAL_STEP", "medium", f"住宅需求 {rci['residential']}", "在已通水电道路的 6×6 网格内小批量划住宅（单次 ≤2 个街坊）")
                 allowed.append("zone_residential_small")
@@ -456,20 +490,24 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
             add("P1", "MICRO_HIGH_RENT_RISK", "high",
                 f"高租金压力（rent_burden={rent_burden}% / 投诉={high_rent_complaints}）",
                 "控地价防高租金逼走市民与蓝领：增加住房供给/小地块、提高土地用途混合、用税收与补贴精准调控，而非放任地价")
-        if import_risk:
-            add("P1", "MICRO_IMPORT_DEPENDENCE", "high", f"进口依赖 {import_dep}%（≥50%）",
-                "补贴/减税本地特产原料→加工→商业闭环，降低外部货运与企业进口成本")
         if unemployment >= 10.0 or mismatch:
             add("P1", "MICRO_UNEMPLOYMENT_SKILL_MISMATCH", "high",
                 f"失业 {unemployment}% / 技能错配={mismatch}", "按教育结构匹配商业/办公/工业分区；补中学/大学或调整产业")
         add("P2", "MICRO_FARE_FREE_TRANSIT_SUGGESTION", "medium", "无限模式引导建议",
             "对公交实行低票价/零票价并提高频次，降低小汽车出行；同步监测站台/车辆满载率避免爆满")
-        add("P2", "MICRO_TARGETED_TAX_SUBSIDY_SUGGESTION", "medium", "无限模式引导建议",
-            "用精准负税/补贴扶持本地供应链与低利润企业，用税收调控地价/租金，避免盲目全免税")
+        add("P2", "MICRO_TARGETED_TAX_SUBSIDY_SUGGESTION", "medium", "按财政面板可调类目评估税率",
+            "先核对相关类目的税基和财政影响。负税列为市政支出，调整后复测财政与供应变化")
     if high_rent_risk and mode == "finite":
         add("P1", "MICRO_HIGH_RENT_RISK", "high", f"高租金压力（rent_burden={rent_burden}%）", "增加中小户型/小地块供给，避免过早大面积推高密度豪宅")
-    if import_risk and mode == "finite":
-        add("P2", "MICRO_IMPORT_DEPENDENCE", "medium", f"进口依赖 {import_dep}%", "发展本地特产加工链，减少高价进口")
+    if import_risk:
+        if source_aligned:
+            message = f"可交易资源最高生产缺口率约 {import_dep}%（以供需缺口除以消耗量推算）"
+            action = "先在生产面板核对缺口资源、仓储与贸易，再评估本地供应、替代原料和货运条件"
+        else:
+            message = f"人工提供的进口依赖度 {import_dep}%"
+            action = "复核进口依赖的统计范围与成本，再评估本地加工链及货运条件"
+        priority, severity = ("P2", "medium") if mode == "finite" else ("P1", "high")
+        add(priority, "MICRO_IMPORT_DEPENDENCE", severity, message, action)
 
     def _order(p: dict) -> tuple:
         code = p["code"]

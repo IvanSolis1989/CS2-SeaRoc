@@ -229,21 +229,34 @@ def _scan_specialty_health(payload: Any) -> dict[str, Any]:
 def _payload_geometry_review(payload: Any) -> bool:
     if not isinstance(payload, dict):
         return False
-    if payload.get("manual_review_required") is True:
-        return True
-    for key in ("geometry_fidelity", "road_centerline_geometry"):
-        if str(payload.get(key) or "").upper() == "ENDPOINTS_ONLY":
+    for record in (payload, payload.get("summary")):
+        if not isinstance(record, dict):
+            continue
+        if any(record.get(key) is True for key in ("manual_review_required",
+                                                  "geometry_manual_review_required",
+                                                  "noise_manual_review_required")):
             return True
-    summary = payload.get("summary")
-    if isinstance(summary, dict):
-        if (summary.get("manual_review_required") is True
-                or summary.get("geometry_manual_review_required") is True
-                or summary.get("noise_manual_review_required") is True):
+        if any(str(record.get(key) or "").upper() in (
+                source_contract.GEOMETRY_FIDELITY_ENDPOINTS_ONLY, "UNOBSERVABLE", source_contract.UNOBSERVABLE)
+                for key in ("geometry_fidelity", "road_centerline_geometry", "noise_geometry_fidelity",
+                            "geometry_status")):
             return True
-        for key in ("geometry_fidelity", "road_centerline_geometry", "noise_geometry_fidelity"):
-            if str(summary.get(key) or "").upper() == "ENDPOINTS_ONLY":
-                return True
     return False
+
+
+def _verified_empty_road_network(data: dict[str, Any], schema: dict[str, Any]) -> bool:
+    if schema.get("schema_ok") is not True or schema.get("full_city_coverage") is not True:
+        return False
+    blocks = (schema.get("coverage") or {}).get("blocks") or {}
+    # These counts already passed the schema's type and coverage checks. roadsMatched
+    # includes every returned edge, including rail and other non-traffic networks.
+    roads = blocks.get("roads") or {}
+    graph = blocks.get("road_graph") or {}
+    traffic = data["traffic"]
+    return (roads.get("array_len") == graph.get("roadsMatched") == graph.get("city_traffic_roads") == 0
+            and data["road_graph"]["junctions"] == [] and traffic["worstRoads"] == []
+            and all(key not in traffic or type(traffic[key]) is int and traffic[key] == 0
+                    for key in ("cityRoadsAveraged", "roadsWithTraffic")))
 
 
 def _count_items(res: dict[str, Any]) -> dict[str, Any]:
@@ -420,6 +433,34 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
             health_blockers=["IDENTITY_REQUIRED"], build_blockers=["IDENTITY_REQUIRED"])
         return res
 
+    source_aligned = source_contract.is_source_aligned(data)
+    offline = bridge_offline or (isinstance(data, dict) and (
+        str(data.get("status") or "").upper() == "BRIDGE_OFFLINE" or data.get("bridge_offline") is True))
+    if suite == "full" and not syn and source_aligned and not offline:
+        # Formal live snapshots must be bound when captured, before any CLI comparison.
+        snapshot_identity = identity_of(data, city=city)
+        missing = validate_identity(snapshot_identity, require_revision=True)
+        invalid = []
+        for key in ("save_id", "run_id"):
+            value = data.get(key)
+            if value is not None and (not isinstance(value, (str, int)) or isinstance(value, bool)):
+                invalid.append(f"INVALID_{key.upper()}")
+        if data.get("synthetic") is not None and type(data["synthetic"]) is not bool:
+            invalid.append("INVALID_SYNTHETIC")
+        raw_revision = snapshot_identity["revision"]
+        if raw_revision is not None and not (raw_revision.isascii() and raw_revision.isdecimal()
+                                                and raw_revision.strip("0")):
+            invalid.append("INVALID_REVISION")
+        if missing or invalid:
+            status = "IDENTITY_MISMATCH" if invalid else "IDENTITY_REQUIRED"
+            errors = invalid + missing
+            return _base_result(
+                suite=suite, input_label=input_label, identity=snapshot_identity, city=city,
+                status=status, ok=False, pipeline_ok=False, city_health_ok=False,
+                build_allowed=False, identity_ok=False, identity_errors=errors,
+                error=f"{status}: 正式全城体检要求原快照保存有效的 save_id/run_id/synthetic/revision。",
+                health_blockers=[status], build_blockers=[status, *errors])
+
     # Explicit per-metric manual clearances (never implicit for synthetic data and never
     # a wildcard). Unknown / non-blind IDs are recorded and fail closed later.
     manual_errors_pre: list[str] = []
@@ -501,8 +542,7 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
             health_blockers=["IDENTITY_MISMATCH"], build_blockers=["IDENTITY_MISMATCH"])
 
     # BRIDGE_OFFLINE is evaluated before any old profile/timeseries/snapshot is consumed.
-    if bridge_offline or (isinstance(data, dict) and (
-            str(data.get("status") or "").upper() == "BRIDGE_OFFLINE" or data.get("bridge_offline") is True)):
+    if offline:
         return _bridge_offline_result(suite=suite, input_label=input_label, identity=identity)
 
     if suite == "full":
@@ -580,12 +620,11 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
     coverage_complete = False
     coverage_status = "UNKNOWN"
     full_coverage = False
-    geometry_manual_review = bool(
-        isinstance(data, dict) and (
-            source_contract.is_source_aligned(data)
-            or str(data.get("road_centerline_geometry") or data.get("geometry_fidelity") or "").upper()
-            == source_contract.GEOMETRY_FIDELITY_ENDPOINTS_ONLY
-            or data.get("manual_review_required") is True))
+    explicit_geometry_review = _payload_geometry_review(data) or (isinstance(data, dict) and any(
+        _payload_geometry_review(data.get(key)) for key in ("roads", "road_graph", "traffic")))
+    geometry_manual_review = source_aligned or explicit_geometry_review
+    road_geometry_not_applicable = False
+    road_geometry_input = data
 
     def maybe_manual_clear(e: dict[str, Any]) -> dict[str, Any]:
         if (e.get("metric") in manual_set
@@ -606,6 +645,7 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
     def run_step(step: str) -> None:
         nonlocal mode, mode_source, needs_confirm, schema_ok
         nonlocal coverage_scope, coverage_complete, coverage_status, full_coverage, geometry_manual_review
+        nonlocal road_geometry_not_applicable, road_geometry_input
         t0 = time.perf_counter()
         entry: dict[str, Any] = {"ok": False, "status": "ERROR"}
 
@@ -625,6 +665,15 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                 full_coverage = bool(
                     schema_ok and coverage_scope == "full" and coverage_complete is True
                     and str(coverage_status).upper() not in ("LEGACY_UNVERIFIED", "COVERAGE_INCOMPLETE"))
+                if (suite == "full" and full_coverage and source_aligned and not explicit_geometry_review
+                        and _verified_empty_road_network(data, res)):
+                    road_geometry_not_applicable = True
+                    geometry_manual_review = False
+                    # The normalized view labels source geometry as endpoints-only by default.
+                    # With no existing edges these two defaults do not describe any geometry.
+                    road_geometry_input = source_contract.normalize_snapshot(data)
+                    road_geometry_input.pop("geometry_fidelity", None)
+                    road_geometry_input.pop("road_centerline_geometry", None)
                 entry.update({"ok": schema_ok, "pipeline_ok": True,
                               "status": "OK" if schema_ok else "SCHEMA_ERROR",
                               "coverage_scope": coverage_scope,
@@ -660,7 +709,11 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                               "layer": res.get("layer"), "needs_user_confirmation": needs_confirm,
                               "save_id": res.get("save_id"), "run_id": res.get("run_id"),
                               "synthetic": res.get("synthetic"), "revision": res.get("revision")})
-                if res.get("manual_check_hint"):
+                if mode in ("finite", "unlimited") and res.get("unlock_all") is None:
+                    res["unlock_all_status"] = source_contract.UNOBSERVABLE
+                    entry["unlock_all_status"] = res["unlock_all_status"]
+                    entry["unlock_all_manual_check_hint"] = res.get("manual_check_hint")
+                elif res.get("manual_check_hint"):
                     entry["manual_check_hint"] = res["manual_check_hint"]
                 if status == source_contract.UNOBSERVABLE:
                     all_obs["game_economy_mode_unlock_all"] = maybe_manual_clear({
@@ -678,16 +731,25 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
             if step == "buildable":
                 res = find_buildable_zone.find_buildable(data)
             elif step == "road_hierarchy":
-                res = audit_road_hierarchy.audit(data)
+                res = audit_road_hierarchy.audit(road_geometry_input)
             elif step == "service_coverage":
                 res = check_service_coverage.check(data)
             elif step == "city_growth":
                 res = city_growth_check.check(data, mode=str(mode), mode_source=str(mode_source or "run_audit"))
             elif step == "multimodal_transit":
-                res = audit_multimodal_transit.audit(data)
+                res = audit_multimodal_transit.audit(road_geometry_input)
             elif step == "city_systems":
-                res = audit_city_systems.audit(data, mode=str(mode), mode_source=str(mode_source or "run_audit"),
-                                               city_log=REPO_ROOT / "logs" / "city-log.md")
+                growth = steps.get("city_growth", {})
+                growth_critical = (growth.get("health_findings") or {}).get("critical", [])
+                # Growth checks current source delivery before its capacity thresholds.
+                # Systems suppresses only that same current-delivery alert, if present.
+                growth_reported_electricity = growth.get("ok") is True and any(
+                    finding.get("code") == "UTILITY_ELECTRICITY_CRITICAL" for finding in growth_critical)
+                res = audit_city_systems.audit(road_geometry_input, mode=str(mode),
+                                               mode_source=str(mode_source or "run_audit"),
+                                               city_log=REPO_ROOT / "logs" / "city-log.md",
+                                               road_geometry_not_applicable=road_geometry_not_applicable,
+                                               report_current_electricity=not growth_reported_electricity)
             elif step == "forecast":
                 series: list[dict[str, Any]] = []
                 filtered_foreign = 0
@@ -751,7 +813,7 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                 else:
                     res = forecast_trends.forecast(
                         series, save_id=eff_save_id, run_id=explicit_run_filter,
-                        synthetic=syn, revision=eff_revision, strict_identity=True)
+                        synthetic=syn, revision=eff_revision, strict_identity=True, mode=mode)
                 for issue in res.get("identity_errors") or []:
                     if issue not in identity_errors:
                         identity_errors.append(str(issue))
@@ -892,6 +954,12 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                                   "确认后使用 --manual-check-confirm road_centerline_geometry。"),
         })
         runtime_blind_metrics.append("road_centerline_geometry")
+    elif road_geometry_not_applicable:
+        all_obs["road_centerline_geometry"] = {
+            "metric": "road_centerline_geometry", "domain": "路网",
+            "status": "NOT_APPLICABLE", "runtime_special": True,
+            "detail": "全城覆盖核验通过，道路及返回的路网图均为空，既有道路曲线复核不适用。",
+        }
 
     non_forecast_health_fail = sorted(
         name for name, st in steps.items()

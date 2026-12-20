@@ -1,6 +1,6 @@
 # 12 旅游、休闲与吸引力（tourism-leisure-agent）
 
-> 状态：**DRAFT / 待复审**（以 2026-12-20 封板版为历史基线；本轮修订待独立五维复审与总索引验收）。
+> 状态：**DRAFT / 五维复核及离线回归通过，待实机验收**（以 2026-12-20 封板版为历史基线；本轮实机验收待完成）。
 > 加载纪律：仅引用本册 + `docs/manual/INDEX.md` 仲裁金字塔；1 格 = 8 m，最大可生长地块 6×6 格；标准/论文须经 `docs/standards/CS2_CONVERSION_MAP.md` 转换；只写 CS2 实际模拟可落地的机制、字段与概念。
 > 数据纪律：快照/面板缺失即 `UNOBSERVABLE_MANUAL_CHECK` + 人工面板提示，禁止按 0 或“绿灯”处理；按 T0–T5 审查，触发适用类型时执行 TIA。
 
@@ -34,35 +34,35 @@
 | 旅游消费/财政 | 游客在商业消费、支付公交票价；商业需求受 `Tourists` 因子影响；预算只给分类收支，不单列旅游收入。[机制: cities2-kb:Tourism; 工具: budget] | 旅游收益通过商业税基/费用/公交票款回流；OPEX/维护/淡季亏损要纳入财政评估。 |
 | Park Adventures（已发布；存档授权待核） | 扩展包提供 `Park District`，可与普通行政区重叠；四类主题为城市公园、动物园、自然保护区、游乐园。`Manage Park` 面板提供 `Economy`、`Rating`、`Statistics`、`Unlocks`、`Policies`；可设票价、员工/维护预算与开闭。 | 在已启用 DLC 的存档核园区收支、访客到达方式、拥挤、维护与评级。园区费用/维护在预算面板列 `Park Fees`、`Park District Upkeep`；锁定 MCP 未专门登记这些字段。 |
 
-- **原版公园维护（1.7.0f1）**：Parks & Recreation 在里程碑 2 解锁。维护影响设施效率，官方说明维护高于 75% 保持完整效率，低于 80% 会触发车辆派遣；维护库可分配服务区，车辆沿道路运行。看设施面板与 `Low maintenance` 再决定调度；脚本几何初筛独立于这些游戏阈值。
+- **原版公园维护（1.7.0f1）**：Parks & Recreation 在里程碑 2 解锁。维护高于 75% 保持完整效率，低于 80% 触发车辆派遣；维护库可分配服务区，车辆沿道路运行。实机留存同一设施的维护值、效率、`Low maintenance` 通知和实际派车路径，脚本几何初筛单列。[1.7.0f1 更新公告](https://store.steampowered.com/news/app/949230/view/704412002724873322)
 
 ### 1.2 快照字段、代理与盲区
 
 | 类别 | 字段/工具（直接可读） | 状态/边界 | 用法 |
 |---|---|---|---|
 | `services` | `services.electricity{production,consumption,fulfilledConsumption,batteryCharge,batteryCapacity,import,export}`；`services.water{freshCapacity,freshConsumption,sewageCapacity,sewageConsumption,freshImport,freshExport,sewageExport}`；`services.garbage.accumulationRate`。[工具: source_contract.py/validate_snapshot_schema.py] | source_direct；`services` **无旅游/酒店/休闲字段**；说明写明医疗/教育覆盖等目前查 statistics，旅游专项不在服务块。 | 扩容景点/酒店群前先核水电/污水/垃圾余量；不是旅游 KPI。 |
-| `tourism/leisure` | 快照无旅游/休闲专用块；`audit_city_systems.py` 从 `leisure`（venues/attractions/parks）计算使用率；采信须有显式 `visitors`/`visitor_count` 与正的 `capacity`。[工具: audit_city_systems.py] | `leisure_venue_capacity_visitors` 为 **blind**；正式 source-aligned 契约无该块，缺失时 `leisure_status=UNOBSERVABLE`、计数为 null；手动补录仅诊断、不得冒充 source_direct 绿灯。 | 人工查游戏内『公园/休闲/旅游』/City Statistics 面板；记录容量/访客/日期与 revision；缺失标 `UNOBSERVABLE_MANUAL_CHECK`。 |
+| `tourism/leisure` | 快照无旅游/休闲专用块；`audit_city_systems.py` 从 `leisure`（venues/attractions/parks）计算使用率；采信须有同一场馆同一时点实读的非负访客数 `visitors`/`visitor_count` 与正的 `capacity`，两者均须有限。[工具: audit_city_systems.py] | `leisure_venue_capacity_visitors` 为 **blind**；正式 source-aligned 契约无该块，缺失时 `leisure_status=UNOBSERVABLE_MANUAL_CHECK`、计数为 null；手动补录用于诊断。 | 查场馆面板，记录容量、访客、游戏日期与 revision。实读 0 名访客可入算式；访客或有效容量缺失时标 `UNOBSERVABLE_MANUAL_CHECK`。 |
 | 使用率代理 | 有数据时：`visitors/capacity > 90%` 记 `LEISURE_OVERCROWDED`（medium）；`< 10%` 记 `LEISURE_UNDERUSED`（low）。[工具:T4 audit_city_systems.py] | 仅 **T4 代理**，不是 LB/T 034 国标值；无数据不得伪造；这两个值用于项目初筛，游戏自己的拥挤通知另行记录。 | >90% 分流/增容/增接驳；<10% 先查可达性/季节/票价/吸引力，不盲目新建同质景点。 |
 | `hotel/Lodging` | 住宿企业属于商业；建筑 `prefab` 只能定位可识别的特定酒店资产，普通商业建筑的实际租户另核。 | 需要客房和入住信息时先查当前版本 Tourism/城市统计面板。价格、营收、完整酒店名录无已核 MCP 快照字段；面板也无对应项时保留盲区。 | 商业需求 `Tourists` 表示游客对需求的影响，不能当作酒店入住率；按同季节比较商业占用和游戏面板统计。 |
 | 商业需求 | `demand.commercial.factors.Tourists`（游客因子）；`demand.commercial.companyDemand`（可超 255）与 `buildingDemand`（内部 0–255 标尺，勿混尺度）。[工具: source_contract.py; 机制: v1.7] | source_direct 因子；仅表示需求方向/强弱，不等于游客数或酒店入住率。 | 吸引力/游客起势时看 Tourists 因子是否转正并带动商业需求；无商业需求时先补吸引力/可达性，勿硬塞酒店。 |
 | `zoning` | `zoning.scope/zonableCells/zonedCells/byZone{<zone>:{cells,occupied,empty}}`；`zone_types` 目录。[工具: cs2_zoning] | source_direct 格数统计；无地块多边形（blind）；支持 Commercial Low/High 等实际 zone key。 | 查商业区占用/空置、居住与商业配比；商业空地多先查需求/吸引力/道路，不缺酒店就先不扩商业。 |
 | `land value` | `gridmaps.landValue` 为 source_direct 栅格：`layer/textureSize/worldMin/worldMax/cellSize/unit/values[]`；`gridmaps_summary.landValue` 给 max/mean/peak_xz/cells；`demand.residential.factors.lowDensity.LandValue` 为住宅低密需求因子。[工具: source_contract.py] | 原始地价栅格不是 0–100 指数；无逐地块实体归属；`land_value_index` 为时序/工具指标（默认预警 >150），仅在时序提供该 metric 时由 `forecast_trends.py` 判读。[工具:T4] | 同一片区比较同口径地价栅格和住宅需求因子；联 05 核分区供给，联 06 核分类税率及财政。 |
-| `rent/可负担` | `forecast_trends.py` 默认阈值 `high_rent_pct > 35`、`land_value_index > 150`、`cash < 0`；`labor.homelessCitizens/homelessnessRate`、`city_overview.averageHappiness/averageHealth` 为 source_direct。[工具:T4] | `company_rent_profit_complaints`（企业租金/利润/投诉）与 `building_occupancy_households` 为 **blind**；`city_growth_check` 的 `micro.rent_burden_pct/high_rent_complaints` 属手动/诊断输入，不属 source_contract 直读指标，不得冒充 source_direct 绿灯。 | 旅游升温后持续看地价/租金/无家可归/幸福度；企业租金负担 ≥40% 或利润率 ≤0 同片区 ≥3 家触发 `HIGH_RENT_LOW_PROFIT_CLUSTER`；micro 口径 rent_burden ≥35% 或投诉 ≥5 为高租金风险（须人工面板核验）。 |
+| `rent/可负担` | `forecast_trends.py` 默认阈值 `high_rent_pct > 35`、`land_value_index > 150`；`labor.homelessCitizens/homelessnessRate`、`city_overview.averageHappiness/averageHealth` 为 source_direct。[工具:T4] | `company_rent_profit_complaints`（企业租金/利润/投诉）与 `building_occupancy_households` 为 **blind**；`city_growth_check` 的 `micro.rent_burden_pct/high_rent_complaints` 属手动/诊断输入，不属 source_contract 直读指标，不得冒充 source_direct 绿灯。 | 旅游升温后持续看地价/租金/无家可归/幸福度；企业租金负担 ≥40% 或利润率 ≤0 同片区 ≥3 家触发 `HIGH_RENT_LOW_PROFIT_CLUSTER`；micro 口径 rent_burden ≥35% 或投诉 ≥5 为高租金风险（须人工面板核验）。 |
 | `traffic` | `traffic.cityTrafficFlowPercent/cityTrafficVolume/cityRoadsAveraged/congestedRoads/bottlenecks{count,lanes,items}/worstRoads`；`transit_stops`（type/passenger/outsideConnection/position/lines 等）；`transit_lines`（线路/站点/车辆）。[工具: source_contract.py] | source_direct/derived；**无法从快照分离游客车流/公交流量**；`transit_daily_riders_capacity` 为 blind（无逐线日客流/日运力）；`v_c/排队米数` blind → 人工看道路面板。 | 用 flowPercent/bottlenecks/worstRoads 与公交线路利用率 >90%/<30%（`audit_multimodal_transit.py` 显式输入）监测旅游交通；无游客专属流量时人工观察+对比节假日/季节时序。 |
-| `budget` | `budget.totalIncome/totalExpenses/totalTaxIncome/balance/moneyDelta/income{...}/expenses{...}`；`cs2_get_taxes`（allowedRange/stalenessWarning）；`service_budgets.services[]`（name/budgetPercent/efficiencyPercent/estimatedUpkeep/buildings）。[工具: source_contract.py] | source_direct；预算**无单列“旅游收入/景点维护”科目**，公园/地标维护费细分需人工看服务预算；启用 DLC 时另查园区 `Park Fees` 与 `Park District Upkeep`（主维护费 exact 为 blind）。 | 看商业税/费用/公交票款与 ServiceUpkeep/OPEX：>70% 观察、>85% 停新增高维护费、>100% 冻结扩张；`cash<0` 先停非必要 CAPEX；冷却期内只看不动。 |
+| `budget` | `budget.totalIncome/totalExpenses/totalTaxIncome/balance/moneyDelta/income{...}/expenses{...}`；`cs2_get_taxes`（allowedRange/stalenessWarning）；`service_budgets.services[]`（name/budgetPercent/efficiencyPercent/estimatedUpkeep/buildings）。[工具: source_contract.py] | source_direct；预算没有单列旅游收入或景点维护。公园/地标维护费的细分查服务预算；启用 DLC 时另查 `Park Fees` 与 `Park District Upkeep`。 | 同一游戏月对照商业税、服务费、公交票款与支出。`finite` 按 §3.6 的 OPEX 和现金门禁执行；`unlimited` 记录预算与维护，T0 审批和 T1 生命线红线仍适用。 |
 | 季节/天气/风向 | `/state`、`city_overview` 只给 `gameYear/gameDateTime`；无温度/季节/风向字段（`downwind_weather_temperature` blind）。[工具: source_contract.py] | 不可直读；不能按 0 当“无影响”。 | 记录游戏日期；人工看天气/旅游面板并做同季节跨年对比；提案卡注明季节不确定性与室内/户外备份。 |
 
 > 说明：`buildings` 仅给 entity/prefab/isSubBuilding/position，无入住率/酒店客房数/景点容量；`transit_lines` 不含日客流；`services` 不含旅游；`leisure` 为盲区代理——以上均按 `source_contract.py` / `docs/capability-truth-matrix.md` 口径，不得用估算值冒充 schema 直读。
 
 ### 1.3 快照采集与人工核验清单
 
-- **必采 source_direct/derived**：`city_overview`（population/gameYear/gameDateTime/averageHappiness/averageHealth/money）、`demand`（commercial factors.Tourists；residential factors.lowDensity.LandValue；buildingDemand/companyDemand 分列）、`zoning.byZone` 商业 Low/High 占用与空置、`gridmaps.landValue` 与 `gridmaps_summary.landValue`、`budget`/`service_budgets`、`services` 水电污水垃圾、`traffic`（flowPercent/bottlenecks/worstRoads）、`transit_stops`/`transit_lines`、`buildings` prefab/position、`labor`（unemployed/homeless/jobs/ageStructure）、`statistics`（已有类型）。
+- **必采 source_direct/derived**：`city_overview`（population/gameYear/gameDateTime/averageHappiness/averageHealth/money）、`demand`（commercial factors.Tourists；residential factors.lowDensity.LandValue；buildingDemand/companyDemand 分列）、`zoning.byZone` 商业 Low/High 占用与空置、`gridmaps.landValue` 与 `gridmaps_summary.landValue`、`budget`/`service_budgets`、`services` 水电污水垃圾、`traffic`（flowPercent/bottlenecks/worstRoads）、`transit_stops`/`transit_lines`、`buildings` prefab/position、`labor`（`employed`、`unemploymentRate`、`homelessCitizens`、`homelessnessRate`、`jobs`、`ageStructure`）、`statistics`（已有类型）。
 - **必查人工面板（快照无直读字段）**：游戏内『旅游』面板/城市统计的酒店客房已用/可用与入住情况；『公园/休闲/旅游』面板的场馆容量、访客/使用率与拥挤；地价/地租图层与地块提示；季节/天气与游戏日期；企业租金负担/利润率/投诉；景点/酒店周边道路拥堵、噪声/污染视图；Park Adventures 公园盈亏/票价/员工/维护/评分（仅如拥有且实测）。
 - **身份绑定**：人工面板数值须记录 `save_id`/`run_id`/`synthetic`/`revision`/游戏日期与核验人，来源标 `manual_game_panel`，不得写进 `raw_*.json` 冒充 `source_direct`，不得进入 `source_aligned` 正式绿灯证据链。
 - **缺失处理**：任何关键字段缺失（酒店客房、休闲容量/访客、季节天气、企业租金利润等）在该项输出 `UNOBSERVABLE_MANUAL_CHECK` + `manual_check_hint`；禁止填 0、禁止以“未报问题”当作正常。
 - **revision 纪律**：人工改造/施工/拆改或换存档后递增 `revision`，旧 revision 的地价/旅游/交通产物失效，须全量重扫并按新 revision 重跑审计；不得用旧地价或旧游客面板给新方案背书。
 - **逐线公交数据**：`transit_lines.usage` 能驱动 >90%/<30% 的瞬时载荷提示。判断持续拥挤、低效与调整班次前须复核时段和候车；逐线日客流与日运力要另有同周期记录，证据不足时保持盲区。
-- **`leisure` 数据来源**：仅当诊断输入显式提供 `venues/attractions/parks` 含 capacity 与 visitors 时才计算 T4 代理；正式 source-aligned 契约不含该块，`leisure_status=UNOBSERVABLE` 时计数 null 属预期，不是“0 个拥挤场所”，也不得把补录包装成 `source_direct` 绿灯。
+- **`leisure` 数据来源**：仅对符合 §1.2 双字段条件的场馆计算 T4 代理。正式 `source_aligned` 快照缺少该块时，`leisure_status=UNOBSERVABLE_MANUAL_CHECK` 且计数为 null；补录产物按诊断用途留证。
 - **酒店识别边界**：`buildings` 的 prefab 关键词只作间接线索，不等于官方酒店统计；酒店是否在商业区生成、是否提供 Lodging 住宿以及客房占用，须人工看旅游/商业面板与建筑信息确认，禁止用 prefab 计数冒充酒店客房数。
 - **地价/租金指标**：`land_value_index` 与 `high_rent_pct` 是时序/预测阈值指标（默认 >150/>35），不是 `gridmaps.landValue` 原值或本地地价等级；缺少时序 metric 时不得声称阈值已过/未过，改人工记录并注明数据缺口。
 - **季节/天气**：`/state` 无季节/温度/风向字段；只能以 `gameYear/gameDateTime` 记录日期、人工观察天气与旅游面板并做同季节对照，禁止自造季节系数或“冬季必然 -X%”结论。
@@ -129,7 +129,7 @@
 
 ### 3.5 容量/分流监测与地价/财政联动
 
-- **容量监测口径**：仅当同一轮人工补录景点的显式访客值和正容量都有依据时，才使用 >90% 过载 / <10% 低效代理。脚本会把缺访客数默认成 0，因此缺任一字段时忽略对应使用率，标 `UNOBSERVABLE_MANUAL_CHECK` 并留游戏面板、日期与存档身份。
+- **容量监测口径**：同一场馆、同一时点的显式访客数和有效容量均有依据时，才使用 >90% 过载或 <10% 低效代理。实读 0 可判低使用；缺任一项则标 `UNOBSERVABLE_MANUAL_CHECK`，保留面板、游戏日期和存档身份。
 - **>90% 项目过载提示**：先用当前访客、容量和 `Too crowded` 通知确认持续拥挤，再试分散景点或补公交/轮渡运力；复核供水、垃圾、停车和道路瓶颈后决定扩容。
 - **<10% 低效处置**：先查步行/公交可达性（公园项目几何覆盖，分级专项按 §3.1）、吸引力/类型错配、季节/天气（雨天/淡季）、维护/票价/开放状态与相邻污染/噪声；不盲目新建同质公园/景点；空置设施先提升可达性或改用途。[工具:T4 audit_city_systems.py]
 - **早干预（项目做法）**：跨时段观察候乘和场馆拥挤，必要时先分散访客目的地和补接驳。LB/T 034 附录 B 的定量值未纳入；启用 Park Adventures 时另按园区面板核票价和开闭成效。
@@ -137,7 +137,7 @@
 - **瓶颈前置核验**：景点/酒店群/旅游枢纽扩容前逐项核 `services` 水电余量、污水/垃圾、道路与公交余量、停车、噪声/污染缓冲、公园/避难空间、居民住房与地价；任一关键项缺失或为负则暂停/缩小规模并人工核验，不得以“旅游正外部性”强行放行。[工具: services/traffic/budget; 国标: LB/T 034-2014 概念; 人工接管]
 - **地价/租金外溢监测**：旅游升温后按同一 revision/run 跟踪 `gridmaps.landValue` max/mean/peak_xz、`demand.residential.factors.lowDensity.LandValue`、`land_value_index`（>150 预警）、`high_rent_pct`（>35 预警）、`labor.homelessCitizens/homelessnessRate`、企业 `HIGH_RENT_LOW_PROFIT_CLUSTER`（租金负担 ≥40% 或利润率 ≤0 同片区 ≥3 家）；`company_rent_profit_complaints` 等盲区人工查经济面板。[工具:T4 forecast_trends.py/audit_city_systems.py; 论文: Tourism Activity & Housing Market 2024 概念]
 - **地价与分区复核**：地价变化或告警与同一片区的 `gridmaps.landValue`、可建区、住宅与商业分区占用和实际建成量交叉核验。05 据此评估分期补充住房或商业，06 核拟调的分类税率及全类别财政影响。按新 revision 复测，并遵守冷却期。[本手册 05/06；工具: source_contract.py / forecast_trends.py]
-- **财政与冷却纪律**：预算看 `budget` 收支与 `service_budgets` 维护/效率；OPEX 月支出/收入 >70% 观察、>85% 停止新增高维护费设施、>100% 冻结扩张性支出、`cash<0` 先停非必要 CAPEX；调税/票价冷却 2 个月（影响 cash、land_value_index、high_rent_pct），新轨交/立交 3 个月（影响 land_value_index、high_rent_pct），冷却期标 `IN_COOLDOWN` 只观察（T1 存亡红线除外）。[工具:T4 forecast_trends.py/city_growth_check.py; 06 分册]
+- **财政与冷却纪律**：预算看 `budget` 收支与 `service_budgets` 维护/效率；`finite` 执行 §3.6 的 OPEX 和现金限制，`unlimited` 保留预算绩效观察；调税/票价冷却 2 个月（影响 cash、land_value_index、high_rent_pct），新轨交/立交 3 个月（影响 land_value_index、high_rent_pct），冷却期标 `IN_COOLDOWN` 只观察（T1 存亡红线除外）。[工具:T4 forecast_trends.py/city_growth_check.py; 06 分册]
 - **旅游财政复核**：用预算面板查看商业税、票款和维护费，和 06 一起复核分类税率及整体支出。按 05 核实际住房与商业供给，并在两种经济模式保留地价、交通和 OPEX 的项目告警。[本手册 05/06]
 
 ### 3.5.1 旅游热度与市民场馆使用的对照诊断
@@ -157,8 +157,8 @@
 | 休闲使用率 <10% | `LEISURE_UNDERUSED`（low，仅数据存在时 T4 代理） | 先查公园覆盖（默认 300 m，分级专项按 §3.1）、公交接驳、景点类型错配、季节/雨天、票价/维护/开放状态；不新建同质设施；空置持续评估改用途。 |
 | 旧稿户外/室内百分比 | 无脚本/国标依据，已删除 | 仅在有 `leisure` 数据时按 >90%/<10% T4 代理；无数据人工核验。 |
 | 地价/租金预警 | `land_value_index >150` 或 `high_rent_pct >35`（`forecast_trends.py` 默认 T4，仅时序有该 metric 时） | 与地价栅格、住宅和商业分区供给交叉核验；拟调税率时由 06 核对应整个税类及财政影响。冷却期内记录 `IN_COOLDOWN`。 |
-| 企业高租金/低利润集群 | `HIGH_RENT_LOW_PROFIT_CLUSTER`（租金负担 ≥40% 或利润率 ≤0；同片区 ≥3 家 high，否则 medium） | 先增住房/商业用地供给与可达性，对本地供应链精准减税/补贴；`company_rent_profit_complaints` 缺失时人工查经济面板后复核。 |
-| 财政/预算告警 | OPEX 月支出/收入 >70%（观察）、>85%（停新增高维护费）、>100%（冻结扩张）；`cash<0` 为 T1 红线（`forecast_trends.py`） | 暂停新增地标/景点/酒店群等扩张性支出，优先保生命线/既有服务；T1 现金红线立即处置并回报；恢复后再按新 revision 复评。 |
+| 企业高租金/低利润集群 | `HIGH_RENT_LOW_PROFIT_CLUSTER`（已核租金负担 ≥40% 或已核利润率 ≤0；同片区 ≥3 家 high，否则 medium）。缺利润时保留未知，避免把租金告警计作亏损企业。 | 先核住房/商业供给、可达性与本地供应链；缺 `company_rent_profit_complaints` 时人工查经济面板。拟调税或采用负税时由 06 核整个适用税类与预算，涉及工业资源分类时与 11 联审。留调整前后同口径的游戏月数据、存档身份与分类税率面板。 |
+| 财政/预算告警 | `finite` 的同一游戏月支出/收入 >70% 观察，>85% 停新增高维护费，>100% 冻结扩张；`cash<0` 停非必要 CAPEX 并按 06 处置。`unlimited` 记录预算和维护。 | 两种模式均先保 T1 生命线与既有服务，触发 T0 按审批办理。预算复核用 06 的同周期口径，恢复后按新 revision 复评。 |
 | 季节/天气异常 | 无温度/季节字段，人工面板+同季节对照 | 记录日期与观察；比较同季节/恢复常态后的使用率与流量；不得据单月阴雨/酷热直接永久拆改或扩建。 |
 
 ### 3.7 实施与验收顺序（跨局）
@@ -183,7 +183,7 @@
 - **场所面板与快照边界**：原版 1.7 的场所面板显示当前访客和容量，含可接待访客的商业休闲场所。`Tourist Appeal` 表示旅游吸引力。锁定 MCP 快照缺少场所当前访客、容量和逐场所历史，也无法从场所访客或道路流量分离游客子群；人工读取同一时点的面板可用于当前容量核验。
 - **其他锁定快照盲区**：酒店客房及入住情况、游客 OD、游客专属车流、`high_rent_pct` 原值、企业租金/利润率/投诉、建筑入住及岗位总量、逐线日客流和精确维护费分项。按已提供的游戏面板或其他证据核对，缺证标 `UNOBSERVABLE_MANUAL_CHECK`。
 - **Park Adventures 边界（如拥有/未确认）**：基础版 12 分册规则不依赖该扩展包；如拥有且当前版本可用，才按实测记录票价/员工预算/维护/评分/园区盈亏；未拥有或未实测不得引用其建筑、票价、客流或盈亏数字，不得把 DLC 内容写成基础版硬要求。[机制: cities2-kb:Park Adventures; 未确认]
-- **数据口径边界**：旧版/legacy 或人工补录 `leisure` 仅作诊断，不得冒充 source-aligned 直读；source-aligned 快照中 `leisure_status=UNOBSERVABLE` 时计数为 null，不是 0%；`gridmaps.landValue` 原值不等于 `land_value_index`；`demand.buildingDemand` 0–255 标尺不得与 `companyDemand` 或百分比混比；`transit_lines` 无日客流，不伪造 `daily_riders`。[工具: source_contract.py]
+- **数据口径边界**：旧版或人工补录的 `leisure` 仅作诊断。正式快照对应的审计产物在 `leisure_status=UNOBSERVABLE_MANUAL_CHECK` 时计数为 null。`gridmaps.landValue` 原值与 `land_value_index` 分列，`demand.buildingDemand` 采用 0–255 标尺，`daily_riders` 须另有逐线日客流证据。[工具: source_contract.py]
 - **审批边界**：大型景点/地标/酒店群/旅游枢纽、滨水/天际线/历史风貌/大型公园占用、水坝/海岸/地形平整、新建片区总规、拆改建成区均属 T0/重大；不得以“快反射”绕过 TIA、T0 与 2D 视觉复核。
 
 ### 4.1 盲区替代测量矩阵（只用可核证据，不造字段）
@@ -217,7 +217,7 @@
 | 02 轨交公交 | 旅游集散枢纽及公交/轨道/轮渡接驳，核实际步行距离、换乘与班次。在可核的日客流/日运力或利用率数据上应用 02 的 >90%/<30% 诊断。 |
 | 03 慢行停车 | 酒店/景点/公交站连续步行与过街、停车截流与 P+R、景区外围停车换乘、避免停车场挤占滨水/公园核心；15 分钟可达性；慢行/过街细则以 03 为准。 |
 | 05 用地住房 | 核实际经营 `Lodging` 的商业用地、地价栅格、可建区及住宅/商业分区供给；按方案类型核 TIA。 |
-| 06 经济财政 | 商业税基/费用/公交票款、`budget`/`service_budgets` OPEX 监控、游戏内税率、服务费、补贴及贷款、调税/票价与轨交冷却（2/3 月）、`land_value_index`/`high_rent_pct` 时序告警与 T1 红线优先；旅游补贴不得长期补贴空置设施。 |
+| 06 经济财政 | 复核商业税基、费用、公交票款与 OPEX。拟调税或采用负税时核整个适用税类、预算和后续读回；调税/票价与轨交冷却分别为 2/3 个月。按资金模式与 T1 红线处理财政告警。 |
 | 08 社会服务 | 公园层级/服务覆盖/福祉、居民日常休闲优先、15 分钟生活圈、休闲拥挤与福祉/犯罪低福祉链路（旧稿 85%/70% 阈值已删除）、避难/开敞空间共用；公园容量与福祉细则以 08 为准。 |
 | 10 设计政策性能 | 大型地标/滨水/天际线/历史风貌/地标形态走 T0 人类审批与 2D 视觉复核；城市设计留白/视线/绿量不能牺牲；大型景区/节庆峰值前评估算力/寻路性能红线（以 10 为准）。 |
 | 14 航空水运 | 机场/港口/轮渡码头作为旅游门户：选址避居住/水源/生态敏感岸线、噪声/污染缓冲（工具 NOISE_BUFFER/POLLUTION_BUFFER）、陆侧公交/轨道/停车集散与岸线 T0；不在 12 复制机场/港口工程规则。 |
@@ -238,7 +238,7 @@
 - 先定大型景点/地标规模再补承载力；只看空间面积或单一“人数上限”，不看道路/公交/停车/供水供电/垃圾/污水/噪音/住房短板。
 - 数据缺失时把 `leisure`、酒店入住、游客量、季节天气按 0 报正常或伪造百分比；把 `leisure` 旧版/手动补录当 source-aligned 绿灯；把 `gridmaps.landValue` 当 0–100 指数或伪造 `land_value_index`。
 - 把早干预理念或 >90%/<10% T4 代理写成“国标强制阈值/自动票务闸机”；把承载量公式、m²/人、绿化比例、游客问卷写进游戏硬规则。
-- 只看游客或商业收益，漏查地价栅格、实际住宅/商业供给与维护费；用无限金钱掩盖 OPEX 风险。
+- 只看游客或商业收益，漏查地价栅格、实际住宅/商业供给与维护费；`unlimited` 下仍收集维护费及预算数据，按服务实际表现评估方案。
 - 无季节/室内备份，全押户外单一景点；雨天/淡季空置后又继续新建同质公园/景点，不先查可达性/票价/天气。
 - 忽略冷却期，因短期波动在 2/3 月内反复调税/票价或拆建；把早干预概念或 `IN_COOLDOWN` 状态当不存在。
 - 工业旅游侵入污染/噪声缓冲、货运走廊或替代主导产业；把园区防护绿带/生态保育区当旅游景点。
@@ -255,7 +255,7 @@
 - **酒店随商业需求出现**：初期只按需求开低密度商业（居民日常商业优先），不预留大片商业地等酒店；当 `demand.commercial.factors.Tourists` 转正、吸引力公园/场馆开始吸引游客、商业占用稳定后再评估酒店/混合商业与公交接驳；不强行建高密商业/独立酒店区。[机制: cities2-kb:Tourism; 工具: demand/zoning]
 - **基础生命线与交通先行**：任何景点/酒店/商业扩张前先核 `services` 水电/污水/垃圾余量与公交站/道路连接；小游园与公交站、诊所、小学同片区布置；慢行连通与停车不占公园/滨水核心。[工具: services/check_service_coverage.py; 08 分册]
 - **小规模试点与观察**：一次只试点 1 处小型休闲/景点或 1 条接驳线，绑定 save_id/run_id/synthetic/revision 采基线；观察 `traffic`、商业占用、地价 `landValue` 摘要与人工公园/旅游面板；出现 >90% 拥挤先增班次/分流，出现 <10% 低效先查可达性，不追加同质项目。[工具:T4 audit_city_systems.py; 人工接管]
-- **盲区与 bootstrap 纪律**：0–5000 人阶段 `leisure`/酒店客房/游客面板仍无快照直读，一律 `UNOBSERVABLE_MANUAL_CHECK`；`check_service_coverage` 无需求点仅人口 0–5000 且确无需求点才 `BOOTSTRAP`（不得当作 100% 覆盖绿灯）；其余缺需求点/人口缺失/超 5000 为 `DATA_MISSING` 并补采后重跑。[工具: check_service_coverage.py/source_contract.py]
+- **盲区与 bootstrap 纪律**：0–5000 人阶段 `leisure`/酒店客房/游客面板仍无快照直读，一律 `UNOBSERVABLE_MANUAL_CHECK`；`check_service_coverage` 仅在确认零居民且无需求点时为 `BOOTSTRAP`；已有居民却无需求点或人口缺证为 `DATA_MISSING`，补采后重跑。[工具: check_service_coverage.py/source_contract.py]
 - **升级触发**：按游戏里程碑和实际可用资产推进。比较 `Tourist Appeal`、商业需求、当前休闲使用、接驳负载与 OPEX；重大项目按适用 TIA 和 T0 审批，不以人口 5000 当游戏解锁条件。
 
 ### 7.1 0–5000 人阶段验收清单
@@ -264,7 +264,7 @@
 - [ ] 居民公园/小游园覆盖与 15 分钟服务盲区按 08 分册先补齐；未用防护绿地、附属绿地或生态保育区充数，公园/避难空间未被商业/停车挤占。
 - [ ] 未新建大型地标/景点群/酒店群/机场港口；若试点 1 处小型休闲/景点，已记录人工公园/旅游面板容量/访客与游戏日期，且无 >90% 过载/大面积闲置。
 - [ ] 商业仅按真实需求与吸引力求开商业区；无酒店时已核实是 `Tourists` 因子/吸引力/可达性不足，而非把“没建酒店建筑”当问题。
-- [ ] `services` 水电/垃圾/污水余量与 `budget` OPEX 不超过观察/停止线；`traffic` 无旅游/新增商业导致的新瓶颈；基础公交站/慢行连通已核对。
+- [ ] 按 07 核水电、垃圾和污水余量，按 §3.6 的资金模式规则复核 OPEX，已核新增商业/旅游对路网、公交站与慢行连接的影响。
 - [ ] 盲区项全部标 `UNOBSERVABLE_MANUAL_CHECK` 并附人工面板提示，未按 0/绿灯处理；未超 5000 人口误用 BOOTSTRAP 伪称覆盖达标。
 
 ## 8. 来源、阅读证据与已知边界
@@ -278,7 +278,7 @@
 - 复核与边界记录：
   - `READING_LEDGER.json` 已登记完整阅读覆盖与论文笔记 `docs/papers/reading-notes/06-industry-tourism-economy.md`；OCR 标准（LB/T 034、CJJ/T 85、GB 55014）仍仅使用概念、不引用未视觉复核的精确数值。
   - 转换卡已追加到 `CS2_CONVERSION_MAP.md` §3.3/§6；已通过独立红队五维复核（P0=0/P1=0）并封板，后续变更须重新审计。
-  - 实机核验（按当前存档版本/DLC；盲区/版本敏感项，不阻断离线封板）：酒店在低/高密商业与 Signature 商业建筑中的实际生成/面板客房使用；Park Adventures 是否拥有及实际公园经济/票价/员工/维护/评分机制；`demand.commercial.factors.Tourists`、`gridmaps.landValue` 摘要、`leisure` 审计输入与 `land_value_index`/`high_rent_pct` 的产出链路；季节/天气对游客量与休闲使用的影响；锁定 MCP 将 `TouristCount` 列为 `cs2_statistics` 候选类型，有返回且口径明确再用 `current`/`values` 作为全城游客趋势，无返回保留人工面板；该总数不用于逐线路、逐场馆或酒店验收。
+  - 实机核验（按当前存档版本/DLC）：酒店实际入驻和客房面板；场馆同一时点的访客、容量、维护、效率和派车；Park Adventures 解锁及本园区收支、票价、员工、维护和评分。同步复核 `demand.commercial.factors.Tourists`、地价摘要、`leisure` 诊断与时序指标，以及季节和天气影响。`TouristCount` 是 `cs2_statistics` 的候选类型，响应和口径证实后可用 `current`/`values` 验证全城游客趋势，未证实则保留人工面板。逐线路、逐场馆和酒店各用本对象的实际数据。
   - 后续变更分册/角色/技能后须重新运行 `python scripts/sync_agents.py`、`python scripts/sync_agents.py --check` 与全量 `unittest`，并由独立只读 `redteam-auditor` 复核后更新审核状态。
 
 - **数据边界补充（`cs2_inspect`）**：逐实体 `cs2_inspect` 可读取部分租户/住户摘要（`renterCount`/`renters[]`/`employees`），但 list/快照仍无完整入住容量、入住率、总户数/总岗位；需同 revision 实体索引与人工核验，不得据此推断全城入住率/就业或报绿灯。

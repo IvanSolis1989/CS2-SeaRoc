@@ -1,6 +1,6 @@
 # 08 人力资本、福祉与公共服务（public-services-agent）
 
-> 状态：**DRAFT / 待独立复审**。2026-12-20 的封板记录适用于当时版本，本轮修订按 `AGENTS.md` §7 重新验收。
+> 状态：**DRAFT / 五维复核及离线回归通过，待实机验收**。2026-12-20 的封板记录适用于当时版本，本轮修订按 `AGENTS.md` §7 重新验收。
 > 尺度：**1 格 = 8 m；1 格² = 64 m²；1 hm² = 156.25 格²**；半径格数 = 米 ÷ 8。加载纪律：每次只加载本册 + `INDEX.md`，日常建城不主动检索 `docs/standards/` 与 `docs/papers/` 原文档案库。
 > 标签：`[机制]` = 游戏真实机制/字段；`[工具/T4]` = 本仓脚本常量/阈值；`[标准参考]` / `[概念参考]` = 经转换卡的概念或空间换算，非游戏硬判据；`[人工接管]` = 需人工看面板/截图/审批；`UNOBSERVABLE_MANUAL_CHECK` = 无快照字段，必须人工查面板/截图，禁止按 0 或绿灯上报。
 > 主责边界：本册主责**教育/科研、医疗/殡葬、福祉/幸福度、15 分钟公共服务覆盖、公园休闲容量、人口结构**。**公共安全/犯罪处置/消防/应急/避难归 13**（本册只保留低福祉→犯罪→福利兜底联动接口与敏感受体清单）；**邮政/电信/给排水/电力/垃圾清运处理归 07**；**旅游/酒店/景点/旅游吸引力/Park Adventures 归 12**（本册只保留居民日常公共公园覆盖、公园福祉与休闲容量）；污染/噪声/蓝绿/灾害风险归 09；税费/预算/贷款归 06；大尺度形态/地标审批/平台性能归 10。
@@ -48,7 +48,7 @@
 | `education` 分学段容量/学生、`education_capacity_enrollment` | 教育 | blind；手填仅 `MANUAL_SUPPLIED_UNVERIFIED` 诊断 | 饱和度/扩容前馈；正式出件须人工查教育面板并绑定身份与日期 |
 | `services` | 市政/服务 | 仅电力/水/污水/垃圾等聚合；**不含**教育/医疗/休闲覆盖/容量 | 不伪报覆盖或 100%；覆盖用设施坐标 + 工具 T4/人工面板 |
 | `leisure`（可选输入 `venues/attractions/parks`） | 休闲/公园 | `leisure_venue_capacity_visitors` blind；无数据 `leisure_status=UNOBSERVABLE` | 有容量/访客数据时算使用率 >90%/<10% 代理，否则人工查休闲/旅游面板 |
-| `labor` / `statistics` | 人口/治安 | `labor_market`（失业、无家可归、年龄结构、分学历岗位）source_direct；`statistics_crime_rate` source_direct；出生/死亡计数 blind | 老龄化/死亡潮、犯罪联动；出生/死亡缺数人工查人口面板 |
+| `labor` / `statistics` | 人口/治安 | `labor_market`（失业、无家可归、年龄结构、分学历岗位）source_direct；`statistics_crime_rate` source_direct；`BirthRate`/`DeathRate` 是当前值与序列候选，计数口径仍为 blind | 从人口面板核单位、统计期和出生死亡数后评估死亡潮；治安指标另看 |
 | `gridmaps` / `zoning` / `buildings` | 空间/设施 | 地价/污染/噪声栅格；分区占用；建筑 prefab 与坐标；设施/受体分类 derived | 设施覆盖、公园/学校/医院受体、地价/租金监测；无实地容量/质量/客流 |
 | `service_budgets` / `budget` | 财政 | 服务预算百分比/效率/维护费、城市收支 | 与 06 联审教育/医疗/公园 OPEX；不在 08 设税率规则 |
 
@@ -81,9 +81,9 @@
 
 - **医疗覆盖双层**：生活圈 `RULES_M` clinic 300 m=37.5 格、hospital 1000 m=125 格；市政/应急宽覆盖 `SCHOOL_RADIUS` healthcare 1500 m=187.5 格、clinic 800 m=100 格；两层半径并行不互替（前者管步行生活圈，后者管应急宽覆盖初筛）。医院/诊所宜靠近主次干路、便于救护车与患者到达，避开污染/噪声源缓冲（按 09 工具 T4 与受体检查）。[工具: check_service_coverage.py / audit_city_systems.py][概念参考]
 - **容量与分诊**：医疗设施位置/距离影响康复与死亡风险，必须“覆盖 + 容量”双证据；几何覆盖通过不等于床位/候诊/救护车足够（`service_actual_coverage_capacity` blind），须人工查医疗面板。Health 负分中污染/给排水/水污染源头归 07/09 先治，医疗扩容/布局归 08；不得用加公园/商业掩盖 Health 负分。[机制: cities2-kb:Healthcare][工具: audit_city_systems.py]
-- **老龄与医疗公平**：65+ 占比 >18% 触发 `AGING_PRESSURE`；老龄压力高、边缘/低洼/工业交界片区优先检查诊所/医院覆盖与容量；学校/医院等敏感设施优先双通道与生命线冗余（灾害/避难与通道工程归 09/13，08 只提供受体点与需求）。[工具: audit_city_systems.py][论文: #57]
+- **老龄与医疗公平**：游戏老年组占比 >18% 触发 `AGING_PRESSURE`；老龄压力高、边缘/低洼/工业交界片区优先检查诊所/医院覆盖与容量；学校/医院等敏感设施优先双通道与生命线冗余（灾害/避难与通道工程归 09/13，08 只提供受体点与需求）。[工具: audit_city_systems.py][论文: #57]
 - **殡葬（Deathcare）**：墓园为公园式场地、市民探访并提升附近福祉，火葬场占地较小；老龄化/死亡潮时应预留并扩容医疗与殡葬容量，避免集中死亡潮挤兑；殡葬设施选址避开敏感受体、水源上游/主导上风向与洪涝/地灾风险（按 09/13 概念与工具 T4，不写工程距离）。[机制: cities2-kb:Deathcare][概念参考]
-- **老龄化/死亡潮触发**：`AGING_PRESSURE`（65+ >18%，medium）；`DEATH_WAVE_RISK`（死亡数 >出生数×1.2，high 若 65+ >18%，否则 medium）；`births_deaths_counts` 为 blind、年龄结构来自 `labor_market.ageStructure`（source_direct）；应对为查公园实际可达性并补医疗、殡葬缺口、分期开发平滑年龄队列、控制新增高密住宅节奏；不得把墓园/殡葬用地挤占 15 分钟公园或应急避难开敞空间；不得宣称已有殡葬床位/火化能力达标，容量须人工面板核验。[工具: audit_city_systems.py][人工接管]
+- **老龄化/死亡潮触发**：`labor_market.ageStructure.seniors` 来自游戏 `SeniorCount`。用游戏年龄组总数计算老年组占比，超过 18% 触发 `AGING_PRESSURE`（medium）。游戏年龄分组与现实年龄分组各有口径。统计接口的 `BirthRate`/`DeathRate` 可供观察，只有单位和统计周期一致且已核实的出生、死亡人数才能比较。死亡人数 >出生人数×1.2 为 `DEATH_WAVE_RISK` 判据，老年组占比 >18% 时为 high，否则为 medium。当前计数口径待证时保持 `UNOBSERVABLE_MANUAL_CHECK`，查人口和殡葬面板并保留证据。 [工具: audit_city_systems.py][人工接管]
 
 ### 3.3 福祉分诊与低福祉→犯罪→福利兜底
 
@@ -102,8 +102,8 @@
 
 - **版本变化**：1.7.0f1 修复超过预期寿命仍可迁入而触发死亡潮的问题。当前存档若仍出现死亡压力，应区分老龄队列、医疗/殡葬瓶颈和污染，不直接延用旧版缺陷归因。
 
-- **观测**：`labor_market`（失业、无家可归、分学历岗位、年龄结构 children/teens/adults/seniors）与 `statistics_crime_rate` 为 source_direct；出生/死亡计数为 blind，必须人工查人口面板记录出生、死亡、迁入迁出与年龄结构。[工具: source_contract.py]
-- **生命周期响应**：老龄化 >18% 或死亡 >出生×1.2 时同步审查医疗容量、公园/休闲可达性、殡葬容量与可负担住房/福利（05/06/09/13 联动）；分期开发平滑年龄队列，避免一次性高密扩区或集中老龄死亡潮。设施布局由 02/03 按实际接驳、站点和步行网络复核。[机制: cities2-kb:Traffic; 03 分册][工具: audit_city_systems.py]
+- **观测**：`labor_market`（失业、无家可归、分学历岗位、年龄结构 children/teens/adults/seniors）与 `statistics_crime_rate` 为 source_direct；`BirthRate`/`DeathRate` 是统计接口的当前值和序列候选。实际计数及周期须人工查人口面板，记录出生、死亡、迁入迁出与游戏年龄结构。[工具: source_contract.py]
+- **生命周期响应**：游戏老年组占比 >18% 或同周期死亡人数 >出生人数×1.2 时同步审查医疗容量、公园/休闲可达性、殡葬容量与可负担住房/福利（05/06/09/13 联动）；分期开发平滑年龄队列，避免一次性高密扩区或集中老龄死亡潮。设施布局由 02/03 按实际接驳、站点和步行网络复核。[机制: cities2-kb:Traffic; 03 分册][工具: audit_city_systems.py]
 
 ## 4. 15 分钟覆盖与公园休闲容量
 
@@ -130,8 +130,8 @@
 - **分档**：单项服务覆盖率 ≥90% → `ok`（绿）；≥70% 且 <90% → `warn`（黄）；<70% → `critical`（红）；设施数为 0 → `missing_service`（红灯，不得算作“有覆盖”）；`health_ok = not critical_services`，任一 `critical`/`missing_service` 使 `health_ok=false` 并阻断 `build_allowed`（配合 `run_audit.py` 全量门禁）。[工具: check_service_coverage.py / run_audit.py]
 - **盲区聚合与补点**：默认 200 m 网格聚合未覆盖需求点（可 `--grid-m` 覆盖），输出质心坐标按 8 m 对齐；需求点来自 `demand_points`，缺省时从 `buildings` 取（住宅关键词 `residential/house/apartment` 或 `demand` 未置 false）；先报告完全缺失的服务。对已有设施的服务按未覆盖需求点数排序补点；某簇未覆盖需求点 ≥ `max(2, int(需求点总数×10%))` 标 high，默认最多 12 条建议（`--max-suggestions` 可调）；半径可用 `--rule KEY=M` 覆盖，单项诊断 CLI 可用 `--required` 调整必查表；正式 full 走默认集合。身份字段 `--save-id/--run-id/--synthetic/--revision` 必须完整。[工具: check_service_coverage.py]
 - **四类状态严格区分**：
-  - **BOOTSTRAP**：无需求点且人口 0–5000（且确无需求点）→ `status=BOOTSTRAP`、`applicable=false`、`reason=NOT_APPLICABLE`，输出最小路网/供电与给排水/首块低密住宅/首批入住重检的基线建议；**绝不得视为 100% 覆盖或住宅扩量绿灯**。[工具: check_service_coverage.py]
-  - **DATA_MISSING**：无需求点但人口缺失或 >5000 → `status=DATA_MISSING`、`reason=DEMAND_DATA_MISSING`、`health_ok=false` 阻断 `build_allowed`；须人工查服务/建筑面板或补采后重跑，不得套用 BOOTSTRAP。[工具: check_service_coverage.py]
+  - **BOOTSTRAP**：无需求点且已核实人口为 0→ `status=BOOTSTRAP`、`applicable=false`、`reason=NOT_APPLICABLE`，输出最小路网/供电与给排水/首块低密住宅/首批入住重检的基线建议；**绝不得视为 100% 覆盖或住宅扩量绿灯**。[工具: check_service_coverage.py]
+  - **DATA_MISSING**：无需求点但人口缺失或大于 0（含 1–5000 人） → `status=DATA_MISSING`、`reason=DEMAND_DATA_MISSING`、`health_ok=false` 阻断 `build_allowed`；须人工查服务/建筑面板或补采后重跑，不得套用 BOOTSTRAP。[工具: check_service_coverage.py]
   - **missing_service**：有需求点但某服务设施数为 0 → 红灯并生成补点建议；不得用 BOOTSTRAP 免除补建。[工具: check_service_coverage.py]
   - **输入不全/无法计算**：源码对齐输入先通过快照架构和坐标校验，再复核 prefab 与站点类型分类。独立覆盖脚本会跳过无有效坐标的条目，不单独保证返回 `DATA_MISSING`。发现丢坐标或漏清单时须补采，禁止据剩余样本当成全区覆盖证据。[工具: source_contract.py]
 - **几何不等于容量**：状态按需求点计数覆盖率判定，加权覆盖率单独展示。两者均为几何代理，不能证明学位/床位/接纳能力/排队/可达时间；`service_actual_coverage_capacity` 与 `building_occupancy_households` 为 blind，提案卡须同时写“几何覆盖 + 人工容量证据状态”；每新增住宅片区同步核查小学、基层医疗、公园和地面公交的步行可达与面板容量。[工具: source_contract.py][人工接管]
@@ -154,7 +154,7 @@
 | 指标/字段 | 分类 | 缺失时影响 | 人工查面板/补证 |
 |---|---|---|---|
 | `education_capacity_enrollment`（各学段容量/在读/饱和度） | blind | 无法官方核验学位饱和度；手填仅 `MANUAL_SUPPLIED_UNVERIFIED` 诊断 | 教育面板各学段容量/在读人数/游戏日期 |
-| `births_deaths_counts`（出生/死亡计数） | blind | 死亡潮/生命周期流量只知年龄结构不知流量 | 人口面板出生/死亡/迁入迁出/年龄结构 |
+| `births_deaths_counts`（出生/死亡计数） | blind | 统计接口可查同名候选读数；缺单位或统计期时，仍无法把读数作为可比人数 | 人口面板出生/死亡/迁入迁出/年龄结构 |
 | `wellbeing_factor_breakdown`（健康/福祉因子明细） | blind | Health vs Well-being 无法分诊 | 幸福度面板负面因子明细/城市服务面板 |
 | `leisure_venue_capacity_visitors`（休闲场馆容量/访客数/使用率） | blind | 缺逐设施数据时无法计算项目 >90%/<10% 代理 | 公园/休闲/旅游场馆面板容量与访客/日期 |
 | `service_actual_coverage_capacity`（实际服务覆盖/床位/学位/接纳） | blind | 几何覆盖≠实际容量/排队/可达 | 医疗/教育/休闲/服务面板实际容量与拥挤 |
@@ -189,7 +189,7 @@
 - `[模式与身份]` 写当前模式 `finite/unlimited` 来源（`logs/save-profile.json`/`detect_game_mode.py`）与 `save_id/run_id/synthetic/revision`；模式未知先暂停询问人类看选项/难度面板，不出建设放行结论。[人工接管]
 - `[覆盖与状态]` 列出必查服务覆盖率/设施数/需求点数、缺失服务、盲区簇坐标（8 m 对齐）与补点优先级；明确区分 `BOOTSTRAP`、`DATA_MISSING`、`missing_service`、几何代理 ok/warn/critical；不得把不同状态混写为“100%”。[工具: check_service_coverage.py]
 - `[教育]` 各学段容量/在读/饱和度及来源（`MANUAL_SUPPLIED_UNVERIFIED` 手填或人工面板读数、游戏日期）、小学优先处置、新增住宅同步配校、学校 6 个月冷却状态；未核验时不得放行高密住宅扩量。[工具: audit_city_systems.py / forecast_trends.py]
-- `[医疗与殡葬]` 生活圈 clinic/hospital 覆盖 + 应急宽覆盖 healthcare/clinic 初筛、人工容量/排队状态、65+ 占比/出生死亡/死亡潮触发（`AGING_PRESSURE`/`DEATH_WAVE_RISK`）、医疗/殡葬容量缺口与预留用地；无数据列人工面板核验。[工具: T4][人工接管]
+- `[医疗与殡葬]` 生活圈 clinic/hospital 覆盖 + 应急宽覆盖 healthcare/clinic 初筛、人工容量/排队状态、游戏老年组占比/同口径出生死亡/死亡潮触发（`AGING_PRESSURE`/`DEATH_WAVE_RISK`）、医疗/殡葬容量缺口与预留用地；无数据列人工面板核验。[工具: T4][人工接管]
 - `[分诊与犯罪链路]` `diagnosis.root_cause=health|wellbeing|mixed|none|UNOBSERVABLE_MANUAL_CHECK`、因子分/映射局；mixed 先 Health；`LOW_WELLBEING_CRIME_LINK` 时写明先补 Welfare Office/福利、休闲、邮政并复查噪声，再评估警力；犯罪率缺失标人工核验。[工具: audit_city_systems.py]
 - `[休闲与公共空间]` 记录场馆面板访客数与容量、实际入口与步道连接，附已选可放置资产的视觉证据。缺访客数或容量证据时标 `UNOBSERVABLE_MANUAL_CHECK`。[工具: audit_city_systems.py][人工接管]
 - `[预算与联动]` 设施 OPEX/CAPEX 与服务预算约束交 06 复核；联动 02/03/05/07/09/10/12/13 的触发项、移交稀疏摘要（坐标/缺口/盲区状态）与回滚槽、复测 KPI（覆盖率、学位饱和度、诊断、福祉因子）。[工具: city_growth_check.py][人工接管]
@@ -223,7 +223,7 @@
 | 把 500 m 几何覆盖当作教育公平或把几何覆盖当实际床位/学位容量 | 服务挤兑但报表全绿，中心拥挤/外围不足被掩盖 | 几何覆盖 + 人工容量双证据；学位饱和度、地价/租金可负担与人工面板同时核验 |
 | 犯罪率 ≥40% 只加警察局或忽略低福祉根因 | 低福祉—犯罪循环持续，无家可归/公园占用反复 | 先补 Welfare Office/福利、休闲、邮政并复查噪声，再评估警力；治安处置交 13 |
 | 冷却期内因短期学位波动反复扩校/撤并 | 政策震荡、预算与土地浪费 | 学校干预冷却 6 个月，`IN_COOLDOWN` 不反向调整，T1 红线除外 |
-| 老龄 >18% 或死亡 >出生×1.2 仍不补医疗/殡葬/基本服务继续扩高密 | 死亡潮与医疗/殡葬挤兑 | 核医疗、殡葬容量及公园步行可达性并处理实际缺口，分期开发平滑年龄队列，新增住宅走 TIA |
+| 游戏老年组占比 >18% 或同周期死亡人数 >出生人数×1.2 仍不补医疗/殡葬/基本服务继续扩高密 | 死亡潮与医疗/殡葬挤兑 | 核医疗、殡葬容量及公园步行可达性并处理实际缺口，分期开发平滑年龄队列，新增住宅走 TIA |
 | 把公园/休闲当纯旅游配套，为 TOD/旅游/地标挤占 15 分钟公园、小游园、学校、诊所 | 居民日常公共空间与福祉被侵蚀，主客冲突 | 居民公共公园/学校/诊所优先；大型公园/地标走 T0 审批；公共绿地/开敞空间保护（含应急避难功能） |
 | 只凭公园绿化外观判步行可达或场所有余量 | 可能漏掉入口阻断与场馆拥挤 | 沿道路、步道及过街连接核入口连续性，通过截图查看可放置资产的布置，并用场所面板核当前访客数与容量 |
 | 仅以一次实读的项目 >90%/<10% 代理决定兴建或关闭场馆 | 拥挤与空置并存、资源浪费 | >90% 扩容/分流/晴雨天平衡；<10% 先查步行/公交可达性/季节/票价；先对比同类时段的场馆面板、游戏拥挤提示与覆盖情况 |
@@ -233,8 +233,8 @@
 
 ## 8. 冷启动（0–5000 人）
 
-- **边界区分**：`check_service_coverage.py` 的 `BOOTSTRAP_MAX_POPULATION=5000` 仅用于“无需求点且人口 0–5000 且确无需求点”的服务覆盖豁免判定；不是 TIA 准入门槛。TIA 仍按 05 分册工具 T4：单次 ≤2 完整街坊、新增人口 ≤10%–15%、0 人口 bootstrap ≤1200、v/c 人工确认≤0.85；不得把 5000 以下当成免检扩区。[工具: check_service_coverage.py / audit_city_systems.py]
-- **启动顺序**：先锁定模式与身份（`finite/unlimited` 查看 `logs/save-profile.json`/`detect_game_mode.py`；无法确认时人工看选项/难度面板）；做基线体检与全量契约校验；0 人口白纸只输出 `BOOTSTRAP/NOT_APPLICABLE` 基线，不得伪造 100% 覆盖；预留小学/基层医疗/公园/地面公交站用地，不先建高维护费大学/大医院/地标。[工具: run_audit.py / check_service_coverage.py][人工接管]
+- **边界区分**：`check_service_coverage.py` 仅在确认现有人口为 0 且无需求点时返回 `BOOTSTRAP`。已有人口（含 1–5000 人）但需求点为空时，返回 `DATA_MISSING` 并阻断，先补采需求。高密住宅 TIA 独立按 05 核街坊、预计入住人数和逐路口 v/c。 [工具: check_service_coverage.py / audit_city_systems.py]
+- **启动顺序**：先锁定模式与身份（`finite/unlimited` 查看 `logs/save-profile.json`/`detect_game_mode.py`；无法确认时人工看选项/难度面板）；做基线体检与全量契约校验。零人口零需求点时只输出覆盖基线，仍按 07 核电、水、污水门禁。预留小学、基层医疗、公园、地面公交站用地。 [工具: run_audit.py / check_service_coverage.py][人工接管]
 - **P0 0 人口白纸**：服务覆盖 BOOTSTRAP，记录最小路网/水电气三通/首块低密住宅/首批入住重检建议；预留 4 类基本设施用地；不先建高密住宅或高维护费大学/大医院/地标。[工具: T4]
 - **P1 首批入住至约 1200 人**：首批需求点出现后重跑覆盖，缺失服务红灯优先补小学/诊所/小游园/公交站；每新增住宅片区同步核查基本服务；做 Health vs Well-being 分诊，Health 先治 Pollution/给排水/医疗；不得把有需求点缺设施当 BOOTSTRAP，不得用公园掩盖 Health 负分。[工具: check_service_coverage.py / audit_city_systems.py]
 - **P2 约 1200–5000 人**：学位饱和度 >85% 黄灯、>100% 红灯，小学容量优先；覆盖目标 ≥90% 绿；先报缺失服务，再按未覆盖需求点数选择补点；教育容量与福祉/犯罪/休闲/出生死亡缺实测一律人工查面板；不因 RCI 高或人口目标放宽学位/覆盖红线，不先建办公后补学校，不把几何覆盖当实际容量。[工具: audit_city_systems.py][人工接管]
@@ -244,12 +244,12 @@
 - **触发暂停**：模式未知、关键字段 `UNOBSERVABLE`、桥接离线、属 T0 人类审批（拆建成区/改主干路立交/动滨水天际线或留白/水坝海岸/地形平整/新片区总规）或 CS2MCP 不支持的复杂操作。[人工接管]
 - **接力原则**：人类市长只需用自然语言说明目标或报读面板数值/截图，不需输入脚本名或技术参数；主控内部完成工具映射、权限校验与提案卡生成，不把操作成本转嫁给用户。[人工接管]
 - **人类操作清单（08 侧）**：① 游戏内『选项/难度』确认 `finite/unlimited`；② 教育面板各学段容量/在读；③ 幸福度因子明细与城市服务负面因子；④ 医疗/教育/休闲/公园实际容量/排队/使用状态；⑤ 人口面板出生/死亡/年龄结构；⑥ 休闲/旅游场馆容量与访客；⑦ 曲线道路噪声几何或不支持操作截图留证。[人工接管]
-- **回传格式与放行**：人类回传“面板名 + 读数/截图 + 游戏内日期 + 是否改动存档”；主控按 `save_id/run_id/synthetic/revision` 绑定。人工补数后只清对应 `UNOBSERVABLE` 项并重跑体检；若仍有未清盲区或 T0 未批，保持 `build_allowed=false`；每次只推进一个可逆小步并复测覆盖率/学位饱和度/福祉诊断 KPI。[工具: run_audit.py][人工接管]
+- **回传格式与放行**：按同一存档身份记录面板、适用范围、游戏内日期、读数和单位或截图、证据引用及通过/异常结论。原始快照保持原生字段，仅对已有同口径通过证据的对应项作 CLI 确认并重跑体检。异常走健康阻断或暂停派工；看不到读数时继续报盲区。体检摘要中的确认标记须与附件一起核对，T0 另行批准。[工具: run_audit.py][人工接管]
 
 ## 9. 来源与复核记录
 
 - **本册来源（全本阅读笔记已登记、`READING_LEDGER.json` `full_read=complete`、转换卡见 `CS2_CONVERSION_MAP.md` §6）**：`docs/papers/reading-notes/08-services-safety-waste.md`（#02 建成环境与活力、#29 伦敦光照与犯罪、#40 深圳适老室外空间、#41 北京社区公园适老评价、#44 15 分钟城市综述、#49 南京教育公平、#54 固废循环、#57 上海洪涝养老急救公平、#59 垃圾焚烧热化学，9/9 篇通读；其中 #54/#59 主落地 07/09，#29/#57 主落地 13/09，08 只保留接口/公平/福祉概念）；`docs/standards/reading-notes/05-landuse-housing-tia.md`（GB 50180-2018 OCR 43/43 页、GB/T 51328-2018 OCR 62/62 页、GB 50137-2011/自然资发〔2023〕234 号分类、CJJ/T 141-2010 TIA 概念；GB 50180 表 4.0.4/4.0.5 已核验，其余未补图核验表格不引用）；`docs/standards/reading-notes/11-12-14-industry-tourism-transport.md`（CJJ/T 85-2017 34/34 页、GB 51192-2016 92/92 页、GB 55014-2021 23/23 页，只取公园分类/公益/安全/公共性/绿道概念，工程与统计数值排除）；`docs/papers/reading-notes/04-transit-active-tod.md`（#32 多层网络、#55 雅加达 TOD 等 7/7 篇；只取 TOD 站城混合/公交接驳/多中心概念）；`docs/papers/reading-notes/07-ecology-climate-energy.md`（#19 蓝绿健康伞形综述、#52 交通噪声恢复等 8/8 篇；08/09 只保留健康基础设施与物理退界概念，数值排除）；`docs/standards/reading-notes/07-09-13-municipal-eco-safety.md`（GB 3096-2008、GB 51080-2015、GB 51143-2015 2021 版+修订、GB/T 50337-2018 等 15/15 条；仅作敏感受体/07/09/13 接口，工程数值全部排除，GB 51143 图片表 OCR 初稿未视觉复核、表值不引用）。
-- **机制/工具真源**：`cities2-kb`（Education、Healthcare、Deathcare、Parks & Recreation、Happiness、Crime、Citizen Wealth、Welfare Office、Population 等百科机制）；`scripts/check_service_coverage.py`（`RULES_M`、`REQUIRED_DEFAULT`、`BOOTSTRAP_MAX_POPULATION=5000`、90/70 分档、200 m 盲区网格/8 m 对齐/12 条默认建议）；`scripts/audit_city_systems.py`（教育饱和度/`MANUAL_SUPPLIED_UNVERIFIED`、`AGING_PRESSURE`、`DEATH_WAVE_RISK`、`SCHOOL_RADIUS`、Health/Wellbeing 因子键与 `diagnosis`、`LEISURE_OVERCROWDED/LEISURE_UNDERUSED`、`LOW_WELLBEING_CRIME_LINK`）；`scripts/forecast_trends.py`（`DEFAULT_TH`、`COOLDOWN_DEFAULTS school=6`、`IN_COOLDOWN/rollback_blocked`）；`scripts/source_contract.py`（blind/derived/source_direct 契约与面板提示）；`docs/standards/CS2_CONVERSION_MAP.md`、`docs/standards/COLLATION_RULES.md`、`docs/standards/TAXONOMY_REVIEW.md`。
+- **机制/工具真源**：`cities2-kb`（Education、Healthcare、Deathcare、Parks & Recreation、Happiness、Crime、Citizen Wealth、Welfare Office、Population 等百科机制）；`scripts/check_service_coverage.py`（`RULES_M`、`REQUIRED_DEFAULT`、90/70 分档、200 m 盲区网格/8 m 对齐/12 条默认建议）；`scripts/audit_city_systems.py`（教育饱和度/`MANUAL_SUPPLIED_UNVERIFIED`、`AGING_PRESSURE`、`DEATH_WAVE_RISK`、`SCHOOL_RADIUS`、Health/Wellbeing 因子键与 `diagnosis`、`LEISURE_OVERCROWDED/LEISURE_UNDERUSED`、`LOW_WELLBEING_CRIME_LINK`）；`scripts/forecast_trends.py`（`DEFAULT_TH`、`COOLDOWN_DEFAULTS school=6`、`IN_COOLDOWN/rollback_blocked`）；`scripts/source_contract.py`（blind/derived/source_direct 契约与面板提示）；`docs/standards/CS2_CONVERSION_MAP.md`、`docs/standards/COLLATION_RULES.md`、`docs/standards/TAXONOMY_REVIEW.md`。
 - **已封板复核记录（AUDITED，2026-12-20）**：① 范围与归口：确认 08 未重复 13（犯罪/消防/应急/避难工程）、07（邮政/给排水/电力/垃圾）、12（旅游/酒店/景点/Park Adventures）、09（噪声/污染/蓝绿/灾害数值）主责；② 来源与概念边界：确认所有标准/论文统计值、工程细部、案例数值均已排除，未把工具 T4 半径/阈值冒充国标；确认 #44/#49/#40/#41/#57/#19/#52 等只以概念/空间换算进入；③ Doc-Code Parity：确认 `RULES_M`/`SCHOOL_RADIUS`/`DEFAULT_TH`/冷却与分诊/休闲阈值/BOOTSTRAP 口径与当前脚本一致，脚本后续变更须同步回写；④ 台账与转换卡：`READING_LEDGER.json` `full_read=complete`、`CS2_CONVERSION_MAP.md` §3/§6 已登记；`INDEX.md` 已于 2026-12-20 封板为 `AUDITED`；⑤ 运行时/版本：Welfare Office/墓园/火葬场/教育/医疗/休闲设施容量与效果随版本可能变化，须以当前游戏面板/信息视图实测为准；⑥ 本分册来源与转换卡已登记；`sync_agents.py --check` 与全量 `unittest` 由主控统一执行并留证。
 
 - **数据边界补充（`cs2_inspect`）**：逐实体 `cs2_inspect` 可读取部分租户/住户摘要（`renterCount`/`renters[]`/`employees`），但 list/快照仍无完整入住容量、入住率、总户数/总岗位；需同 revision 实体索引与人工核验，不得据此推断全城入住率/就业或报绿灯。

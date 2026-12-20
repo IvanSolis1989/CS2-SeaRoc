@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""find_buildable_zone.py — 过滤坡度/水域/污染，输出候选平整地块坐标框（精简 JSON）。
+"""find_buildable_zone.py — 地形与环境初筛，输出候选矩形（精简 JSON）。
 
 输入（文件或 stdin；也可用 --input -）:
 {
   "grid": {
-    "cell_m": 8, "x0": 0, "z0": 0,
+    "cell_m": 8, "x0": 0, "z0": 0,          // 地形采样格边长示例，实际取输入尺度
     "elevation": [[...], ...],            // 行=z 自 z0 向北递增，列=x 自 x0 向东递增，单位米
     "water_depth": [[...]] 或 "water": [[true/false, ...]],   // 可选
-    "ground_pollution": [[0..1]] / "air_pollution" / "noise"   // 可选栅格（0..255 自动归一化）
+    "ground_pollution": [[...]], "air_pollution": [[...]], "noise": [[...]], // 可选栅格
+    "pollution_grid_units": {"ground_pollution": "normalized", "noise": "byte"}, // 遗留输入逐层声明
   },
   "wind": {"downwind_deg": 135},          // 可选：风吹去的方向（正北=0°，顺时针）
   "pollution_sources": [{"x":0,"z":0,"kind":"industry|heavy_industry|landfill|incinerator|power_plant|recycling|sewage|substation|port|wind_turbine","radius_m":400}],
@@ -15,7 +16,11 @@
   "thresholds": {"max_slope_pct": 8, "min_side_cells": 12, "top_k": 5}
 }
 
-输出：候选地块矩形（米 + 格索引 + 面积/坡度/质心），供 cs2_build_grid / cs2_zone_area 直接使用。
+输出：用于选址初筛的候选矩形（坐标、采样格数、面积、坡度、质心）。
+原生污染栅格和未声明单位的遗留栅格只提示候选矩形内地形采样点的正值峰值。
+遗留栅格显式声明 normalized（0–1）或 byte（0–255）才应用归一化阈值。污染结论需同址核验。
+axis_aligned_48m_squares_upper_bound 仅按矩形物理边长计算可容纳的轴对齐 48 m 方块数，
+不计道路临街、区划、障碍及采样格内部地形；尺度未知时返回 null。旧字段 lots_6x6_est 保留为 null。
 """
 from __future__ import annotations
 
@@ -27,9 +32,11 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import (clean_id, dump_json, load_json, parse_bool, r1, r2,  # noqa: E402
+from _common import (CELL_M, clean_id, dump_json, load_json, parse_bool, r1, r2,  # noqa: E402
                      raw_identity_values, with_identity)
 import source_contract as sc  # noqa: E402
+
+ZONING_6X6_SIDE_M = 6 * CELL_M
 
 
 def _auto_run_id(prefix: str = "buildable") -> str:
@@ -219,13 +226,47 @@ POLLUTION_DEFAULTS = {
     "wind_turbine": 300.0,
 }
 AIR_KINDS = {"industry", "heavy_industry", "landfill", "incinerator", "power_plant", "recycling", "sewage", "port", "freight"}
+POLLUTION_GRID_NATIVE_UNITS = {
+    "ground_pollution": "pollution amount",
+    "air_pollution": "pollution amount",
+    "noise": "noise amount",
+}
+LEGACY_POLLUTION_SCALE = {"normalized": 1, "byte": 255}
+POLLUTION_SITE_HINT = (
+    "在游戏内地表污染、空气污染、噪声视图逐项核对同一候选矩形和周边缓冲；"
+    "记录对应位置和面板证据。热点仅来自候选内地形采样点，缺测或无正值提示均不能替代核验。"
+)
 
 
-def _auto_norm(mat: list[list[float]]) -> list[list[float]]:
-    mx = max((max(row) for row in mat if row), default=0.0)
-    if mx > 1.5:
-        return [[v / 255.0 for v in row] for row in mat]
-    return mat
+def _pollution_grids(grid: dict, rows: int, cols: int, native: bool, threshold: float):
+    reports, sampled_layers, filters = {}, {}, []
+    declared_units = grid.get("pollution_grid_units")
+    declared_units = declared_units if isinstance(declared_units, dict) else {}
+    for layer, native_unit in POLLUTION_GRID_NATIVE_UNITS.items():
+        mat = grid.get(layer)
+        unit = native_unit if native else declared_units.get(layer)
+        report = reports[layer] = {"unit": unit}
+        if mat is None:
+            report["status"] = "MISSING_DATA"
+            continue
+        scale = LEGACY_POLLUTION_SCALE.get(unit) if not native and isinstance(unit, str) else None
+        if (not isinstance(mat, list) or len(mat) != rows
+                or any(not isinstance(row, list) or len(row) != cols for row in mat)
+                or any(not isinstance(value, (int, float)) or isinstance(value, bool)
+                       or not math.isfinite(value) or value < 0
+                       or (scale is not None and value > scale)
+                       for row in mat for value in row)):
+            report["status"] = "INVALID_DATA"
+            continue
+        sampled_layers[layer] = mat
+        if native:
+            report["status"] = "RAW_HOTSPOT_ONLY"
+        elif scale is None:
+            report["status"] = "LEGACY_UNIT_UNSPECIFIED" if unit is None else "INVALID_UNIT"
+        else:
+            report["status"] = "LEGACY_THRESHOLD_APPLIED"
+            filters.append((mat, threshold * scale))
+    return reports, sampled_layers, filters
 
 
 def _slope_grid(elev: list[list[float]], cell_m: float) -> list[list[float]]:
@@ -268,6 +309,34 @@ def _largest_histogram_rect(mask: list[list[int]], min_side: int) -> tuple[int, 
     return best
 
 
+def _sampling_scale(data: dict, grid: dict, rows: int, cols: int) -> tuple[float | None, str]:
+    raw_terrain = (data.get("_source") or {}).get("terrain") if data.get("_source_aligned") else None
+    if isinstance(raw_terrain, dict) and raw_terrain.get("heights"):
+        # The normalized grid may contain an 8 m fallback without any source evidence.
+        value, source = raw_terrain.get("cellSize"), "terrain.cellSize"
+        if value is None:
+            resolution = raw_terrain.get("resolution")
+            world_min, world_max = raw_terrain.get("worldMin"), raw_terrain.get("worldMax")
+            if (type(resolution) is int and resolution == rows == cols
+                    and isinstance(world_min, (int, float)) and not isinstance(world_min, bool)
+                    and isinstance(world_max, (int, float)) and not isinstance(world_max, bool)):
+                value, source = (world_max - world_min) / resolution, "terrain.bounds_and_resolution"
+    elif "cell_m" in grid:
+        value = grid["cell_m"]
+        source = "grid.cell_m" if grid is data.get("grid") else "terrain.cell_m"
+    else:
+        value, source = data.get("cell_m"), "cell_m"
+    if value is not None and not isinstance(value, bool):
+        try:
+            size = float(value)
+        except (TypeError, ValueError):
+            pass
+        else:
+            if math.isfinite(size) and size > 0:
+                return size, source
+    return None, "assumed_8_m"
+
+
 def find_buildable(data: dict, *, max_slope: float | None = None, min_side: int | None = None, top_k: int | None = None,
                    downwind_deg: float | None = None, save_id: str | None = None, run_id: str | None = None,
                    synthetic: bool | str | None = None, revision: str | None = None) -> dict:
@@ -278,7 +347,8 @@ def find_buildable(data: dict, *, max_slope: float | None = None, min_side: int 
     if not elev:
         raise ValueError("input.grid.elevation 缺失")
     rows, cols = len(elev), len(elev[0])
-    cell_m = float(grid.get("cell_m", data.get("cell_m", 8.0)))
+    known_cell_m, cell_m_source = _sampling_scale(data, grid, rows, cols)
+    cell_m = known_cell_m if known_cell_m is not None else 8.0
     x0 = float(grid.get("x0", 0.0))
     z0 = float(grid.get("z0", 0.0))
     th = data.get("thresholds") or {}
@@ -326,16 +396,15 @@ def find_buildable(data: dict, *, max_slope: float | None = None, min_side: int 
             elif water_level is not None and elev[j][i] <= float(water_level):
                 water[j][i] = True
 
-    pol_layers: dict[str, list[list[float]]] = {}
-    for k in ("ground_pollution", "air_pollution", "noise"):
-        m = grid.get(k)
-        if m:
-            pol_layers[k] = _auto_norm(m)
+    pollution_layers, pollution_samples, legacy_pollution_filters = _pollution_grids(
+        grid, rows, cols, bool(data.get("_source_aligned")), pol_grid_thr
+    )
 
     valid = [[False] * cols for _ in range(rows)]
     terrace_valid = [[False] * cols for _ in range(rows)]
     terrain_grades = {"core_flat": 0, "terrace_low_density": 0, "ecological_no_build": 0}
-    rejected = {"out_of_bounds": 0, "water": 0, "slope": 0, "pollution_grid": 0, "pollution_buffer": 0, "excluded_rect": 0}
+    rejected = {"out_of_bounds": 0, "water": 0, "slope": 0, "pollution_grid": 0 if legacy_pollution_filters else None,
+                "pollution_buffer": 0, "excluded_rect": 0}
 
     sources = []
     for s in data.get("pollution_sources") or []:
@@ -371,7 +440,7 @@ def find_buildable(data: dict, *, max_slope: float | None = None, min_side: int 
             if sval > terrace_limit:
                 rejected["slope"] += 1
                 continue
-            if any(pol[j][i] > pol_grid_thr for pol in pol_layers.values()):
+            if any(mat[j][i] > limit for mat, limit in legacy_pollution_filters):
                 rejected["pollution_grid"] += 1
                 continue
             blocked = False
@@ -424,18 +493,37 @@ def find_buildable(data: dict, *, max_slope: float | None = None, min_side: int 
                 for i in range(i0, i1 + 1):
                     work[j][i] = 0
             cols_r, rows_r = i1 - i0 + 1, j1 - j0 + 1
+            width_m, depth_m = cols_r * cell_m, rows_r * cell_m
+            geometric_upper_bound = None
+            if known_cell_m is not None:
+                geometric_upper_bound = (math.floor(width_m / ZONING_6X6_SIDE_M)
+                                         * math.floor(depth_m / ZONING_6X6_SIDE_M))
+            hotspots = {}
+            for layer, mat in pollution_samples.items():
+                value, peak_i, peak_j = max(
+                    ((mat[j][i], i, j) for j in range(j0, j1 + 1) for i in range(i0, i1 + 1)),
+                    key=lambda sample: sample[0],
+                )
+                if value > 0:
+                    center_m = None if known_cell_m is None else [
+                        r1(x0 + (peak_i + 0.5) * cell_m), r1(z0 + (peak_j + 0.5) * cell_m),
+                    ]
+                    hotspots[layer] = {"value": value, "sample_center_m": center_m}
             found.append({
                 "rank": len(found) + 1,
                 "terrain_grade": grade, "density_cap": density, "z_layer_default": "0m",
                 "x0_m": r1(x0 + i0 * cell_m), "z0_m": r1(z0 + j0 * cell_m),
                 "x1_m": r1(x0 + (i1 + 1) * cell_m), "z1_m": r1(z0 + (j1 + 1) * cell_m),
                 "cols": cols_r, "rows": rows_r,
-                "area_cells": area, "area_m2": r1(area * cell_m * cell_m),
+                "area_cells": area, "area_m2": r1(width_m * depth_m),
                 "centroid_m": [r1(x0 + (i0 + i1 + 1) / 2 * cell_m), r1(z0 + (j0 + j1 + 1) / 2 * cell_m)],
                 "mean_slope_pct": r1(sum(slopes_in) / len(slopes_in)),
                 "max_slope_pct": r1(max(slopes_in)),
                 "mean_elevation_m": r1(sum(elev_in) / len(elev_in)),
-                "lots_6x6_est": (cols_r // 6) * (rows_r // 6),
+                "lots_6x6_est": None,
+                "axis_aligned_48m_squares_upper_bound": geometric_upper_bound,
+                "pollution_grid_status": sc.UNOBSERVABLE,
+                "pollution_hotspots": hotspots,
             })
         return found
 
@@ -449,11 +537,13 @@ def find_buildable(data: dict, *, max_slope: float | None = None, min_side: int 
     pollution_buffer_mode = ("downwind_known" if wind_known else "wind_unknown_conservative_1000m") if sources else "no_sources_unobservable"
     res = {
         "ok": True,
-        "grid": {"cell_m": cell_m, "x0": x0, "z0": z0, "cols": cols, "rows": rows},
+        "grid": {"cell_m": cell_m, "cell_m_source": cell_m_source, "x0": x0, "z0": z0,
+                 "cols": cols, "rows": rows},
         "thresholds": {"core_slope_pct": core_slope, "terrace_slope_pct": terrace_slope,
                        "max_slope_pct": max_slope, "core_candidate_max_slope_pct": core_limit,
                        "min_side_cells": min_side, "top_k": top_k,
-                       "pollution_grid_threshold": pol_grid_thr, "downwind_deg": downwind_deg,
+                       "pollution_grid_threshold": pol_grid_thr if legacy_pollution_filters else None,
+                       "downwind_deg": downwind_deg,
                        "wind_known": wind_known, "wind_unknown_conservative_buffer_m": conservative_buffer_m,
                        "water_depth_m": water_depth_thr},
         "summary": {
@@ -466,6 +556,10 @@ def find_buildable(data: dict, *, max_slope: float | None = None, min_side: int 
             "candidates_found": len(candidates), "terrace_candidates_found": len(terrace_candidates),
             "pollution_sources": len(sources),
             "pollution_source_inventory": pollution_source_inventory,
+            "pollution_grid": {
+                "status": sc.UNOBSERVABLE, "manual_metric": "pollution_source_inventory",
+                "manual_check_hint": POLLUTION_SITE_HINT, "layers": pollution_layers,
+            },
             "pollution_buffer_mode": pollution_buffer_mode,
             "wind_unknown_conservative_buffer_applied": bool(sources and not wind_known),
             "best_area_cells": candidates[0]["area_cells"] if candidates else 0,
@@ -480,11 +574,11 @@ def find_buildable(data: dict, *, max_slope: float | None = None, min_side: int 
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="筛选坡度/水域/污染合规的候选平整地块，输出精简 JSON（支持文件或 stdin）")
+    ap = argparse.ArgumentParser(description="对地形、水域与环境作选址初筛，输出候选矩形 JSON（支持文件或 stdin）")
     ap.add_argument("--input", "-i", default=None, help="输入 JSON 路径；省略或 - 表示 stdin")
     ap.add_argument("--out", "-o", default=None, help="输出 JSON 路径（默认 stdout）")
     ap.add_argument("--max-slope", type=float, default=None, help="坡度硬上限百分比（默认 12=台地上限；≤6 核心平地，6–12 低密台地，>12 生态禁建）")
-    ap.add_argument("--min-side", type=int, default=None, help="候选矩形最短边格数（默认 12 格=96 m）")
+    ap.add_argument("--min-side", type=int, default=None, help="候选矩形最短边的地形采样格数（默认 12，米数随采样尺度变化）")
     ap.add_argument("--top-k", type=int, default=None, help="最多输出候选数（默认 5）")
     ap.add_argument("--downwind-deg", type=float, default=None, help="下风向角度（0=北，顺时针，风吹去的方向）")
     ap.add_argument("--city", default=None, help="城市显示名（仅展示）")

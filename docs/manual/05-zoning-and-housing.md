@@ -1,6 +1,6 @@
 # 05 用地、住房与增长时序（landuse-housing-agent）
 
-> 状态：**DRAFT / 待本轮五维复核**。本机 Steam build `26983845`，对应 [1.7.0f1 官方补丁](https://store.steampowered.com/news/app/949230/view/704412002724873322)。2026-12-20 的封板适用当时版本。
+> 状态：**DRAFT / 五维复核及离线回归通过，待实机验收**。本机 Steam build `26983845`，对应 [1.7.0f1 官方补丁](https://store.steampowered.com/news/app/949230/view/704412002724873322)。2026-12-20 的封板适用当时版本。
 > 目标：以 CS2 真实模拟的区划、需求、地价/租金、住房阶梯、生活圈设施覆盖、TIA 与增长时序为核心，服务职住平衡、可负担小地块、防无家可归与分期平滑人口。
 > 前置：先锁定 `finite`/`unlimited` 经济模式并绑定 `save_id`/`run_id`/`synthetic`/`revision`；模式画像按 `save_id`+`synthetic` 跨 revision 复用，current 审计/地图/时序/决策必须同 revision，旧 revision 产物失效。 [工具: detect_game_mode.py][工具: run_audit.py]
 > 空间尺：1 格 = 8 m；1 格² = 64 m²；1 hm² = 156.25 格²；半径格数 = 米 ÷ 8；最大可生长地块 6×6 格。
@@ -50,12 +50,12 @@
 | 地价与租金 | `cs2_gridmap(layer=landValue)` 数值栅格及地价信息视图；本机百科确认有用的公共服务可提高附近地价，高地价意味着更高成本 | 栅格不提供来源贡献和逐户租金。1.7 修复地图地价与信息视图平均地价不一致；`land_value_index`、`high_rent_pct` 是时序输入，引用时写明采法。 [本机百科: Land Value；官方补丁] |
 | 住房与劳动力 | `cs2_labor`：`employed`、`unemploymentRate`、`homelessCitizens`、`homelessnessRate`、`jobs{total,free,totalByEducation,freeByEducation}`、`ageStructure{...}`；`buildings`/`cs2_buildings_near` 可看建筑等级与类型，住房阶梯与高密/中密/低密分区对应。 [机制: cities2-kb][工具: source_contract.py] | 建筑逐户入住率、户数、容量、逐户租金/利润为盲区 `building_occupancy_households`，标 `UNOBSERVABLE_MANUAL_CHECK`；租金负担与投诉面板走 06/人工核验。 |
 | 建筑等级与租金 | 原版分区建筑等级为 1–5；租金用于建筑维护，剩余用于改善与升级，等级影响功能和租金 | 无逐栋升级概率、剩余现金或可验证的固定等级锁定条件。看具体建筑面板、部分租户与职工摘要；实际容量和占用率另核。 [本机百科: Building Levels；锁定 `cs2_inspect`] |
-| 公共服务与生活圈 | `check_service_coverage.py` 用建筑 prefab 与交通站点位置做平面半径筛查。默认筛小学、高中、邻近医疗、公园和地面公交；`middle_school` 是高中在报告中的兼容键名。脚本 critical/missing_service 会影响 full 体检的 `build_allowed` | 同时检查实际步行接续、学位/床位等承载和线路运行。幼儿园、医院、公园分级与地铁按确有适用证据的专项查看；`services` 不提供实际覆盖范围。0–5000 人且确无需求点才是 `BOOTSTRAP/NOT_APPLICABLE`。 |
-| 选址与地形工具 | `find_buildable_zone.py` 输出 `terrain_grades`、`candidates`、`terrace_candidates`；逐格坡度 ≤6% 核心平地、6%–12% 仅低密顺坡台地（`density_cap=low_density_only`、最短边 ≥12 格=96 m）、>12% 生态禁建；剔除水深 >0.05 m 水域、污染栅格 >0.05、`reserved_corridors`/`exclude_rects`、污染缓冲（风向未知按 max(基础缓冲,1000 m=125 格) 保守）。 [工具:T4: find_buildable_zone.py] | 缺 `grid.elevation` 直接报错不得按 0 放行；不得按候选地平均坡度放行；默认 `top_k=5` 候选边界/质心供提案卡；地形平整/水坝/海岸 `[人工接管]` 且改造后递增 revision 全量重扫。 |
+| 公共服务与生活圈 | `check_service_coverage.py` 用建筑 prefab 与交通站点位置做平面半径筛查。默认筛小学、高中、邻近医疗、公园和地面公交；`middle_school` 是高中在报告中的兼容键名。脚本 critical/missing_service 会影响 full 体检的 `build_allowed` | 同时检查实际步行接续、学位/床位等承载和线路运行。幼儿园、医院、公园分级与地铁按确有适用证据的专项查看；`services` 不提供实际覆盖范围。已核实人口为 0 且无需求点才是 `BOOTSTRAP/NOT_APPLICABLE`。 |
+| 选址与地形工具 | `find_buildable_zone.py` 输出 `terrain_grades`、`candidates`、`terrace_candidates`；逐格坡度 ≤6% 核心平地、6%–12% 仅低密顺坡台地（`density_cap=low_density_only`、最短边 ≥12 个地形采样单元）、>12% 生态禁建；筛除水深 >0.05 m 的水域。短边米数用本次地形采样间距换算。原生污染栅格只报候选范围内热点，污染源、保留走廊及其他禁建范围按 09 与同 revision 地图叠核。 [工具:T4: find_buildable_zone.py] | 缺 `grid.elevation` 直接报错不得按 0 放行；不得按候选地平均坡度放行；默认 `top_k=5` 候选边界/质心供提案卡；地形平整/水坝/海岸 `[人工接管]` 且改造后递增 revision 全量重扫。 |
 | TIA 施工前判定 | `snapshot-analyst` 按 `docs/tia-admission.md` 执行 `audit_city_systems.py --tia-only`，输入工单与方案身份、逐路口观察，含高密住宅时另附 `housing`。适用方案取得 `admission=ALLOW` 后提交审批。 [工具:T4: audit_city_systems.py] | 高密住宅、地标、枢纽、商业加密须经 TIA；国标启动阈值作为方案评估概念。低密单街坊仍须过地形、服务、污染噪声红线。v/c 缺证即 `DENY`。 |
-| 时序预测与冷却 | `forecast_trends.py` 默认阈值：`elementary_saturation_pct>100`、`power_reserve_pct<20`、`water_reserve_pct<20`、`garbage_load_pct>95`、`land_value_index>150`、`high_rent_pct>35` 触发前馈；`cash` 破零为 T1 红线（行文写为 cash<0）；冷却 `tax_fare=2`、`transit_grade=3`、`school=6` 月，期内受影响指标标 `IN_COOLDOWN`、`rollback_blocked=true`，T1 红线以 `T1_REDLINE_OVERRIDE` 立即处置。 [工具:T4: forecast_trends.py] | 冷却按月计是项目防震荡 T4，不是国标评价年限；时序指标缺失不得按 0 判正常；经济模式画像按 save_id+synthetic 跨 revision 持久，但 current 审计/时序必须同 revision。 |
-| 增长体检与居住风险 | `city_growth_check.py`：`rent_burden ≥35%` 或高租金投诉 `≥5` 判高租金风险（建议增加中小户型/小地块供给、避免过早大片高密豪宅）；水/电等公用负载 ≥80% 扩容线、≥85% 高风险、≥95% 临界（临界时解决前不新增住宅/工业分区）；`audit_city_systems.py` 以 `residential_added` 计算搬家潮阈值并给建议。 [工具:T4: city_growth_check.py][工具:T4: audit_city_systems.py] | 高租金投诉与租金负担两套输入口径并存，不得混改成同一阈值；`city_growth_check` 的 utility 负载为数据输入，缺失不得报 0 正常；搬家潮告警仅事后监测，不是 TIA 准入绿灯。 |
-| 证据门禁与 identity | 仅 `run_audit.py --profile full` 且 19 个 `FULL_REQUIRED_BLOCKS` 齐全、列表计数一致可输出施工放行语义 `build_allowed`；缺块/自报 full 判 `MISSING_REQUIRED_BLOCK`/`COVERAGE_INCOMPLETE`；任一专项 `health_ok=false` 阻断 build；独立 CLI 必须显式传 `--save-id/--run-id/--synthetic/--revision`。 [工具: validate_snapshot_schema.py][工具: run_audit.py] | `service_coverage` 人口缺失或 >5000 且无需求点判 `DATA_MISSING`、`ok=false`、`health_ok=false` 阻断，不得套 BOOTSTRAP；`allow-legacy` 仅诊断，不作正式审计/施工依据；economy_mode/unlock_all 不在 `/state`，须人工确认画像。 |
+| 时序预测与冷却 | `forecast_trends.py` 默认阈值：`elementary_saturation_pct≥100`、`power_reserve_pct≤20`、`water_reserve_pct≤20`、`garbage_load_pct≥95`、`land_value_index≥150`、`high_rent_pct≥35` 触发前馈；`cash≤0` 为有限模式的时序 T1 红线；冷却 `tax_fare=2`、`transit_grade=3`、`school=6` 月，期内受影响指标标 `IN_COOLDOWN`、`rollback_blocked=true`，T1 红线以 `T1_REDLINE_OVERRIDE` 立即处置。 [工具:T4: forecast_trends.py] | 冷却按月计是项目防震荡 T4，不是国标评价年限；时序指标缺失不得按 0 判正常；经济模式画像按 save_id+synthetic 跨 revision 持久，但 current 审计/时序必须同 revision。 |
+| 增长体检与居住风险 | `city_growth_check.py`：`rent_burden ≥35%` 或高租金投诉 `≥5` 判高租金风险（建议增加中小户型/小地块供给、避免过早大片高密豪宅）；水/电等公用负载 ≥80% 扩容线、≥85% 高风险、≥95% 临界（临界时解决前不新增住宅/工业分区）；搬家潮按 §3.2 复核同存档的人口证据。 [工具:T4: city_growth_check.py][工具:T4: audit_city_systems.py] | 高租金投诉与租金负担两套输入口径并存，不得混改成同一阈值；`city_growth_check` 的 utility 负载为数据输入，缺失不得报 0 正常；搬家潮告警仅事后监测，不是 TIA 准入绿灯。 |
+| 证据门禁与 identity | 仅 `run_audit.py --profile full` 且 19 个 `FULL_REQUIRED_BLOCKS` 齐全、列表计数一致可输出施工放行语义 `build_allowed`；缺块/自报 full 判 `MISSING_REQUIRED_BLOCK`/`COVERAGE_INCOMPLETE`；任一专项 `health_ok=false` 阻断 build；独立 CLI 必须显式传 `--save-id/--run-id/--synthetic/--revision`。 [工具: validate_snapshot_schema.py][工具: run_audit.py] | `service_coverage` 人口缺失或大于 0 且无需求点判 `DATA_MISSING`、`ok=false`、`health_ok=false` 阻断，不得套 BOOTSTRAP；`allow-legacy` 仅诊断，不作正式审计/施工依据；economy_mode/unlock_all 不在 `/state`，须人工确认画像。 |
 
 - **站点与地块接入**：1.7.0f1 阻止站位与现有道路/步道连接冲突，并阻止新建筑、道路、步道接到现有站点所挡的位置。沿街分区调整后核格网、真正生成的建筑、其接入以及站点停靠路径。 [官方补丁]
 - **分区边界与表面**：道路靠地图边界误生分区格及缺 DLC 时区划信息视图报错已修复；地块可用性、道路两侧格网和已购范围仍需实景确认。分区地块升级可能重置玩家编辑的地块自有地表，外观不能充当用地、绿地或慢行连接证据。 [官方补丁 Bug fixes、Visual]
@@ -88,32 +88,32 @@
 ### 3.1 TIA 施工前硬门禁（工具 T4，非国标原文）
 
 - 权威常量来自 `scripts/audit_city_systems.py`：`TIA_DEFAULT_MAX_BLOCKS=2`、`TIA_DEFAULT_WARN_PCT=0.10`、`TIA_DEFAULT_HARD_PCT=0.15`、`TIA_DEFAULT_BOOTSTRAP_MAX_POP=1200`、`TIA_DEFAULT_MAX_VC=0.85`。该组常量是项目工具 T4 施工前判定，不得写成 CJJ/T 141-2010 或 GB 50180-2018 的国标条文。 [工具:T4: audit_city_systems.py]
-- 方案证据按 [施工前 TIA 准入](../tia-admission.md) 独立提交。高密住宅填写 `housing.blocks`、`housing.population`、`housing.population_increment` 和同次人口证据；全部适用方案都填写受影响路口清单与逐点观察。缺失或非法即 `DENY`。 [工具:T4: audit_city_systems.py]
+- 方案证据按 [施工前 TIA 准入](../tia-admission.md) 独立提交。高密住宅填写 `housing.blocks`、`housing.population`、`housing.population_increment` 和人口证据。现有人口取同次 `city_overview.population`。新增人口为同存档、同轮次、同 revision 和同方案经人工核实的预计新增入住人数，提交估算依据和引用。住宅套数、可容纳户数及异档台账均不能直接作为新增人数。全部适用方案都填写受影响路口清单与逐点观察。缺失或非法即 `DENY`。 [工具:T4: audit_city_systems.py]
 - 条件一（街坊）：`blocks ≤2` 个完整街坊；缺失/非法/超限分别判 `TIA_BLOCKS_MISSING`/`TIA_BLOCKS_INVALID`/`TIA_BLOCKS_EXCEEDED`；完整街坊以支路/边界围合的整块可开发街坊人工/2D 确认，不得把碎片或跨路地块凑算。 [工具:T4: audit_city_systems.py]
 - 条件二（人口增量）：现有人口 >0 时，`新增人口 ≤现有人口 10%` 为常规；`>10%` 且 `≤15%` 记 warning（警戒带 `TIA_POPULATION_INCREMENT_ABOVE_10PCT`）并要求同步扩容学校/水电/垃圾；`>15%` 判 `TIA_POPULATION_INCREMENT_EXCEEDED`；缺失、非正数等分别判 `TIA_POPULATION_UNKNOWN`/`TIA_POPULATION_INVALID`/`TIA_INCREMENT_MISSING`/`TIA_INCREMENT_NONPOSITIVE`。 [工具:T4: audit_city_systems.py]
 - 条件三（v/c 人工确认）：逐个受影响路口提交 `observations`，人工核实的 v/c 均须在 `[0, 0.85]` 内。按实际交通影响确定路口范围；无可信 v/c 证据时记 `UNOBSERVABLE_MANUAL_CHECK` 并维持 `DENY`。`flowPercent` 用于交通状态诊断。 [工具 T4: audit_city_systems.py][人工接管]
-- 0 人口 bootstrap：仅 `population <=0` 走固定上限 `TIA_DEFAULT_BOOTSTRAP_MAX_POP=1200`（>1200 判 `TIA_BOOTSTRAP_INCREMENT_EXCEEDED`），不机械套 10%–15%=0；但**仍强制 ≤2 完整街坊、v/c 人工确认且 ≤0.85**，不是免检；负数人口先判非法。 [工具:T4: audit_city_systems.py]
+- 0 人口 bootstrap：仅 `population = 0` 走固定上限 `TIA_DEFAULT_BOOTSTRAP_MAX_POP=1200`（>1200 判 `TIA_BOOTSTRAP_INCREMENT_EXCEEDED`），不机械套 10%–15%=0；但**仍强制 ≤2 完整街坊、v/c 人工确认且 ≤0.85**，不是免检；负数人口先判非法。 [工具:T4: audit_city_systems.py]
 - 1–5000 人阶段不套 bootstrap：现有人口 1–5000 仍执行 10%–15% 分期上限（进入警戒带需同步扩容）；不得把 1200 当整段冷启动期免检额度。 [工具:T4: audit_city_systems.py]
 - 适用方案取得同工单、同方案和同存档版本的 `ALLOW` 回执后提交审批。`DENY` 时按原因调整批次、用地或设施再评估；`NOT_APPLICABLE` 仅限不触发的方案。新片区总规、高密开发、滨水、拆改仍须人类市长 T0 审批。 [工具:T4: audit_city_systems.py][人工接管]
 - **项目复评**：调整出入口、公交、慢行、停车或批次后，应在同一方案身份与存档版本复验受影响路口。外部交通影响评价条文见 §2 的档案链接。
 
 ### 3.2 搬家潮告警、冷却与盲区纪律
 
-- 事后搬家潮告警（**不是准入绿灯**）：`audit_city_systems.py` 按 `residential_added`（`zoning_history` 的 `capacity_added`/`residential_units_added`/`residential_added` 或 `logs/city-log.md` 中 `residential_added=N`）计算预警阈值 `max(1200, 20% 现有人口)` 与危机阈值 `max(2400, 35% 现有人口)`；达到预警输出 `MOVING_WAVE_RISK` medium，建议下一期拆成 2–3 个小批次并同步补学校/诊所/公交、观察 1 个模拟周期；达到危机输出 critical，立即停止一次性大批量高密住宅并扩容水电学校垃圾。仅在 TIA 已 `ALLOW` 后作为事后监测与降速信号，每次施工必须在 `logs/city-log.md` 记 `residential_added=N`。 [工具:T4: audit_city_systems.py][人工接管]
-- 分期开发（Phased Zoning）：按住房增量、同批承载和搬家潮复测调整后续规模。10%–15% 的 TIA 人口条件用于高密住宅；事后 `PHASED_ZONING_SUGGESTION` 用于提示异常扩张。 [工具 T4: audit_city_systems.py]
+- **事后搬家潮监测**：按施工批次对照人工留证的同存档实际入住人口与基线人口，项目预警为达到 `max(1200, 20% × 基线人口)`，危机为达到 `max(2400, 35% × 基线人口)`。达到预警先缩小下一批并复核学校、诊所、公交，达到危机则暂停批量高密开发并核水电、学校和垃圾能力。`logs/city-log.md` 仍按工单记录 `residential_added=N`，须注明单位及批次；历史套数、未知单位记录或其他存档的记录无法证明实际入住人数。缺可比人口与迁入证据时标 `UNOBSERVABLE_MANUAL_CHECK`。施工前人口、街坊和路口准入独立按 §3.1 判定。 [工具:T4: audit_city_systems.py][人工接管]
+- **分期开发**：施工前按 §3.1 核高密方案人口条件。施工后以同存档、同批次的人口与服务承载证据决定下一批规模。`PHASED_ZONING_SUGGESTION` 仅在旧格式诊断中出现，正式体检按 §3.2 走人工批次复核。 [工具 T4: audit_city_systems.py]
 - 干预冷却（防震荡）：`forecast_trends.py` 默认 `tax_fare` 2 月（影响 cash、land_value_index、high_rent_pct）、`transit_grade` 3 月（影响 land_value_index、high_rent_pct）、`school` 6 月（影响 elementary_saturation_pct）；冷却期内受影响指标标 `IN_COOLDOWN`、`rollback_blocked=true`，禁止因短期阵痛反向微调或误判回滚；T1 存亡红线（cash/电力/水/垃圾/污染等）输出 `T1_REDLINE_OVERRIDE` 立即处置。 [工具:T4: forecast_trends.py]
-- 前馈优先：时序击穿阈值 `land_value_index>150`、`high_rent_pct>35%`、`elementary_saturation_pct>100%`、`power_reserve_pct<20%`、`water_reserve_pct<20%`、`garbage_load_pct>95%`、`cash<0` 优先响应；`city_growth_check.py` 的高租金风险（`rent_burden ≥35%` 或投诉 `≥5`）与公用负载 ≥80%/≥85%/≥95% 用于决定是否先扩容再分区。 [工具:T4: forecast_trends.py][工具:T4: city_growth_check.py]
-- 盲区纪律：`[当前盲区/人工盯面板]` 项统一输出 `status:"UNOBSERVABLE_MANUAL_CHECK"` 并附 `manual_check_hint`，严禁按 `0` 报正常/绿灯。本册涉及盲区至少包括：v/c/排队米数/车道数/限速（`cs2_traffic` 只有 `flowPercent`、volume、bottlenecks；`flowPercent=100%` 为畅通、与 v/c 反向，只作预警）；风向/污染源类型与位置；分区多边形/单户地块几何；逐户入住率/户数/容量/租金/利润；企业租金/利润/投诉；地价网格来源标注；经济模式/全解锁；道路曲线几何 `ENDPOINTS_ONLY` 时不得弦线绿灯、须人工截图确认 `road_centerline_geometry`。 [工具: source_contract.py][人工接管]
+- 前馈优先：时序击穿阈值 `land_value_index≥150`、`high_rent_pct≥35%`、`elementary_saturation_pct≥100%`、`power_reserve_pct≤20%`、`water_reserve_pct≤20%`、`garbage_load_pct≥95%`、有限模式的 `cash≤0` 优先响应；`city_growth_check.py` 的高租金风险（`rent_burden ≥35%` 或投诉 `≥5`）与公用负载 ≥80%/≥85%/≥95% 用于决定是否先扩容再分区。 [工具:T4: forecast_trends.py][工具:T4: city_growth_check.py]
+- 盲区纪律：`[当前盲区/人工盯面板]` 项统一输出 `status:"UNOBSERVABLE_MANUAL_CHECK"` 并附 `manual_check_hint`，严禁按 `0` 报正常/绿灯。本册涉及盲区至少包括：v/c/排队米数/车道数/限速（`cs2_traffic` 只有 `flowPercent`、volume、bottlenecks；`flowPercent` 只表征交通流畅状态，不换算 v/c）；风向/污染源类型与位置；分区多边形/单户地块几何；逐户入住率/户数/容量/租金/利润；企业租金/利润/投诉；地价网格来源标注；经济模式/全解锁；道路曲线几何 `ENDPOINTS_ONLY` 时不得弦线绿灯、须人工截图确认 `road_centerline_geometry`。 [工具: source_contract.py][人工接管]
 
 ### 3.3 施工前判定顺序与留痕（缺一步即停）
 
 1. 身份与模式：确认 `save_id`/`run_id`/`synthetic`/`revision` 完整且 current 审计同 revision；确认 `finite`/`unlimited` 画像已锁定；模式未知不出分区建议。 [工具: detect_game_mode.py][工具: run_audit.py]
-2. 选址过滤：snapshot-analyst 采数并跑 `find_buildable_zone.py` 与 full 体检；05 只读摘要，仅用 `candidates`（≤6% 核心平地）或经 T0 批准的 `terrace_candidates`（低密顺坡、最短边 ≥12 格=96 m、z_layer/保留走廊复核）；缺 elevation 报错不绿灯；地形平整/海岸/水坝由人类手操。 [工具: find_buildable_zone.py][人工接管]
-3. 覆盖与红线：先看 `check_service_coverage.py` 盲区/`health_ok` 与 09 污染/噪声/水/生态红线；`BOOTSTRAP` 仅为 0–5000 且确无需求点的 NOT_APPLICABLE，不是 100% 覆盖；盲区未清不得扩大住宅；T1 红线未清零不进入施工项。 [工具: check_service_coverage.py][工具: audit_city_systems.py]
+2. 选址过滤：snapshot-analyst 采数并跑 `find_buildable_zone.py` 与 full 体检；05 只读摘要，仅用 `candidates`（≤6% 核心平地）或经 T0 批准的 `terrace_candidates`（低密顺坡、最短边 ≥12 个地形采样单元、z_layer/保留走廊复核）；缺 elevation 报错不绿灯；地形平整/海岸/水坝由人类手操。 [工具: find_buildable_zone.py][人工接管]
+3. 覆盖与红线：先看 `check_service_coverage.py` 盲区/`health_ok` 与 09 污染/噪声/水/生态红线；`BOOTSTRAP` 仅在已核实人口为 0 且无需求点时返回 NOT_APPLICABLE，不是 100% 覆盖；盲区未清不得扩大住宅；T1 红线未清零不进入施工项。 [工具: check_service_coverage.py][工具: audit_city_systems.py]
 4. TIA：按 3.1 确定方案类型与范围，由 `snapshot-analyst` 生成 `--tia-only` 回执。适用方案 `ALLOW` 才能提交审批；`DENY` 按违反项调整并重跑。 [工具: audit_city_systems.py]
 5. 人工盲区留证：按 [施工前 TIA 准入](../tia-admission.md) 提交受影响路口的 v/c 和可核来源。确认地价、租金、污染源及风向等盲区；道路只有端点时须人工截图并单独确认 `road_centerline_geometry`。 [人工接管][工具: source_contract.py]
 6. T0 审批与派单：05 出 ≤20 行提案卡并给 2 个备选（若涉重大项）；人类市长批准新片区总规、任何高密住宅、滨水/绿地/拆改/台地改造与美学红线；主控按 T0–T5 仲裁；未批只出方案图/报告。 [人工接管]
-7. 施工留痕：批准后才由主控派 `builder-ops` 以 `work_order_lock.py` 取含 revision 的 `logs/work-order.lock` → 0 倍速 → 5 槽基准档 `pre_wo_slot_1`…`pre_wo_slot_5` → 全步 dryRun → 先路后楼两阶段（Phase A 回读真实 `road_id`/路肩坐标，Phase B 挂建筑与划区）→ 失败 2 次熔断 → 清弹窗 → 释放锁并确认空闲无锁文件。 [工具: work_order_lock.py][人工接管]
+7. 施工留痕：批准后由 `builder-ops` 取得含 revision 的工单锁、确认暂停及滚动基准档。支持预演的步骤须记录预演实际覆盖范围；必须预演但工具不支持时转人工接管。无预演参数的步骤仅在批准工单明确允许该步免预演时执行。先路后楼，Phase A 回读真实道路与路肩，Phase B 再挂建筑与划区。状态不明立即停工，超过两次失败熔断；退出时释放锁。 [工具: work_order_lock.py][人工接管]
 8. 复测与回滚：snapshot 复跑覆盖/系统/路网/时序脚本，carto 出 2D 图并刷新驾驶舱；记录 `logs/city-log.md`（含 `residential_added=N`）与 `logs/spatial-registry.json`；若服务盲区未清、TIA 不再 ALLOW 或搬家潮红灯，则拆小批次/调整配套，恶化时回滚对应基准槽。 [工具: run_audit.py][人工接管]
 
 ### 3.4 需求信号、实际住房供给与租金压力
@@ -159,7 +159,7 @@
 | 02 轨交与公交 | TOD、加密或查出公交/轨道覆盖与接驳缺口 | 05 给住房和设施预留，02 先核站点平面距离、候车和线路运行，再查道路/铁路/水体等步行屏障 | [工具: audit_multimodal_transit.py][工具: check_service_coverage.py] |
 | 06 经济与财政（含 05 住房联动） | 地价与有源可核的租金告警；`finite` 现金及运营费用承压 | 05 比较同口径地价栅格及住宅、商业供给；如涉及税率，由 06 核对应的住宅、商业、工业或办公大类、完整影响对象及收支。租金和企业利润须另有证据。 | [工具 T4: forecast_trends.py; city_growth_check.py][06 分册] |
 | 07 市政生命线 | 任一住宅/工业/商业新增分区；水/电/污水/垃圾负载 ≥80% 扩容、≥85% 高风险、≥95% 临界；冬季备用 <20% 或 40 MW 低压瓶颈未解 | 05 缩小批次/推迟分区并把水电垃圾扩容列入同步清单；07 用 `audit_city_systems.py`/`city_growth_check.py` 确认容量与冗余；07 判临界时 05 不得新增住宅/工业分区 | [工具: audit_city_systems.py][工具: city_growth_check.py] |
-| 08 公共服务（含 05 福利兜底联动） | 新增住宅批次带来学位压力（`elementary_saturation_pct>100%` 前馈触发、学校干预 6 月冷却）；15 分钟小学/诊所/公园/公交盲区；`homelessCitizens`/`homelessnessRate` 上升且高租金/低福祉并存需福利/收容兜底 | 05 分区前预留学校/诊所/公园/公交/福利兜底用地并分期同步；08 用 `check_service_coverage.py`/`audit_city_systems.py` 确认覆盖盲区清零与 capacity；盲区未清或 `health_ok=false` 不得扩大住宅；覆盖 <70% critical、70–90% warn、≥90% ok，BOOTSTRAP 不算 100% 覆盖 | [工具: check_service_coverage.py][工具: forecast_trends.py] |
+| 08 公共服务（含 05 福利兜底联动） | 新增住宅批次带来学位压力（`elementary_saturation_pct≥100%` 前馈触发、学校干预 6 月冷却）；15 分钟小学/诊所/公园/公交盲区；`homelessCitizens`/`homelessnessRate` 上升且高租金/低福祉并存需福利/收容兜底 | 05 分区前预留学校/诊所/公园/公交/福利兜底用地并分期同步；08 用 `check_service_coverage.py`/`audit_city_systems.py` 确认覆盖盲区清零与 capacity；盲区未清或 `health_ok=false` 不得扩大住宅；覆盖 <70% critical、70–90% warn、≥90% ok，BOOTSTRAP 不算 100% 覆盖 | [工具: check_service_coverage.py][工具: forecast_trends.py] |
 | 09 生态与韧性 | 候选地涉及坡度 6%–12%/>12%、水域/海岸、污染或噪声缓冲（按 09 工具 `POLLUTION_BUFFER`/`NOISE_BUFFER` 米÷8=格）、取水口/含水层/沃土/渔场、通风廊道、滨水留白、风向未知（保守 1000 m=125 格） | 05 仅用通过过滤的核心平地/低密台地候选，>12% 不划建设用地；09 用 `find_buildable_zone.py`/`audit_city_systems.py` 判污染/噪声/水/生态红线；T1 红线未清零不得进入提案卡施工项 | [工具: find_buildable_zone.py][人工接管] |
 | 10 形态政策与性能 | 滨水退界、视线通廊、留白或外部形态有变化；涉及地标、大型公建、高密住宅或重卡与燃油禁行政策 | 05 给符合地形和留白约束的分区方案，10 核天际线、风貌、政策组合与性能。需人类审批的事项按 T0 执行；分类税率与财政影响走 06。 | [工具: run_audit.py][人工接管] |
 | 11 产业与资源 | 拟新增/调整工业、办公、仓储或专门化产业（农/林/矿/油/渔）分区；新增就业与本地劳动力教育/技能不匹配；供应链/资源枯竭压力影响就业用地 | 05 给职住平衡/就业优先与可负担住房靠近岗位的联审意见；11 复核产业用地需求、资源/供应链与就业类型；新增工业不得挤占生活圈设施或压穿污染红线，09/10 联审污染与缓冲 | [机制: cities2-kb][工具: run_audit.py] |
@@ -171,11 +171,11 @@
 | 严禁 | 连锁后果 | 正确替代 | 溯源 |
 |---|---|---|---|
 | 在 >12% 生态护坡划住宅/商业或削山整平 | 切坡/滑坡/排水破坏与生态红线，T1 安全风险 | 保留生态与排水廊道，改选 ≤6% 核心平地或经批准的 6%–12% 顺坡低密台地 | [工具:T4: find_buildable_zone.py][人工接管] |
-| 只看候选地平均坡度或把 6%–12% 台地划高密塔楼 | 局部陡坡失稳、遮挡/排水冲突，台地承载被击穿 | 逐格坡度校验，仅用 `terrace_candidates`（`low_density_only`、最短边 ≥12 格=96 m）+ `z_layer` 与保留走廊复核 + T0 审批 | [工具:T4: find_buildable_zone.py][人工接管] |
-| 一次高密划区 >2 个完整街坊、新增人口 >15%，或把 1200 当 1–5000 人通用免检 | 搬家潮、学位/水电/垃圾击穿、死亡潮与财政恶化 | 单次 ≤2 街坊、10%–15% 分期；1200 仅用于 0 人口 bootstrap 上限与事后预警公式；同步扩容并按期复测 | [工具:T4: audit_city_systems.py][人工接管] |
+| 只看候选地平均坡度或把 6%–12% 台地划高密塔楼 | 局部陡坡失稳、遮挡/排水冲突，台地承载被击穿 | 逐格坡度校验，仅用 `terrace_candidates`（`low_density_only`、最短边 ≥12 个地形采样单元）+ `z_layer` 与保留走廊复核 + T0 审批 | [工具:T4: find_buildable_zone.py][人工接管] |
+| 一次高密划区 >2 个完整街坊、新增人口 >15%，或把 1200 当 1–5000 人通用免检 | 搬家潮、学位/水电/垃圾击穿、死亡潮与财政恶化 | 单次 ≤2 街坊、10%–15% 分期；1200 是高密 TIA 的零人口上限，也是独立事后预警公式的最小值；同步扩容并按期复测 | [工具:T4: audit_city_systems.py][人工接管] |
 | 用缺失/未确认 v/c 或 `flowPercent` 冒充 v/c 放行 | TIA 假绿灯、路口过饱和溢出，后续拆改代价高 | 逐个路口核实并留原始面板证据；缺证标 `UNOBSERVABLE_MANUAL_CHECK` 且 `DENY`；`flowPercent` 只作预警 | [工具:T4: audit_city_systems.py][人工接管] |
-| 把事后 `max(1200,20%)`/`max(2400,35%)` 告警当 TIA 准入绿灯 | 先放行再报警，搬家潮/学位爆满已发生 | 先过 `tia_admission` 三条件（≤2 街坊、≤10%–15%、人工 v/c≤0.85），告警仅作事后降速信号并记 `residential_added=N` | [工具:T4: audit_city_systems.py] |
-| 将 0–5000 人口无需求点的 `NOT_APPLICABLE/BOOTSTRAP` 当作 100% 覆盖，或人口缺失/>5000 无需求点误套 BOOTSTRAP 放行 | 先住人后补学校/诊所，或数据缺失被伪装成白纸放行，服务盲区与福祉恶化 | 仅 0–5000 且确无需求点才 `BOOTSTRAP/NOT_APPLICABLE`（不伪造 100% 覆盖）；人口缺失或 >5000 无需求点判 `DATA_MISSING`、`health_ok=false` 阻断，先补采/查面板；首批入住后立即重跑覆盖 | [工具:T4: check_service_coverage.py] |
+| 把事后 `max(1200,20%)`/`max(2400,35%)` 告警当 TIA 准入绿灯 | 先放行再报警，搬家潮/学位爆满已发生 | 先过 `tia_admission` 三条件（≤2 街坊、≤10%–15%、人工 v/c≤0.85），事后按同存档、同批次的实际入住人口证据监测，按工单另记 `residential_added=N` | [工具:T4: audit_city_systems.py] |
+| 将已核实零人口、无需求点的 `NOT_APPLICABLE/BOOTSTRAP` 当作 100% 覆盖，或人口缺失或大于 0 却无需求点误套 BOOTSTRAP 放行 | 先住人后补学校/诊所，或数据缺失被伪装成白纸放行，服务盲区与福祉恶化 | 仅在已核实人口为 0 且无需求点时才 `BOOTSTRAP/NOT_APPLICABLE`（不伪造 100% 覆盖）；人口缺失或大于 0 却无需求点判 `DATA_MISSING`、`health_ok=false` 阻断，先补采/查面板；首批入住后立即重跑覆盖 | [工具:T4: check_service_coverage.py] |
 | 大面积只供同一高价值大地块，或以拆公园处理无家可归 | 可负担住房和公共空间减少 | 按地价、可负担住房的实际供给与就业变化调整地块；保护公共空间，联动福利与接驳 | [机制: cities2-kb Economy 2.0][人工接管] |
 | 把隔离带当作地价或污染阻断保证 | 实际地价与出行可达变化未被验证 | 与同口径地价栅格、实际道路接入和公共服务做前后对比；工业缓冲归 09，不凭景观外观放行 | [工具: cs2_gridmap][人工接管] |
 | 高租金或地价告警出现时继续压缩住宅供给 | 可负担供给不足，无家可归风险上升 | 核告警输入来源，比较地价栅格、住宅分区和实际长成的住宅。必要时分期补供给与服务；财政措施由 06 按相关大类税率及受影响对象评估。 | [工具 T4: city_growth_check.py][工具 T4: forecast_trends.py] |
@@ -185,7 +185,7 @@
 
 ## 7. 冷启动（0–5000 人口）
 
-- 阶段判定：`check_service_coverage.py` 仅在人口 0–5000 且确无需求点（如 0 人口/0 住宅建筑）时输出 `status=BOOTSTRAP`、`applicable=false`、`reason=NOT_APPLICABLE`（不得视为 100% 覆盖）；若人口缺失或 >5000 且无需求点则输出 `status=DATA_MISSING`、`reason=DEMAND_DATA_MISSING`、`ok=false`、`health_ok=false` 并阻断 `build_allowed`，不得误套 BOOTSTRAP。 [工具:T4: check_service_coverage.py]
+- 阶段判定：`check_service_coverage.py` 仅在已核实人口为 0 且无需求点时输出 `status=BOOTSTRAP`、`applicable=false`、`reason=NOT_APPLICABLE`（不得视为 100% 覆盖）；若人口缺失或大于 0 且无需求点则输出 `status=DATA_MISSING`、`reason=DEMAND_DATA_MISSING`、`ok=false`、`health_ok=false` 并阻断 `build_allowed`，不得误套 BOOTSTRAP。 [工具:T4: check_service_coverage.py]
 - 覆盖工具给出开荒次序：先接路网、水电与污水，核垃圾清运，试种一小块低密住宅；首批入住后用实际建筑与设施位置重跑覆盖。 `baseline_suggestions` 为项目起步参考，施工设计用可用游戏资产和实际容量。
 - 零人口高密住宅按 [施工前 TIA 准入](../tia-admission.md) 采用 bootstrap，仍核完整街坊与逐路口 v/c。低密首期开荒同样要核地形、公共服务和水电，TIA 适用性依方案触发项判断。
 - 1–5000 人：高密住宅回到 10% 警戒、15% 硬上限；扩量分期同步补水电、学校、垃圾并记 `residential_added=N`。`max(1200,20%)`/`max(2400,35%)` 只作事后搬家潮告警。 [工具 T4: audit_city_systems.py]
@@ -197,9 +197,9 @@
 
 | 输出/阻断码 | 触发条件 | 处置 |
 |---|---|---|
-| `BOOTSTRAP`（`applicable=false`、`reason=NOT_APPLICABLE`） | 人口 0–5000 且确无需求点 | 先按开荒建议接入交通和市政，再用首批真实住宅需求重跑几何覆盖；分区或设施方案依适用性继续验证 TIA。 |
-| `DATA_MISSING`（`reason=DEMAND_DATA_MISSING`、`ok=false`、`health_ok=false`） | 人口缺失或 >5000 且无需求点 | 不得套 BOOTSTRAP 放行；先补采人口/住宅需求点或人工查面板；`build_allowed` 保持阻断。 |
-| `TIA_BOOTSTRAP_INCREMENT_EXCEEDED` | `population <=0` 且新增人口 >1200 | 缩小首期批次至 ≤1200，并仍满足 ≤2 完整街坊与人工确认 v/c≤0.85；不得拆成多单规避分期审查。 |
+| `BOOTSTRAP`（`applicable=false`、`reason=NOT_APPLICABLE`） | 已核实人口为 0 且无需求点 | 先按开荒建议接入交通和市政，再用首批真实住宅需求重跑几何覆盖；分区或设施方案依适用性继续验证 TIA。 |
+| `DATA_MISSING`（`reason=DEMAND_DATA_MISSING`、`ok=false`、`health_ok=false`） | 人口缺失或大于 0 且无需求点 | 不得套 BOOTSTRAP 放行；先补采人口/住宅需求点或人工查面板；`build_allowed` 保持阻断。 |
+| `TIA_BOOTSTRAP_INCREMENT_EXCEEDED` | `population = 0` 且新增人口 >1200 | 缩小首期批次至 ≤1200，并仍满足 ≤2 完整街坊与人工确认 v/c≤0.85；不得拆成多单规避分期审查。 |
 | `TIA_POPULATION_INCREMENT_ABOVE_10PCT`（warning）/`TIA_POPULATION_INCREMENT_EXCEEDED` | 现有人口 >0，新增人口在 10%–15% 警戒带 / 超过 15% 硬上限 | 10%–15% 须同步扩容学校/水电/垃圾并复测；>15% 拒绝，拆小批次或推迟分区；1–5000 人同样执行。 |
 | `TIA_BLOCKS_EXCEEDED`、`TIA_VC_UNCONFIRMED`/`TIA_OBSERVATIONS_INCOMPLETE`/`TIA_VC_EXCEEDED` | 单次 >2 完整街坊，或逐路口 v/c 缺少人工证据/超出 0.85 | 按适用项缩减街坊规模或复核受影响路口。现场证据缺失时保持 `DENY`。 |
 | `MISSING_REQUIRED_BLOCK`/`COVERAGE_INCOMPLETE`/专项 `health_ok=false` | full 体检缺块、自报 full 计数不一致或任一专项不健康 | 不出施工放行；补采缺失块/修覆盖或红线后在当前 revision 新 run 全量重扫；旧 revision 产物作废不得接力。 |
@@ -220,6 +220,6 @@
 
 ### 8.2 复核状态
 
-- **复核状态**：2026-12-20 封板记录适用当时修订版。本轮修订待独立五维复核。
+- **复核状态**：2026-12-20 封板记录适用当时修订版。本轮独立五维复核与离线回归记录见总索引。
 
 - **数据边界补充（`cs2_inspect`）**：逐实体 `cs2_inspect` 可读取部分租户/住户摘要（`renterCount`/`renters[]`/`employees`），但 list/快照仍无完整入住容量、入住率、总户数/总岗位；需同 revision 实体索引与人工核验，不得据此推断全城入住率/就业或报绿灯。

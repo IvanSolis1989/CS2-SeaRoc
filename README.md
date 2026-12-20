@@ -2,7 +2,7 @@
 
 **SeaRoc 规划院**是一套《都市：天际线 2》城市体检与规划协作框架。离线流程覆盖数据契约、专项体检、会诊与方案证据。实机流程由 `snapshot-analyst` 只读采数，由人类市长审批方案，由唯一施工专员 `builder-ops` 持工单锁执行和交付复测。
 
-> 2026-12-20 获准封板的是上一离线版本，本轮手册为修订候选。实机只读校准曾按市长指示暂停。恢复实机流程须完成只读校准、确认存档模式，再按工单分别核对 full 体检、适用的 TIA 回执和人类审批。`build_allowed` 仅表示该次体检的证据门禁结果。
+> 2026-12-20 获准封板的是上一离线版本，本轮 15 册已通过独立五维复核及离线回归，实机验收待完成。实机只读校准曾按市长指示暂停。恢复实机流程须完成只读校准、确认存档模式，再按工单分别核对 full 体检、适用的 TIA 回执和人类审批。`build_allowed` 仅表示该次体检的证据门禁结果。
 >
 > 本仓库不包含 `vendor/`、PDF 论文/标准原文、运行期快照与演示产物（见 `.gitignore`）；离线演练统一放 `logs/demo/`，正式 `logs/` 保留干净模板。
 
@@ -108,7 +108,7 @@ vendor/                      本地上游源码与构建（Git 忽略，按 lock
 
 - 原运行期对齐基线记录于 `docs/upstream-lock.json`（CS2MCP `d035511273b912bf505aece3f31355f8d370f22d`，83 工具，游戏 build `26404411`）。本机已安装 build `26983845`（1.7.0f1），分册已按其安装与发布证据复核，运行期接口另验。 [本机版本证据](docs/research/cs2-build-26983845.md)
 - 强制联动流程：`docs/upstream-sync-sop.md`。核心顺序是 **源码 diff 核查 → 更新 `scripts/source_contract.py` 与 `docs/capability-truth-matrix.md` → 同步修改受影响 `scripts/*.py`、`docs/manual/01–15`、`docs/agents/` 与三端配置 → `python scripts/sync_agents.py` + `python scripts/sync_agents.py --check` + 全量 `unittest` → 独立 `redteam-auditor` 复审**。
-- `docs/manual/INDEX.md` 记录当前修订候选及 2026-12-20 的离线封板。变更按 `redteam-auditor` 五维复审、回归和人类批准流程验收。 [原文、OCR 与 15 册复核](docs/standards/ARCHIVE_REVIEW.md)
+- `docs/manual/INDEX.md` 记录本轮离线复核和实机验收进度，并保留 2026-12-20 的历史封板。变更按 `redteam-auditor` 五维复审、回归和人类批准流程验收。 [原文、OCR 与 15 册复核](docs/standards/ARCHIVE_REVIEW.md)
 
 ## Git 仓库与自动隐私守卫
 

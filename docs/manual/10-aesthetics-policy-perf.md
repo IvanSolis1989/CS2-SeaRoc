@@ -1,6 +1,6 @@
 # 10 城市设计、治理与平台性能红线（urban-design-perf-agent）
 
-> 状态：**DRAFT / 待独立复审**。2026-12-20 的封板记录适用于当时版本，本轮修订按 `AGENTS.md` §7 重新验收。
+> 状态：**DRAFT / 五维复核及离线回归通过，待实机验收**。2026-12-20 的封板记录适用于当时版本，本轮修订按 `AGENTS.md` §7 重新验收。
 > 定位：只做**跨领域横向治理**：滨水/天际线/城市设计的人类市长 T0 决策与设计审查、政策组合跨册复核、20 万+ 人口 CPU/寻路与平台数据/可视化性能红线。区划/住房/TIA 硬规则归 05，税费/预算/补贴归 06，旅游/酒店/地标吸引力归 12，信号/车道归 15，路网几何归 01，慢行/停车归 03，市政/生态/公共安全归 07/09/13/14；本册只写接口与复核，不重复设硬阈值。
 > 加载纪律：仅读本册 + `INDEX.md` 仲裁金字塔；1 格 = 8 m，最大可生长地块 6×6 格。施工前置先按 `INDEX.md` 锁定 finite/unlimited 并绑定 `save_id`/`run_id`/`synthetic`/`revision`；未锁模式不得派发 `builder-ops`。
 > 来源边界：CS2 真正模拟的只有区划/建筑/道路/地形/服务/政策/预算/交通/污染等字段；本册引用 TD/T 1065-2021、GB/T 51346-2019、NACTO、生态/视觉/噪声/绿化论文时只取概念与定性原则，数值默认不写死；可执行阈值只认脚本工具常量（标 `[工具:T4]`）与人类市长 T0 签批（标 `[人工接管/人工审定]`）。
@@ -18,8 +18,8 @@
 
 ## 1. CS2 可选形态/设计治理边界与人类 T0
 
-- **1.7.0f1 免费形态工具**：围栏可贴路放置、设偏移、锁定吸附或翻面。铺装可分层并替换地块表面，区划地块升级时其自有表面的手工调整可能重置。活动道具的放置工具可显示与附近道路的连接。关键验收看入口、步行连通和视廊，图层开关或贴图变化仅作呈现。
-- **形态与运行联审**：公交站与道路、步道、建筑的街道接入发生冲突时，1.7 会提示 Blocks a connection。审园区入口时核这些冲突、客流与换乘。装有 Park Adventures 时，Park District 可与普通分区重叠，检查两个分区实际政策、公共通达及污染耐受。免费更新的围栏、活动道具与 Leisure Appeal 不依赖购买 DLC。
+- **1.7.0f1 免费形态工具**：围栏位于景观页，可贴路放置、调偏移、锁定吸附或翻面。铺装可选在地块/建筑表面上方或下方，替换模式保留原形状；区划地块升级时会重置其自有表面的手工调整。放置活动道具时可显示与附近道路的连接。对照具体资产和视点实测入口、步行连通与视廊，图层开关与贴图变化只记录视觉效果。[1.7.0f1 更新公告](https://store.steampowered.com/news/app/949230/view/704412002724873322)
+- **形态与运行联审**：站点挡住道路、步道或建筑的街道接入时，放置界面可能提示 `Blocks a connection`。审园区入口时核实际通路、站点、客流及换乘，并保存对应资产和通路的证据。装有 Park Adventures 时，Park District 可与普通分区重叠，分别查政策、公共通达与污染耐受。围栏、活动道具与 Leisure Appeal 属于免费更新。[1.7.0f1 更新公告](https://store.steampowered.com/news/app/949230/view/704412002724873322)
 
 - **CS2 真实可操作的形态/设计治理手段**（仅此范围内出提案）：
   - 区划与地块：分区类型/密度、建筑等级/地块尺寸（单块最大 6×6 格）、公园/广场/绿地与留白地；不操作现实容积率/限高/退线数值。
@@ -85,7 +85,7 @@
 - **政策变更复核流程（所有组合必须留痕）**：
   1. 写清目标、主责册与受影响册，附 5 项 KPI 前后对比（现金流/RCI/拥堵/幸福度/人口）与受影响群体/片区；无现状基线先补 `snapshot-analyst` 体检。
   2. 检查互补项是否已就绪（替代走廊、公交/轨交覆盖、P+R、慢行、停车管理、财政余量、市政/垃圾/治污余量），缺项即退回，不得“先禁后补”。
-  3. 任何政策/工程变更前保存基准档、`dryRun`、小步组合推进；每 2–3 批存档 + KPI 采样，记录 `logs/metrics/timeseries.jsonl` 的 `interventions`。
+  3. 变更前保存基准档，按工单与批准条件逐项确认预演要求及工具支持。对实际支持的步骤执行 `dryRun`，记录检查范围和结果；批准要求预演而工具缺少支持时，暂停对应步骤并交 `[人工接管]`。锁定的城市/行政分区政策写工具 `cs2_set_policy`、`cs2_set_district_policy` 无 `dryRun`；按批准范围核对变更前后的实际政策面板。已具备适用前置条件的步骤小批推进，每 2–3 批存档并采样 KPI，记录 `logs/metrics/timeseries.jsonl` 的 `interventions`。[锁定源码: mcp-server/src/index.ts；规则: AGENTS §6]
   4. 冷却与回滚按 06/`forecast_trends.py`：冷却期内 `IN_COOLDOWN`/`rollback_blocked=true` 只观察记录并补数据，不得因短期波动反复回滚/反调；仅 T1 存亡红线走 `T1_REDLINE_OVERRIDE` 立即处置；缺干预记录时按保守只观察处理。
   5. 恶化触发回滚时按基准档/滚动槽回滚并复测 5 项 KPI；回滚后同步更新 `logs/city-log.md`、`spatial-registry.json` 与驾驶舱，不把回滚写成“新常态成功”。
 - **跨册一致**：10 的提案卡只能引用 05/06/12/15 已定义的硬阈值编号/工具输出，不得把本册二次转述当新阈值；TIA/v/c、税费冷却、限速信号、地标吸引力数值出现冲突时以主责册 + 脚本当前常量为准并回报 INDEX 仲裁。
@@ -122,7 +122,7 @@
 - **数据/快照性能与可靠性红线**：
   - 快照主数据只由 `snapshot-analyst` 采集；主控/规划局只读 `audit_*.json`、`audit_summary.json`、`logs/maps/` 与 ≤20 行摘要/提案卡；严禁把 `logs/snapshot/raw_*.json` 或全城大图/原始长文档塞入主控上下文；`cities2-kb` 仅单次精准查询，禁止批量灌入长文档。
   - 施工放行门禁：仅 `--profile full` 且 19 个 `FULL_REQUIRED_BLOCKS`（`state`/`city_overview`/`budget`/`demand`/`services`/`labor`/`roads`/`buildings`/`terrain`/`gridmaps`/`zoning`/`notifications`/`traffic`/`vehicles`/`road_graph`/`transit_stops`/`transit_lines`/`production`/`resources`）齐全且列表计数一致才输出 `build_allowed`；缺块或自报 full 判 `MISSING_REQUIRED_BLOCK`/`COVERAGE_INCOMPLETE` 不放行；任一专项 `health_ok=false` 阻断 build。
-  - 数据覆盖：`service_coverage` 无需求点仅人口 0–5000 为 `BOOTSTRAP`，人口缺失或 >5000（含 26000）为 `DATA_MISSING` 且 `health_ok=false`，不得伪造 100% 覆盖；学位等 `MANUAL_SUPPLIED_UNVERIFIED`（legacy/manual）字段只作诊断，不得当 source_direct 绿灯。身份/版本契约按 `INDEX.md`：显式 `--run-id` 严格单 run；缺省同 `save_id`+`synthetic` 多 run 历史参与斜率；`profile.revision` 仅记录最近确认，不得因与 summary revision 不同阻断；current 审计/地图/时序/决策必须同 revision。
+  - 数据覆盖：`service_coverage` 明确零居民且无需求点才为 `BOOTSTRAP`；已有居民却无需求点或人口缺证为 `DATA_MISSING` 且 `health_ok=false`，不得伪造 100% 覆盖；学位等 `MANUAL_SUPPLIED_UNVERIFIED`（legacy/manual）字段只作诊断，不得当 source_direct 绿灯。身份/版本契约按 `INDEX.md`：显式 `--run-id` 严格单 run；缺省同 `save_id`+`synthetic` 多 run 历史参与斜率；`profile.revision` 仅记录最近确认，不得因与 summary revision 不同阻断；current 审计/地图/时序/决策必须同 revision。
 - **性能触发-动作-留证对照（人工采样，非自动脚本字段）**：
   | 观测/状态 | 动作 | 留证 |
   |---|---|---|
@@ -181,7 +181,7 @@
 - 严禁把 滨水留白建议、城市设计指南与 NACTO 概念当作国标原文或脚本硬阈值 → 伪造合规与误杀/漏放 → 明确标项目参考/T0/参考概念；国标原文底线另标条款，脚本只认工具 T4 与 `aesthetic_redlines`/人工审图。
 - 严禁贴岸高密住宅/污染工业/仓储或让高层连续板楼堵死视廊/通风口 → 滨水公共性、视觉污染与热岛/污染扩散恶化 → 滨水留白/低密公共空间；按连续视点与 2D/视觉复核保留视廊、以 09 通风廊道为输入，关键视点出图并 human approve。
 - 严禁只凭平面距离表/单张静态图/端点弦线宣布视觉合规，或漏传/忽略 `ENDPOINTS_ONLY` → 遮挡/曲线误判 → `UNOBSERVABLE_MANUAL_CHECK` + 人工截图 + 单独 `--manual-check-confirm road_centerline_geometry`，不设弦线绿灯。
-- 严禁未获人类 T0 审批/未给 2 个真实备选方案/未存基准档就派 `builder-ops` 拆改建成区、滨水/海岸/水坝/地形平整或建大型地标 → 越权与不可逆破坏 → 只出方案图/审计报告；先存档、2 方案、签字、`dryRun`、先路后楼。
+- 严禁未获人类 T0 审批、未给两个真实备选方案或未存基准档就派 `builder-ops` 拆改建成区、滨水/海岸/水坝/地形平整或建大型地标。审批前只出方案图和审计报告；批准后按 §3 核实适用的预演步骤及工具支持，再按先路后楼办理。
 - 严禁把 `builder-ops` 当“边建边看”的试验手并并发多写者/重任务 → 工单锁竞态、寻路雪崩 → Single-Writer 持锁原子工单、≤20 步/批、2–3 批采样；达到模拟降速或帧率的项目检查条件时暂停大范围施工并降级。
 - 严禁把 `20 万人口` 或 `FPS≥20` 当作永久性能安全，或数据块不全/自报 full/health_ok=false 仍宣称 `build_allowed` → 后期卡死与错误放行 → 按 19 块+计数一致+health gate 阻断，每批/大型开发后复测性能与路网瓶颈。
 - 严禁只做“重卡禁行/燃油禁行”却不配替代货运走廊/公交+P+R，或一边收费停车一边保留主干路路内停车，或把 05/06/12/15 硬阈值搬到 10 另设一套 → 商业窒息、供应链断裂、拥堵转移、冲突阈值 → 按主责册配置互补项并就绪后启用，10 只复核一致性。
@@ -203,7 +203,7 @@
 
 ## 10. 来源与复核记录
 
-- **复核记录**：2026-12-20 的版本完成五维复核并封板。本轮变更等待独立复审。
+- **复核记录**：2026-12-20 的版本完成五维复核并封板。本轮独立五维复核与离线回归记录见总索引。围栏吸附、铺装层次、资产入口与步行连接，以及城市/分区政策面板读回，均待在当前存档与具体资产上留证。
 - **标准/指南概念来源**：
   - TD/T 1065-2021《国土空间规划城市设计指南》（3.1、4.1–4.3、5.3–5.4、6.1–6.3、7、8.2/8.4、附录 A.5–A.8、附录 B）：原则性/导向性、**无定量阈值**，本册只取城市设计治理/舒适空间/重点控制区/滨水山前历史保护概念；全本阅读台账见 `READING_LEDGER.json`（complete）与 `docs/standards/reading-notes/05-landuse-housing-tia.md` §5。
   - GB/T 51346-2019 §5.1.8、§5.2.6 的带状公园与岸线防护条目提供形态审查概念；阅读证据见 `docs/standards/reading-notes/09-13-disaster-green-html.md` 与 `sources.json`。
@@ -215,7 +215,7 @@
   - 路网/形态/韧性论文（Lin & Ban 2017；Wang 2015；Boeing & Ha 2024 等）：连通冗余、避免单点瓶颈/树突尽端、网格/多路径韧性、z_layer 不得平面化等概念；临界百分比/αβγ/平均度等数值不移植。见 `docs/papers/reading-notes/02-network-form-geometry.md` §1/§5/§9。
 - **游戏机制与工具依据**：
   - `cities2-kb`/`docs/research/cs2-traffic-mechanics.md`：政策、区划、地形、寻路四维代价、服务/性能经验与版本敏感边界。
-  - `docs/capability-truth-matrix.md` + `scripts/source_contract.py`：盲区清单（CPU/寻路压力、FPS、风向温度、物理噪声和绿视率无快照字段，所选与实际模拟速度见 `state.simulation` → `UNOBSERVABLE_MANUAL_CHECK`；道路曲线 `ENDPOINTS_ONLY/UNOBSERVABLE`）。
+  - `docs/capability-truth-matrix.md` + `scripts/source_contract.py`：所选与实际模拟速度见 `state.simulation`；CPU/寻路压力、FPS、风向温度、物理噪声和绿视率单列 `UNOBSERVABLE_MANUAL_CHECK`；道路曲线按 `ENDPOINTS_ONLY/UNOBSERVABLE` 复核。
   - 工具：`run_audit.py`、`validate_snapshot_schema.py`、`detect_game_mode.py`、`find_buildable_zone.py`、`audit_city_systems.py`、`audit_multimodal_transit.py`、`audit_road_hierarchy.py`、`forecast_trends.py`、`spatial_registry.py`、`render_planning_map.py`、`render_dashboard.py`、`work_order_lock.py`、`carto-visual-inspector` 出图/截图流程。
 - **封板复核与后续维护**：
   1. 本册概念来源中 TD/T 1065-2021、NACTO、生态/视觉/噪声/绿化论文及网络几何论文已在 `READING_LEDGER.json`（complete）与 `CS2_CONVERSION_MAP.md` §3–§6 登记转换卡；已通过独立红队复核（P0=0/P1=0，2026-12-20 封板）。

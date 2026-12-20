@@ -45,7 +45,11 @@ CAMERA_VIEW_TOOLS = {"cs2_get_camera", "cs2_set_camera", "cs2_screenshot"}
 
 # panel hints (中文，直接给市长/主控的人工查看提示)
 _H_MODE = "请人工查看游戏内『选项/难度』或资金栏是否显示无限金钱（∞）与全解锁状态，并以 --confirm 写入画像。"
-_H_TRAFFIC = "请人工查看游戏内『道路信息面板』与『交通信息视图』读取 v/c、排队长度、车道数与限速；本工具仅能直读 flowPercent/volume/bottlenecks。"
+_H_TRAFFIC = (
+    "请用游戏内道路信息面板和交通信息视图辅助现场核对，另行确认排队长度、车道数与限速。"
+    "核查游戏内是否有同一路口、同一时段、同口径且可核实的实际流量与通行能力，齐备时方可计算 v/c。"
+    "缺少任一项时保留人工复核，禁止用 flowPercent、volume 或瓶颈标记代算。"
+)
 _H_ZONE = "请人工查看游戏内『分区/区划地图』与『区域面板』确认用地多边形与建筑实际占用；MCP 只给格子统计。"
 _H_POLLUTION = "请人工查看游戏内污染/空气/噪声信息视图，确认污染源类型、位置与缓冲区；MCP gridmap 只给污染数值栅格。"
 _H_WIND = "请人工查看游戏内『天气/空气污染信息视图』的主导风向箭头与温度/季节。"
@@ -99,7 +103,7 @@ METRICS: list[dict[str, Any]] = [
     {"id": "buildings_inventory", "domain": "用地", "classification": "source_direct",
      "source": "cs2_list_buildings: totalMatches/returned/buildings[{entity,prefab,isSubBuilding,position{x,y,z}}]", "scripts": "check_service_coverage,render_planning_map"},
     {"id": "terrain_and_water", "domain": "生态", "classification": "source_direct",
-     "source": "cs2_terrain: resolution/worldMin/worldMax/cellSize/heights[string row-major]/waterDepths[string row-major]", "scripts": "find_buildable_zone,render_planning_map"},
+     "source": "cs2_terrain: resolution/worldMin/worldMax/cellSize/heights[]/waterDepths[] (row-major numeric arrays)", "scripts": "find_buildable_zone,render_planning_map"},
     {"id": "gridmap_layers", "domain": "生态", "classification": "source_direct",
      "source": "cs2_gridmap(layer=landValue|groundPollution|airPollution|noisePollution|groundWater|groundWaterPollution): layer/textureSize/worldMin/worldMax/cellSize/unit/values[]", "scripts": "find_buildable_zone,audit_city_systems"},
     {"id": "zoning_cells_snapshot", "domain": "用地", "classification": "source_direct",
@@ -162,7 +166,7 @@ METRICS: list[dict[str, Any]] = [
     {"id": "bankruptcy_horizon", "domain": "经济", "classification": "derived",
      "source": "cs2_city_overview money + cs2_budget balance(月率) → 可支撑月/周", "scripts": "city_growth_check,audit_city_systems"},
     {"id": "resource_deficit_proxy", "domain": "经济", "classification": "derived",
-     "source": "cs2_production resources.balance/consumption → 缺口代理比例", "scripts": "audit_city_systems"},
+     "source": "cs2_production resources 中可交易资源的负余额绝对值 / 正消费量 → 缺口代理比例（上限 100%）", "scripts": "audit_city_systems"},
     {"id": "receptor_classification", "domain": "社会", "classification": "derived",
      "source": "cs2_list_buildings prefab 名称关键词 + position → 住宅/学校/医院等受体点", "scripts": "audit_city_systems,check_service_coverage"},
     {"id": "facility_classification", "domain": "社会", "classification": "derived",
@@ -869,12 +873,12 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
     resources = prod.get("resources") if isinstance(prod.get("resources"), list) else []
     imports = []
     for r in resources:
-        if not isinstance(r, dict):
+        if not isinstance(r, dict) or r.get("tradable") is not True:
             continue
-        cons = r.get("consumption") or 0
-        bal = r.get("balance") or 0
-        if isinstance(cons, (int, float)) and cons > 0 and isinstance(bal, (int, float)) and bal < 0:
-            proxy = min(1.0, max(0.0, -bal / cons))
+        cons = r.get("consumption")
+        bal = r.get("balance")
+        if _finite_num(cons) and cons > 0 and _finite_num(bal) and bal < 0:
+            proxy = min(-bal, cons) / cons
             imports.append({"resource": r.get("resource"), "import_share": round(proxy, 3),
                             "local_share": round(1.0 - proxy, 3), "basis": "deficit_proxy_from_balance_over_consumption"})
     supply_chain = {"imports": imports, "companies": []}
@@ -920,7 +924,10 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
         if isinstance(station, dict) and "index" in station:
             hub = f"station:{station.get('index')}:{station.get('version')}"
         stops.append({"id": sid, "x": x, "z": z, "type": typ, "name": st.get("name"),
-                      "hub_id": hub, "station": station, "lines": st.get("lines") or []})
+                      "hub_id": hub, "station": station, "lines": st.get("lines") or [],
+                      **{key: st[key] for key in ("passenger", "cargo", "active") if isinstance(st.get(key), bool)}})
+        if st.get("passenger") is False or (st.get("cargo") is True and st.get("passenger") is not True):
+            continue
         if any(k in typ for k in ("bus", "tram")):
             facilities.append({"id": sid, "type": "bus_stop", "x": x, "z": z, "prefab": st.get("prefab", typ)})
         elif typ in {"metro", "subway"}:
@@ -941,8 +948,8 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
             "id": lid, "name": ln.get("name"), "type": ln.get("type"),
             "vehicles": ln.get("vehicles"), "utilization": usage,
             "on_board": ln.get("passengersOnBoard"),
-            "lengthMeters": ln.get("lengthMeters"), "active": ln.get("active"),
-            "isCargo": ln.get("isCargo"),
+            "lengthMeters": ln.get("lengthMeters"),
+            **{key: ln[key] for key in ("active", "isCargo") if isinstance(ln.get(key), bool)},
             "source_fields": "cs2_list_transit_lines",
         })
 

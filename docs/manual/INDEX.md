@@ -1,6 +1,6 @@
 # 规划院手册总路由 INDEX
 
-> 当前审核状态：**DRAFT / 本轮修订候选**。复核目标为本机 Steam build `26983845`（1.7.0f1），见 [本机版本证据](../research/cs2-build-26983845.md) 与 [原文及复核记录](../standards/ARCHIVE_REVIEW.md)。实机验收与封板由市长另行决定。
+> 当前审核状态：**DRAFT / 五维复核及离线回归通过，待实机验收**。范围为本机 Steam build `26983845`（1.7.0f1）。见 [逐册五维复核与实机清单](../../logs/manual-audit-report.md#build-26983845-five-dimension-audit)、[本机版本证据](../research/cs2-build-26983845.md) 和 [原文档案复核](../standards/ARCHIVE_REVIEW.md)。实机验收及封板由市长另行裁定。
 > 历史审核状态：**AUDITED / 已封板**。2026-12-20 人类市长批准上一离线版本，独立 `redteam-auditor` 当时报告 P0=0、P1=0。原批准和剩余披露见 `logs/manual-audit-report.md`。全本阅读台账和转换卡仍在 `docs/standards/`。
 > 加载纪律：严禁通读全部分册；先查本页，按工种仅加载 1–2 本对应分册。1 格 = 8 m，最大可生长地块 6×6 格。[机制: cities2-kb]
 > **CS2 适配铁律（固化）**：手册只写 CS2 真正模拟、能对应游戏面板/快照字段/`scripts/` 工具的机制、规则与概念；CS2 不模拟的现实工程/施工/设备/无字段指标（管道埋深、配筋、压实度、消防水压、dB(A) 直判、L/(人·d) 等）**不得写入手册**。标准/论文入册前必须先按 `docs/standards/COLLATION_RULES.md` 完成全本阅读台账（`READING_LEDGER.json`）与转换卡（`CS2_CONVERSION_MAP.md`）；无法转换的标 `excluded_non_cs2` / `参考概念`。
@@ -34,7 +34,7 @@
 | snapshot-analyst | CS2MCP 只读感知 + Python | 采数 → validate_snapshot_schema → 全套 scripts → timeseries.jsonl + forecast_trends |
 | builder-ops | CS2MCP 唯一写权限（Single-Writer） | 暂停锁定 → pre_wo 基准档 → dryRun → 串行施工 → 失败 2 次熔断 → 更新台账/空间注册表 |
 | carto-visual-inspector | CS2MCP 相机/截图只读 + render_planning_map | 2D 专题图 + 多模态视觉复核 |
-| redteam-auditor | 绝对只读 | 五维对抗审计 + 重大方案压测；P0 清零才可实战 |
+| redteam-auditor | 只读核查，路径级仅写审计报告 | 五维复核与重大方案压测，记录候选身份、缺陷和复验范围 |
 
 ## 六级法定冲突仲裁金字塔（T0 最高 → T5 最低）
 | 级别 | 规则 | 典型裁决 |
@@ -53,13 +53,13 @@
 - 产业/资源/旅游/门户项目 → 联审 11/12/14：资源消耗、供应链、旅游承载力、机场/港口噪声缓冲与陆侧交通。
 - 公共安全/应急 → 联审 13/09/07/15：消防/警察覆盖、灾害风险、生命线、应急车辆通道。
 - 开启桥/水坝/海岸/地形平整 → 01/09/14 `[人工接管/人工审定]`，人类市长审批 + 基准档 + 2D 视觉复核。
-- 新增/修订国标/论文/上游 CS2MCP → 先补全本阅读台账与转换卡，再 redteam-auditor 五维审计 P0 清零并独立复核后才可变更本页审核状态。
+- 新增或修订国标、论文或上游 CS2MCP 时，先补阅读台账和转换卡，再由独立红队复核。复审及同版回归通过后更新离线进度，实机验收与封板由市长另行裁定。
 
 ## 工具与快照契约
 - 所有脚本输出精简 JSON；`logs/snapshot/raw_*.json` 只由 snapshot-analyst 读取；主控只读 `audit_*.json` 与 20 行提案卡。
 - 身份契约：画像/快照/审计/时序/地图/决策/工单统一绑定 `save_id`/`run_id`/`synthetic`/`revision`；正式 `logs/` 只放真机数据（`synthetic:false`），离线 demo 独立放 `logs/demo/`，缺失或不一致硬阻断。独立 CLI（`find_buildable_zone`/`audit_road_hierarchy`/`check_service_coverage`/`city_growth_check`/`audit_multimodal_transit`/`audit_city_systems`/`forecast_trends`/`spatial_registry`/`session_ledger`/`render_dashboard`/`work_order_lock`）必须显式传 `--save-id`/`--run-id`/`--synthetic`/`--revision` 完整身份；`--allow-legacy` 仅诊断（`diagnostic_only=true`），不得作为正式审计/施工依据。
 - run_id 与版本：**显式 `--run-id <run_id>` 严格单 run 过滤；缺省不传 `--run-id` 时同 `save_id`+`synthetic` 多 run 历史行全部参与斜率**；summary/map_receipt/decisions 绑定当前 `run_id`。`economy_mode` 画像按 `save_id`+`synthetic` 持久，**跨 revision 复用不失效**；`profile.revision` 仅记录最近一次确认，**不得因 `profile.revision` 与 current summary revision 不同而阻断**；current snapshot/audit_summary/map_receipt/timeseries/decisions 必须同当前 `revision`，跨 revision 改动须新 run 全量重扫、归档旧 revision 时序，旧 revision 产物失效不得接力。dashboard 即使仅画像 profile-only 也必须显式完整 `run_id`。
-- 覆盖与健康门禁：仅 `--profile full` 可输出施工放行语义 `build_allowed`；full 必须含全部 19 个 `FULL_REQUIRED_BLOCKS`（`state`、`city_overview`、`budget`、`demand`、`services`、`labor`、`roads`、`buildings`、`terrain`、`gridmaps`、`zoning`、`notifications`、`traffic`、`vehicles`、`road_graph`、`transit_stops`、`transit_lines`、`production`、`resources`）且列表计数一致，缺块/自报 full 判 `MISSING_REQUIRED_BLOCK`/`COVERAGE_INCOMPLETE` 不放行；任一专项 `health_ok=false` 阻断 build。`service_coverage` 无需求点仅人口 0–5000 且确无需求点为 `BOOTSTRAP`（不得伪造 100% 覆盖），人口缺失或 >5000（如 26000）为 `DATA_MISSING`、health_ok=false 阻断。
+- 覆盖与健康门禁：仅 `--profile full` 可输出施工放行语义 `build_allowed`；full 必须含全部 19 个 `FULL_REQUIRED_BLOCKS`（`state`、`city_overview`、`budget`、`demand`、`services`、`labor`、`roads`、`buildings`、`terrain`、`gridmaps`、`zoning`、`notifications`、`traffic`、`vehicles`、`road_graph`、`transit_stops`、`transit_lines`、`production`、`resources`）且列表计数一致，缺块/自报 full 判 `MISSING_REQUIRED_BLOCK`/`COVERAGE_INCOMPLETE` 不放行；任一专项 `health_ok=false` 阻断 build。`service_coverage` 仅在确认零居民且无需求点时为 `BOOTSTRAP`。已有居民却无需求点或人口缺证为 `DATA_MISSING`、health_ok=false 并阻断。
 - 工单锁：`python scripts/work_order_lock.py acquire --owner builder-ops --save-id <save_id> --run-id <run_id> --wo-id <wo_id> --synthetic false --revision <revision>`；锁字段 `owner/token/save_id/run_id/wo_id/synthetic/revision/pid/timestamp`，`revision` 必须为正整数 ≥1（缺失/0/负数/非整数拒绝）；`release --token <token>` 凭持锁 token，`status` 只读，空闲不得遗留 `logs/work-order.lock`；桥接写 POST 校验锁内 revision。
 - 几何保真：道路中心线仅端点时标 `road_centerline_geometry=ENDPOINTS_ONLY/UNOBSERVABLE`，弦线不得用于曲线几何/噪声/穿区/视觉绿灯，必须人工截图复核；人工改动后按新 revision 全量重扫并作废旧空间项。
 - 施工后必须更新 `logs/spatial-registry.json` 与 `logs/work-order-state.json`，并出 `logs/maps/` 2D 审计图。

@@ -22,6 +22,8 @@
   "city_center_m": [1000,1000], "area_km2": 4.0
 }
 坐标单位：米（z 轴作为平面第二轴）。class 可用 expressway|arterial|collector|local 或自动从 prefab/name 推断。
+traffic.edges 中可另附 v_c 和实测 queue_m。缺失实测时，回溢告警将 queue_m 留空，
+有效 v_c 推算的长度另存 estimated_queue_m。
 """
 from __future__ import annotations
 
@@ -280,6 +282,16 @@ def _health_ok_from_issues(items: list[dict]) -> bool:
         if str(item.get("severity") or "").strip().lower() == "critical" or _item_is_t1(item):
             return False
     return True
+
+
+def _traffic_measurement(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        measurement = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return measurement if math.isfinite(measurement) and measurement >= 0 else None
 
 
 def _node_id(v, coords: dict, autogen: list) -> str:
@@ -744,26 +756,37 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
     # 5) short-link queue spillback risk
     spill_risks = 0
     traffic = g["traffic"]
+    queue_hint = sc.observability_for(["traffic_v_c_queue_lanes_speed"])[0]["manual_check_hint"]
     node_main = {n for n in coords if any(edges[k]["class"] in ("expressway", "arterial", "collector") for k in edges_by_node.get(n, []))}
     for e in edges:
-        t = traffic.get(e["id"], {})
-        vc = t.get("v_c", t.get("vc", t.get("saturation")))
-        queue_m = t.get("queue_m", t.get("queue"))
         length = e["length_m"]
         if length <= 0:
             continue
+        t = traffic.get(e["id"], {})
+        vc = _traffic_measurement(t.get("v_c", t.get("vc", t.get("saturation"))))
+        queue_m = _traffic_measurement(t.get("queue_m", t.get("queue")))
         short = length < short_link_max_m
-        queue_over = queue_m is not None and float(queue_m) > length * 0.8
-        high_vc = vc is not None and float(vc) >= 0.85
+        queue_over = queue_m is not None and queue_m > length * 0.8
+        high_vc = vc is not None and vc >= 0.85
         attaches_major = (e["u"] in node_main) or (e["v"] in node_main) or e["class"] in ("arterial", "expressway")
         if (short and (attaches_major or high_vc)) or (queue_over and attaches_major) or (high_vc and length < short_link_max_m * 1.5):
             spill_risks += 1
-            est_queue = float(queue_m) if queue_m is not None else (min(240.0, max(0.0, (float(vc) - 0.7) * 500.0)) if vc is not None else 0.0)
-            sev = "critical" if (queue_over and float(queue_m) >= length) or length < short_link_max_m * 0.5 else ("high" if short or high_vc else "medium")
-            add("SHORT_LINK_SPILLBACK_RISK", sev,
-                {"edge_id": e["id"], "length_m": r1(length), "storage_cells": r2(length / 8.0), "queue_m": r1(est_queue),
-                 "v_c": None if vc is None else r2(float(vc)), "class": e["class"]},
-                f"短路段 {r1(length)} m（{r2(length/8)} 格），排队溢出高危",
+            queue_full = queue_m is not None and queue_m >= length
+            critical = queue_full or length < short_link_max_m * 0.5
+            sev = "critical" if critical else ("high" if short or high_vc else "medium")
+            entities = {
+                "edge_id": e["id"], "length_m": r1(length), "storage_cells": r2(length / 8.0),
+                "queue_m": None if queue_m is None else r1(queue_m),
+                "queue_status": sc.UNOBSERVABLE if queue_m is None else "OBSERVED",
+                "estimated_queue_m": None,
+                "v_c": None if vc is None else r2(vc), "class": e["class"],
+            }
+            if queue_m is None:
+                entities["manual_check_hint"] = queue_hint
+                if vc is not None:
+                    entities["estimated_queue_m"] = r1(min(240.0, max(0.0, (vc - 0.7) * 500.0)))
+            add("SHORT_LINK_SPILLBACK_RISK", sev, entities,
+                f"路段 {r1(length)} m（{r2(length / 8.0)} 格）存在排队回溢风险",
                 "延长路段/减少紧邻信号交叉口，进口道不设在该短段；或改为单行/右进右出减少排队空间")
 
     # 6) bridges & articulation points
@@ -790,13 +813,38 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
         return best
 
     zone_nodes = {zid: nearest_node(c) for zid, c in zone_info}
-    comp_size: dict[str, int] = {}
-    for comp in _components(g):
-        for n in comp:
-            comp_size[n] = len(comp)
+    component_by_node = {n: component for component in _components(g) for n in component}
+
+    gateways: list[str] = []
+    raw_ext = data.get("external_connections") or data.get("gateways") or []
+    for x in raw_ext:
+        if isinstance(x, dict):
+            nid = str(x.get("node", x.get("id", "")))
+        else:
+            nid = str(x)
+        if nid in coords and nid not in gateways:
+            gateways.append(nid)
+    for n, m in meta.items():
+        if (parse_bool(m.get("external")) or parse_bool(m.get("gateway"))) and n in coords and n not in gateways:
+            gateways.append(n)
+    known_gateways = set(gateways)
+
+    raw_coverage = data.get("coverage")
+    coverage = raw_coverage if isinstance(raw_coverage, dict) else {}
+    # Match the coverage declarations accepted by validate_snapshot_schema.
+    scope_fields = ((coverage, "scope"), (coverage, "coverage_scope"), (data, "coverage_scope"))
+    complete_fields = ((coverage, "complete"), (coverage, "coverage_complete"), (data, "coverage_complete"))
+    scopes = [fields[key] for fields, key in scope_fields if key in fields]
+    completeness = [fields[key] for fields, key in complete_fields if key in fields]
+    partial_graph = (
+        (raw_coverage is not None and not isinstance(raw_coverage, dict))
+        or any(not isinstance(scope, str) or scope.strip().lower() != "full" for scope in scopes)
+        or any(flag is not True for flag in completeness)
+    )
+    if data.get("_source_aligned"):
+        partial_graph = partial_graph or not scopes or not completeness
 
     bridge_risks = 0
-    bridge_issue_ids: set[int] = set()
     for ei in sorted(bridges):
         e = edges[ei]
         u, v = e["u"], e["v"]
@@ -812,25 +860,28 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
                     continue
                 seen.add(nb)
                 stack.append(nb)
-        other = comp_size.get(u, 0) - len(side)
-        small = side if len(side) <= other else None
-        if small is None:
-            # compute complement side
-            comp = None
-            for c in _components(g):
-                if u in c:
-                    comp = c
-                    break
-            small = (comp or set()) - side
-        z_iso = [zid for zid, zn in zone_nodes.items() if zn in small]
-        if len(small) >= min_isolated_nodes or z_iso:
+        other = component_by_node[u] - side
+        has_gateway = not known_gateways.isdisjoint(side)
+        other_has_gateway = not known_gateways.isdisjoint(other)
+        use_gateways = not partial_graph and (has_gateway or other_has_gateway)
+        if use_gateways:
+            if has_gateway and other_has_gateway:
+                continue
+            isolated = other if has_gateway else side
+            basis = "KNOWN_GATEWAYS_IN_GRAPH"
+            detail = "割边：一旦中断，下列一侧在输入图中将失去通往已知网关的路径"
+        else:
+            isolated = side if len(side) <= len(other) else other
+            basis = "TOPOLOGY_ONLY"
+            detail = "割边：输入图会分成两侧；以下是较小一侧的拓扑筛查，网关可达性需另行核实"
+        z_iso = [zid for zid, zn in zone_nodes.items() if zn in isolated]
+        if len(isolated) >= min_isolated_nodes or z_iso:
             bridge_risks += 1
-            bridge_issue_ids.add(ei)
-            sev = "critical" if z_iso else "high"
+            sev = "critical" if use_gateways and z_iso else "high"
             add("SINGLE_POINT_OF_FAILURE_BRIDGE", sev,
                 {"edge_id": e["id"], "class": e["class"], "length_m": r1(e["length_m"]), "from": u, "to": v,
-                 "isolated_nodes": len(small), "isolated_zones": z_iso[:6]},
-                f"割边：一旦中断将隔离 {len(small)} 个节点、{len(z_iso)} 个片区",
+                 "isolated_nodes": len(isolated), "isolated_zones": z_iso[:6], "isolation_basis": basis},
+                f"{detail}（{len(isolated)} 个节点、{len(z_iso)} 个片区）",
                 "增设第二条独立通道/环路跨河或跨铁路连接；关键桥隧预留双通道与应急绕行")
 
     art_risks = 0
@@ -838,12 +889,7 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
         if n not in coords:
             continue
         # test removal impact only if component is big
-        comp = None
-        for c in _components(g):
-            if n in c:
-                comp = c
-                break
-        if not comp or len(comp) < min_isolated_nodes + 2:
+        if len(component_by_node[n]) < min_isolated_nodes + 2:
             continue
         neighs = [nb for nb, _ in adj.get(n, [])]
         if len(neighs) < 2:
@@ -878,19 +924,7 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
                 "在割点附近增加跨接道路或环路，分散转弯流量；避免所有跨区交通必经单一节点")
 
     # 7) through-traffic shortcut
-    gateways: list[str] = []
-    raw_ext = data.get("external_connections") or data.get("gateways") or []
-    for x in raw_ext:
-        if isinstance(x, dict):
-            nid = str(x.get("node", x.get("id", "")))
-        else:
-            nid = str(x)
-        if nid in coords and nid not in gateways:
-            gateways.append(nid)
-    for n, m in meta.items():
-        if (m.get("external") or m.get("gateway")) and n in coords and n not in gateways:
-            gateways.append(n)
-    # external edges endpoint outside graph? include nodes flagged via edge.external
+    # Edge flags suggest shortcut endpoints without proving which endpoint is a gateway.
     for e in edges:
         if e["external"]:
             for n in (e["u"], e["v"]):

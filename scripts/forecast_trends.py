@@ -13,9 +13,10 @@
 冷却期内受影响指标输出 status="IN_COOLDOWN" 且 rollback_blocked=true；T1 存亡红线
 （power_reserve_pct/water_reserve_pct/electricity_reserve_pct/cash/garbage_load_pct 等）
 输出 T1_REDLINE_OVERRIDE 允许立即处置。执行态由 pipeline_ok 表达，ok/health_ok 表达健康门禁。
+已确认 unlimited 时，cash 仅显示绩效趋势；没有其他可判定阈值的指标则输出 NO_DATA。
 """
 from __future__ import annotations
-import argparse, json, re, sys
+import argparse, json, math, re, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (clean_id, dump_json, identity_of, load_json, parse_bool, r2,  # noqa: E402
@@ -218,7 +219,7 @@ def identity_blocked(errors, *, samples=0, revision=None, run_id=None):
 
 
 def forecast(series, thresholds=None, warn_steps=3, interventions=None, allow_t1_override=True,
-             save_id=None, run_id=None, synthetic=None, revision=None, strict_identity=False):
+             save_id=None, run_id=None, synthetic=None, revision=None, strict_identity=False, *, mode=None):
     series = list(series or [])
     parsed_syn = None
     if synthetic is not None:
@@ -286,16 +287,25 @@ def forecast(series, thresholds=None, warn_steps=3, interventions=None, allow_t1
     vals = {k: [] for k in keys}
     for row in series:
         m = row.get("metrics", row)
+        if not isinstance(m, dict):
+            continue
         for k in keys:
-            if k in m and isinstance(m[k], (int, float)):
-                vals[k].append(float(m[k]))
+            value = m.get(k)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                vals[k].append(float(value))
     out = []
+    health_data_available = False
     for k in keys:
         arr = vals[k]
         if not arr:
             continue
         cur = arr[-1]
         s = slope(arr)
+        if mode == "unlimited" and k == "cash":
+            out.append({"metric": k, "current": r2(cur), "slope_per_step": r2(s), "limit": None,
+                        "direction": None, "time_to_breach_steps": None, "severity": "informational"})
+            continue
+        health_data_available = True
         spec = th[k]
         lim = float(spec["limit"])
         direction = spec.get("direction", "above")
@@ -319,12 +329,11 @@ def forecast(series, thresholds=None, warn_steps=3, interventions=None, allow_t1
                     "direction": direction, "time_to_breach_steps": None if tte is None else r2(tte),
                     "severity": sev})
     active = _active_cooldowns(series, interventions)
-    t1_metrics = set(T1_REDLINE_METRICS)
     for x in out:
         metric = x["metric"]
         spec = th.get(metric) or {}
-        is_t1 = metric in t1_metrics or bool(spec.get("t1_redline"))
         sev = x["severity"]
+        is_t1 = sev != "informational" and (metric in T1_REDLINE_METRICS or bool(spec.get("t1_redline")))
         applicable = [c for c in active if metric in (c.get("affected_metrics") or [])]
         if is_t1 and sev in ("breached", "critical"):
             x["t1_redline"] = True
@@ -340,9 +349,9 @@ def forecast(series, thresholds=None, warn_steps=3, interventions=None, allow_t1
             x["cooldown_remaining_steps"] = max(c["remaining_steps"] for c in applicable)
             x["cooldown_categories"] = sorted({str(c.get("category")) for c in applicable})
         else:
-            x["status"] = "OK"
+            x["status"] = "PERFORMANCE_ONLY" if sev == "informational" else "OK"
             x["rollback_blocked"] = False
-    order = {"breached": 0, "critical": 1, "warning": 2, "watch": 3, "ok": 4}
+    order = {"breached": 0, "critical": 1, "warning": 2, "watch": 3, "ok": 4, "informational": 5}
     out.sort(key=lambda x: (order[x["severity"]], x["metric"]))
     summary = {
         "breached": sum(1 for x in out if x["severity"] == "breached"),
@@ -351,11 +360,11 @@ def forecast(series, thresholds=None, warn_steps=3, interventions=None, allow_t1
         "in_cooldown": sum(1 for x in out if x.get("status") == "IN_COOLDOWN"),
         "t1_redline_override": sum(1 for x in out if x.get("status") == "T1_REDLINE_OVERRIDE"),
     }
-    health_ok = bool(out and summary["breached"] == 0 and summary["critical"] == 0
+    health_ok = bool(health_data_available and summary["breached"] == 0 and summary["critical"] == 0
                      and summary["t1_redline_override"] == 0)
     if identity_errors:
         health_ok = False
-    if not out:
+    if not health_data_available:
         status = "NO_DATA"
     elif identity_errors:
         status = "IDENTITY_BLOCKED"
@@ -399,6 +408,8 @@ def main(argv=None):
     ap.add_argument("--input", "-i", default=None, help="输入 JSON 文件（或 stdin）")
     ap.add_argument("--timeseries", default=None, help="jsonl 文件（每行 {t, metrics, interventions?}）")
     ap.add_argument("--threshold", action="append", default=[], help="KEY=LIMIT[:above|below]")
+    ap.add_argument("--mode", choices=["finite", "unlimited"], default=None,
+                    help="当前存档已确认的经济模式（unlimited 下现金仅显示绩效趋势）")
     ap.add_argument("--save-id", default=None, help="时序身份绑定 save_id（CLI 严格必填）")
     ap.add_argument("--run-id", default=None,
                     help="显式筛选 run_id（严格只取该 run 历史；缺省才允许多 run 历史参与）")
@@ -457,7 +468,7 @@ def main(argv=None):
             th[k] = {"limit": float(lim), "direction": dr or "above"}
     res = forecast(series, th, interventions=interventions, save_id=args.save_id,
                    run_id=args.run_id, synthetic=args.synthetic, revision=args.revision,
-                   strict_identity=True)
+                   strict_identity=True, mode=args.mode)
     dump_json(res, args.out)
     if res.get("identity_errors"):
         return 2

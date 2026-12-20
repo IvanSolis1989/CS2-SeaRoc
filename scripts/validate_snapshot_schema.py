@@ -34,6 +34,10 @@ def _is_num(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+def _is_finite_num(v) -> bool:
+    return _is_num(v) and abs(v) <= sys.float_info.max
+
+
 def _is_int(v) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
@@ -73,6 +77,30 @@ def _full_city_road_graph_issue(roads: list, traffic, report: dict) -> str | Non
     if traffic_roads != city_roads:
         return (f"road_graph covers {traffic_roads} distinct traffic roads, but unfiltered "
                 f"traffic.roadsInArea={city_roads}; whole-city traffic road coverage is unproven")
+    return None
+
+
+def _full_ground_pollution_issue(gridmaps: dict, terrain) -> str | None:
+    ground = gridmaps.get("groundPollution")
+    path = "gridmaps.groundPollution"
+    if not isinstance(ground, dict):
+        return f"{path} must be present as a grid object for full coverage"
+    layer = ground.get("layer")
+    if not isinstance(layer, str) or layer.lower() != "groundpollution":
+        return f"{path}.layer must identify groundPollution"
+    size = ground.get("textureSize")
+    if not _is_int(size) or size <= 0:
+        return f"{path}.textureSize must be a positive integer"
+    world_min, world_max, cell_size = (ground.get(key) for key in ("worldMin", "worldMax", "cellSize"))
+    if (not all(_is_finite_num(v) for v in (world_min, world_max, cell_size))
+            or world_min >= world_max or cell_size <= 0):
+        return f"{path} must have finite, increasing world bounds and positive cellSize"
+    # The vendor uses the same world bounds for the gridmap and terrain APIs.
+    if isinstance(terrain, dict) and (world_min, world_max) != (terrain.get("worldMin"), terrain.get("worldMax")):
+        return f"{path} must share the terrain world bounds for full coverage"
+    values = ground.get("values")
+    if not isinstance(values, list) or len(values) != size * size or not all(_is_finite_num(v) for v in values):
+        return f"{path}.values must contain textureSize^2 finite numbers"
     return None
 
 
@@ -295,6 +323,11 @@ def _check_coverage(data: dict, requested_scope: str | None = None) -> tuple[lis
             if detail:
                 graph_report.update(complete=False, detail=detail)
                 fail(detail, "road_graph")
+        gridmaps = data.get("gridmaps")
+        if isinstance(gridmaps, dict):
+            detail = _full_ground_pollution_issue(gridmaps, data.get("terrain"))
+            if detail:
+                fail(detail, "gridmaps")
 
     coverage_complete = not cov_errors and scope_norm == "full" and complete_decl is True
     status = sc.COVERAGE_OK if coverage_complete else sc.COVERAGE_INCOMPLETE
@@ -374,22 +407,26 @@ def _check_source(data: dict) -> tuple[list[str], list[str], list[str]]:
                 errors.append(f"demand.{k} must be object")
     services = obj("services")
     if services is not None:
-        el = services.get("electricity")
-        if not isinstance(el, dict):
-            errors.append("services.electricity must be object")
-        else:
-            for f in ("production", "consumption", "fulfilledConsumption", "batteryCharge", "batteryCapacity", "import", "export"):
-                if f not in el:
-                    errors.append(f"services.electricity missing field {f}")
-        wt = services.get("water")
-        if wt is not None and not isinstance(wt, dict):
-            errors.append("services.water must be object")
-        gb = services.get("garbage")
-        if gb is not None:
-            if not isinstance(gb, dict):
-                errors.append("services.garbage must be object")
-            elif "accumulationRate" not in gb:
-                errors.append("services.garbage missing field accumulationRate")
+        # GetServices returns all three objects together, even when readings are zero.
+        for key, fields in (
+            ("electricity", ("production", "consumption", "fulfilledConsumption", "batteryCharge",
+                             "batteryCapacity", "import", "export")),
+            ("water", ("freshCapacity", "freshConsumption", "sewageCapacity", "sewageConsumption",
+                       "freshImport", "freshExport", "sewageExport")),
+            ("garbage", ("accumulationRate",)),
+        ):
+            path = f"services.{key}"
+            block = services.get(key)
+            if not isinstance(block, dict):
+                errors.append(f"{path} must be object")
+                continue
+            for field in fields:
+                if field not in block:
+                    errors.append(f"{path} missing field {field}")
+                    continue
+                value = block[field]
+                if not _is_finite_num(value):
+                    errors.append(f"{path}.{field} must be finite number")
     sbi = obj("service_budgets")
     if sbi is not None:
         if "services" not in sbi:

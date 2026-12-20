@@ -1,6 +1,6 @@
 # 07 能源与市政生命线（utilities-grid-agent）
 
-> 状态：**DRAFT / 待独立复审**。2026-12-20 的封板记录适用于当时版本，本轮修订按 `AGENTS.md` §7 重新验收。
+> 状态：**DRAFT / 五维复核及离线回归通过，待实机验收**。2026-12-20 的封板记录适用于当时版本，本轮修订按 `AGENTS.md` §7 重新验收。
 > 尺度：**1 格 = 8 m**（m÷8=格；1 格²=64 m²）；最大可生长地块 6×6 格。
 > 标签：`[机制]`=游戏真实机制/字段；`[工具:T4]`=本仓脚本常量/阈值；`[标准参考]`=经转换卡登记的概念/空间换算，非游戏硬判据；`[人工接管]`=需人工摆放/截图/面板核验；`UNOBSERVABLE_MANUAL_CHECK`=无快照字段，必须人工看面板/截图/覆盖图层，禁止按 0 或绿灯上报。
 > 脚本常量以 `scripts/audit_city_systems.py`、`scripts/city_growth_check.py`、`scripts/forecast_trends.py`、`scripts/source_contract.py` 为准；证据来源与复核/局限记录见 §8。
@@ -22,13 +22,14 @@
 
 | 数据块/字段 | CS2 真实含义与来源分类 | 口径与边界 |
 |---|---|---|
-| `services.electricity` / `cs2_city_services.electricity` | 源直读 `production`、`consumption`、`fulfilledConsumption`、电池充电量/容量及电力进出口。归一化以当期 `production` 填 `capacity_mw` 和 `generation_mw`，以 `consumption` 填 `peak_demand_mw` 与 `consumption_mw` | 电力余量与当前生产负载是派生初筛。实际装机、实测峰值、光伏占比、变电站负载与环网从面板另核，禁止把瞬时生产量当成额定容量。 |
+| `services.electricity` / `cs2_city_services.electricity` | `production`、`consumption`、`fulfilledConsumption`、`batteryCharge`、`batteryCapacity`、`import`、`export` 均为当前读数 | 已满足用量小于需求时，增长体检报当前欠供，核受影响片区、输配与外联。进口、出口和当期生产单列解释。已有外部供电且需求完全满足时可确认当前交付，同时查外部连接依赖和备用。装机、峰值和拓扑另查面板。 |
 | `services.water` / `cs2_city_services.water` | `freshCapacity`/`freshConsumption`/`freshImport`/`freshExport`/`sewageCapacity`/`sewageConsumption`/`sewageExport`（source_direct）；归一化 `utilities.water/sewage`，派生水/污水负载率 | 容量与用量可读，进出口单列；**无取水口/排污口实体与管网流向字段**（blind `water_intake_sewage_flow`） |
 | `services.garbage` | 仅 `accumulationRate`（source_direct） | **无处理能力/积压量/溢流字段**（blind `garbage_processing_backlog`）；`utilities.garbage` 故意不生成，禁止按 0 容量误报红/绿 |
 | `gridmaps` / `terrain` | `gridmaps` 暴露地面、空气、噪声、地下水及地下水污染栅格；`terrain` 含 `waterDepths` 与高程；`waterDepths>0.05` 派生水域掩膜 | 污染源实体清单、风向/温度/季节无直读（blind `pollution_source_inventory`、`downwind_weather_temperature`）；栅格只作空间核验，不替代实体距离审计 |
 | `budget` / `service_budgets` / `loan` / `fees` | `budget`：`totalIncome`/`totalExpenses`/`balance`/`income{}`/`expenses{}`；`service_budgets`：`services[{name,budgetPercent,efficiencyPercent,estimatedUpkeep,buildings}]`；贷款/费率可读 | 维护费无单列精确口径（blind `maintenance_cost_exact`，需人工看预算/服务预算面板）；服务费可调（见 §3.5） |
-| 通用盲区 | `service_actual_coverage_capacity`（无实际服务覆盖/接纳能力字段）、`infrastructure_skeleton_flags`（无高压环网/变电站数量等骨架布尔）；`v/c`、排队米数、风速风向、温度等亦为 blind | 无字段一律输出 `UNOBSERVABLE_MANUAL_CHECK` + 人工面板/覆盖图层/截图；补录实测后按同一 revision 重跑；不得按 0 或空白放行 |
+| 通用盲区 | `service_actual_coverage_capacity`（无实际服务覆盖/接纳能力字段）、`infrastructure_skeleton_flags`（无高压环网/变电站数量等骨架布尔）；`v/c`、排队米数、风速风向、温度等亦为 blind | 无字段一律输出 `UNOBSERVABLE_MANUAL_CHECK` + 人工面板/覆盖图层/截图；实测留在同 revision 附件，按可核证据重跑；不得按 0 或空白放行 |
 
+- **固定字段完整性**：正式服务块包含上表电力、给水及污水、垃圾三组原生字段，均须为有限数值。真实零值参与健康判断；缺块或缺字段由快照校验报错。垃圾处理能力继续按面板核验。 [工具: validate_snapshot_schema.py]
 - **身份与重扫纪律**：快照/审计/地图/决策/时序统一绑定 `save_id`/`run_id`/`synthetic`/`revision`；人工改动道路、管线、变电站、地形或政策后必须递增 `revision` 全量重扫，旧 revision 的 audit、地图与 `spatial-registry` 空间项全部作废。[工具: run_audit.py / source_contract.py]
 - **道路几何**：曲线道路仅有端点时 `road_centerline_geometry=ENDPOINTS_ONLY/UNOBSERVABLE`，不得用弦线替代曲线做管线/噪声/缓冲结论，须 `carto-visual-inspector` 人工截图复核并单独 `--manual-check-confirm road_centerline_geometry`。
 
@@ -44,10 +45,10 @@
 
 ### 1.3 给水与污水（water / sewage / gridmaps）
 
-- **供水来源与设施**：地表水抽水站（从湖/河取水，取水水质受水体污染影响，可升级额外水泵）、高级抽水站（大功率地表水）、地下水抽水站（抽取地下含水层，可升级额外水泵/高级过滤降低进水中污染物）；水塔/小型水塔/多层高架水塔用于储水与配水（水塔维护费相对出力偏高但可任意放置）；`Water Pipe disconnected`/`No groundwater`/`Groundwater level too low`/`Surface water level low`/`Contaminated water pumped` 为游戏告警。[机制: cities2-kb service-buildings / notifications]
+- **供水来源与设施**：地表水抽水站从湖河取水，地下水抽水站取地下水，均需核对水源、产能及污染。水塔类资产可独立提供有限且不受水源污染影响的水量，适合缺少可用取水点时补供。可用资产、供水量与维护费以当前存档面板为准；水管断连或污染等告警须回查实际供水和连通。 [官方供水机制](https://www.paradoxinteractive.com/games/cities-skylines-ii/features/electricity-water)
 - **地下水与地表水污染**：地面污染接触地下水会迅速污染整个含水层；污染地下水被抽入城市管网会扩散；地表水取水口受水体污染（尤其污水排放口/污水厂附近）影响；地面污染靠近水体导致水污染。抽水站/水厂须远离工业、垃圾填埋/焚烧、污水设施与污染羽流，不得在污染羽流下游抽地下水。[机制: cities2-kb pollution / services]
 - **污水处理与回用**：污水排放口（Sewage Outlet）把污水排入环境，可升级附加沉淀池/化学净化降低排出污染物；污水处理厂（Water Treatment Plant）处理并净化污水，**处理后的水回补到水网，去除的污染物变成垃圾需被收集**（联动 §3.3 垃圾链）；污水厂/排放口附近会产生地面/空气污染（水污染尤其明显）；`Sewage Pipe not connected`/`Backed up sewer`（污水倒灌）/`sewage overflow` 为告警。[机制: cities2-kb service-buildings / pollution / notifications]
-- **容量与负载口径**：供水使用 `freshConsumption / freshCapacity`，污水使用 `sewageConsumption / sewageCapacity`。对应的 `freshImport`、`freshExport` 和 `sewageExport` 单列用于核对外部依赖。负载 ≥80% 计划、≥85% 高警、≥95% 立即扩容或限载。已提供的容量 ≤0 直接 critical（`UTILITY_WATER_CRITICAL` / `UTILITY_SEWAGE_CRITICAL`）。`forecast_trends.py` 供水备用指标警戒为 `water_reserve_pct <20%`。[工具: city_growth_check.py / forecast_trends.py / source_contract.py]
+- **容量与负载口径**：供水使用 `freshConsumption / freshCapacity`，污水使用 `sewageConsumption / sewageCapacity`。对应的 `freshImport`、`freshExport` 和 `sewageExport` 单列用于核对外部依赖。负载 ≥80% 计划、≥85% 高警、≥95% 立即扩容或限载。已提供的容量 ≤0 直接 critical（`UTILITY_WATER_CRITICAL` / `UTILITY_SEWAGE_CRITICAL`）。`forecast_trends.py` 供水备用指标在 `water_reserve_pct ≤20%` 时判击穿。[工具: city_growth_check.py / forecast_trends.py / source_contract.py]
 - **电力依赖**：抽水站、水处理、污水厂/排放口必须同时有电力覆盖并留供电冗余（多电源/多线路、避免电力孤岛）；`power_reserve_pct <20%` 前先补电，不建在电力孤岛。[工具: audit_city_systems.py][标准: GB 55026-2022 概念]
 
 ### 1.4 垃圾与二次污染（garbage / services / pollution）
@@ -93,11 +94,11 @@
 
 ### 3.1 电力规则
 
-- **40 MW 低压瓶颈（T1/T4）**：[工具:T4] 当总峰值 `peak_demand_mw > 40.0` 且（变电站数量 `<2` 或 `high_voltage_ring=false`）→ `LOW_VOLTAGE_40MW_BOTTLENECK_RISK`（high）：高密度 CBD/工业区必须建高压环网 + 多点变电站分片降压，不能只靠道路内置低压电缆/单座变电站；总峰值不得超过变电站总容量 90%（>90% → `SUBSTATION_CAPACITY_SHORTAGE` critical）。
+- **40 MW 低压瓶颈（T1/T4）**：按同存档面板核受影响低压回路、实际峰值、变电站数量/负载和高压环网。总峰值 >40 MW 且证实少于两座变电站或缺高压环网时，按项目线安排分片降压与补高压环网；实测峰值超过变电站总容量 90% 按容量不足处置。拓扑或峰值缺证时标 `UNOBSERVABLE_MANUAL_CHECK`，安排人工核查。全城当期需求以及缺失的站数、环网字段无法证明低压 T1 瓶颈。
 - **变电站负载（T4）**：逐座按 `load_mw/capacity_mw` 计算；`>85%` 黄灯（`SUBSTATION_PRESSURE` medium）、`>95%` 红灯（critical）；`capacity_mw=0` 而 `load_mw>0` 按 100% 计红灯；变电站应在负荷中心附近并预留扩容站址与高压进线走廊（仅预留空间概念，工程面积/走廊宽度见 §4）。[工具: audit_city_systems.py]
-- **备用与冬季峰值（T1/T4）**：实测冬季峰值下，冬季备用/发电裕度 `<0` → critical；备用 `<20%` → medium/high（`<10%` high）；估算值只作 advisory，不得报红/绿；无实测保持 `UNOBSERVABLE_MANUAL_CHECK`，人工查游戏电力/冬季取暖面板并补录实测后复核。[工具: audit_city_systems.py]
+- **备用与冬季峰值（T1/T4）**：实测冬季峰值下，冬季备用/发电裕度 `<0` → critical；备用 `<20%` → medium/high（`<10%` high）；估算值只作 advisory，不得报红/绿；无实测保持 `UNOBSERVABLE_MANUAL_CHECK`，人工查游戏电力/冬季取暖面板，按 §6 在工单附件留证后复核。[工具: audit_city_systems.py]
 - **光伏阴天与储能**：按工具压力情景 `非光装机 + 光伏×0.75` 计净装机；有实测冬季峰值才判 `SOLAR_CLOUDY_WINTER_SHORTFALL`；本地净装机不足时先建非光电源/储能/跨区购电互联，再谈新增高耗能分区；太阳能装机不等于可靠容量。[工具: audit_city_systems.py][机制: cities2-kb]
-- **扩容节奏**：负载 ≥80% 启动规划、≥85% 施工、≥95% 立即投运/限载；`power_reserve_pct <20%` 触发前馈（`forecast_trends.py DEFAULT_TH`）。[工具:T4]
+- **扩容节奏**：负载 ≥80% 启动规划、≥85% 施工、≥95% 立即投运/限载；`power_reserve_pct ≤20%` 触发前馈（`forecast_trends.py DEFAULT_TH`）。[工具:T4]
 - **冗余与拓扑（标准概念 + 人工核验）**：多电源/多变电站/环网；重要用户（医院/水厂/消防/轨交/电信/数据中心）备用应独立（不同变电站或独立通道），避免同走廊双回线共因失效；关键生命线（水厂、污水厂、主变电站、电信/卫星站）每片区至少 2 条独立道路通道，先跑 `audit_road_hierarchy.py` 核割边/割点；CS2 电网无公开图 JSON，拓扑结论须人工面板/截图 + 空间锚点登记（`spatial_registry.json` 必须显式传 `--z-layer`，漏传默认 `0m` 无效）。[标准: GB/T 50293-2014 概念][工具: audit_road_hierarchy.py / spatial_registry.py][人工接管]
 - **污染/噪声边界（T4）**：电厂 `800 m=100 格`、变电站 `100 m=12.5 格`、风电 `300 m=37.5 格`（同时按 `POLLUTION_BUFFER` 与 `NOISE_BUFFER`）距住宅/学校/医院；缓冲带只允许绿地/道路/市政走廊/停车；重污染电厂/风电优先远离建成区；走廊保持开敞不密植高大乔木（概念）。[工具: audit_city_systems.py]
 
@@ -153,7 +154,7 @@
 ### 5.1 20 行提案卡最小字段（≤20 行标准提案卡）
 
 - 模式与身份：`finite/unlimited`（未锁定先暂停）+ `save_id`/`run_id`/`synthetic`/`revision` + `audit_summary` 同 revision 声明。
-- 电力：实测峰值/实测冬季峰值（无实测写 `UNOBSERVABLE_MANUAL_CHECK`）、`estimated_*` 仅标诊断、净装机（含光伏×0.75）与备用 %、变电站总容量/逐座负载 %、高压环网/40 MW 缺口、季节预警、污染缓冲越线。
+- 电力：当前需求、已满足用量、当期生产和进出口分别列示；实测峰值/实测冬季峰值（无实测写 `UNOBSERVABLE_MANUAL_CHECK`）、`estimated_*` 仅标诊断、净装机（含光伏×0.75）与备用 %、变电站总容量/逐座负载 %、高压环网/40 MW 缺口、季节预警、污染缓冲越线。
 - 给排水：`freshCapacity/freshConsumption`（含进出口）、`sewageCapacity/sewageConsumption`，`sewageExport` 单列与负载 %、水源/流向 blind 状态、取水口 500 m 红线与污水/回收 37.5 格缓冲、电力覆盖状态。
 - 垃圾/邮政/电信：`garbage.accumulationRate`、处理能力/积压/溢流 blind 状态（人工面板结论 + 截图时间）、回收/焚烧/填埋缓冲越线、邮政/电信覆盖与带宽 blind 状态、卫星/数据中心电力前置条件。
 - 扩容与联动：建议扩容地点/容量/分期、跨册联动（05/09/10/11/13/15）与审批项、健康/福祉归口（`HEALTH_DEFICIT`/`WELLBEING_DEFICIT`/`LOW_WELLBEING_CRIME_LINK`）。
@@ -175,9 +176,9 @@
 
 ## 6. Anti-Patterns（严禁 → 连锁后果 → 正确替代）
 
-- **严禁把 `estimated_winter_reserve_pct ≥20%` 当冬季实测绿灯** → 取暖峰值击穿装机触发 T1 停电/断供 → 仅实测 `winter_peak_demand_mw` 或人工面板读数才解除 `UNOBSERVABLE`，保持 ≥20% 实测备用。[工具: audit_city_systems.py]
+- **冬峰核验**：取暖峰值与可用出力按同存档、同一冬季比较，项目目标为实测备用 ≥20%。将面板读数、单位、日期、范围和判定留在工单附件；当前快照无冬峰字段，不往原始快照补键。能证实供电不足时按 T1 停止，面板缺同口径数据时保留 `UNOBSERVABLE`。公式估算仅用于安排复测。[工具: audit_city_systems.py]
 - **严禁把光伏铭牌当可靠容量** → 冬季阴天净装机不足、备用跌破 20% → 按工具压力情景 `非光 + 光伏×0.75` 重算，补非光电源/储能/跨区互联。[机制: cities2-kb v1.7][工具]
-- **严禁总峰值 >40 MW 仍只靠道路低压电缆或单座变电站** → 触发 `LOW_VOLTAGE_40MW_BOTTLENECK_RISK`/`SUBSTATION_PRESSURE` 连锁过载 → 先建高压环网 + ≥2 座变电站分片降压，峰值 ≤变电站总容量 90%。[工具: audit_city_systems.py]
+- **低压与变电站风险**：逐回路核证超过 40 MW 的负荷，按实际进线、变电站容量和环网安排分片降压。任何缺失的拓扑读数继续记录为人工待核。
 - **严禁把同走廊双回线/同一变电站两段母线当“真冗余”** → N-k 共因失效或单点故障击穿关键负荷 → 关键负荷备用来自不同变电站/独立通道，拓扑（割点/割边）与运行（负载率/40 MW/备用）双视角人工复核。[论文 21/43 概念][工具: audit_road_hierarchy.py]
 - **严禁先划高密住宅/工业/数据中心再补水电与变电站** → 入住即缺服务、被迫在建成区重度施工、触发搬家潮 → 先核电力/给排水/垃圾/邮政余量，按 80/85/95 分级扩容达标后再派分区工单。[工具: audit_city_systems.py][机制: cities2-kb]
 - **严禁垃圾积压/溢流时启用“高级工业污染治理”** → 政策抬高垃圾处理需求，余量被挤占触发二次污染红灯 → 先扩容垃圾处理与清运、解除 `GARBAGE_OVERFLOW_SECONDARY_POLLUTION` 并留余量，再由 09/10 评估政策。[机制: cities2-kb][工具]
@@ -194,12 +195,12 @@
 ## 7. 冷启动 0–5000 人（开荒与人机接力）
 
 - **前置**：先读 `logs/lessons-learned.md`、`logs/save-profile.json` 锁定 `finite`/`unlimited`（`detect_game_mode.py`），确认 `revision` 与既有 `audit_summary.json`；画像按 `save_id`+`synthetic` 持久可跨 revision 复用，但 current audit/地图/timeseries 必须同 revision，旧 revision 产物作废。[工具: detect_game_mode.py / run_audit.py]
-- **选址与规模**：0–5000 人首轮开发优先 ≤6% 坡度核心平地（`terrain_grades.core_flat`），首次 TIA 扩区按 bootstrap 固定上限 ≤1200 人核对；按 ≥80% 规划、≥85% 施工、≥95% 立即投运滚动扩容，不一次铺满全部管网与站址。[工具: find_buildable_zone.py / audit_city_systems.py]
+- **选址与规模**：0–5000 人首轮开发优先 ≤6% 坡度核心平地（`terrain_grades.core_flat`），仅现有人口为 0 的高密住宅方案按 TIA bootstrap 固定上限 ≤1200 人核对，其余按 05 判定；按 ≥80% 规划、≥85% 施工、≥95% 立即投运滚动扩容，不一次铺满全部管网与站址。[工具: find_buildable_zone.py / audit_city_systems.py]
 - **电力先行**：首期以非光可靠电源为主，用光伏 ×0.75 做工具压力情景估算，预留 ≥20% 备用（工具 T4）；在总峰值接近 40 MW 前先落高压环网与第 2 座变电站并预留站址/进线走廊（40 MW/2 座/环网为 T4 规则）；冬季无实测峰值时提案卡保留 `UNOBSERVABLE_MANUAL_CHECK` 与人工面板复核项，不因人口少跳过；季节/温度触发提示每周期复查负载。[工具: audit_city_systems.py]
 - **给排水先行**：抽水站取清洁地表水/地下水并置城区与污水厂上游（地下水避开污染羽流下游），污水厂/排污口置下游；至少 2 处独立取水点或等效外部购水（T4 冗余规则），多抽水站/水塔避免单点；取水口 500 m（62.5 格）红线、污水厂 300 m=37.5 格缓冲内不划住宅/学校/医院；流向 blind 人工查地形/面板/截图；水/污水设施同步保电力覆盖与冗余；起步先选污水排放口还是污水处理厂按预算与服务目标定（污水厂回补水网、残渣进入垃圾链需垃圾清运）。[工具: audit_city_systems.py / source_contract.py][人工接管]
 - **环卫/邮政/电信同步**：首期落垃圾去向（填埋/回收/焚烧按预算与污染缓冲选型，焚烧/填埋距敏感 125 格、回收 37.5 格）、信箱 + 邮局，再按覆盖补分拣中心；监控 `garbage.accumulationRate`，处理能力/积压/溢流 blind 人工查垃圾面板；高密办公/商业区查电信覆盖与带宽（面板/覆盖图层人工核验）；卫星上行站/服务器农场只在电力双回路/环网与 06 财政到位后接入。[机制: cities2-kb][工具: source_contract.py]
 - **道路/管线协同**：多数道路带低压电缆，跨水、高速和公交专用道路须逐资产核管线和低压连接；先路后楼、随路预埋；施工前查 `cs2_gridmap`（地下水/污染层）与 `cs2_terrain`（水体/标高）；关键生命线（水厂、污水厂、主变电站、电信/卫星站）每片区 2 条独立道路通道并预留跨河/跨铁路第二通道；管线冲突与复杂节点标 `[人工接管]`；`spatial_registry.json` 登记必须显式 `--z-layer`。[机制: cities2-kb roads；机制研究 §10.6][工具: spatial_registry.py][人工接管]
-- **门禁 A（0–5000 人）**：先落可靠电源、抽水站、污水出口、垃圾去向、邮政信箱/邮局与随路管线，逐项标实测或 `UNOBSERVABLE_MANUAL_CHECK`；未完成前只做低密小片区，不划高耗能工业/高密住宅。[工具: audit_city_systems.py / find_buildable_zone.py]
+- **门禁 A（0–5000 人）**：已核实零人口、零需求点只豁免服务几何覆盖。缺可靠供电（既无实际供电也无外部供电）或给水、污水容量为零时，即使没有居民也触发生命线健康阻断，禁止据此派发首期自动施工。需要时由市长在游戏 UI 落实基础电、水、污水接入和必要配套，按新 revision 重采、重跑 full 审计并核其他门禁，再评估首批低密。 [工具: city_growth_check.py / check_service_coverage.py / run_audit.py][人工接管]
 - **门禁 B（接近 40 MW 或负载 ≥80%）**：总峰值接近 40 MW 前落高压环网 + 第 2 座变电站与预留站址；水/污水/垃圾（已测得容量时）负载 ≥80% 启动扩容规划并冻结新增高耗能/高密分区，≥85% 先施工扩容，≥95% 立即投运/限载；实测冬季备用跌破 20% 暂停高耗能新分区并补非光电源/跨区购电/储能；实测变电站负载 >85% 先分流/新建变电站。[工具: audit_city_systems.py（40 MW/80-85-95%/20% 为 T4 工具阈值）]
 - **门禁 C（人机接力）**：人类市长/操作者只需自然语言提出目标或手改设施，禁止要求其手写 `.py` 脚本名或技术参数；人类手改道路、管线、变电站、地形或政策前先存基准槽；手改后先同步 `save-profile` 的 revision 与身份字段并全量重扫，对比前后 KPI 与实测面板，恶化则按滚动基准槽回滚，不沿用旧图旧审计。[工具: run_audit.py / source_contract.py][人工接管]
 
@@ -207,7 +208,7 @@
 
 - **全本阅读笔记**：`docs/standards/reading-notes/07-09-13-municipal-eco-safety.md`（GB 50282-2016、GB 50318-2017、GB/T 50293-2014、GB/T 50337-2018、GB 51080-2015 等全本已读；GB 55026/55027/55012/55013/55014-2021/2022 项目规范补读 complete；GB/T 50293 与 55026/55027/55012/55013 为 OCR，表值未视觉复核，本册不引用其工程数值）；`docs/papers/reading-notes/07-ecology-climate-energy.md`（论文 21/43/33/58 仅概念参考）；转换总表 `docs/standards/CS2_CONVERSION_MAP.md` §3.4。
 - **CS2 机制证据**：`docs/research/cs2-traffic-mechanics.md` §10.6（普通道路水/污/40 MW 低压电缆；高速无 utility；桥不带水/污；独立 bus lane 照明升级输电 1.2.5）；`cities2-kb`：`cities2-docs:roads`（道路资产 40.0 MW 低压线、水污管）、`services`（水/污水/垃圾/邮政/电信/服务费）、`pollution`（污水/地下水/未清运垃圾/地面空气污染）、`service-buildings`（建筑表 v1.6：电厂/抽水站/水塔/污水厂/垃圾设施/邮政/电信/服务器农场/卫星上行站）、`post`、`info-views`、`notifications`、`climate`；`docs/research/cs2-simulation-inventory.md` 已归档（全系统库存与版本差异研究）。
-- **脚本真值**：`scripts/audit_city_systems.py`（40 MW/变电站 85%/95%/90%、冬季实测与估算、光伏 ×0.75、季节提示、`POLLUTION_BUFFER`/`NOISE_BUFFER`/`WATER_RISK_KINDS`/`SCHOOL_RADIUS`（含 garbage 1200 m）、取水口 500 m、下风向 1.25×、风向未知 1000 m 保守、垃圾溢流）；`scripts/city_growth_check.py`（80/85/95 与容量 0 critical）；`scripts/forecast_trends.py`（`power_reserve_pct`/`water_reserve_pct` <20、`garbage_load_pct` >95、T1_REDLINE_METRICS）；`scripts/source_contract.py`（`winter_peak_solar_split`、`substation_loads_hv_ring_40mw`、`water_intake_sewage_flow`、`garbage_processing_backlog`、`downwind_weather_temperature`、`pollution_source_inventory`、`service_actual_coverage_capacity`、`maintenance_cost_exact`、`infrastructure_skeleton_flags` 等盲区项）；`scripts/check_service_coverage.py`（`RULES_M` 服务覆盖半径，不含垃圾；垃圾覆盖兜底在 `SCHOOL_RADIUS['garbage']`）。
+- **脚本真值**：`scripts/audit_city_systems.py`（40 MW/变电站 85%/95%/90%、冬季实测与估算、光伏 ×0.75、季节提示、`POLLUTION_BUFFER`/`NOISE_BUFFER`/`WATER_RISK_KINDS`/`SCHOOL_RADIUS`（含 garbage 1200 m）、取水口 500 m、下风向 1.25×、风向未知 1000 m 保守、垃圾溢流）；`scripts/city_growth_check.py`（80/85/95 与容量 0 critical）；`scripts/forecast_trends.py`（`power_reserve_pct`/`water_reserve_pct` ≤20、`garbage_load_pct` ≥95、T1_REDLINE_METRICS）；`scripts/source_contract.py`（`winter_peak_solar_split`、`substation_loads_hv_ring_40mw`、`water_intake_sewage_flow`、`garbage_processing_backlog`、`downwind_weather_temperature`、`pollution_source_inventory`、`service_actual_coverage_capacity`、`maintenance_cost_exact`、`infrastructure_skeleton_flags` 等盲区项）；`scripts/check_service_coverage.py`（`RULES_M` 服务覆盖半径，不含垃圾；垃圾覆盖兜底在 `SCHOOL_RADIUS['garbage']`）。
 - **复核与已知缺口记录**：
   1. **盲区人工证据**：冬季峰值、变电站负载/高压环网/40 MW、取水口/排污口与流向、垃圾处理能力/积压/溢流、邮政/电信覆盖率与带宽、风向/温度/污染源清单均无快照直读字段，必须附游戏面板/覆盖图层/截图 + 时间 + revision；禁止按 0/绿灯放行或据估算值判定。
   2. **邮政/电信旧数字**：旧稿的邮局 1000 m（125 格）、高密区每 2–3 km² 1 处、80% 扩容、高密办公/商业 ≥95%、住宅/工业 ≥85% 等缺少脚本字段/转换卡 T4 证据，当前仅作规划参考、不设 T4 脚本阈值，也不写入转换卡作为已证实标准口径；不得当硬阈值。

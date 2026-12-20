@@ -65,9 +65,6 @@ def _snap(v: float) -> float:
     return round(round(v / 8.0) * 8.0, 1)
 
 
-BOOTSTRAP_MAX_POPULATION = 5000.0
-
-
 def _auto_run_id(prefix: str = "coverage") -> str:
     return f"{prefix}-{uuid.uuid4().hex[:12]}"
 
@@ -299,11 +296,17 @@ def check(data: dict, *, rules_override: dict | None = None, grid_m: float | Non
     use_default_groups = required is None
     required = [_norm_type(x) for x in (REQUIRED_DEFAULT if required is None else required)]
     if not demand:
-        # 无需求点时必须区分白纸开荒与数据缺失：只有 0–5000 人口且确无需求点才可 BOOTSTRAP。
-        city = data.get("city") if isinstance(data.get("city"), dict) else {}
-        pop_raw = city.get("population", data.get("population"))
-        population = None if pop_raw is None else r1(num(pop_raw))
-        if population is not None and 0.0 <= population <= BOOTSTRAP_MAX_POPULATION:
+        if data.get("_source_aligned"):
+            # 直接读取现有人口，避开兼容视图的人口默认值及含待迁入人口的字段。
+            overview = data.get("city_overview")
+            pop_raw = overview.get("population") if isinstance(overview, dict) else None
+        else:
+            city = data.get("city") if isinstance(data.get("city"), dict) else {}
+            pop_raw = city.get("population", data.get("population"))
+        population = num(pop_raw, default=math.nan) if not isinstance(pop_raw, bool) else math.nan
+        if not math.isfinite(population) or population < 0:
+            population = None
+        if population == 0:
             baseline = [
                 {"step": "roads", "action": "最小路网骨架",
                  "detail": "先铺 1 条接入集散路/次干路（≥16 m 建议）+ 3×3 超级街区支路（8 m），形成可划区完整街坊"},
@@ -331,7 +334,7 @@ def check(data: dict, *, rules_override: dict | None = None, grid_m: float | Non
                     "suggestions_total": 0,
                     "health_ok": True, "city_health_ok": True,
                     "manual_review_required": False, "geometry_unverified": False,
-                    "note": "尚无需求点（0–5000 人口/0 住宅建筑）：服务覆盖 NOT_APPLICABLE，不得视为 100% 覆盖",
+                    "note": "现有人口为 0 且尚无可用需求点：服务覆盖 NOT_APPLICABLE，不得视为 100% 覆盖",
                 },
                 "services": {},
                 "observability": sc.observability_for_script("check_service_coverage"),
@@ -357,8 +360,8 @@ def check(data: dict, *, rules_override: dict | None = None, grid_m: float | Non
                 "suggestions_total": 0,
                 "health_ok": False, "city_health_ok": False,
                 "manual_review_required": False, "geometry_unverified": False,
-                "note": ("无需求点且人口为空或超过 5000：不得按 BOOTSTRAP 健康放行；"
-                         "请补采 demand_points/buildings 需求点数据后重跑 check_service_coverage"),
+                "note": ("没有可用需求点，且现有人口为正数、缺失或无效。"
+                         "请核对现有人口并补采 demand_points/buildings 需求点数据后重跑 check_service_coverage"),
             },
             "services": {},
             "observability": sc.observability_for_script("check_service_coverage"),

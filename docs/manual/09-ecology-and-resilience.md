@@ -1,6 +1,6 @@
 # 09 生态、气候与防灾韧性（eco-resilience-agent）
 
-> 状态：**DRAFT / 待独立复审**。2026-12-20 的封板记录适用于当时版本，本轮修订按 `AGENTS.md` §7 重新验收。
+> 状态：**DRAFT / 五维复核及离线回归通过，待实机验收**。2026-12-20 的封板记录适用于当时版本，本轮修订按 `AGENTS.md` §7 重新验收。
 > 范围与边界：本册管**空气/地面/水/噪声/土地（地下含水层·沃土·渔场）五维污染、蓝绿与通风、气候季节与灾害风险源、空间韧性（避让/缓冲/冗余/地形水文 T0）**。**灾害致险归 09，应急响应服务（消防/警察/医疗覆盖、避难设施与响应）归 13**；公园/休闲服务容量归 08，电力/给排水/垃圾/污水生命线归 07，机场/港口/船舶及滨水岸线工程归 14，事故/养护/除雪/可动桥的交通运行组织归 15，区划/地价/住房/TIA 归 05，产业/资源/供应链归 11。
 > 尺度：**1 格 = 8 m；1 格² = 64 m²；1 hm² = 156.25 格²；1 km = 125 格；1 km² = 15,625 格²**；距离一律 `m ÷ 8 = 格`（不取整，旧稿取整的 7/4/3/38 格统一改为 6.25/3.75/2.5/37.5）。
 > 标签：`[机制]` = 游戏真实机制/字段；`[工具/T4]` = 本仓脚本常量（非国标）；`[标准参考]` = 经转换卡的国标/论文概念与空间换算，非游戏硬判据；`[人工接管]` = 需人工审批/截图复核；`UNOBSERVABLE_MANUAL_CHECK` = 无快照字段，必须人工看面板/截图，禁止按 0 或绿灯上报。
@@ -19,7 +19,7 @@
 
 | 主题 | CS2 真实机制/字段 | 规划含义与边界 | 来源 |
 |---|---|---|---|
-| 污染图层 | 锁定桥的 `gridmaps` 有 `airPollution`、`groundPollution`、`groundWaterPollution`、`noisePollution` 等空间栅格 | `waterDepths` 为采样当时水深，地表水污染和污染源清单走人工面板；`pollution.sources` 是专项诊断输入，未经现场确认不得作正式布置依据 | [工具: RequestHandlers.Perception.cs / source_contract.py] |
+| 污染图层 | 锁定桥的 `gridmaps` 有 `airPollution`、`groundPollution`、`groundWaterPollution`、`noisePollution` 等空间栅格 | `waterDepths` 为采样当时水深，地表水污染和污染源清单走人工面板；诊断夹具可附 `pollution.sources`。正式快照保持原生字段，污染源、保留走廊及敏感受体按同 revision 图和现场证据核对 | [工具: RequestHandlers.Perception.cs / source_contract.py] |
 | 污染源类型 | 工业、重工业、垃圾填埋/焚烧、电厂、回收/污水、变电站、港口/货运、风电等设施产生空气/水/土地/噪声影响；空气污染随风向传播、水污染随水流向下游扩散 | 各类源按 §3 工具常量退界；下风向/下游优先隔离；`AIR_KINDS`/`WATER_RISK_KINDS` 见 §3 | `[机制: cities2-kb 污染][工具/T4: audit_city_systems.py]` |
 | 风向与气象 | 空气污染受主导风向影响；**快照无风向/温度/季节字段**（`downwind_weather_temperature` 为 blind） | 人工查看游戏内“天气/空气污染信息视图”的主导风向箭头与温度/季节；风向缺失按 §3 保守规则 | `[机制: cities2-kb][工具/T4]` |
 | 噪声源 | 本机百科确认车辆、部分城市服务建筑及有占住者的废弃建筑会产生噪声。噪声随当前源出现，多源可叠加，移除源会消除该源的效果 | 用同条件噪声图层和面板复测。`NOISE_BUFFER` 只是项目距离初筛，曲线保真不足时检查实际走向与接近点 | [本机百科: noisepollution][工具: audit_city_systems.py] |
@@ -66,7 +66,7 @@
 | `port`/`freight` | 150 | 18.75 | 港口/货运 |
 | `wind_turbine` | 300 | 37.5 | 风电（同时受 `POLLUTION_BUFFER` 37.5 格双口径核验） |
 
-- 触发：敏感建筑距源（点/线段）< 缓冲 → `NOISE_BUFFER_VIOLATION`（学校/医院 `high`，住宅 `medium`）。
+- **自动候选与人工补图**：正式投影仅从快速路和主干路的端点生成候选，弦线适合提示需要复核的对象；敏感建筑距核实的声源小于对应项目缓冲时按表筛查，学校或医院为 high、住宅为 medium。铁路、其他等级道路、工业、商业、港口、货运和风机由人工识别活动声源，核现时图层、实际几何与受体。
 - 不得仅靠行道树/绿带降噪：优先退界、道路升级 `soundBarrier`/隔声布局，树带仅辅助；源头控制（重卡禁行/限速/`Speed Bumps`/公交轨交分流）联动 15/04/02。
 - 几何保真：源仅端点时 `road_centerline_geometry=ENDPOINTS_ONLY/UNOBSERVABLE`，弦线距离不得判合规；输出 `NOISE_GEOMETRY_ENDPOINTS_ONLY` 建议，须由 `carto-visual-inspector` 截图人工复核并单独 `--manual-check-confirm road_centerline_geometry`（不可由其它指标替代）；人工改后递增 `revision` 全量重扫、旧产物作废。
 - 空气/噪声源叠加时取更严缓冲；商业/工业/港口/货运/风电源同样按上表逐项核距。
@@ -109,7 +109,8 @@
 
 ### 4.2 地形、水文、海岸与水坝 T0 红线
 
-- **坡度分级**（`find_buildable_zone.py`）：≤6% `core_flat` 核心平地优先；6%–12% `terrace_low_density` 仅低密台地并核 `z_layer` 与保留走廊；>12% `ecological_no_build` 生态护坡不划建设用地；候选地块最短边 12 格（96 m）等工具参数以脚本输出为准。
+- **坡度分级**（`find_buildable_zone.py`）：≤6% `core_flat` 核心平地优先；>6% 至 12% `terrace_low_density` 仅低密台地并核 `z_layer` 与保留走廊；>12% `ecological_no_build`。矩形默认短边至少 12 个地形采样单元，物理尺度按当前栅格范围和采样间距换算。游戏 8 m 区划格另用于临街与可生长地块核验。
+- **栅格筛查与叠图**：原生地面、空气及噪声污染按原始正峰值和采样位置定位候选矩形内的热点。原生图层的项目状态为 `RAW_HOTSPOT_ONLY`；缺层或无效时分别标缺测或无效。原生污染的拒绝计数和阈值均为空，候选污染状态为 `UNOBSERVABLE_MANUAL_CHECK`；未列峰值、缺图层或数值很小均不能判定清场。只在旧格式逐层声明 `normalized` 或 `byte` 单位时，才适用归一化 `0.05` 筛选；水深 0.05 m 使用独立的物理量。正式快照不附加走廊、禁建框或污染源字段。选址工具未接入注册表时，由 carto 将同 revision 的候选矩形、`reserved_corridors`、污染源和项目缓冲叠图，通过 `pollution_source_inventory` 附同点及项目缓冲范围内的污染/噪声面板和源证据。正式 full 缺有效地面污染栅格时阻断。
 - **当前水面与洪水风险**：`terrain.waterDepths` 是采样时刻的水深网格，可与高程一起筛查现有水体和低洼路段。水流方向、未来洪水位与排水系统抗洪能力保持 `UNOBSERVABLE_MANUAL_CHECK`，通过游戏面板、关键片区截图和同存档复查补证。水厂、泵站、变电站、医院和消防等设施的备用路线应避开同一低洼通道。
 - **T0 审批项**：水坝选址、海岸改造、填海、大规模地形平整、滨水天际线/留白变更 = `[人工审定/高危]`：必须人类市长审批（2 个备选方案）+ 基准档 + `carto-visual-inspector` 2D 图/截图留证 + 递增 `revision` 全量重扫；AI 禁止自动施工；水坝下游/生态通道/堤顶/海岸工程等现实构造不写为游戏判据（§5）。
 - **版本纪律**：人工修改道路/地形/海岸/水系后，按新 `save_id`/`run_id`/`synthetic`/`revision` 全量重扫，旧 revision 的 audit/地图/`spatial-registry` 空间项作废，禁止增量拼接。
@@ -131,7 +132,7 @@
 
 ## 5. 离线来源与适用边界
 
-- 污染/噪声缓冲使用脚本 T4，水深、污染栅格与设施分布使用当前快照。防灾与绿地的面积、物理声级、防涝重现期、通风和树冠样本数据留在档案。
+- 污染/噪声距离缓冲按项目 T4 复核。水深、污染栅格与设施分布使用当前快照；污染层只用于定位现时热点，清场仍核源与面板。防灾与绿地的面积、物理声级、防涝重现期、通风和树冠样本数据留在档案。
 - 参见 [标准阅读笔记](../standards/reading-notes/09-13-disaster-green-html.md)、[研究阅读笔记](../papers/reading-notes/07-ecology-climate-energy.md) 和 [转换卡](../standards/CS2_CONVERSION_MAP.md)。
 
 ## 6. 提案卡字段与跨局联动
@@ -171,7 +172,7 @@
 - 严禁在 >12% 生态护坡划建设用地或在 6–12% 台地建高密/大开挖 → 生态破坏与排水风险 → 按 `find_buildable_zone.py` 三级坡度选址，台地仅低密退台核 `z_layer`。
 - 严禁 AI 自动施工水坝/海岸改造/填海/大规模地形平整/滨水天际线 → 越过 T0 → 标 `[人工审定/高危]`，给 2 备选方案、人类市长审批、基准档、出图后才可派 `builder-ops`。
 - 严禁把开敞空间/避难场地设在污染源缓冲、高压走廊或陡坡低洼内 → 次生灾害 → 先用 §3 缓冲+地形分级筛选，再与 13 核开敞空间网络。
-- 严禁把可动桥/低洼下穿/单桥作为唯一应急或关键服务通道 → 开桥/灾害/事故断联 → 至少 2 条独立路径/环路，割点割边清零，预案覆盖除雪/事故清障。
+- 严禁把可动桥/低洼下穿/单桥作为唯一应急或关键服务通道 → 开桥/灾害/事故断联 → 对关键路线核两条可实际独立通行的路径或环路，预案覆盖除雪与事故清障。割边、割点按受影响范围分级。
 - 严禁把道路维护/除雪/修缮预算当作“以后再说” → 坏路况/积雪/灾毁导致事故与救援延误 → 预留 Road Maintenance Depot 能力与灾后修缮预算，复测 `traffic` 与路况面板。
 - 严禁以“隐藏雪景”截图或仅凭坐标距离判断无雪况/无视觉问题 → 误判 → 以模拟状态/面板为准，通风/视廊连续性用 2D 图人工复核。
 - 严禁把 树冠覆盖比例、降温、径流削减和健康收益等论文结论写成游戏硬规则或承诺 → 无字段伪达标 → 仅作参考概念，树冠覆盖率/收益不在快照伪造，标 `UNOBSERVABLE_MANUAL_CHECK`。
@@ -184,7 +185,7 @@
 - **选址避让**：优先 ≤6% `core_flat`；6–12% 台地仅低密并核 `z_layer`；>12% 不划建设用地；一般工业 ≥400 m（50 格）、重工业/电厂 ≥800 m（100 格）、焚烧/填埋 ≥1000 m（125 格）、污水/回收 ≥300 m（37.5 格）、取水口 500 m（62.5 格）内禁污；主导风向下风向布置，风向缺失取 `max(基础, 1000 m=125 格)`；缓冲带只做 G/道路/市政/停车场；以 `find_buildable_zone.py`+`audit_city_systems.py` 复核。
 - **噪声基线**：快速路/高速/主干/铁路 50 m（6.25 格）、次干 30 m（3.75 格）、支路 20 m（2.5 格）、商业 30 m（3.75 格）、工业 100 m（12.5 格）、港口/货运 150 m（18.75 格）、风电 300 m（37.5 格）；学校/医院优先退界，必要时 `soundBarrier`/隔声布局，树带只作辅助。
 - **五维与水源基线**：`cs2_gridmap` 核含水层 300 m（37.5 格）、沃土 150 m（18.75 格）、渔场 300 m（37.5 格）与污染/资源图层；污染源/污水/垃圾不得紧邻；取水口置上游、污水厂/排污口置下游；垃圾处理余量先于高级工业污染治理（07 联审）。
-- **防灾基线**：每个居住/工业片区对外 ≥2 条不同路径独立应急通道，`audit_road_hierarchy.py` 割边/割点隔离 ≥3 节点或任一居住片区即红灯，补环路/第二通道；公园/广场/学校操场等开敞空间按 `RULES_M`（37.5/62.5/125 格）均衡布点，紧急避难 500 m（62.5 格）作概念参考；消防/急救覆盖按 13 的 `SCHOOL_RADIUS`（fire/healthcare 1500 m=187.5 格、clinic 800 m=100 格）核验；水坝/海岸/地形平整/滨水留白/新片区总规按 T0 `[人工审定/高危]` 报人类市长（2 个备选方案 + 基准档 + 出图），不自动施工。
+- **防灾基线**：每个居住/工业片区核两条可实际独立通行的应急路线。`audit_road_hierarchy.py` 割边隔离片区为 critical，达到默认三节点且无片区证据为 high；割点涉及片区为 high、仅拓扑分割为 medium。覆盖完整且有已知外联时核失去网关的一侧；缺全域覆盖或网关证据时按 `TOPOLOGY_ONLY` 筛查，并由 01/13 实查车辆方向、禁转和替代路线。公园等开敞空间按 `RULES_M` 布点，紧急避难 500 m（62.5 个区划格）作概念参考；消防/急救覆盖按 13 核验。水坝、海岸、地形平整、滨水留白和新片区总规按 T0 提交人类市长审批。
 - **灾害情景预案**（无对应字段项一律面板人工核验）：
   - 冬季降雪/结冰：检查 Road Maintenance Depot 覆盖与除雪能力、预留维护预算；关注坡道/桥面/主干路事故与封路；隐藏雪景开关不代表无雪况影响（联动 15/07/06）。
   - 冰雹/龙卷风：预留建筑修缮预算与道路清障/应急通行余量；灾害中居民前往避难所或逃离，优先保障多向疏散道路与开敞空间避让（13 联动）。
@@ -192,13 +193,13 @@
   - 林火：高风险林缘区按游戏机制配瞭望塔/消防直升机/广播预警；林区与居住/工业间保留防护带（概念），优先保证消防/救援可达（13）。
   - 可动桥开合/事故封路：确认是否有平行桥梁/绕行环路/替代过河通道；极端情况暂停单一通道片区的扩张，补第二通道后复测。
   - 高温/干旱：联动 07 关注电力峰值预警与 `winter_peak_status=UNOBSERVABLE`（07 工具 T4），绿地养护节水与灌溉压力仅作概念评估。
-- **人机接力与数据门禁**：人类市长/操作者只提目标或手改地形/道路/设施（不要求在提示词里写脚本名/参数）；手改后递增 `revision` 按新 `save_id`/`run_id`/`synthetic`/`revision` 全量重扫，旧 revision 的 audit/地图/`spatial-registry` 作废；模式画像按 `save_id`+`synthetic` 跨 revision 复用；仅 `--profile full` 且 19 个 `FULL_REQUIRED_BLOCKS` 齐全且计数一致可输出 `build_allowed`，缺块/自报 full 判 `MISSING_REQUIRED_BLOCK`/`COVERAGE_INCOMPLETE`，任一专项 `health_ok=false` 阻断施工；`service_coverage` 无需求点仅人口 0–5000 且确无需求点为 `BOOTSTRAP`，人口缺失或 >5000（如 26000）为 `DATA_MISSING`、`health_ok=false`，不得伪造 100% 覆盖。
+- **人机接力与数据门禁**：人类市长/操作者只提目标或手改地形/道路/设施（不要求在提示词里写脚本名/参数）；手改后递增 `revision` 按新 `save_id`/`run_id`/`synthetic`/`revision` 全量重扫，旧 revision 的 audit/地图/`spatial-registry` 作废；模式画像按 `save_id`+`synthetic` 跨 revision 复用；仅 `--profile full` 且 19 个 `FULL_REQUIRED_BLOCKS` 齐全且计数一致可输出 `build_allowed`，缺块/自报 full 判 `MISSING_REQUIRED_BLOCK`/`COVERAGE_INCOMPLETE`，任一专项 `health_ok=false` 阻断施工；`service_coverage` 仅在核实人口为 0 且无需求点时为 `BOOTSTRAP`，无需求点且人口大于 0 或人口缺失时为 `DATA_MISSING`、`health_ok=false`。
 
 ## 9. 来源与复核记录
 
 - **标准与转换依据**（全本阅读台账见 `docs/standards/READING_LEDGER.json`，转换卡见 `docs/standards/CS2_CONVERSION_MAP.md`）：GB 3096-2008（4、表1、3.9–3.10、6、附录 A）；GB 50318-2017（4.4.2、4.4.4 表、3.6、5.1.2）；GB 50282-2016（6.1.6、6.2.2–6.2.4）；GB/T 51327-2018（5.3.3、5.4.1、6.2.3）；GB/T 51346-2019（4.3.1–4.3.4、5.1.8、5.2）；CJJ/T 85-2017（2.0.1–2.0.4）；GB 55014-2021（1.0.3、2.1、2.2.5-5、2.3.4、10、11）；GB 51143-2015（2021 年版 + 2021 局部修订：3.1.4、3.3、4.1.1、4.1.3、5.4.3）；GB 51080-2015（3.0.2、3.0.6–3.0.8）。
 - **论文来源**（阅读笔记：`docs/papers/reading-notes/07-ecology-climate-energy.md`）：03（DOI 10.3390/su10061814）、19（10.3389/fpubh.2025.1505292）、21（10.1016/j.epsr.2015.06.012）、33（10.1038/s42949-025-00219-7）、43（10.1016/j.ijepes.2017.11.047）、52（10.3390/buildings16040873）、58（10.1038/s41598-025-89842-z）；绿地/环境接口见 `docs/standards/reading-notes/11-12-14-industry-tourism-transport.md`（CJJ/T 85、GB 55014、GB 51192 等）；噪声/污染/防灾笔记见 `docs/standards/reading-notes/07-09-13-municipal-eco-safety.md`。
-- **机制与工具来源**：`docs/research/cs2-traffic-mechanics.md` §6（事故/养护/冬季/天气/灾害/可动桥）；`scripts/audit_city_systems.py`（`POLLUTION_BUFFER`/`NOISE_BUFFER`/`SCHOOL_RADIUS`/`AIR_KINDS`/`WATER_RISK_KINDS`/`SENSITIVE_TYPES`/五维/垃圾溢流/风向未知保守缓冲/下风向 1.25×/取水口 500 m）；`scripts/find_buildable_zone.py`（坡度 6%/12%、污染过滤）；`scripts/audit_road_hierarchy.py`（割边/割点隔离 ≥3 节点）；`scripts/check_service_coverage.py`（`RULES_M`、`BOOTSTRAP`/`DATA_MISSING`）；`scripts/source_contract.py`（盲区/`ENDPOINTS_ONLY`）。
+- **机制与工具来源**：`docs/research/cs2-traffic-mechanics.md` §6（事故/养护/冬季/天气/灾害/可动桥）；`scripts/audit_city_systems.py`（`POLLUTION_BUFFER`/`NOISE_BUFFER`/`SCHOOL_RADIUS`/`AIR_KINDS`/`WATER_RISK_KINDS`/`SENSITIVE_TYPES`/五维/垃圾溢流/风向未知保守缓冲/下风向 1.25×/取水口 500 m）；`scripts/find_buildable_zone.py`（坡度 6%/12%、源对齐污染热点、旧格式显式单位筛选）；`scripts/audit_road_hierarchy.py`（割边/割点按片区、节点及覆盖证据分级）；`scripts/check_service_coverage.py`（`RULES_M`、`BOOTSTRAP`/`DATA_MISSING`）；`scripts/source_contract.py`（盲区/`ENDPOINTS_ONLY`）。
 - **盲区与人工复核**：
   - 主导风向/温度/季节无快照字段（`downwind_weather_temperature` blind）→ 人工查看游戏内“天气/空气污染信息视图”并留证，缺失时按 §3 保守缓冲并标 `UNOBSERVABLE_MANUAL_CHECK`。
   - 污染源实体清单/类型/半径无直读字段（`pollution_source_inventory` blind）→ 人工/主控提供源清单，并用 `cs2_gridmap`/污染/噪声信息视图实测留截图，不得把“无数据”当“无污染”。

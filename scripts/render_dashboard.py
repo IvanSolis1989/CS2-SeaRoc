@@ -521,8 +521,12 @@ def collect(*, profile_path=DEFAULT_PROFILE, summary_path=DEFAULT_SUMMARY, times
                        and expected.get("synthetic") is not None
                        and expected.get("run_id") is not None)
     if identity_ok:
+        # Prefer the decision recorded for this audit run to the persistent profile.
+        mode = summary.get("mode") if summary_ok and not summary.get("needs_user_confirmation") else None
+        if mode not in ("finite", "unlimited"):
+            mode = active.get("economy_mode")
         fc = forecast_trends.forecast(series, save_id=expected["save_id"], synthetic=expected["synthetic"],
-                                      revision=canonical_rev, strict_identity=True)
+                                      revision=canonical_rev, strict_identity=True, mode=mode)
     else:
         fc = forecast_trends.identity_blocked([issue["code"] for issue in identity_issues],
                                               revision=canonical_rev)
@@ -664,6 +668,8 @@ def render_html(ctx: dict) -> str:
     # profile card
     nature = ("离线合成 (synthetic=true)" if synthetic_val is True else
               ("实机 (synthetic=false)" if synthetic_val is False else "未知/未绑定"))
+    unlock_all = p.get("unlock_all")
+    unlock_label = "是" if unlock_all is True else ("否" if unlock_all is False else "未确认")
     prof_rows = [
         ("城市/存档名（仅展示）", _e(p.get("city") or ident.get("city") or "未设置")),
         ("存档 ID (save_id)", _e(p.get("save_id") or ident.get("save_id") or "未绑定")),
@@ -673,7 +679,7 @@ def render_html(ctx: dict) -> str:
         ("体检状态", badge(audit_status, "ok" if summary else "warn")),
         ("数据性质", badge(nature, "warn" if synthetic_val is True else ("info" if synthetic_val is False else "bad"))),
         ("经济模式", badge(mode, mode_cls)),
-        ("全解锁", badge("是" if p.get("unlock_all") else "否", "muted")),
+        ("全解锁", badge(unlock_label, "muted" if isinstance(unlock_all, bool) else "warn")),
         ("城市原型", _e(p.get("city_archetype") or "未设置")),
         ("主导产业", _e(p.get("city_industry") or "未指定")),
         ("区域包", _e(", ".join(p.get("active_region_packs") or []) or "无")),
@@ -748,10 +754,12 @@ def render_html(ctx: dict) -> str:
         st = x.get("status", "OK")
         st_cls = "warn" if st == "IN_COOLDOWN" else ("bad" if st == "T1_REDLINE_OVERRIDE" else ("ok" if st == "OK" else "muted"))
         tte = x.get("time_to_breach_steps")
+        limit = x.get("limit")
+        threshold = "—" if limit is None else f"{limit} ({x.get('direction')})"
         frows.append(
             "<tr>"
             f"<td>{_e(x.get('metric'))}</td><td>{_e(x.get('current'))}</td><td>{_e(x.get('slope_per_step'))}</td>"
-            f"<td>{_e(x.get('limit'))} ({_e(x.get('direction'))})</td><td>{_e('—' if tte is None else tte)}</td>"
+            f"<td>{_e(threshold)}</td><td>{_e('—' if tte is None else tte)}</td>"
             f"<td>{badge(sev, cls)}</td><td>{badge(st, st_cls)}</td>"
             "</tr>"
         )

@@ -9,7 +9,7 @@
 
 用法：
   python scripts/detect_game_mode.py --input state.json --city "新天际"
-  python scripts/detect_game_mode.py --input state.json --city "新天际" --confirm unlimited --unlock-all false --save
+  python scripts/detect_game_mode.py --save-id city-01 --run-id run-01 --revision 1 --synthetic false --confirm unlimited --unlock-all false --save
   python scripts/detect_game_mode.py --list
   python scripts/detect_game_mode.py --input state.json --city "新天际" --industry "高新制造+物流" --aesthetic-redline "滨水100m限高24m"
 """
@@ -29,6 +29,7 @@ from _common import (DEFAULT_PROFILE, clean_id, dump_json, identity_of, load_jso
 import source_contract as sc  # noqa: E402
 
 ARCHETYPES = ("TOD_UTOPIC", "VERTICAL_CYBER", "PORT_INDUSTRIAL", "SCENIC_RESORT")
+UNLOCK_CHECK_HINT = "如方案依赖全解锁，请核对游戏内『选项/难度』及所需资产的可用性。"
 PROFILE_REVISION_POLICY = (
     "profile_cross_revision_reuse: economy_mode 画像按 save_id+synthetic 持久复用，可跨 revision；"
     "profile.revision 只记录最近一次确认；current summary/map/timeseries/decisions 必须同 revision；"
@@ -95,7 +96,7 @@ def _blocked_result(*, city: str | None, save_id: str | None, run_id: str | None
         "observability": [{
             "metric": "identity_binding", "domain": "runtime", "classification": "blind",
             "status": sc.UNOBSERVABLE,
-            "manual_check_hint": "身份未绑定/不一致：请显式提供 --save-id、--run-id 与 --synthetic/--live 对应身份；禁止复用同名城市画像。",
+            "manual_check_hint": "身份未绑定或不一致。请按当前快照提供 --save-id、--run-id、--revision 与显式 --synthetic true/false。",
         }],
     }
 
@@ -161,6 +162,11 @@ def _falsy_explicit(v: Any) -> bool:
     return False
 
 
+def _powershell_arg(value: str | Path) -> str:
+    escaped = str(value).replace("'", "''").replace("‘", "‘‘").replace("’", "’’")
+    return f"'{escaped}'"
+
+
 def inspect_state(state: dict[str, Any]) -> dict[str, Any]:
     """Layer 1 + Layer 2 analysis without profile/confirmation."""
     city = None
@@ -205,8 +211,15 @@ def inspect_state(state: dict[str, Any]) -> dict[str, Any]:
             api_mode = "unlimited" if _truthy(val) else "finite"
             evidence.append(f"api:{key}={val!r}")
         if leaf in UNLOCK_TRUE_KEYS:
-            api_unlock = True if _truthy(val) else (False if _falsy_explicit(val) else api_unlock)
-            evidence.append(f"api:{key}={val!r}")
+            explicit_unlock = parse_bool(val)
+            if explicit_unlock is None and isinstance(val, str):
+                if _truthy(val):
+                    explicit_unlock = True
+                elif _falsy_explicit(val):
+                    explicit_unlock = False
+            if explicit_unlock is not None:
+                api_unlock = explicit_unlock
+                evidence.append(f"api:{key}={val!r}")
         if leaf in {"unlimited_money"} and isinstance(val, (int, float, str)) and not isinstance(val, bool):
             if _truthy(val):
                 api_mode = "unlimited"
@@ -489,16 +502,21 @@ def detect(state: dict[str, Any] | None, *, city: str | None = None, confirm: st
             fields["profile_saved_revision"] = eff_revision
         return fields
 
+    api_unlock = info.get("api_unlock_all")
+    recorded_unlock = parse_bool(entry.get("unlock_all")) if entry else None
+    observed_unlock = api_unlock if api_unlock is not None else recorded_unlock
+    manual_unlock = parse_bool(unlock_all)
+    final_unlock = manual_unlock if manual_unlock is not None else observed_unlock
+
     # 0) explicit user confirmation for this invocation always wins
     if confirm in ("finite", "unlimited"):
         mode = confirm
-        final_unlock = unlock_all if unlock_all is not None else (info.get("api_unlock_all") if info.get("api_unlock_all") is not None else (entry or {}).get("unlock_all", False))
         if save:
             prev = entry or {}
             data["profiles"][eff_save_id] = {
                 "city": city_name, "save_id": eff_save_id, "run_id": eff_run_id, "synthetic": syn,
                 "revision": eff_revision,
-                "economy_mode": mode, "unlock_all": bool(final_unlock),
+                "economy_mode": mode, "unlock_all": final_unlock,
                 "confidence": "confirmed", "detection_layer": "user_confirm",
                 "evidence": info.get("evidence", []) + info.get("heuristic_evidence", []) + ["user_confirm"],
                 "city_industry": city_industry if city_industry is not None else prev.get("city_industry", "未指定"),
@@ -515,7 +533,8 @@ def detect(state: dict[str, Any] | None, *, city: str | None = None, confirm: st
             save_profile(data, profile_path)
         return {"ok": True, "city": city_name, "save_id": eff_save_id, "run_id": eff_run_id,
                 "synthetic": syn, "revision": eff_revision, "identity": ident,
-                "economy_mode": mode, "unlock_all": bool(final_unlock),
+                "economy_mode": mode, "unlock_all": final_unlock,
+                "manual_check_hint": UNLOCK_CHECK_HINT if final_unlock is None else None,
                 "confidence": "confirmed", "layer": "user_confirm", "profile_saved": bool(save),
                 "needs_user_confirmation": False, "status": "MANUAL_CONFIRMED",
                 "evidence": info.get("evidence", []) + info.get("heuristic_evidence", []) + ["user_confirm"],
@@ -524,7 +543,6 @@ def detect(state: dict[str, Any] | None, *, city: str | None = None, confirm: st
     # 1) API explicit
     if info.get("api_mode") in ("finite", "unlimited"):
         mode = info["api_mode"]
-        final_unlock = unlock_all if unlock_all is not None else bool(info.get("api_unlock_all"))
         saved = False
         if save:
             prev = entry or {}
@@ -549,6 +567,7 @@ def detect(state: dict[str, Any] | None, *, city: str | None = None, confirm: st
         return {"ok": True, "city": city_name, "save_id": eff_save_id, "run_id": eff_run_id,
                 "synthetic": syn, "revision": eff_revision, "identity": ident,
                 "economy_mode": mode, "unlock_all": final_unlock,
+                "manual_check_hint": UNLOCK_CHECK_HINT if final_unlock is None else None,
                 "confidence": "high", "layer": "api", "profile_saved": saved, "needs_user_confirmation": False,
                 "status": "SOURCE_DIRECT", "evidence": info.get("evidence", []),
                 **_revision_policy_fields(saved=saved)}
@@ -566,30 +585,37 @@ def detect(state: dict[str, Any] | None, *, city: str | None = None, confirm: st
         return {"ok": True, "city": reused_city, "save_id": ident_reuse["save_id"],
                 "run_id": ident_reuse["run_id"], "synthetic": ident_reuse["synthetic"],
                 "revision": reused_revision, "identity": ident_reuse, "economy_mode": entry["economy_mode"],
-                "unlock_all": bool(entry.get("unlock_all", False)),
+                "unlock_all": observed_unlock,
+                "manual_check_hint": UNLOCK_CHECK_HINT if observed_unlock is None else None,
                 "confidence": entry.get("confidence", "confirmed"), "layer": "profile", "profile_saved": False,
                 "needs_user_confirmation": False, "status": "PROFILE_CONFIRMED",
                 "active_region_packs": entry.get("active_region_packs", []),
                 "gameplay_mods": entry.get("gameplay_mods", []),
                 "city_archetype": entry.get("city_archetype"),
-                "evidence": entry.get("evidence", []) + [f"profile:{profile_path}"],
+                "evidence": entry.get("evidence", []) + [f"profile:{profile_path}"] + info.get("evidence", []),
                 **_revision_policy_fields(saved=False)}
 
     # 3) heuristic hint only -> must confirm
     hint = info.get("heuristic_mode")
-    synth_flag = " --synthetic" if syn else ""
+    unlock_flag = f" --unlock-all {str(api_unlock).lower()}" if api_unlock is not None else ""
+    next_command = (
+        f"python scripts/detect_game_mode.py --save-id {_powershell_arg(eff_save_id)} "
+        f"--run-id {_powershell_arg(eff_run_id)} --revision {_powershell_arg(eff_revision or '<revision>')} "
+        f"--synthetic {str(syn).lower()} --city {_powershell_arg(city_name)} "
+        f"--profile {_powershell_arg(profile_path)} --confirm '<finite|unlimited>'{unlock_flag} --save"
+    )
     return {
         "ok": False, "city": city_name, "save_id": eff_save_id, "run_id": eff_run_id,
         "synthetic": syn, "revision": eff_revision, "identity": ident, "economy_mode": None,
         "suggested_mode": hint, "suggested_confidence": info.get("heuristic_confidence", "low"),
-        "unlock_all": bool(info.get("api_unlock_all")) if info.get("api_unlock_all") is not None else None,
+        "unlock_all": api_unlock,
         "confidence": "unconfirmed", "layer": "heuristic",
         "needs_user_confirmation": True, "profile_saved": False,
         "status": sc.UNOBSERVABLE,
         "manual_check_hint": sc.metrics_by_id().get("game_economy_mode_unlock_all", {}).get("panel_hint"),
         "evidence": info.get("evidence", []) + info.get("heuristic_evidence", []),
-        "question": "无法 100% 自动确认当前存档经济模式（CS2MCP 源码 /state 未暴露无限金钱/难度/全解锁字段）。请确认：该存档是 finite（有限资金）还是 unlimited（无限金钱）？是否开启全解锁（unlock_all）？",
-        "next_command": f'python scripts/detect_game_mode.py --save-id "{eff_save_id}" --run-id "{eff_run_id}"{synth_flag} --city "{city_name}" --confirm <finite|unlimited> --unlock-all <true|false> --save',
+        "question": "请在游戏内『选项/难度』确认 finite（有限资金）或 unlimited（无限金钱）。如已核实全解锁状态，可补充 --unlock-all true 或 --unlock-all false。",
+        "next_command": next_command,
         **_revision_policy_fields(saved=False),
     }
 
@@ -607,7 +633,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-legacy", action="store_true", help="仅显式 legacy 场景允许按城市名读取无 save_id 旧画像")
     ap.add_argument("--profile", default=str(DEFAULT_PROFILE), help="画像文件路径（默认 logs/save-profile.json）")
     ap.add_argument("--confirm", choices=["finite", "unlimited"], default=None, help="人工确认经济模式并落盘")
-    ap.add_argument("--unlock-all", choices=["true", "false"], default=None, help="配合 --confirm 指定是否全解锁")
+    ap.add_argument("--unlock-all", choices=["true", "false"], default=None,
+                    help="配合 --confirm 记录已核实的全解锁状态，待核时省略")
     ap.add_argument("--industry", default=None, help="城市主导产业定位（写入画像）")
     ap.add_argument("--aesthetic-redline", action="append", default=None, help="人类市长划定的美学红线，可重复")
     ap.add_argument("--region-pack", action="append", default=None, help="已启用区域包/地图包（写入画像 active_region_packs，可重复）")

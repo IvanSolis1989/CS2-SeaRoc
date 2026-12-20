@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """健康源码对齐快照构造器（仅合成测试夹具，不含任何真实存档数据）。
 
-基准负例是 ``fixtures/source_aligned_sample.json``：它 schema/coverage 合法，但保留了 3 个
+基准负例是 ``fixtures/source_aligned_sample.json``：它 schema/coverage 合法，但保留了
 ``severity=critical`` 的专项红灯，用于断言 ``non_forecast_critical>0`` / ``city_health_ok=false``。
 
 本模块在基准样本之上做 **域内修正**（改业务数据本身，而不是删 issues、改 severity 或改断言），
-把 3 个 critical 逐条消掉，得到可走“合法放行”路径的健康样本：
+把 critical 逐条消掉，得到可走“合法放行”路径的健康样本：
 
 1. 预算/现金类
    - 基准：``budget.totalIncome=46000``、``budget.totalExpenses=52000`` → OPEX 113%
@@ -31,6 +31,9 @@
      ``Small Park``，并补 1 个
      ``transit_stops`` 公交站；合计使默认必查服务全部 ``status=ok``、
      ``critical_services=[]``、``warn_services=[]``、``health_ok=true``。
+4. 电力实供类
+   - 基准：需求 140、实供 138，即使当期生产 190，仍存在欠供。
+   - 修正：合成健康对照的实供填 140，与需求一致，保留原负样本。
 
 健康样本仍必须满足：full coverage + 健康时序 + 逐项人工确认全部当前盲区
 （含运行期注入的 ``road_centerline_geometry``）之后，才允许 ``build_allowed=true``。
@@ -44,11 +47,12 @@ from pathlib import Path
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 BASE_SAMPLE = FIXTURES / "source_aligned_sample.json"
 
-#: 基准负例中的 3 个 critical（健康样本必须逐条域内消除）
+#: 基准负例的 critical（健康样本必须逐条域内消除）
 BASELINE_CRITICALS = (
     "OPEX_EXCEEDS_INCOME",
     "FINITE_OPEX_RATIO_HIGH",
     "LOCAL_DIRECTLY_CONNECTS_EXPRESSWAY",
+    "UTILITY_ELECTRICITY_CRITICAL",
 )
 
 # 域内修正 1：预算（收入提高 + 服务预算精简），分项之和必须等于合计
@@ -180,14 +184,16 @@ def _add_healthy_facilities(data: dict) -> None:
 
 
 def build_healthy_snapshot() -> dict:
-    """Return a full-coverage source-aligned snapshot with the 3 baseline criticals fixed."""
+    """Return a full-coverage source-aligned snapshot with the baseline criticals fixed."""
     data = copy.deepcopy(load_base_sample())
     _fix_budget(data)
     _fix_local_road_off_expressway_node(data)
     _add_healthy_facilities(data)
+    electricity = data["services"]["electricity"]
+    electricity["fulfilledConsumption"] = electricity["consumption"]
     data["source"] = (str(data.get("source", "")) +
                       " | healthy_variant: budget OPEX 69.8% + local road 108 rerouted off ramp node n7"
-                      " + synthetic service facilities (small park/bus stop)")
+                      " + synthetic service facilities (small park/bus stop) + electricity demand met")
     return data
 
 

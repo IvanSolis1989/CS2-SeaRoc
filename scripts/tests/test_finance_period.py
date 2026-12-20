@@ -46,22 +46,93 @@ class FinancePeriodTests(unittest.TestCase):
     def test_source_and_legacy_fallback_use_their_respective_periods(self):
         source = source_contract.normalize_snapshot(source_snapshot(cash=12000))
         source["finance"].pop("weeks_to_bankruptcy")
-        boundary = source_contract.normalize_snapshot(source_snapshot(cash=10981))
-        boundary["finance"].pop("weeks_to_bankruptcy")
         legacy = {"city": {"money": 12000}, "finance": {"income": 46000, "expenses": 52000}}
+        legacy_reported = {
+            "city": {"money": 12000},
+            "finance": {"income": 46000, "expenses": 52000, "weeks_to_bankruptcy": 8},
+        }
+        legacy_reported_below_threshold = {
+            "city": {"money": 12000},
+            "finance": {"income": 46000, "expenses": 52000, "weeks_to_bankruptcy": 7.96},
+        }
 
-        cases = ((source, 8.7, False), (boundary, 8.0, False), (legacy, 2.0, True))
-        for snapshot, expected_weeks, expected_alert in cases:
-            with self.subTest(expected_weeks=expected_weeks):
+        for snapshot, weeks, severity in (
+            (source, 8.7, None), (legacy, 2.0, "critical"), (legacy_reported, 8.0, None),
+            (legacy_reported_below_threshold, 8.0, "high"),
+        ):
+            with self.subTest(weeks=weeks, severity=severity):
+                self.assert_cash_runway(snapshot, weeks, severity)
+
+        source_without_rounded_runway = source_contract.normalize_snapshot(source_snapshot(cash=10981))
+        source_without_rounded_runway["finance"].pop("weeks_to_bankruptcy")
+        self.assert_cash_runway(source_without_rounded_runway, 8.0, "high")
+
+    def assert_cash_runway(self, snapshot, displayed_weeks, severity):
+        growth = city_growth_check.check(snapshot, mode="finite")
+        systems = audit_city_systems.audit(snapshot, mode="finite", city_log=NO_CITY_LOG)
+        self.assertEqual(growth["summary"]["weeks_to_bankruptcy"], displayed_weeks)
+        self.assertEqual(systems["summary"]["finance"]["weeks_to_bankruptcy"], displayed_weeks)
+        growth_cash = [(item["code"], item["severity"]) for item in growth["priorities"]
+                       if item["code"] in ("BANKRUPTCY_RISK", "CASH_RUNWAY_LOW")]
+        system_cash = [item["severity"] for item in systems["issues"]
+                       if item["code"] == "FINITE_BANKRUPTCY_COUNTDOWN"]
+        growth_code = {"critical": "BANKRUPTCY_RISK", "high": "CASH_RUNWAY_LOW"}
+        self.assertEqual(growth_cash, [] if severity is None else [(growth_code[severity], severity)])
+        self.assertEqual(system_cash, [] if severity is None else [severity])
+
+    def test_source_runway_checks_use_unrounded_values_and_strict_thresholds(self):
+        # The fixture's monthly loss is 6000. Both values round up to the threshold.
+        self.assert_cash_runway(source_snapshot(cash=5470), 4.0, "critical")
+        self.assert_cash_runway(source_snapshot(cash=10981), 8.0, "high")
+
+        # At a monthly loss of 4345 × 15, cash of 1000 × 15 is exactly one week.
+        for cash, weeks, severity in ((60000, 4.0, "high"), (120000, 8.0, None)):
+            with self.subTest(cash=cash):
+                snapshot = source_snapshot(cash=cash)
+                snapshot["budget"].update(totalExpenses=111175, balance=-65175)
+                self.assert_cash_runway(snapshot, weeks, severity)
+
+    def test_opex_alerts_use_the_unrounded_ratio_and_handle_no_income(self):
+        cases = (
+            (10000, 8500, 85.0, "medium", None),
+            (10000, 8501, 85.0, "high", "high"),
+            (10000, 10000, 100.0, "high", "high"),
+            (10000, 10001, 100.0, "critical", "critical"),
+            (0, 10000, None, "critical", "critical"),
+            (0, 0, None, None, None),
+        )
+        for income, expenses, ratio, growth_severity, system_severity in cases:
+            with self.subTest(income=income, expenses=expenses):
+                snapshot = source_snapshot(cash=100000)
+                snapshot["budget"].update(totalIncome=income, totalExpenses=expenses, balance=income - expenses)
                 growth = city_growth_check.check(snapshot, mode="finite")
                 systems = audit_city_systems.audit(snapshot, mode="finite", city_log=NO_CITY_LOG)
-                self.assertEqual(growth["summary"]["weeks_to_bankruptcy"], expected_weeks)
-                self.assertEqual(systems["summary"]["finance"]["weeks_to_bankruptcy"], expected_weeks)
+                self.assertEqual(growth["summary"]["opex_ratio_pct"], ratio)
+                self.assertEqual(systems["summary"]["finance"]["opex_ratio_pct"], ratio)
+
+                growth_opex = [(entry["code"], entry["severity"]) for entry in growth["priorities"]
+                               if entry["code"].startswith("OPEX_")]
+                system_opex = [entry["severity"] for entry in systems["issues"]
+                               if entry["code"] == "FINITE_OPEX_RATIO_HIGH"]
+                growth_code = {"medium": "OPEX_RATIO_WATCH", "high": "OPEX_RATIO_HIGH",
+                               "critical": "OPEX_EXCEEDS_INCOME"}
+                expected_growth = [] if growth_severity is None else [(growth_code[growth_severity], growth_severity)]
+                self.assertEqual(growth_opex, expected_growth)
+                self.assertEqual(system_opex, [] if system_severity is None else [system_severity])
+
+    def test_maintenance_alerts_use_the_unrounded_ratio(self):
+        for maintenance, expected_alert in ((3500, False), (3501, True)):
+            with self.subTest(maintenance=maintenance):
+                snapshot = {"finance": {"income": 10000, "expenses": 8000, "maintenance": maintenance}}
+                growth = city_growth_check.check(snapshot, mode="finite")
+                systems = audit_city_systems.audit(snapshot, mode="finite", city_log=NO_CITY_LOG)
+                self.assertEqual(growth["summary"]["maintenance_ratio_pct"], 35.0)
+                self.assertEqual(systems["summary"]["finance"]["maintenance_ratio_pct"], 35.0)
                 self.assertEqual(
-                    any(item["code"] in ("BANKRUPTCY_RISK", "CASH_RUNWAY_LOW") for item in growth["priorities"]),
+                    any(entry["code"] == "MAINTENANCE_RATIO_HIGH" for entry in growth["priorities"]),
                     expected_alert,
                 )
                 self.assertEqual(
-                    any(item["code"] == "FINITE_BANKRUPTCY_COUNTDOWN" for item in systems["issues"]),
+                    any(entry["code"] == "FINITE_MAINTENANCE_HIGH" for entry in systems["issues"]),
                     expected_alert,
                 )

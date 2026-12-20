@@ -12,7 +12,7 @@
 ### 关键源码结论（易误判点）
 
 - `/state` **没有** `money`、`unlimited_money`、`economy_mode`、`unlock_all` 字段：只有 `gameMode/isLoading/cityLoaded/cityName/simulation{...}`；经济模式/全解锁必须人工确认并写入画像。
-- `/city/traffic` 给出的是 **flowPercent（100%=畅通，越低越堵，与 v/c 反向）**、volume、bottlenecks；**没有 v/c、排队米数、车道数、限速**。`cs2_vehicles` 只有停驶计数/queueHeads/deadlocks。
+- `/city/traffic` 给出的是 **flowPercent（100%=畅通，低值用于定位拥堵）**、volume、bottlenecks；**没有 v/c、排队米数、车道数、限速**。`cs2_vehicles` 只有停驶计数/queueHeads/deadlocks。
 - `/city/zoning` 只返回 `byZone{cells,occupied,empty}` 格子统计，**没有分区多边形/地块几何**；`/city/mapdata`、`/city/zoning/cells`、`/infoviews` 等桥接端点未注册为 MCP 工具。
 - `/city/terrain` 返回 `heights[]`/`waterDepths[]` 行主序栅格；坡度、水域掩膜均为**间接推算**。`/city/gridmap` 只返回污染/地价/地下水数值栅格，不含污染源类型/位置/缓冲区或风向。
 - `/city/buildings` 列表只给 `entity/prefab/isSubBuilding/position`，无入住率、入住容量、学位容量/在校生、企业租金/利润；逐实体 `cs2_inspect` 可给 `renterCount/renters[{prefab,citizens,employees}]/employees`（最多前 20 个租户摘要），但入住容量/入住率仍盲。受体与设施类型只能按 prefab 关键词**间接推算**。
@@ -91,7 +91,7 @@
 | `statistics_series` | 时序 | cs2_statistics(type=...): type/parameter/current/samplesReturned/totalSamples/frames[]/values[] | forecast_trends,run_audit |
 | `roads_inventory` | 路网 | cs2_list_roads: totalMatches/returned/roads[{entity,prefab,start{x,z},end{x,z},length}] | audit_road_hierarchy,render_planning_map,audit_city_systems |
 | `buildings_inventory` | 用地 | cs2_list_buildings: totalMatches/returned/buildings[{entity,prefab,isSubBuilding,position{x,y,z}}] | check_service_coverage,render_planning_map |
-| `terrain_and_water` | 生态 | cs2_terrain: resolution/worldMin/worldMax/cellSize/heights[string row-major]/waterDepths[string row-major] | find_buildable_zone,render_planning_map |
+| `terrain_and_water` | 生态 | cs2_terrain: resolution/worldMin/worldMax/cellSize/heights[number[] row-major]/waterDepths[number[] row-major] | find_buildable_zone,render_planning_map |
 | `gridmap_layers` | 生态 | cs2_gridmap(layer=landValue\|groundPollution\|airPollution\|noisePollution\|groundWater\|groundWaterPollution): layer/textureSize/worldMin/worldMax/cellSize/unit/values[] | find_buildable_zone,audit_city_systems |
 | `zoning_cells_snapshot` | 用地 | cs2_zoning: scope/zonableCells/zonedCells/byZone{<zone>:{cells,occupied,empty}} | run_audit,city_growth_check |
 | `zone_types_catalog` | 用地 | cs2_list_zones: zones[] | run_audit |
@@ -145,7 +145,7 @@
 | 指标 ID | 领域 | 源码缺口/说明 | 体检脚本 | status 与人工面板提示 |
 |---|---|---|---|---|
 | `game_economy_mode_unlock_all` | 基础 | 当前 /state 仅返回 gameMode/isLoading/cityLoaded/cityName/simulation；无 unlimited_money/economy_mode/unlock_all 字段 | detect_game_mode | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『选项/难度』或资金栏是否显示无限金钱（∞）与全解锁状态，并以 --confirm 写入画像。 |
-| `traffic_v_c_queue_lanes_speed` | 交通 | cs2_traffic/cs2_vehicles/cs2_road_graph 无 v/c、排队米数、车道数、限速字段 | audit_road_hierarchy,audit_multimodal_transit | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『道路信息面板』与『交通信息视图』读取 v/c、排队长度、车道数与限速；本工具仅能直读 flowPercent/volume/bottlenecks。 |
+| `traffic_v_c_queue_lanes_speed` | 交通 | cs2_traffic/cs2_vehicles/cs2_road_graph 无 v/c、排队米数、车道数、限速字段 | audit_road_hierarchy,audit_multimodal_transit | `UNOBSERVABLE_MANUAL_CHECK` — 核查游戏内是否有同一路口、时段和口径的实际流量及通行能力证据；缺任一则 v/c 保持待核。对排队、车道数和限速按面板或现场实际证据记录，不能由 flowPercent 换算。 |
 | `zoning_landuse_polygons` | 用地 | cs2_zoning 只返回 byZone 格数；无地块/用途多边形 Geometry | audit_road_hierarchy,audit_multimodal_transit | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『分区/区划地图』与『区域面板』确认用地多边形与建筑实际占用；MCP 只给格子统计。 |
 | `pollution_source_inventory` | 生态 | 无污染源实体列表/类型/半径字段；仅 gridmap 数值栅格 | find_buildable_zone,audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内污染/空气/噪声信息视图，确认污染源类型、位置与缓冲区；MCP gridmap 只给污染数值栅格。 |
 | `downwind_weather_temperature` | 生态 | /state 与各接口无风向、温度、季节字段 | find_buildable_zone,audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『天气/空气污染信息视图』的主导风向箭头与温度/季节。 |

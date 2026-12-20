@@ -17,6 +17,7 @@
   "highway_openings": [{"id":"o1","x":0,"z":0,"class":"expressway","corridor":"E1"}],
   "transfers": [{"from":"s1","to":"s2"}]    // 可选，显式换乘对
 }
+补充线路日量按同一统计日提供，trips_per_day 为每辆车当日班次数。
 """
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (clean_id, dump_json, load_json, parse_bool, point,  # noqa: E402
-                     polyline_intersects_polygon, r1, r2, raw_identity_values, with_identity)
+                     polyline_intersects_polygon, r1, r2, raw_identity_values, segments_intersect, with_identity)
 import source_contract as sc  # noqa: E402
 
 
@@ -289,6 +290,75 @@ def _health_ok_from_issues(items: list[dict]) -> bool:
     return True
 
 
+def _nonnegative_number(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def _geometry_rows(value: Any) -> list | tuple:
+    if value is None:
+        return ()
+    return value if isinstance(value, (list, tuple)) else (None,)
+
+
+def _geometry_input(record: dict, primary: str, alias: str) -> Any:
+    value = record.get(primary)
+    if value is None or (isinstance(value, (list, tuple)) and not value):
+        value = record.get(alias)
+    return None if isinstance(value, (list, tuple)) and not value else value
+
+
+def _geometry_points(raw: Any, minimum: int) -> list[tuple[float, float]] | None:
+    if not isinstance(raw, (list, tuple)) or len(raw) < minimum:
+        return None
+    points = []
+    for vertex in raw:
+        try:
+            p = point(vertex)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if p is None or not all(math.isfinite(coord) for coord in p):
+            return None
+        points.append(p)
+    return points if len(set(points)) >= minimum else None
+
+
+def _point_on_segment(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> bool:
+    px, pz = p
+    ax, az = a
+    bx, bz = b
+    return (min(ax, bx) <= px <= max(ax, bx) and min(az, bz) <= pz <= max(az, bz)
+            and (bx - ax) * (pz - az) == (bz - az) * (px - ax))
+
+
+def _residential_polygon(raw: Any) -> list[tuple[float, float]] | None:
+    points = _geometry_points(raw, 3)
+    if points is None:
+        return None
+    if points[0] == points[-1]:
+        points.pop()
+    count = len(points)
+    if count < 3 or len(set(points)) != count:
+        return None
+    edges = list(zip(points, points[1:] + points[:1]))
+    doubled_area = sum(a[0] * b[1] - b[0] * a[1] for a, b in edges)
+    if not math.isfinite(doubled_area) or doubled_area == 0:
+        return None
+    for i, (a, b) in enumerate(edges):
+        limit = count - 1 if i == 0 else count
+        for j in range(i + 2, limit):
+            c, d = edges[j]
+            if (segments_intersect(a, b, c, d) or _point_on_segment(a, c, d) or _point_on_segment(b, c, d)
+                    or _point_on_segment(c, a, b) or _point_on_segment(d, a, b)):
+                return None
+    return points
+
+
 def audit(data: dict, *, high_util: float = 0.90, low_util: float = 0.30, target_util: float = 0.85,
           max_walk_m: float = 150.0, feeder_search_m: float = 500.0,
           expressway_opening_m: float = 1000.0, arterial_opening_m: float = 150.0,
@@ -318,42 +388,54 @@ def audit(data: dict, *, high_util: float = 0.90, low_util: float = 0.30, target
         lid = str(ln.get("id", f"line{i}"))
         typ = _linetype(ln.get("type", ln.get("mode", "")))
         vehicles = ln.get("vehicles", ln.get("vehicle_count"))
+        active = ln.get("active")
+        is_cargo = ln.get("isCargo", ln.get("cargo")) is True
         util = ln.get("utilization")
-        riders = cap = cap_veh = None
-        trips = 0.0
-        if not source_aligned:
-            cap_veh = ln.get("capacity_per_vehicle")
-            trips = float(ln.get("trips_per_day", 8) or 8)
-            riders = ln.get("daily_riders", ln.get("riders", ln.get("passengers")))
-            cap = ln.get("daily_capacity")
-            if cap is None and vehicles is not None and cap_veh is not None:
-                cap = float(vehicles) * float(cap_veh) * trips
-            if cap is None and util is not None and riders is not None:
-                cap = float(riders) / max(1e-9, float(util))
-            if util is None and cap and riders is not None:
-                util = float(riders) / float(cap)
-            if util is None:
+        riders = cap = vehicle_daily_cap = None
+        label = "利用率"
+        if not source_aligned and not is_cargo:
+            riders = _nonnegative_number(ln.get("daily_riders"))
+            stated_cap = ln.get("daily_capacity")
+            cap = _nonnegative_number(stated_cap)
+            cap_veh = _nonnegative_number(ln.get("capacity_per_vehicle"))
+            trips = _nonnegative_number(ln.get("trips_per_day"))
+            if cap_veh and trips:
+                vehicle_daily_cap = _nonnegative_number(cap_veh * trips)
+            if stated_cap is None and vehicle_daily_cap:
+                fleet_count = _nonnegative_number(vehicles)
+                if fleet_count:
+                    cap = _nonnegative_number(fleet_count * vehicle_daily_cap)
+            if cap and riders is not None:
+                util = riders / cap
+                label = "日利用率"
+            if util is None and riders is None and cap is None and active is not False:
                 continue
         util = float(util) if util is not None else None
         pct = r1(util * 100) if util is not None else None
         rec = {"id": lid, "type": typ, "name": ln.get("name", lid), "utilization_pct": pct,
-               "riders": None if riders is None else r1(float(riders)), "capacity": None if not cap else r1(float(cap)),
+               "riders": None if riders is None else r1(riders), "capacity": None if not cap else r1(cap),
                "vehicles": vehicles}
-        label = "利用率"
+        if isinstance(active, bool):
+            rec["active"] = active
         if source_aligned:
             label = "瞬时载荷率"
             rec["utilization_basis"] = "instantaneous"
-            on_board_field = "cargo_on_board" if ln.get("isCargo") else "passengers_on_board"
+        if source_aligned or is_cargo:
+            on_board_field = "cargo_on_board" if is_cargo else "passengers_on_board"
             # Older normalized snapshots put the same instantaneous count in `passengers`.
-            rec[on_board_field] = ln.get("on_board", ln.get("passengers"))
+            rec[on_board_field] = ln.get(on_board_field, ln.get("on_board", ln.get("passengers")))
+        if active is False or is_cargo:
+            line_out.append(rec)
+            continue
         if util is not None and util > high_util:
             high_cnt += 1
             extra = None
-            if cap and riders is not None and vehicles is not None and cap_veh is not None and float(cap_veh) > 0 and trips > 0:
-                extra = max(1, math.ceil((float(riders) - target_util * float(cap)) / (float(cap_veh) * trips)))
+            fix = "复核高峰时段的载荷、等待积压与运行班次，再评估是否需要增加运力"
+            if cap and riders is not None and vehicle_daily_cap and 0 < target_util < util:
+                required_capacity = riders / target_util
+                extra = max(1, math.ceil((required_capacity - cap) / vehicle_daily_cap))
+                fix = f"加车 {extra} 辆/列，或缩短发车间隔/加挂编组"
             rec["suggested_extra_vehicles"] = extra
-            fix = ("复核高峰时段的载荷、等待积压与运行班次，再评估是否需要增加运力" if source_aligned else
-                   f"加车 {extra if extra is not None else '至目标 85% 利用率'} 辆/列，或缩短发车间隔/加挂编组")
             add("LINE_HIGH_LOAD", "high", {"line_id": lid, "type": typ, "utilization_pct": pct},
                 f"线路 {lid} {label} {pct}% > {high_util*100:.0f}%", fix)
         elif util is not None and util < low_util:
@@ -366,23 +448,31 @@ def audit(data: dict, *, high_util: float = 0.90, low_util: float = 0.30, target
 
     stops_raw = data.get("stops") or []
     stops: dict[str, dict] = {}
+    excluded_stop_ids: set[str] = set()
     for i, s in enumerate(stops_raw):
         if not isinstance(s, dict):
             continue
+        sid = str(s.get("id", f"s{i}"))
+        passenger = s.get("passenger")
+        if s.get("active") is False or passenger is False or (s.get("cargo") is True and passenger is not True):
+            excluded_stop_ids.add(sid)
         p = point(s)
         if not p:
             continue
-        sid = str(s.get("id", f"s{i}"))
         stops[sid] = {"id": sid, "x": p[0], "z": p[1], "type": _ntype(s.get("type", s.get("mode", ""))),
                       "hub_id": s.get("hub_id"), "name": s.get("name", sid)}
+    passenger_stops = [s for sid, s in stops.items() if sid not in excluded_stop_ids]
 
     transfer_issues = 0
     # explicit transfer pairs
     for t in data.get("transfers") or []:
         if not isinstance(t, dict):
             continue
-        a = stops.get(str(t.get("from")))
-        b = stops.get(str(t.get("to")))
+        from_id, to_id = str(t.get("from")), str(t.get("to"))
+        if from_id in excluded_stop_ids or to_id in excluded_stop_ids:
+            continue
+        a = stops.get(from_id)
+        b = stops.get(to_id)
         wm = t.get("walk_m")
         if a and b:
             w = float(wm) if wm is not None else math.hypot(a["x"] - b["x"], a["z"] - b["z"])
@@ -397,7 +487,7 @@ def audit(data: dict, *, high_util: float = 0.90, low_util: float = 0.30, target
                 f"换乘步行 {r1(w)} m > {max_walk_m:.0f} m", "合并站点/增设步行连廊或天桥；调整线路共站，缩短换乘距离至 ≤150 m")
     # hub groups
     hubs: dict[str, list[dict]] = defaultdict(list)
-    for s in stops.values():
+    for s in passenger_stops:
         if s.get("hub_id"):
             hubs[str(s["hub_id"])].append(s)
     for hid, lst in hubs.items():
@@ -417,8 +507,8 @@ def audit(data: dict, *, high_util: float = 0.90, low_util: float = 0.30, target
                     f"枢纽 {hid} 跨模式换乘步行 {r1(worst[0])} m > {max_walk_m:.0f} m",
                     "同枢纽内公交站/轨道站合并或设地下/天桥步行直连，控制 ≤150 m")
     # rail stops feeder gaps
-    rail_stops = [s for s in stops.values() if s["type"] == "rail"]
-    bus_stops = [s for s in stops.values() if s["type"] in ("bus", "tram")]
+    rail_stops = [s for s in passenger_stops if s["type"] == "rail"]
+    bus_stops = [s for s in passenger_stops if s["type"] in ("bus", "tram")]
     feeder_gaps = 0
     for rs in rail_stops:
         if not bus_stops:
@@ -469,36 +559,47 @@ def audit(data: dict, *, high_util: float = 0.90, low_util: float = 0.30, target
 
     # freight through residential
     zones = []
-    for i, z in enumerate(data.get("zones") or []):
+    unverified_zones = 0
+    for i, z in enumerate(_geometry_rows(data.get("zones"))):
         if not isinstance(z, dict):
+            unverified_zones += 1
             continue
         kind = str(z.get("kind", z.get("type", ""))).lower()
         if "resident" not in kind and "居住" not in kind and kind not in ("r", "residential"):
             continue
-        poly = [p for p in (point(q) for q in (z.get("polygon") or z.get("points") or [])) if p is not None]
-        if len(poly) >= 3:
-            zones.append({"id": str(z.get("id", f"z{i}")), "polygon": poly})
+        poly = _residential_polygon(_geometry_input(z, "polygon", "points"))
+        if poly is None:
+            unverified_zones += 1
+            continue
+        zones.append({"id": str(z.get("id", f"z{i}")), "polygon": poly})
     freight_conflicts = 0
-    for i, fl in enumerate(data.get("industrial_flows") or data.get("freight_flows") or []):
+    freight_checked_routes = freight_unverified_routes = 0
+    flows = _geometry_input(data, "industrial_flows", "freight_flows")
+    for i, fl in enumerate(_geometry_rows(flows)):
         if not isinstance(fl, dict):
+            freight_unverified_routes += 1
             continue
         fid = _fidelity(fl)
         if fid:
             geom_flags.add(fid)
-        raw_path = fl.get("path") or fl.get("points") or []
-        pts = [p for p in (point(q) for q in raw_path) if p is not None]
-        used_endpoints = False
-        if len(pts) < 2:
-            a, b = point(fl.get("from")), point(fl.get("to"))
-            pts = [p for p in (a, b) if p is not None]
-            used_endpoints = True
-        if len(pts) < 2:
+        raw_path = _geometry_input(fl, "path", "points")
+        used_endpoints = raw_path is None
+        pts = _geometry_points([fl.get("from"), fl.get("to")] if used_endpoints else raw_path, 2)
+        if pts is None:
+            freight_unverified_routes += 1
             continue
-        if fid is None and used_endpoints:
+        if used_endpoints and fid not in ("ENDPOINTS_ONLY", "UNOBSERVABLE"):
             fid = "ENDPOINTS_ONLY"
             geom_flags.add(fid)
         ends_only = fid in ("ENDPOINTS_ONLY", "UNOBSERVABLE")
-        vol = float(fl.get("vehicles_per_day", fl.get("volume", 0)) or 0)
+        vol = _nonnegative_number(fl.get("vehicles_per_day", fl.get("volume")))
+        if vol is None or not zones:
+            freight_unverified_routes += 1
+            continue
+        if ends_only or unverified_zones:
+            freight_unverified_routes += 1
+        else:
+            freight_checked_routes += 1
         if vol < freight_threshold:
             continue
         if ends_only:
@@ -516,34 +617,33 @@ def audit(data: dict, *, high_util: float = 0.90, low_util: float = 0.30, target
                     "货运改走独立高速/货运专线；工业区独立接高速/货运站，客货分离")
                 break
     # edges with freight_flow
-    for i, e in enumerate(data.get("edges") or []):
+    for i, e in enumerate(_geometry_rows(data.get("edges"))):
         if not isinstance(e, dict):
+            freight_unverified_routes += 1
             continue
         fid = _fidelity(e)
-        has_curve_points = bool(e.get("curve") or e.get("points"))
-        if fid is None and not has_curve_points:
-            a_probe = point(e.get("start", e.get("from")))
-            b_probe = point(e.get("end", e.get("to")))
-            if source_aligned or (a_probe is not None and b_probe is not None):
-                # 兼容旧版 source-aligned 归一化及仅有端点的几何：只能按端点弦线处理
-                fid = "ENDPOINTS_ONLY"
+        raw_path = _geometry_input(e, "curve", "points")
+        used_endpoints = raw_path is None
+        if used_endpoints:
+            raw_path = [e.get("start", e.get("from")), e.get("end", e.get("to"))]
+        pts = _geometry_points(raw_path, 2)
+        if used_endpoints and fid not in ("ENDPOINTS_ONLY", "UNOBSERVABLE") and (source_aligned or pts is not None):
+            fid = "ENDPOINTS_ONLY"
         if fid:
             geom_flags.add(fid)
-        ff = float(e.get("freight_flow", e.get("truck_volume", 0)) or 0)
+        if "freight_flow" not in e and "truck_volume" not in e:
+            continue
+        ff = _nonnegative_number(e.get("freight_flow", e.get("truck_volume")))
+        if ff is None or not zones or pts is None:
+            freight_unverified_routes += 1
+            continue
+        ends_only = fid in ("ENDPOINTS_ONLY", "UNOBSERVABLE")
+        if ends_only or unverified_zones:
+            freight_unverified_routes += 1
+        else:
+            freight_checked_routes += 1
         if ff < freight_threshold:
             continue
-        pts = [p for p in (point(q) for q in (e.get("curve") or e.get("points") or [])) if p is not None]
-        used_endpoints = False
-        if len(pts) < 2:
-            a, b = point(e.get("start", e.get("from"))), point(e.get("end", e.get("to")))
-            pts = [p for p in (a, b) if p is not None]
-            used_endpoints = True
-        if len(pts) < 2:
-            continue
-        if fid is None and used_endpoints:
-            fid = "ENDPOINTS_ONLY"
-            geom_flags.add(fid)
-        ends_only = fid in ("ENDPOINTS_ONLY", "UNOBSERVABLE") or (used_endpoints and fid is None)
         if ends_only:
             unverified_geom_checks += 1
         for z in zones:
@@ -567,6 +667,7 @@ def audit(data: dict, *, high_util: float = 0.90, low_util: float = 0.30, target
     requires_manual_review = bool(geometry_fidelity in ("ENDPOINTS_ONLY", "UNOBSERVABLE"))
     geometry_unverified = requires_manual_review
     geometry_status = sc.UNOBSERVABLE if requires_manual_review else ("OBSERVED" if geom_flags else None)
+    freight_status = "OBSERVED" if freight_checked_routes and not freight_unverified_routes else sc.UNOBSERVABLE
     if requires_manual_review:
         advisories.append({
             "code": "ROAD_GEOMETRY_ENDPOINTS_ONLY_MANUAL_REVIEW",
@@ -587,6 +688,10 @@ def audit(data: dict, *, high_util: float = 0.90, low_util: float = 0.30, target
             "lines": len(lines), "stops": len(stops), "high_load_lines": high_cnt, "low_utilization_lines": low_cnt,
             "transfer_walk_issues": transfer_issues, "rail_feeder_gaps": feeder_gaps,
             "dense_openings": dense_openings, "freight_residential_conflicts": freight_conflicts,
+            "freight_residential_checked_routes": freight_checked_routes,
+            "freight_residential_unverified_routes": freight_unverified_routes,
+            "freight_residential_unverified_zones": unverified_zones,
+            "freight_residential_check_status": freight_status,
             "geometry_fidelity": geometry_fidelity, "road_centerline_geometry": geometry_fidelity,
             "geometry_status": geometry_status, "geometry_unverified_checks": unverified_geom_checks,
             "geometry_manual_review_required": requires_manual_review,

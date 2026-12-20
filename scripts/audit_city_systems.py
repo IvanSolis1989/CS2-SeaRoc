@@ -23,10 +23,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (DEFAULT_CITY_LOG, DEFAULT_PROFILE, ModeUnknown, clean_id, dump_json, load_json, num,  # noqa: E402
                      parse_bool, parse_city_log_residential_added, point, r1, raw_identity_values,
                      resolve_mode, with_identity)
+from finance_period import cash_runway_weeks, expense_ratio  # noqa: E402
 import source_contract  # noqa: E402
 
 SEV = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 _HEALTH_T1_KEYS = ("t1", "t1_redline", "t1_redline_override", "is_t1")
+
+
+def _observed_number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = num(value, default=math.nan)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _item_is_t1(item: dict) -> bool:
@@ -528,7 +539,8 @@ def evaluate_tia_admission(data: dict, *, max_blocks: int = TIA_DEFAULT_MAX_BLOC
 def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", reserve: float = 100000.0,
           winter_uplift: float = 1.25, elec_reserve_min: float = 0.20, city_log: str | Path = DEFAULT_CITY_LOG,
           max_issues: int = 60, save_id: str | None = None, run_id: str | None = None,
-          synthetic: bool | str | None = None, revision: str | None = None) -> dict:
+          synthetic: bool | str | None = None, revision: str | None = None,
+          road_geometry_not_applicable: bool = False, report_current_electricity: bool = True) -> dict:
     # 注意：run_audit 已锁定身份并直接传 mode，本函数内部绝不重读画像/重解析模式。
     raw_education = (data.get("education") if isinstance(data, dict) and isinstance(data.get("education"), dict) else {})
     raw_education_present = bool(raw_education)
@@ -596,6 +608,21 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                         "generation_reserve_pct": None if gen_reserve is None else r1(gen_reserve * 100),
                         "winter_peak_estimated": winter_peak_estimated,
                         "winter_peak_status": winter_peak_status}
+    if source_aligned:
+        demand = el.get("consumption_mw")
+        fulfilled = el.get("fulfilled_consumption_mw")
+        current_supply = {"demand": demand, "fulfilled": fulfilled,
+                          "import": el.get("import_mw"), "export": el.get("export_mw"),
+                          "basis": "cs2_city_services.electricity"}
+        elec_summary["current_supply"] = current_supply
+        # Both counters are native readings from this same snapshot. Trade is
+        # reported separately because fulfilled consumption already measures service delivered.
+        short_supply = (type(demand) in (int, float) and type(fulfilled) in (int, float)
+                        and 0 <= fulfilled < demand < math.inf)
+        if report_current_electricity and short_supply:
+            add("UTILITY_ELECTRICITY_CRITICAL", "critical",
+                f"电力欠供（实供 {fulfilled:g} / 需求 {demand:g}，游戏原始刻度）", current_supply,
+                "核对断电片区线路、变电站及外部连接。恢复供电前不要新增住宅/工业分区")
     temp = el.get("temperature_c", data.get("temperature_c"))
     season = str(data.get("season", el.get("season", ""))).lower()
     if source_aligned and measured_winter_peak is None:
@@ -627,7 +654,8 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
         advise("SEASONAL_PEAK_ALERT", f"季节/温度触发峰值预警（temperature_c={temp}, season={season or '未知'}）",
                "每 1 个游戏周期复查电力负载；预留 20% 冬季取暖/夏季制冷峰值裕度")
 
-    subs = el.get("substations") or data.get("substations") or []
+    subs_raw = el.get("substations", data.get("substations"))
+    subs = subs_raw if isinstance(subs_raw, list) else []
     sub_out = []
     sub_pressure = 0
     total_sub_cap = 0.0
@@ -647,32 +675,51 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
             sub_pressure += 1
             add("SUBSTATION_PRESSURE", "medium", f"变电站 {s.get('id', i)} 负载 {r1(ratio*100)}%（>85%）",
                 {"substation": s.get("id", f"s{i}"), "load_pct": r1(ratio * 100)}, "规划第二变电站或高压环网联络，分流高密片区负荷")
-    hv_ring = bool(el.get("high_voltage_ring", (data.get("infrastructure") or {}).get("high_voltage_ring", False)))
-    if peak > 40.0 and (len(subs) < 2 or not hv_ring):
-        add("LOW_VOLTAGE_40MW_BOTTLENECK_RISK", "high",
-            f"总峰值 {r1(peak)} MW > 40 MW，但变电站仅 {len(subs)} 座 / 高压环网={hv_ring}",
-            {"peak_demand_mw": r1(peak), "substations": len(subs), "high_voltage_ring": hv_ring},
-            "高密度 CBD/工业区必须布设高压环网 + 多点变电站分片降压，防止道路内置低压电缆 40 MW 输电瓶颈")
+    hv_ring = el.get("high_voltage_ring", (data.get("infrastructure") or {}).get("high_voltage_ring"))
+    if peak > 40.0:
+        if not isinstance(subs_raw, list) or len(sub_out) != len(subs) or not isinstance(hv_ring, bool):
+            advise("LOW_VOLTAGE_40MW_TOPOLOGY_UNOBSERVABLE",
+                   "变电站数量或高压环网未获证实，需核对 40 MW 低压线路瓶颈风险",
+                   "在电力面板查看受影响线路的负载、容量、高压接入及转供路径")
+        elif len(subs) < 2 or not hv_ring:
+            add("LOW_VOLTAGE_40MW_BOTTLENECK_RISK", "high",
+                f"总峰值 {r1(peak)} MW > 40 MW，但变电站仅 {len(subs)} 座 / 高压环网={hv_ring}",
+                {"peak_demand_mw": r1(peak), "substations": len(subs), "high_voltage_ring": hv_ring},
+                "高密度 CBD/工业区必须布设高压环网 + 多点变电站分片降压，防止道路内置低压电缆 40 MW 输电瓶颈")
     if peak > 0 and total_sub_cap > 0 and peak > total_sub_cap * 0.9:
         add("SUBSTATION_CAPACITY_SHORTAGE", "critical", f"峰值 {r1(peak)} MW 超过变电站总容量 90%",
             {"peak_demand_mw": r1(peak), "substation_capacity_mw": r1(total_sub_cap)}, "扩容变电站与高压进线")
 
     # ---------------- 2) supply chain & micro economy ----------------
     sc = data.get("supply_chain") or data.get("supply") or {}
-    imports_raw = sc.get("imports") or data.get("imports") or []
-    prod_src = raw_source.get("production") if isinstance(raw_source.get("production"), dict) else {}
-    prod_resources = prod_src.get("resources") if isinstance(prod_src.get("resources"), list) else data.get("production_resources")
-    imports_present = bool(imports_raw) or bool(prod_resources) or bool(data.get("imports")) or not source_aligned
-    imports_proxy = bool(source_aligned and any(isinstance(it, dict) and it.get("basis") for it in imports_raw))
+    proxy_basis = "deficit_proxy_from_balance_over_consumption"
+    import_rows = data.get("imports")
+    if not source_aligned:
+        import_rows = sc.get("imports") or data.get("imports", sc.get("imports"))
+    # Native production can contribute tagged estimates only. A legacy input may
+    # contain measured shares alongside explicitly tagged estimates.
+    source_proxies = sc.get("imports") if source_aligned else None
+    imports_observed = isinstance(import_rows, list)
     imports = []
-    for i, it in enumerate(imports_raw):
+    import_proxies = []
+    for i, it in enumerate(import_rows if isinstance(import_rows, list) else []):
         if not isinstance(it, dict):
+            imports_observed = False
             continue
-        share = num(it.get("import_share", it.get("import_pct", 0)))
+        basis = it.get("basis")
+        share = _observed_number(it.get("import_share", it.get("import_pct")))
+        if basis == proxy_basis:
+            import_proxies.append(it)
+        if basis is not None or share is None or not 0 <= share <= 100:
+            imports_observed = False
+            continue
         if share > 1.0:
             share /= 100.0
-        imports.append({"resource": str(it.get("resource", it.get("name", f"item{i}"))), "import_share": share,
-                        "local_share": max(0.0, 1.0 - share) if it.get("local_share") is None else num(it.get("local_share"))})
+        local_share = _observed_number(it.get("local_share")) if it.get("local_share") is not None else 1.0 - share
+        if local_share is not None and not 0 <= local_share <= 1:
+            local_share = None
+        imports.append({"resource": str(it.get("resource", it.get("name", f"item{i}"))),
+                        "import_share": share, "local_share": local_share})
     high_imports = [x for x in imports if x["import_share"] > 0.5]
     severe_imports = [x for x in imports if x["import_share"] > 0.75]
     for x in severe_imports:
@@ -684,71 +731,95 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
             add("IMPORT_DEPENDENCE_MEDIUM", "medium", f"{x['resource']} 进口占比 {r1(x['import_share']*100)}%（>50%）",
                 {"resource": x["resource"], "import_share_pct": r1(x["import_share"] * 100)}, "扩展本地替代产能或签订稳定供应")
     closure = None
-    if imports:
+    if imports_observed and imports and all(x["local_share"] is not None for x in imports):
         closure = r1(100.0 * sum(x["local_share"] for x in imports) / len(imports))
+    if isinstance(source_proxies, list):
+        import_proxies.extend(source_proxies)
+    proxy_shares = []
+    for it in import_proxies:
+        if not isinstance(it, dict) or it.get("basis") != proxy_basis:
+            continue
+        share = _observed_number(it.get("import_share"))
+        if share is None or not 0 <= share <= 1:
+            continue
+        proxy_shares.append(share)
+        if share > 0.50:
+            resource = it.get("resource", it.get("name", "未知资源"))
+            advise("PRODUCTION_DEFICIT_PROXY", f"{resource} 生产缺口代理值 {r1(share * 100)}%",
+                   "人工核对资源产耗与实际进出口，再评估本地供应替代和货运压力")
 
-    companies = data.get("companies") or sc.get("companies") or []
+    companies = data.get("companies") or sc.get("companies", data.get("companies"))
     if source_aligned and not companies:
         raw_companies = raw_source.get("companies")
         if not raw_companies and isinstance(raw_source.get("supply_chain"), dict):
             raw_companies = raw_source["supply_chain"].get("companies")
         if isinstance(raw_companies, list) and raw_companies:
             companies = raw_companies
-    companies_present = bool(companies) or not source_aligned
+    companies_observed = isinstance(companies, list) and (bool(companies) or not source_aligned)
     bad_by_district: dict[str, dict] = {}
-    for i, c in enumerate(companies):
+    for c in companies if isinstance(companies, list) else []:
         if not isinstance(c, dict):
+            companies_observed = False
             continue
-        rb = num(c.get("rent_burden", c.get("rent_burden_pct", 0)))
-        if rb > 1.0:
+        rb = _observed_number(c.get("rent_burden", c.get("rent_burden_pct")))
+        if rb is not None and rb > 1.0:
             rb /= 100.0
-        pm = num(c.get("profit_margin", c.get("profit_margin_pct", 0)))
-        if abs(pm) > 1.5:
-            pm /= 100.0
-        if rb >= 0.40 or pm <= 0.0:
+        pm = _observed_number(c.get("profit_margin", c.get("profit_margin_pct")))
+        if rb is None or pm is None:
+            companies_observed = False
+        high_rent = rb is not None and rb >= 0.40
+        low_profit = pm is not None and pm <= 0.0
+        if high_rent or low_profit:
             d = str(c.get("district", c.get("area", "unknown")))
             rec = bad_by_district.setdefault(d, {"district": d, "count": 0, "high_rent": 0, "low_profit": 0})
             rec["count"] += 1
-            if rb >= 0.40:
-                rec["high_rent"] += 1
-            if pm <= 0.0:
-                rec["low_profit"] += 1
+            rec["high_rent"] += int(high_rent)
+            rec["low_profit"] += int(low_profit)
     if bad_by_district:
         worst = sorted(bad_by_district.values(), key=lambda r: -r["count"])
         for rec in worst[:4]:
             add("HIGH_RENT_LOW_PROFIT_CLUSTER", "high" if rec["count"] >= 3 else "medium",
-                f"片区 {rec['district']} 有 {rec['count']} 家企业高租金/低盈利（高租金 {rec['high_rent']}，低利润 {rec['low_profit']}）",
+                f"片区 {rec['district']} 发现 {rec['count']} 家企业高租金/低盈利（已观测高租金 {rec['high_rent']}，低利润 {rec['low_profit']}）",
                 rec, "控地价与租金：增加住房/商业用地供给、混合用途与交通可达性；对本地供应链精准减税/补贴，避免高租金挤走蓝领与小企业")
 
     finance = data.get("finance") or data.get("budget") or {}
-    income = num(finance.get("income", finance.get("weekly_income", city.get("income", 0))))
-    expenses = num(finance.get("expenses", finance.get("weekly_expenses", city.get("expenses", 0))))
-    maint_raw = finance.get("maintenance", finance.get("maintenance_cost"))
-    maintenance_known = isinstance(maint_raw, (int, float)) and not isinstance(maint_raw, bool)
-    maintenance = float(maint_raw) if maintenance_known else 0.0
-    money = num(city.get("money", data.get("money", finance.get("money", 0))))
-    runway = finance.get("weeks_to_bankruptcy")
-    if runway is None and income - expenses < 0:
-        runway = money / abs(income - expenses) if money > 0 else 0.0
-        if source_aligned:
-            runway = round(runway * source_contract.WEEKS_PER_MONTH, 1)
-    fin_out = {"income": r1(income), "expenses": r1(expenses),
-               "maintenance": r1(maintenance) if maintenance_known else None,
-               "maintenance_known": maintenance_known,
-               "opex_ratio_pct": None if income <= 0 else r1(expenses / income * 100),
-               "maintenance_ratio_pct": None if (income <= 0 or not maintenance_known) else r1(maintenance / income * 100),
-               "weeks_to_bankruptcy": None if runway is None else r1(num(runway))}
+    income = _observed_number(finance.get("income", finance.get("weekly_income", city.get("income"))))
+    expenses = _observed_number(finance.get("expenses", finance.get("weekly_expenses", city.get("expenses"))))
+    maintenance = _observed_number(finance.get("maintenance", finance.get("maintenance_cost")))
+    money = _observed_number(city.get("money", data.get("money", finance.get("money"))))
+    balance = _observed_number(finance.get("balance")) if source_aligned else None
+    if balance is None and income is not None and expenses is not None:
+        balance = income - expenses
+    runway = None if source_aligned else _observed_number(finance.get("weeks_to_bankruptcy"))
+    if runway is None and money is not None and balance is not None:
+        runway = cash_runway_weeks(money, balance, source_aligned=source_aligned)
+    opex_ratio = expense_ratio(expenses, income) if income is not None and expenses is not None else None
+    maintenance_ratio = expense_ratio(maintenance, income) if income is not None and maintenance is not None else None
+    fin_out = {"income": None if income is None else r1(income),
+               "expenses": None if expenses is None else r1(expenses),
+               "maintenance": None if maintenance is None else r1(maintenance),
+               "maintenance_known": maintenance is not None,
+               "opex_ratio_pct": None if opex_ratio is None else r1(opex_ratio * 100),
+               "maintenance_ratio_pct": None if maintenance_ratio is None else r1(maintenance_ratio * 100),
+               "weeks_to_bankruptcy": None if runway is None else r1(runway)}
     if mode == "finite":
-        if money < reserve:
+        if money is not None and money < reserve:
             add("FINITE_CASH_RESERVE_LOW", "high", f"现金 {money:,.0f} < 储备 {reserve:,.0f}", {"money": r1(money)}, "冻结高维护费 CAPEX")
-        if fin_out["weeks_to_bankruptcy"] is not None and fin_out["weeks_to_bankruptcy"] < 8:
-            add("FINITE_BANKRUPTCY_COUNTDOWN", "critical" if fin_out["weeks_to_bankruptcy"] < 4 else "high",
-                f"预计 {fin_out['weeks_to_bankruptcy']} 周耗尽现金", fin_out, "立即削减 OPEX、提高税基/税率，暂停扩张与高维护费项目")
-        if fin_out["opex_ratio_pct"] is not None and fin_out["opex_ratio_pct"] > 85:
-            add("FINITE_OPEX_RATIO_HIGH", "high" if fin_out["opex_ratio_pct"] <= 100 else "critical",
-                f"支出/收入 = {fin_out['opex_ratio_pct']}%（>85%）", fin_out, "精简高 OPEX 服务，优先低成本分期发育")
-        if fin_out["maintenance_ratio_pct"] is not None and fin_out["maintenance_ratio_pct"] > 35:
-            add("FINITE_MAINTENANCE_HIGH", "medium", f"维护费/收入 = {fin_out['maintenance_ratio_pct']}%（>35%）", fin_out,
+        if runway is not None and runway < 8:
+            limit = 4 if runway < 4 else 8
+            add("FINITE_BANKRUPTCY_COUNTDOWN", "critical" if runway < 4 else "high",
+                f"现金预计可支撑不足 {limit} 周（约 {fin_out['weeks_to_bankruptcy']} 周）", fin_out,
+                "立即削减 OPEX、提高税基/税率，暂停扩张与高维护费项目")
+        if income is not None and income <= 0 and expenses is not None and expenses > 0:
+            add("FINITE_OPEX_RATIO_HIGH", "critical", f"收入 {income:g}，支出 {expenses:g}，无法计算支出/收入比例",
+                fin_out, "核对预算并暂停新增高维护费项目")
+        elif opex_ratio is not None and opex_ratio > 0.85:
+            limit = 100 if opex_ratio > 1.0 else 85
+            add("FINITE_OPEX_RATIO_HIGH", "high" if opex_ratio <= 1.0 else "critical",
+                f"支出/收入超过 {limit}%（约 {fin_out['opex_ratio_pct']}%）", fin_out,
+                "精简高 OPEX 服务，优先低成本分期发育")
+        if maintenance_ratio is not None and maintenance_ratio > 0.35:
+            add("FINITE_MAINTENANCE_HIGH", "medium", f"维护费/收入超过 35%（约 {fin_out['maintenance_ratio_pct']}%）", fin_out,
                 "新增项目先算维护费；分期建设，避免维护费吞噬预算")
     else:
         advise("UNLIMITED_MICRO_POLICY", "无限金钱已解除国库破产拦截；保留并强化微观健康告警",
@@ -812,48 +883,57 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
 
     demo = data.get("demographics") or data.get("population_details") or {}
     cohorts = demo.get("age_cohorts") or demo.get("age_groups") or {}
-    age_share = {}
-    total_age = 0.0
-    for k, v in cohorts.items():
-        if isinstance(cohorts, dict):
-            total_age += num(v)
-    if cohorts and total_age > 0:
-        for k, v in cohorts.items():
-            age_share[str(k)] = r1(100.0 * num(v) / total_age)
-    senior_share = None
-    for k, v in age_share.items():
-        if "65" in k or "老年" in k or "senior" in k.lower():
-            senior_share = v
+    age_counts = {}
+    for group, raw_count in cohorts.items() if isinstance(cohorts, dict) else []:
+        count = _observed_number(raw_count)
+        if count is not None and count >= 0:
+            age_counts[str(group)] = count
+    total_age = sum(age_counts.values())
+    age_share = {group: r1(count / total_age * 100) for group, count in age_counts.items()} if total_age > 0 else {}
+    game_age_groups = ("children", "teens", "adults", "seniors")
+    game_age_total = 0
+    if all(group in age_counts for group in game_age_groups):
+        game_age_total = sum(age_counts[group] for group in game_age_groups)
+    senior_ratio = age_counts["seniors"] / game_age_total if game_age_total > 0 else None
+    senior_share = r1(senior_ratio * 100) if senior_ratio is not None else None
+    aging_pressure = senior_ratio is not None and senior_ratio > 0.18
     births = demo.get("births")
     deaths = demo.get("deaths")
     demo_out = {"age_share_pct": age_share, "senior_share_pct": senior_share,
                 "births": births, "deaths": deaths}
-    if senior_share is not None and senior_share > 18.0:
-        add("AGING_PRESSURE", "medium", f"65+ 人口占比 {senior_share}%（>18%）", demo_out, "布局养老/医疗设施；通过合理住房与就业吸引年轻家庭")
+    if aging_pressure:
+        add("AGING_PRESSURE", "medium", f"游戏老年组占比超过 18%（约 {senior_share}%）", demo_out,
+            "核对老年组居住分布及医疗、殡葬容量")
     if deaths is not None and births is not None and num(deaths) > num(births) * 1.2:
-        add("DEATH_WAVE_RISK", "high" if senior_share is not None and senior_share > 18 else "medium",
+        add("DEATH_WAVE_RISK", "high" if aging_pressure else "medium",
             f"死亡数 {deaths} 超过出生数 {births} 的 1.2 倍", demo_out, "增加墓园/火葬/医疗容量；分期开发平滑年龄队列，避免集中老龄死亡潮")
 
-    zh = data.get("zoning_history") or []
-    log_res = parse_city_log_residential_added(city_log)
+    # The legacy history and log do not bind the addition, unit, and save revision.
+    zh = [] if source_aligned else data.get("zoning_history") or []
+    log_res = {"entries": [], "last": None, "max": None} if source_aligned else parse_city_log_residential_added(city_log)
     added_vals = []
     if isinstance(zh, list):
         for h in zh[-6:]:
             if isinstance(h, dict):
                 v = h.get("capacity_added", h.get("residential_units_added", h.get("residential_added")))
-                if v is not None:
-                    added_vals.append(num(v))
-    last_added = added_vals[-1] if added_vals else (log_res["last"] if log_res["entries"] else 0)
+                observed = _observed_number(v)
+                if observed is not None and observed >= 0:
+                    added_vals.append(observed)
+    last_added = added_vals[-1] if added_vals else log_res["last"]
     max_added = max(added_vals) if added_vals else log_res["max"]
     wave_thr_warn = max(1200.0, 0.20 * population)
     wave_thr_crit = max(2400.0, 0.35 * population)
-    demo_out.update({"last_residential_added": r1(last_added), "max_residential_added": r1(max_added),
+    demo_out.update({"last_residential_added": None if last_added is None else r1(last_added),
+                     "max_residential_added": None if max_added is None else r1(max_added),
                      "city_log_entries": log_res["entries"][-6:], "moving_wave_threshold": r1(wave_thr_warn)})
-    if last_added >= wave_thr_crit:
+    if source_aligned:
+        demo_out["moving_wave_status"] = source_contract.UNOBSERVABLE
+        demo_out["moving_wave_manual_check_hint"] = "核对本存档当前版本的新增人口、单位及对应工单。"
+    if last_added is not None and last_added >= wave_thr_crit:
         add("MOVING_WAVE_RISK", "critical",
             f"单期住宅新增 {r1(last_added)} ≥ 危机阈值 {r1(wave_thr_crit)}（人口 {r1(population)}）", demo_out,
             "立即停止一次性大批量高密度住宅划区，改为分期小批量；同步扩容水/电/学校/垃圾，防搬家潮与死亡潮")
-    elif last_added >= wave_thr_warn:
+    elif last_added is not None and last_added >= wave_thr_warn:
         add("MOVING_WAVE_RISK", "medium",
             f"单期住宅新增 {r1(last_added)} ≥ 预警阈值 {r1(wave_thr_warn)}（人口 {r1(population)}）", demo_out,
             "下一期拆分为 2–3 个小批次，并同步补学校/诊所/公交；观察 1 个模拟周期再决定下一批")
@@ -934,6 +1014,10 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
     noise_violations = 0
     noise_fidelities: set[str] = set()
     top_geom_fid = _fidelity(data)
+    # This exemption comes from run_audit's full-snapshot empty-road proof.
+    empty_road_noise_geometry = source_aligned and road_geometry_not_applicable and not noise_sources_raw
+    if empty_road_noise_geometry and top_geom_fid == source_contract.GEOMETRY_FIDELITY_ENDPOINTS_ONLY:
+        top_geom_fid = None
     if top_geom_fid:
         noise_fidelities.add(top_geom_fid)
     noise_unverified_sources = 0
@@ -978,7 +1062,7 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
     noise_geometry_unverified = bool(
         noise_endpoints_only
         or top_geom_fid in ("ENDPOINTS_ONLY", "UNOBSERVABLE")
-        or (source_aligned and not noise_sources_raw)
+        or (source_aligned and not noise_sources_raw and not empty_road_noise_geometry)
     )
     if noise_geometry_unverified:
         advise("NOISE_GEOMETRY_ENDPOINTS_ONLY",
@@ -1065,17 +1149,19 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
     wf = data.get("wellbeing") or data.get("happiness_factors") or (data.get("services") or {}).get("happiness_factors") or {}
     health_keys = {"healthcare", "health", "pollution", "sickness", "water", "sewage", "medical"}
     well_keys = {"noise", "mail", "post", "leisure", "entertainment", "welfare", "wellbeing", "parks", "recreation", "crime", "traffic"}
-    health_score = 0.0; well_score = 0.0
+    health_score = well_score = non_crime_well_score = 0.0
     if isinstance(wf, dict):
         for k, v in wf.items():
-            val = num(v, 0.0)
-            if val >= 0:
+            val = _observed_number(v)
+            if val is None or val >= 0:
                 continue
             kl = str(k).lower()
             if any(h in kl for h in health_keys):
                 health_score += abs(val)
             elif any(w in kl for w in well_keys):
                 well_score += abs(val)
+                if "crime" not in kl:
+                    non_crime_well_score += abs(val)
     diag = "none"
     mapped = []
     if source_aligned and not wf:
@@ -1092,11 +1178,14 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
     if diag in ("wellbeing", "mixed"):
         mapped.extend(["active-parking-agent", "public-services-agent", "eco-resilience-agent"])
         add("WELLBEING_DEFICIT", "high", f"福祉类因子负分合计 {r1(well_score)}（噪声/邮政/休闲/福利/犯罪）", {"wellbeing_score": r1(well_score)},
-            "归口 active-parking / public-services / eco-resilience：补邮政、降噪、增休闲与福利院兜底；低福祉→犯罪上升时由福利院精准兜底")
-    if data.get("crime_rate") is not None and well_score > 0 and num(data.get("crime_rate")) >= 40.0:
+            "核对出现负分的因子及其分布，再按已证问题评估邮政、噪声、休闲、福利和治安服务")
+    crime_rate = _observed_number(data.get("crime_rate"))
+    if crime_rate is not None and crime_rate >= 40.0 and non_crime_well_score > 0:
         mapped.append("public-services-agent")
-        add("LOW_WELLBEING_CRIME_LINK", "high", f"低福祉({r1(well_score)})叠加犯罪率 {data.get('crime_rate')}%", {"crime_rate": data.get("crime_rate")},
-            "按“低福祉→犯罪率飙升→福利院精准兜底”链路处理：补福利院/休闲/邮政并复查噪声")
+        add("LOW_WELLBEING_CRIME_LINK", "high",
+            f"非犯罪福祉因子负分合计 {r1(non_crime_well_score)}，同时观测到犯罪率 {crime_rate:g}%",
+            {"crime_rate": crime_rate, "non_crime_wellbeing_score": r1(non_crime_well_score)},
+            "结合空间分布和时序分别核对福祉、就业及治安证据，再评估对应服务")
 
     # Solar cloudy derating + winter peak
     solar_cap = num(el.get("solar_capacity_mw", 0))
@@ -1129,15 +1218,19 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
         rv = res_in.get(rk)
         if not isinstance(rv, dict):
             continue
-        rem_pct = rv.get("remaining_pct")
-        if rem_pct is None and rv.get("remaining_units") is not None and rv.get("total_units"):
-            rem_pct = 100.0 * num(rv["remaining_units"]) / max(1e-9, num(rv["total_units"]))
-        if rem_pct is None:
+        rem_pct = _observed_number(rv.get("remaining_pct"))
+        if rv.get("remaining_pct") is None:
+            remaining = _observed_number(rv.get("remaining_units"))
+            total = _observed_number(rv.get("total_units"))
+            if remaining is not None and total is not None and total > 0 and 0 <= remaining <= total:
+                rem_pct = remaining / total * 100.0
+        if rem_pct is None or not 0 <= rem_pct <= 100:
             continue
-        rem_pct = num(rem_pct)
-        rate = num(rv.get("depletion_rate_pct_per_period", 0))
-        periods_left = None if rate <= 0 else r1(rem_pct / rate)
-        res_summary[rk] = {"remaining_pct": r1(rem_pct), "depletion_rate_pct_per_period": r1(rate), "periods_left": periods_left}
+        rate = _observed_number(rv.get("depletion_rate_pct_per_period"))
+        periods_left = rem_pct / rate if rate is not None and rate > 0 else None
+        res_summary[rk] = {"remaining_pct": r1(rem_pct),
+                           "depletion_rate_pct_per_period": r1(rate) if rate is not None and rate >= 0 else None,
+                           "periods_left": r1(periods_left) if periods_left is not None and math.isfinite(periods_left) else None}
         if rem_pct < 10.0:
             add("NONRENEWABLE_DEPLETION_WARNING", "critical", f"{rk} 剩余储量 {r1(rem_pct)}%（<10%）", res_summary[rk],
                 "立即启动产业转型：从资源开采转向加工/旅游/办公/高教；提前重构货运走廊并向 economy-fiscal-agent 发预警")
@@ -1146,56 +1239,61 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                 "制定 2–3 期转型预案：限制新开采分区、发展替代产业与货运重构")
 
     # Leisure capacity & cold transit lines
-    leisure = data.get("leisure") or res_in.get("leisure")
-    venues = []
-    leisure_present = not source_aligned
+    leisure = data.get("leisure") or res_in.get("leisure", data.get("leisure"))
+    venues = leisure
     if isinstance(leisure, dict):
-        if any(k in leisure for k in ("venues", "attractions", "parks")):
-            leisure_present = True
-        venues = leisure.get("venues") or leisure.get("attractions") or leisure.get("parks") or []
-    elif isinstance(leisure, list):
-        leisure_present = True
-        venues = leisure
-    leisure_over: int | None = 0 if leisure_present else None
-    leisure_idle: int | None = 0 if leisure_present else None
-    for i, v in enumerate(venues):
+        venue_lists = [leisure[k] for k in ("venues", "attractions", "parks") if isinstance(leisure.get(k), list)]
+        venues = next((items for items in venue_lists if items), [] if venue_lists else None)
+    leisure_observed = isinstance(venues, list)
+    leisure_over = leisure_idle = 0
+    for i, v in enumerate(venues if isinstance(venues, list) else []):
         if not isinstance(v, dict):
+            leisure_observed = False
             continue
-        capv = num(v.get("capacity", 0)); vis = num(v.get("visitors", v.get("visitor_count", 0)))
-        if capv <= 0:
+        capv = _observed_number(v.get("capacity"))
+        vis = _observed_number(v.get("visitors", v.get("visitor_count")))
+        if capv is None or capv <= 0 or vis is None or vis < 0:
+            leisure_observed = False
             continue
         ratio = vis / capv
+        ratio_pct = ratio * 100
+        if not math.isfinite(ratio_pct):
+            leisure_observed = False
+            continue
         vid = str(v.get("id", v.get("name", f"v{i}")))
         if ratio > 0.90:
             leisure_over += 1
-            add("LEISURE_OVERCROWDED", "medium", f"休闲场所 {vid} 使用率 {r1(ratio*100)}% >90%", {"venue": vid, "ratio_pct": r1(ratio * 100)},
+            add("LEISURE_OVERCROWDED", "medium", f"休闲场所 {vid} 使用率 {r1(ratio_pct)}% >90%", {"venue": vid, "ratio_pct": r1(ratio_pct)},
                 "扩容或分流；晴雨天在户外公园与室内商业之间平衡休闲容量，避免单点爆满")
         elif ratio < 0.10:
             leisure_idle += 1
-            add("LEISURE_UNDERUSED", "low", f"休闲场所 {vid} 使用率 {r1(ratio*100)}% <10%", {"venue": vid, "ratio_pct": r1(ratio * 100)},
+            add("LEISURE_UNDERUSED", "low", f"休闲场所 {vid} 使用率 {r1(ratio_pct)}% <10%", {"venue": vid, "ratio_pct": r1(ratio_pct)},
                 "检查步行/公交可达性与吸引力；避免盲目新建同质公园/景点，先提升可达性或改为其他用途")
     transit_lines = data.get("transit_lines") or (data.get("transit") or {}).get("lines") or res_in.get("transit_lines") or []
     cold_candidates = []
     for i, ln in enumerate(transit_lines):
         if not isinstance(ln, dict):
             continue
-        lid = str(ln.get("id", f"line{i}"))
-        typ = str(ln.get("type", ln.get("mode", "bus"))).lower()
-        veh = ln.get("vehicles")
-        riders = ln.get("daily_riders", ln.get("riders", ln.get("passengers")))
-        cap = ln.get("daily_capacity")
-        cap_veh = ln.get("capacity_per_vehicle")
-        trips = num(ln.get("trips_per_day", 8), 8.0)
-        one_vehicle_cap = (num(cap_veh) * trips) if cap_veh is not None else ((num(cap) / max(1.0, num(veh))) if (cap is not None and veh) else None)
-        if riders is None:
+        if ln.get("active") is False or ln.get("isCargo", ln.get("cargo")) is True:
             continue
-        riders = num(riders)
-        if one_vehicle_cap and riders <= one_vehicle_cap * 1.0 and (typ in ("bus", "tram", "ferry") or typ not in ("metro", "rail", "train")) and (cap_veh is not None or (ln.get("utilization") is not None and num(ln.get("utilization")) <= 1.0)):
-            if veh is not None and num(veh) > 1 or (ln.get("utilization") is not None and num(ln.get("utilization")) < 0.30):
-                cold_candidates.append({"line_id": lid, "type": typ, "vehicles": veh, "daily_riders": r1(riders), "one_vehicle_capacity": r1(one_vehicle_cap)})
-                add("COLD_TRANSIT_SINGLE_VEHICLE_CANDIDATE", "low",
-                    f"冷门接驳线 {lid} 日客流 {r1(riders)} ≤ 单车日运力 {r1(one_vehicle_cap)}", cold_candidates[-1],
-                    "按 v1.7 冷门线路单车运营规则缩编至 1 辆车，节省维护/司机成本；保留基本覆盖面并提高发车间隔")
+        typ = str(ln.get("type", ln.get("mode", "bus"))).lower()
+        vehicle_value = ln.get("vehicles", ln.get("vehicle_count"))
+        vehicles = _observed_number(vehicle_value)
+        riders = _observed_number(ln.get("daily_riders"))
+        if typ in ("metro", "rail", "train", "cargo", "freight") or vehicles is None or vehicles <= 1 or riders is None or riders < 0:
+            continue
+        cap_veh = _observed_number(ln.get("capacity_per_vehicle"))
+        trips = _observed_number(ln.get("trips_per_day"))
+        if cap_veh is None or cap_veh <= 0 or trips is None or trips <= 0:
+            continue
+        one_vehicle_cap = cap_veh * trips
+        if math.isfinite(one_vehicle_cap) and riders <= one_vehicle_cap:
+            lid = str(ln.get("id", f"line{i}"))
+            cold_candidates.append({"line_id": lid, "type": typ, "vehicles": vehicle_value,
+                                    "daily_riders": r1(riders), "one_vehicle_capacity": r1(one_vehicle_cap)})
+            add("COLD_TRANSIT_SINGLE_VEHICLE_CANDIDATE", "low",
+                f"冷门接驳线 {lid} 日客流 {r1(riders)} ≤ 估算单车日运力 {r1(one_vehicle_cap)}", cold_candidates[-1],
+                "人工核对高峰、替代线路及覆盖，再决定是否试行单车运营并复测候车与服务水平")
 
     # TIA pre-construction admission (driven by optional data['tia'])
     tia_raw = data.get("tia")
@@ -1218,16 +1316,13 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
     counts: dict[str, int] = {}
     for it in issues:
         counts[it["severity"]] = counts.get(it["severity"], 0) + 1
-    explicit_imports = bool(data.get("imports"))
-    imports_exact = (not source_aligned) or explicit_imports
-    imports_high_out = len(high_imports) if (imports_present and imports_exact) else None
-    local_closure_out = closure if (imports_present and imports_exact) else None
-    estimated_imports_high = len(high_imports) if (source_aligned and not explicit_imports and prod_resources) else None
-    estimated_local_closure = closure if (source_aligned and not explicit_imports and prod_resources) else None
-    bad_company_clusters_out = len(bad_by_district) if companies_present else None
-    imports_status = source_contract.UNOBSERVABLE if not imports_exact else "OBSERVED"
-    companies_status = "OBSERVED" if companies_present else source_contract.UNOBSERVABLE
-    leisure_status = "OBSERVED" if leisure_present else source_contract.UNOBSERVABLE
+    imports_high_out = len(high_imports) if imports_observed else None
+    estimated_imports_high = sum(share > 0.50 for share in proxy_shares) if proxy_shares else None
+    estimated_local_closure = r1(100.0 * (1.0 - sum(proxy_shares) / len(proxy_shares))) if proxy_shares else None
+    bad_company_clusters_out = len(bad_by_district) if companies_observed else None
+    imports_status = "OBSERVED" if imports_observed else source_contract.UNOBSERVABLE
+    companies_status = "OBSERVED" if companies_observed else source_contract.UNOBSERVABLE
+    leisure_status = "OBSERVED" if leisure_observed else source_contract.UNOBSERVABLE
     if noise_endpoints_only or top_geom_fid == source_contract.GEOMETRY_FIDELITY_ENDPOINTS_ONLY:
         noise_geometry_fidelity = "ENDPOINTS_ONLY"
     elif top_geom_fid == "UNOBSERVABLE":
@@ -1270,11 +1365,11 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
             "education_status": education_status,
             "education_provenance": education_status,
             "electricity": elec_summary, "substation_pressure_events": sub_pressure,
-            "imports_high": imports_high_out, "local_closure_pct": local_closure_out,
+            "imports_high": imports_high_out, "local_closure_pct": closure,
             "imports_status": imports_status,
             "estimated_imports_high": estimated_imports_high,
             "estimated_local_closure_pct": estimated_local_closure,
-            "estimated_imports_basis": ("deficit_proxy_from_balance_over_consumption" if estimated_imports_high is not None or estimated_local_closure is not None else None),
+            "estimated_imports_basis": proxy_basis if proxy_shares else None,
             "bad_company_clusters": bad_company_clusters_out, "companies_status": companies_status,
             "finance": fin_out, "education": edu_out,
             "demographics": demo_out,
@@ -1297,7 +1392,9 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                           "health_score": None if diag == "manual_check" else r1(health_score),
                           "wellbeing_score": None if diag == "manual_check" else r1(well_score),
                           "mapped_agents": sorted(set(mapped))},
-            "resources": res_summary, "leisure_overcrowded": leisure_over, "leisure_underused": leisure_idle,
+            "resources": res_summary,
+            "leisure_overcrowded": leisure_over if leisure_observed else None,
+            "leisure_underused": leisure_idle if leisure_observed else None,
             "leisure_status": leisure_status,
             "cold_transit_candidates": cold_candidates[:8],
             "tia_admission": tia_summary,
