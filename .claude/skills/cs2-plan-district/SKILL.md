@@ -1,11 +1,11 @@
 ---
 name: cs2-plan-district
-description: 新区开荒总规：先查可建地块与坡度分级、定模式与骨架、走 System 2 稀疏多局会诊与 TIA 施工前判定，再先路后楼分期施工。
+description: 新区开荒与全城总规：先查可建地块和地形约束，全城选案前完成景观骨架联审，按 System 2 会诊、TIA 施工前判定和审批分期实施。
 ---
-# cs2-plan-district — 新区开荒总规 SOP
+# cs2-plan-district — 新区与全城总规 SOP
 
 ## 何时用
-- 用户说"给我规划一个新片区""这块地适合建什么""开一片新区，先出方案再动工"。
+- 用户要求规划新区或全城，例如「开一片新区，先出方案再动工」「从空白地图规划全城」「给这座城市做一套新的整体布局」。
 
 ## 身份隔离与目录纪律
 - 全流程绑定 `save_id`/`run_id`/`synthetic`/`revision`；`save_id` 取存档槽稳定 ID，禁止按城市名复用画像/模式/冷却。快照输入与 CLI 的 `--save-id`/`--run-id`/`--synthetic`/`--revision` 必须逐项一致，缺失或不一致硬阻断（`IDENTITY_*`）。`economy_mode` 画像按 `save_id`+`synthetic` 持久，跨 revision 复用不失效；`profile.revision` 仅记录最近一次确认，**不得因 `profile.revision` 与当前 `summary.revision` 不同而阻断**；current snapshot/summary/map/timeseries/decisions 必须同当前 revision，跨 revision 改动须新 run 全量重扫并归档旧 revision 时序。
@@ -25,12 +25,16 @@ description: 新区开荒总规：先查可建地块与坡度分级、定模式�
 3. 主控走 System 2 慢深思，两波会诊均含轨交局：
    - 第一波硬约束：road-network-agent + **traffic-control-agent** + **transit-rail-agent** + landuse-housing-agent + utilities-grid-agent；
    - 第二波按需专项：active-parking / freight-logistics / economy-fiscal / public-services / eco-resilience / urban-design-perf / industry-resources / tourism-leisure / public-safety / aviation-maritime，TOD/轨道加密时 transit-rail-agent 继续参与；输出 ≤20 行提案卡。
+   - 全城总规在选案前完成景观联审。由 `urban-design-perf-agent` 按 `docs/manual/10-aesthetics-policy-perf.md` §2.1 牵头，`carto-visual-inspector` 核对同身份现状底图。主控按已核锚点交付至少两个基于同一底图的候选草图，标清滨水、绿廊、公园、广场、慢行连接和首期建设，区分现状保留、拟建与远期预留。候选图标「拟建／未施工」，随提案单列。
+   - 对同一候选编号分别收齐 09 的生态/污染约束、12 的游憩/容量/养护和 03 的慢行/入口/过街意见。第 10 局合并差异、首期依赖和待核位置，图与联审齐备、首期关键依赖已核实再提交选案。缺图、意见缺失或关键路径依赖未确认的资产、DLC 或施工方式时，先补证或采用已核实的替代方案。
 4. TIA 施工前判定。对口规划局按方案确定适用性和受影响路口，`snapshot-analyst` 按 `docs/tia-admission.md` 调用 `audit_city_systems.py --tia-only` 并交回执摘要。适用方案要求逐路口人工 v/c ≤0.85；其中高密住宅须同时通过完整街坊、人口增量与 0 人口冷启动上限。审批及接单都须与 full 体检核对同一工单、方案、存档身份和 revision。
    - 任一缺失、未人工确认（`UNOBSERVABLE_MANUAL_CHECK`）或超限即 DENY；脚本事后 `max(1200,20%)` / `max(2400,35%)` 搬家潮告警不是准入绿灯。
    - `run_audit.py --manual-check-confirm METRIC` 仅用于逐项人工查面板后标记对应 blind observability，不可用 `all`/通配批量清空，`synthetic` 不自动豁免，且**不可覆盖 TIA 拒绝（`TIA_ADMISSION_BLOCKED`）、T1/breached、身份阻断**；TIA 的 v/c 人工证明须按施工前判定单独留证。严禁为凑绿灯批量确认。
-5. 人类市长审批：新片区总规、拆改、滨水/绿地/留白、水坝海岸/地形平整必须暂停并给 2 个备选；TIA 施工前判定通过后才可批准施工。
+5. 人类市长审批：全城或新片区总规、拆改、滨水/绿地/留白、水坝海岸/地形平整必须暂停并给至少 2 个备选。全城总规须随案核对已联审的景观骨架图及首期范围。适用 TIA 的方案通过施工前判定后才可批准施工。选案后的景观施工按批准工单与已核实工具能力分期，需人工操作的步骤在工单中标明。
 6. 批准后：先取工单锁 `python scripts/work_order_lock.py acquire --owner builder-ops --save-id <save_id> --run-id <run_id> --wo-id <wo_id> --synthetic false --revision <revision>`（`revision` 正整数 ≥1；释放 `python scripts/work_order_lock.py release --token <token>`；查询 `python scripts/work_order_lock.py status`；锁字段 `owner/token/save_id/run_id/wo_id/synthetic/revision/pid/timestamp`）→ Phase A 铺路网并回读真实 `road_id`/路肩坐标验收 → Phase B 再挂建筑与划区；5 槽滚动基准档；`road_centerline_geometry=ENDPOINTS_ONLY/UNOBSERVABLE`（仅缺曲线控制点 b/c，start/end 含 x,y,z 不是缺 y）时曲线/噪声/穿区不得以弦线绿灯，必须人工截图复核并单独 `--manual-check-confirm road_centerline_geometry`（不能由其它指标清单替代）；施工后复测 KPI、更新台账/空间注册表（写入须 `--save-id`/`--run-id`/`--revision <正整数>`）/地图/驾驶舱（`render_dashboard.py` 即使仅画像 profile-only 也必须显式完整 `--save-id`/`--run-id`/`--synthetic`/`--revision`，不得省略 run_id；economy_mode 画像按 `save_id`+`synthetic` 持久，跨 run/revision 复用不因 `profile.run_id`/`profile.revision` 不同失效）。人工修改/施工后递增 `revision`，按新 `save_id`/`run_id`/`synthetic`/`revision` 全量重扫，旧 revision 审计/地图/空间项作废。
 7. 时序记录新轨交/立交干预（冷却 3 月）或学校（冷却 6 月），冷却期只观察；T1 存亡红线输出 `T1_REDLINE_OVERRIDE` 立即处置。时序行必须带 `save_id`/`run_id`/`synthetic` 与当前 `revision`，外来/匿名/异 revision 行硬阻断（缺省多 run 历史参与斜率、显式 `--run-id` 才单 run 切片）；demo 行同样完整 `run_id` 且只写 `logs/demo/`；跨 revision 时旧 revision 时序行归档，不混入当前 revision。
 
 ## 验收
+
+- 全城总规选案记录须能读回各候选的同底图景观骨架图、09/12/03 联审结果和首期范围。景观工单完工后，另留同视点复拍、实际资产、入口及步道接通证据；设施使用与养护按适用面板核验。
 - 身份一致且正式 `logs/` 无 demo 污染；输入与 CLI 身份/版本一致、demo 有完整 `run_id`、显式 run_id 严格单 run 与缺省多 run 历史口径一致、外来/匿名/异 revision 时序行被硬阻断；仅 `full` 且 19 个 `FULL_REQUIRED_BLOCKS` 齐全可给 `build_allowed`，缺块/自报 full 判 `MISSING_REQUIRED_BLOCK`/`COVERAGE_INCOMPLETE` 不放行、专项 `health_ok=false` 阻断 build；`service_coverage` 确认零居民且无需求点才是 BOOTSTRAP；已有居民却无需求点或人口缺证为 DATA_MISSING 且未放行；工单锁含正整数 revision 字段且命令完整；模式已锁定；地块分级与禁建红线有证据；人类审批记录在案；TIA `tia_admission` 施工前判定有 v/c 人工证明；先路后楼两阶段回执；几何保真待复核项已人工截图确认并单独确认 `road_centerline_geometry`；跨 run/revision 画像持久、profile revision 不误阻断、profile-only dashboard 带完整 run_id；盲区均标 `UNOBSERVABLE_MANUAL_CHECK`，任何 `MANUAL_CONFIRMED` 均有逐项面板证据且未覆盖 T1/TIA/身份门禁。

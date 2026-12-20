@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "generated_at": "20261220-100153",
+  "generated_at": "20261220-102940",
   "single_writer": "builder-ops",
   "agent_count": 19,
   "permission_model": {
@@ -544,7 +544,7 @@
     {
       "name": "cs2-plan-district",
       "source": "docs/skills/cs2-plan-district/SKILL.md",
-      "description": "新区开荒总规：先查可建地块与坡度分级、定模式与骨架、走 System 2 稀疏多局会诊与 TIA 施工前判定，再先路后楼分期施工。",
+      "description": "新区开荒与全城总规：先查可建地块和地形约束，全城选案前完成景观骨架联审，按 System 2 会诊、TIA 施工前判定和审批分期实施。",
       "targets": [
         ".claude/skills/cs2-plan-district/SKILL.md",
         ".opencode/skills/cs2-plan-district/SKILL.md",
