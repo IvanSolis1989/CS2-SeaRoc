@@ -23,6 +23,8 @@
 
 统一服务名：`cs2`；启动命令：`node "<REPO_ROOT>/vendor/cities-skylines-2-mcp/mcp-server/dist/index.js"`（JSON/TOML 中统一使用正斜杠）。
 
+MCP 注册只说明客户端能挂载服务。项目生成 OpenCode 和 Claude Code 的角色与工具权限配置，并为三端同步 SOP Skills。Codex 在本库只有 Skills 副本，没有生成 19 席原生角色权限配置。实机执行应使用已核实能调用专职角色的客户端，并按项目工单、人工审批和写锁规程验收。
+
 | 客户端 | 实际配置文件 | 作用域 | 写入方式 | 校验结果 |
 |---|---|---|---|---|
 | ChatGPT / Codex CLI `0.164.0` | `%USERPROFILE%\.codex\config.toml` → `[mcp_servers.cs2]` | 全局（所有项目） | `codex mcp add cs2 -- node "<REPO_ROOT>/vendor/cities-skylines-2-mcp/mcp-server/dist/index.js"`，随后在该表补写 `tool_timeout_sec = 120` | `codex mcp list` 显示 `cs2 | node | .../dist/index.js | enabled`；`codex mcp get cs2` 显示 `transport: stdio`、`tool_timeout_sec: 120` |
@@ -79,11 +81,11 @@ Copy-Item "$env:USERPROFILE\.config\opencode\opencode.jsonc.bak-cs2-<timestamp>"
 
 ## 5. 常见问题
 
-- **OpenCode CLI 不在 PATH**：桌面端自带 CLI 位于 `%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe`；上述注册与校验均使用该路径。
+- **OpenCode CLI 不在 PATH**：本机复核的桌面版 2.6.4 在 `%LOCALAPPDATA%\Programs\ai.opencode.desktop\opencode-cli.exe`。从项目目录以 `debug agents --standalone` 检查加载后的角色权限，快照角色允许的动作示例为 `cs2_cs2_ping`（服务名加原始工具名）。
 - **端口 / 令牌**：默认仅监听 `127.0.0.1:8642`。如需自定义，在 `vendor/cities-skylines-2-mcp/mcp-server/.env` 设置 `CS2_BRIDGE_URL`、`CS2MCP_TOKEN`，并给游戏进程设置同名 `CS2MCP_TOKEN`；修改后重启游戏与客户端。不要把带令牌的 `.env` 提交到仓库。
 - **Claude Code 显示 Not checked**：在仓库根目录运行一次 `claude` 并信任该文件夹后，`claude mcp list` 会执行健康检查。
 - **Codex 超时**：已设置 `tool_timeout_sec = 120`，覆盖大片区网格修路的异步轮询耗时。
-- **游戏侧要求**：先启动 Cities: Skylines II 并载入存档，确认 `Mods\CS2MCP\CS2MCP.dll` 被加载；随后调用 `cs2_ping`，返回版本号与 `mode` 即连通。
+- **游戏侧要求**：经市长恢复实机校准后，载入目标存档并确认 `Mods\CS2MCP\CS2MCP.dll` 已加载，由 `snapshot-analyst` 按只读探测流程确认桥接与真实字段。存档经济模式另由市长在游戏面板确认。
 
 ## 6. 二期接入：cities2-kb（机制百科 MCP）
 

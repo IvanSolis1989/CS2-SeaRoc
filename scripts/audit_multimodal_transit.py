@@ -2,7 +2,7 @@
 """audit_multimodal_transit.py — 多式联运/公交线路体检（精简 JSON）。
 
 检查项：
-  1) 高负载线路（利用率 >90% 建议加车）与低效空跑线路（利用率 <30% 建议重划/合并）
+  1) 线路利用率筛查（>90% 高、<30% 低）；源快照只用于瞬时负载复核
   2) 轨交/公交枢纽换乘步行距离过长（显式 transfers、同 hub_id 跨模式、轨道站 150 m 内无公交喂给）
   3) 主干道/快速路过密开口（高速 <1000 m、主干路 <150 m）
   4) 工业货运车流穿行居住片区（工业 flow 折线穿过 residential polygon，或路段 freight_flow 超阈值）
@@ -318,37 +318,50 @@ def audit(data: dict, *, high_util: float = 0.90, low_util: float = 0.30, target
         lid = str(ln.get("id", f"line{i}"))
         typ = _linetype(ln.get("type", ln.get("mode", "")))
         vehicles = ln.get("vehicles", ln.get("vehicle_count"))
-        cap_veh = ln.get("capacity_per_vehicle")
-        trips = float(ln.get("trips_per_day", 8) or 8)
-        riders = ln.get("daily_riders", ln.get("riders", ln.get("passengers")))
-        cap = ln.get("daily_capacity")
-        if cap is None and vehicles is not None and cap_veh is not None:
-            cap = float(vehicles) * float(cap_veh) * trips
-        if cap is None and ln.get("utilization") is not None and riders is not None:
-            cap = float(riders) / max(1e-9, float(ln["utilization"]))
         util = ln.get("utilization")
-        if util is None and cap and riders is not None:
-            util = float(riders) / float(cap)
-        if util is None:
-            continue
-        util = float(util)
-        rec = {"id": lid, "type": typ, "name": ln.get("name", lid), "utilization_pct": r1(util * 100),
+        riders = cap = cap_veh = None
+        trips = 0.0
+        if not source_aligned:
+            cap_veh = ln.get("capacity_per_vehicle")
+            trips = float(ln.get("trips_per_day", 8) or 8)
+            riders = ln.get("daily_riders", ln.get("riders", ln.get("passengers")))
+            cap = ln.get("daily_capacity")
+            if cap is None and vehicles is not None and cap_veh is not None:
+                cap = float(vehicles) * float(cap_veh) * trips
+            if cap is None and util is not None and riders is not None:
+                cap = float(riders) / max(1e-9, float(util))
+            if util is None and cap and riders is not None:
+                util = float(riders) / float(cap)
+            if util is None:
+                continue
+        util = float(util) if util is not None else None
+        pct = r1(util * 100) if util is not None else None
+        rec = {"id": lid, "type": typ, "name": ln.get("name", lid), "utilization_pct": pct,
                "riders": None if riders is None else r1(float(riders)), "capacity": None if not cap else r1(float(cap)),
                "vehicles": vehicles}
-        if util > high_util:
+        label = "利用率"
+        if source_aligned:
+            label = "瞬时载荷率"
+            rec["utilization_basis"] = "instantaneous"
+            on_board_field = "cargo_on_board" if ln.get("isCargo") else "passengers_on_board"
+            # Older normalized snapshots put the same instantaneous count in `passengers`.
+            rec[on_board_field] = ln.get("on_board", ln.get("passengers"))
+        if util is not None and util > high_util:
             high_cnt += 1
             extra = None
             if cap and riders is not None and vehicles is not None and cap_veh is not None and float(cap_veh) > 0 and trips > 0:
                 extra = max(1, math.ceil((float(riders) - target_util * float(cap)) / (float(cap_veh) * trips)))
             rec["suggested_extra_vehicles"] = extra
-            add("LINE_HIGH_LOAD", "high", {"line_id": lid, "type": typ, "utilization_pct": r1(util * 100)},
-                f"线路 {lid} 利用率 {r1(util*100)}% > {high_util*100:.0f}%",
-                f"加车 {extra if extra is not None else '至目标 85% 利用率'} 辆/列，或缩短发车间隔/加挂编组")
-        elif util < low_util:
+            fix = ("复核高峰时段的载荷、等待积压与运行班次，再评估是否需要增加运力" if source_aligned else
+                   f"加车 {extra if extra is not None else '至目标 85% 利用率'} 辆/列，或缩短发车间隔/加挂编组")
+            add("LINE_HIGH_LOAD", "high", {"line_id": lid, "type": typ, "utilization_pct": pct},
+                f"线路 {lid} {label} {pct}% > {high_util*100:.0f}%", fix)
+        elif util is not None and util < low_util:
             low_cnt += 1
-            add("LINE_LOW_UTILIZATION", "medium", {"line_id": lid, "type": typ, "utilization_pct": r1(util * 100)},
-                f"线路 {lid} 利用率 {r1(util*100)}% < {low_util*100:.0f}%",
-                "重划线路/缩减班次/与相邻线路合并；避免长距蛇形空跑，保留高频短线接驳")
+            fix = ("复核采样时段、车辆运行情况与高峰需求，再评估线路与班次" if source_aligned else
+                   "重划线路/缩减班次/与相邻线路合并；避免长距蛇形空跑，保留高频短线接驳")
+            add("LINE_LOW_UTILIZATION", "medium", {"line_id": lid, "type": typ, "utilization_pct": pct},
+                f"线路 {lid} {label} {pct}% < {low_util*100:.0f}%", fix)
         line_out.append(rec)
 
     stops_raw = data.get("stops") or []

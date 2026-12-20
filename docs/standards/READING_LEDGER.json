@@ -4597,6 +4597,34 @@
         "verified_by": "subagent full-text reading notes",
         "verified_at": "2026-12-19T15:13:24Z"
       }
+    },
+    "docs/papers/Law_2023_Design_and_Analysis_of_Simulation_Experiments_WSC.pdf": {
+      "source_id": "Design and Analysis of Simulation Experiments Using Three Simple Statistical Formulas",
+      "target_file": "docs/papers/Law_2023_Design_and_Analysis_of_Simulation_Experiments_WSC.pdf",
+      "status_declared": "full",
+      "bytes": 345439,
+      "sha256": "b1d59e196e6de4c2c3333421431d62b7ddd3a41f39312c2a17b93b41bfe48fd3",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 14,
+        "unit_kind": "pages",
+        "substantive_units": 14,
+        "chars": 42827,
+        "output": "docs/papers/_extracted/Law_2023_Design_and_Analysis_of_Simulation_Experiments_WSC.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "note_files": [
+          "docs/papers/reading-notes/16-law-2023-simulation-experiments.md"
+        ],
+        "coverage_units": [
+          "physical pages 1–14; publication pages 1487–1500"
+        ],
+        "percent": 100,
+        "verified_by": "source_research full-text reading notes"
+      }
     }
   }
 }

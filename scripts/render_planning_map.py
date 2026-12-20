@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """render_planning_map.py — 从 CS2MCP 风格的统一 JSON 生成 2D 规划审计图（PNG/SVG）。
 
-渲染路径：
-  A. 若传入 --carto-dir <含 GeoJSON/ GeoTIFF/ 的 Carto 导出目录>，尝试调用 vendor/cs2-carto-citymap
-     （需要 rasterio 与 cs2carto 可导入）；成功则直接产出其系列地图。
-  B. 否则使用内置轻量 matplotlib 渲染器：沿用 cs2-carto-citymap 的四级路网配色与图层规范
-     （Highway #f29400 / Large #fbc24f / Medium #fde9a9 / Small #ffffff；陆地 #f3efe7；水域 #a9cfe3），
-     直接吃 CS2MCP 导出的 terrain/roads/zones/congestion_points/transit/pollution。
+内置轻量 matplotlib 渲染器直接读取当前快照，沿用 cs2-carto-citymap 的四级路网配色与图层规范
+（Highway #f29400 / Large #fbc24f / Medium #fde9a9 / Small #ffffff；陆地 #f3efe7；水域 #a9cfe3）。
+外部 Carto 导出仅供独立人工参考。保留 --carto-dir 参数以兼容原有调用。
 
 输入（文件或 stdin）：
 {
@@ -26,13 +23,13 @@
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import re
-import subprocess
 import sys
+import warnings
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (DEFAULT_MAPS_DIR, REPO_ROOT, clean_id, dump_json, identity_of, load_json,  # noqa: E402
@@ -53,6 +50,12 @@ ZONE_COLORS = {
     "mixed": "#e8b56b", "park": "#8fc46a", "civic": "#d7b56d", "agriculture": "#c7d86a",
 }
 TRANSIT_COLORS = {"metro": "#d62728", "tram": "#ff7f0e", "rail": "#7b2cbf", "bus": "#1f8a8a", "ferry": "#1f77b4"}
+
+
+CJK_FONT_FAMILIES = (
+    "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC",
+    "PingFang SC", "SimHei", "WenQuanYi Zen Hei", "Arial Unicode MS",
+)
 
 
 def _poly_pts(poly: list) -> list[tuple[float, float]]:
@@ -107,29 +110,6 @@ def _compute_bounds(data: dict) -> tuple[float, float, float, float]:
     return min(xs) - pad, min(zs) - pad, max(xs) + pad, max(zs) + pad
 
 
-def _try_carto(carto_dir: str, out_dir: Path, name: str, dpi: int) -> str | None:
-    """Return output path if direct cs2carto rendering succeeds."""
-    src = REPO_ROOT / "vendor" / "cs2-carto-citymap" / "src"
-    try:
-        import rasterio  # noqa: F401
-    except Exception:
-        return None
-    if not Path(carto_dir).is_dir() or not (src / "cs2carto").is_dir():
-        return None
-    sub_out = out_dir / f"carto_{re.sub(r'[^0-9A-Za-z_-]+', '_', name)}_{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-    sub_out.mkdir(parents=True, exist_ok=True)
-    cmd = [sys.executable, "-m", "cs2carto.cli", "--data", carto_dir, "--out", str(sub_out), "--dpi", str(min(dpi, 200))]
-    env = dict(**__import__("os").environ, PYTHONPATH=str(src))
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240, env=env)
-    except Exception:
-        return None
-    if proc.returncode != 0:
-        return None
-    pngs = sorted(sub_out.rglob("*.png"))
-    return str(pngs[0]) if pngs else None
-
-
 def _identity_occurrences(raw: dict, field: str) -> list[tuple[str, object]]:
     """All raw occurrences of an identity field across top-level and nested identity."""
     occ = raw_identity_values(raw, field)
@@ -157,15 +137,11 @@ def _coerce_revision(value):
 
 def resolve_render_identity(raw_data: dict | None, *, city: str | None, cli_save_id=None,
                             cli_run_id=None, cli_synthetic=None, cli_revision=None) -> dict:
-    """Resolve map receipt identity + revision from snapshot metadata and explicit CLI overrides.
+    """Resolve display identity and check whether the input itself supports a current map.
 
-    Formal and synthetic demo generation BOTH require the complete identity triple
-    save_id + run_id + explicit synthetic boolean (demo = synthetic=true; run_id is NEVER
-    optional). Missing/unknown identity is UNOBSERVABLE and blocked, never defaulted to live.
-    Top-level and nested identity fields are checked simultaneously; any conflict (save_id,
-    run_id, synthetic, revision) is rejected. The nested identity receipt includes revision.
-    Revision defaults to 1, may come from input metadata or --revision, and input/CLI
-    conflicts are rejected.
+    Dashboard maps need save_id, run_id, synthetic and revision in the snapshot, even
+    when CLI arguments already supply them. CLI-only identity can still label an offline
+    reference map. Conflicts in the snapshot or between snapshot and CLI reject rendering.
     """
     raw = raw_data if isinstance(raw_data, dict) else {}
     ident = identity_of(raw, city=city)
@@ -217,6 +193,7 @@ def resolve_render_identity(raw_data: dict | None, *, city: str | None, cli_save
                 f"IDENTITY_MISMATCH: conflicting {field} between top-level and nested identity: {detail}",
                 f"{field.upper()}_MISMATCH",
             )
+    source_missing = [field for field, values in normalized_occ.items() if not values]
 
     def _raw_city_name(obj: object) -> str | None:
         if isinstance(obj, dict):
@@ -316,7 +293,9 @@ def resolve_render_identity(raw_data: dict | None, *, city: str | None, cli_save
         "revision": revision,
         "revision_source": revision_source,
         "identity_complete": not missing,
-        "formal_generation_allowed": bool(ok and synthetic is False),
+        "formal_generation_allowed": bool(ok and not source_missing and synthetic is False),
+        "dashboard_eligible": bool(ok and not source_missing),
+        "source_missing_fields": source_missing,
         "demo_synthetic": bool(ok and synthetic is True),
         "missing_identity": missing,
         "errors": errors,
@@ -324,8 +303,12 @@ def resolve_render_identity(raw_data: dict | None, *, city: str | None, cli_save
         "identity": identity_obj,
     }
     if ok:
-        out["status"] = "SYNTHETIC_DEMO_OK" if synthetic is True else "OK"
-        out["code"] = None
+        if source_missing:
+            out["status"] = "UNVERIFIED_REFERENCE_ONLY"
+            out["code"] = "SNAPSHOT_IDENTITY_UNVERIFIED"
+        else:
+            out["status"] = "SYNTHETIC_DEMO_OK" if synthetic is True else "OK"
+            out["code"] = None
     elif errors:
         out["status"] = "IDENTITY_BLOCKED"
         out["code"] = error_codes[0] if error_codes else "IDENTITY_BLOCKED"
@@ -346,14 +329,16 @@ def resolve_render_identity(raw_data: dict | None, *, city: str | None, cli_save
 
 def render_lightweight(data: dict, out_dir: Path, *, name: str, dpi: int = 170, svg: bool = False,
                        title: str | None = None, max_width: float = 1400.0,
-                       synthetic: bool = False) -> dict:
+                       synthetic: bool = False, reference_only: bool = False) -> dict:
     try:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
+        from matplotlib import font_manager
         from matplotlib.lines import Line2D
         from matplotlib.patches import Circle, Patch, Rectangle
         from matplotlib.colors import LinearSegmentedColormap
+        from matplotlib.text import Text
         import numpy as np
     except Exception as exc:  # pragma: no cover
         raise RuntimeError(f"matplotlib/numpy 不可用：{exc}")
@@ -524,6 +509,8 @@ def render_lightweight(data: dict, out_dir: Path, *, name: str, dpi: int = 170, 
     ]
     ax.legend(handles=legend_items, loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=8, frameon=True, facecolor="white", edgecolor="#b0a99f")
     ttl = title or f"{city} · 2D 规划审计图（路网层级 / 拥堵死锁 / 污染缓冲）"
+    if reference_only:
+        ttl = f"参考图 · 快照身份未核实\n{ttl}"
     if synthetic is True:
         ttl = f"{ttl} [SYNTHETIC DEMO]"
         ax.text(0.5, 0.975, "SYNTHETIC DEMO · 合成演示数据（非真机存档）",
@@ -533,10 +520,19 @@ def render_lightweight(data: dict, out_dir: Path, *, name: str, dpi: int = 170, 
     ax.set_title(ttl, fontsize=12.5, fontweight="bold", pad=10)
     fig.text(0.01, 0.008, "CS2-SeaRoc lightweight audit renderer · palette adapted from cs2-carto-citymap (MIT) · 1 cell = 8 m",
              fontsize=7, color="#5f6b6d")
+    installed_fonts = set(font_manager.get_font_names())
+    cjk_fonts = [family for family in CJK_FONT_FAMILIES if family in installed_fonts]
+    font_note = None
+    if cjk_fonts:
+        for artist in fig.findobj(Text):
+            artist.set_fontfamily(list(dict.fromkeys([*artist.get_fontfamily(), *cjk_fonts])))
+    else:
+        font_note = "Matplotlib 未找到可用的中文备用字体，地图上的中文可能缺字。"
+        warnings.warn(font_note, RuntimeWarning, stacklevel=2)
     slug = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff_-]+", "_", name).strip("_") or "city"
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir.mkdir(parents=True, exist_ok=True)
-    png_path = out_dir / f"planning_audit_{slug}_{stamp}.png"
+    png_path = out_dir / f"planning_audit_{slug}_{stamp}_{uuid4().hex}.png"
     fig.savefig(png_path, dpi=dpi, bbox_inches="tight", facecolor=fig.get_facecolor())
     svg_path = None
     if svg:
@@ -546,20 +542,21 @@ def render_lightweight(data: dict, out_dir: Path, *, name: str, dpi: int = 170, 
     return {"png": str(png_path), "svg": None if not svg_path else str(svg_path), "width_in": width_in,
             "height_in": round(height_in, 2),
             "synthetic": synthetic is True,
+            "cjk_font_families": cjk_fonts, "font_note": font_note,
             "geometry_fidelity": sc.GEOMETRY_FIDELITY_ENDPOINTS_ONLY if endpoints_only else None,
             "geometry_note": ("road centerlines drawn as endpoint chords; true curve geometry is UNOBSERVABLE"
                               if endpoints_only else None)}
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="生成 2D 规划审计图（优先 cs2carto，缺失则用内置轻量 matplotlib 渲染器）")
+    ap = argparse.ArgumentParser(description="从当前快照生成 2D 规划审计图")
     ap.add_argument("--input", "-i", default=None, help="统一规划图 JSON；省略或 - 为 stdin")
     ap.add_argument("--out-dir", default=str(DEFAULT_MAPS_DIR), help="输出目录（默认 logs/maps）")
     ap.add_argument("--name", default=None, help="文件名 slug（默认取 city 或 planning）")
     ap.add_argument("--title", default=None, help="图标题")
     ap.add_argument("--dpi", type=int, default=170, help="PNG DPI（默认 170）")
     ap.add_argument("--svg", action="store_true", help="同时输出 SVG")
-    ap.add_argument("--carto-dir", default=None, help="可选：Carto 导出目录（GeoJSON/GeoTIFF），尝试直连 cs2carto")
+    ap.add_argument("--carto-dir", default=None, help="兼容旧调用。外部 Carto 导出仅供独立人工参考")
     ap.add_argument("--save-id", default=None, help="map_receipt save_id（缺省读输入快照顶层元数据）")
     ap.add_argument("--run-id", default=None, help="map_receipt run_id（缺省读输入快照顶层元数据）")
     ap.add_argument("--synthetic", nargs="?", const="true", default=None,
@@ -610,8 +607,13 @@ def main(argv: list[str] | None = None) -> int:
         "revision_source": ident.get("revision_source"),
         "identity": ident.get("identity"),
         "identity_complete": ident.get("identity_complete", False),
+        "source_missing_fields": ident["source_missing_fields"],
+        "dashboard_eligible": ident["dashboard_eligible"],
         "status": ident.get("status", "OK"),
     }
+    reference_only = not ident["dashboard_eligible"]
+    if reference_only:
+        receipt["source_note"] = "输入快照身份不完整，仅可作为独立参考图。"
     if isinstance(ident.get("synthetic"), bool):
         receipt["synthetic"] = ident["synthetic"]
     fidelity = data.get("geometry_fidelity")
@@ -620,40 +622,28 @@ def main(argv: list[str] | None = None) -> int:
         receipt["road_centerline_geometry"] = data.get("road_centerline_geometry", fidelity)
         receipt["geometry_note"] = data.get("geometry_note") or (
             "road centerlines use endpoint chords; true curve geometry is UNOBSERVABLE")
-    carto_png = None
-    carto_reason = "未提供 --carto-dir"
-    if args.carto_dir:
-        try:
-            import rasterio  # noqa: F401
-            rasterio_ok = True
-        except Exception:
-            rasterio_ok = False
-        if not rasterio_ok:
-            carto_reason = "rasterio 未安装（cs2-carto-citymap 依赖 Carto 游戏内导出 Mod 的 GeoJSON/GeoTIFF）"
-        else:
-            carto_png = _try_carto(args.carto_dir, out_dir, name, args.dpi)
-            carto_reason = "cs2carto 成功" if carto_png else "cs2carto 调用失败或输入不完整"
-    if carto_png:
-        receipt.update({"renderer": "cs2_carto_citymap", "map_path": carto_png, "carto_note": carto_reason,
-                        "size_bytes": Path(carto_png).stat().st_size})
-    else:
-        res = render_lightweight(data, out_dir, name=name, dpi=args.dpi, svg=args.svg, title=args.title,
-                                 synthetic=ident.get("synthetic") is True)
-        png = Path(res["png"])
-        receipt.update({
-            "renderer": "lightweight_matplotlib_fallback",
-            "map_path": str(png), "svg_path": res["svg"], "carto_note": carto_reason,
-            "size_bytes": png.stat().st_size,
-            "synthetic_banner_in_figure": bool(res.get("synthetic") is True),
-            "counts": {
-                "roads": len(data.get("roads") or []), "zones": len(data.get("zones") or []),
-                "congestion_points": len(data.get("congestion_points") or []),
-                "transit_lines": len((data.get("transit") or {}).get("lines") or []),
-                "transit_stops": len((data.get("transit") or {}).get("stops") or []),
-                "pollution_sources": len(data.get("pollution_sources") or []),
-            },
-            "palette_source": "vendor/cs2-carto-citymap/src/cs2carto/style.py (MIT)",
-        })
+    res = render_lightweight(data, out_dir, name=name, dpi=args.dpi, svg=args.svg, title=args.title,
+                             synthetic=ident.get("synthetic") is True, reference_only=reference_only)
+    png = Path(res["png"])
+    receipt.update({
+        "renderer": "lightweight_matplotlib_fallback",
+        "map_source": "unbound_snapshot" if reference_only else "snapshot",
+        "map_path": str(png), "svg_path": res["svg"],
+        "carto_status": "UNVERIFIED_REFERENCE_ONLY" if args.carto_dir else "NOT_REQUESTED",
+        "carto_note": ("外部 Carto 导出缺少可核的快照来源，仅供独立人工参考。本图使用当前输入快照。"
+                       if args.carto_dir else "未提供 --carto-dir"),
+        "size_bytes": png.stat().st_size,
+        "synthetic_banner_in_figure": bool(res.get("synthetic") is True),
+        "cjk_font_families": res.get("cjk_font_families", []), "font_note": res.get("font_note"),
+        "counts": {
+            "roads": len(data.get("roads") or []), "zones": len(data.get("zones") or []),
+            "congestion_points": len(data.get("congestion_points") or []),
+            "transit_lines": len((data.get("transit") or {}).get("lines") or []),
+            "transit_stops": len((data.get("transit") or {}).get("stops") or []),
+            "pollution_sources": len(data.get("pollution_sources") or []),
+        },
+        "palette_source": "vendor/cs2-carto-citymap/src/cs2carto/style.py (MIT)",
+    })
     dump_json(receipt, args.out)
     return 0
 

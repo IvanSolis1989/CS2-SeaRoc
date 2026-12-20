@@ -2,7 +2,7 @@
 
 > 范围：`docs/papers/sources.json` 新增 traffic 组 **`gap_traffic-01`–`gap_traffic-06`**，共 6 篇（sources.json 第 60–65 条，`papers` 数组索引 59–64）。
 > 入口：按 `target_file` 取 stem，顺序读取 `docs/papers/_extracted/<stem>.txt` 的页码分段文本（`===== [PAGE n/N] =====`）；6 篇提取文本均存在，页标 1–N 连续，无缺失页。
-> 口径：**1 格 = 8 m**。转换必须结合 `docs/research/cs2-traffic-mechanics.md`：原版信号只有 `lights/nolights/stop/default` 四模式，无相位/配时/绿波/公交或应急信号优先 UI；限速按道路资产档位（20/30/40/50/60/80/100/120 km/h）+ 政策；无逐车道手绘箭头/任意限速/拥堵费；可映射的是道路类型/单行/环岛/禁转标志/斑马线/公交车道/自行车道/停车费/宁静化区政策 `Speed Bumps`。论文算法、系数、秒数、图纸、反应时间阈值、容量阈值等一律标 `excluded_non_cs2` 或 `参考概念`，不写成 CS2 硬阈值。
+> 口径：**1 格 = 8 m**。转换必须结合 `docs/research/cs2-traffic-mechanics.md`：锁定 CS2MCP 的节点控制接受 `lights/nolights/stop/default` 四模式，无相位/配时/绿波/公交或应急信号优先 UI；限速按道路资产档位（20/30/40/50/60/80/100/120 km/h）+ 政策；无逐车道手绘箭头/任意限速/拥堵费；可映射的是道路类型/单行/环岛/禁转标志/斑马线/公交车道/自行车道/停车费/宁静化区政策 `Speed Bumps`。论文算法、系数、秒数、图纸、反应时间阈值、容量阈值等一律标 `excluded_non_cs2` 或 `参考概念`，不写成 CS2 硬阈值。
 > 边界：本笔记只写本文件，不改 manual、ledger、scripts、配置或 git；读取对象为 PDF 文本提取层，未对图件原图做视觉复核；图内曲线与示意图仅依据正文/题注描述；OCR 噪声、表头笔误及论文内部数值口径不一致均在各篇「局限」中标注。
 > 关联材料：`docs/research/cs2-traffic-mechanics.md`（CS2 机制底稿，含 §2 信号/§3 车道限速/§4 停车/§5 寻路/§6 事故养护/§7 公交自行车/§8 观测边界/§9 可映射判定/§10 分册修订建议/§11 未确认清单）；相关分册（2026-12-20 已封板 AUDITED）：`15-traffic-control-and-lanes.md`、`02-rail-and-transit.md`、`03-active-and-parking.md`、`04-freight-and-ports.md`、`01-highway-and-grid.md`（本笔记只读对照，提出建议）。
 
@@ -23,7 +23,7 @@
 
 | 主题 | CS2 原版真实机制（据 `cs2-traffic-mechanics.md`） | 本组论文的转换边界 |
 |---|---|---|
-| 信号与路口 | 玩家仅可对节点（连接 ≥3 条道路）设 `lights/nolights/stop/default`；`Can have traffic lights` 表列资产均 ≥3 条机动车道；内部有车道组自动状态机（版本敏感、不是玩家可编程接口）；无相位/周期/绿信比/黄灯/全红/绿波/公交/电车/自行车/应急信号优先 UI；环岛为 4 尺寸标准环岛，进环通常让行但会抢行，无涡轮/螺旋车道/物理分隔 | RL 算法、奖励、相位、配时、绿波、信号优先均为**排除/参考概念**；环岛选型只讲概念与试运行复测，不写 PCU/容量/LOS 阈值；CS2 无涡轮环岛资产 |
+| 信号与路口 | 锁定 CS2MCP 仅可对节点（连接 ≥3 条道路）设 `lights/nolights/stop/default`；`Can have traffic lights` 表列资产均 ≥3 条机动车道；内部有车道组自动状态机（版本敏感、不是玩家可编程接口）；无相位/周期/绿信比/黄灯/全红/绿波/公交/电车/自行车/应急信号优先 UI；环岛为 4 尺寸标准环岛，进环通常让行但会抢行，无涡轮/螺旋车道/物理分隔 | RL 算法、奖励、相位、配时、绿波、信号优先均为**排除/参考概念**；环岛选型只讲概念与试运行复测，不写 PCU/容量/LOS 阈值；CS2 无涡轮环岛资产 |
 | 车道、限速、停车 | 限速按道路资产 20–120 km/h 档；区政策 `High-Speed Highways`（取消高速限速，流量更快但噪声↑、事故略↑）与 `Speed Bumps`（降速、降事故、显著降噪；降幅未公开）；步行街 20 仅步行/服务配送；无逐路段任意 km/h、无物理减速台/减速弯/限速牌/路障；无手绘箭头（No Left/Straight/Right/Stop Sign 会改车道标线）；单行/不对称/方向翻转可操作；无拥堵费、分时咪表、专用装卸泊位 | CBBD、SPEIR、30 km/h Zone 30、反应时间/标线宽度等论文数值均为**案例参数/参考概念/排除**；只转成选资产、单行/禁转标志、斑马线、公交/自行车道、停车费、`Speed Bumps` 等原版动作 |
 | 公交、自行车、专用道 | Bus lane 用 Replace 升级部分道路或独立建；Bus Stop 生成路边短停靠车道，线路自动跟正确车道；电车单/双线可独立/Replace 部分道路；自行车道替换平行路侧停车，独立自行车道舒适度最高；无 BRT 专属资产，无公交/电车/自行车信号优先；公交道允许车型细则未确认 | CBBD 可映射为“合并重叠线路、共享公交道、调车辆/站点密度”的概念评估；不移植 DDB/对数速度式/频率阈值/节能百分比；不得写“公交优先信号”或“全车型禁入公交道” |
 | 寻路、事故与养护 | 四维代价 Time/Comfort/Money/Behavior，权重与 U 形掉头成本不公开且随补丁变化；服务车辆按总路径成本分派；应急车辆行为是已知短板，不承诺成熟优先；事故概率按路段计算，路况/照明/天气/灾害提高概率；Road Maintenance Depot 修路/除雪/清除事故残骸；雪景隐藏开关不影响模拟 | 习惯/SRHI/RFM/VMS/交通信息主动搜索未被公开语料确认为原版机制，按**无此机制**处理；标线反光/视距/反应时间/ADAS 感知无字段；只用 `traffic`（flowPercent/volume/bottleneck lanes）、`vehicles`（等待原因/queueHeads/deadlocks）、`road_graph`（trafficLights/roundabout）及政策前后对比；缺 v/c、HCM 延误、米制排队、速度剖面等一律 `UNOBSERVABLE_MANUAL_CHECK` |
@@ -72,7 +72,7 @@
 
 | 论文概念/数据 | CS2 / 项目落点 | 转换建议 | 定性 |
 |---|---|---|---|
-| 传统 FT/AC/自适应/RL 信号控制分类、绿波协调、相位/配时/周期/绿灯时长 | `docs/research/cs2-traffic-mechanics.md` §2：玩家仅 `lights/nolights/stop/default`；节点≥3 道路；内部自动车道组状态机版本敏感、非可编程接口；无相位/配时/绿波 UI | 15 册只把“信号控制类型/自适应研究”作为**概念背景**；写清“CS2 不可设置相位、周期、绿信比、黄灯/全红、绿波带宽或公交/应急/自行车信号优先”。禁止把“启用自适应算法/调绿波”写入提案卡动作 | 概念参考；操作排除 |
+| 传统 FT/AC/自适应/RL 信号控制分类、绿波协调、相位/配时/周期/绿灯时长 | `docs/research/cs2-traffic-mechanics.md` §2：锁定 CS2MCP 支持 `lights/nolights/stop/default`；节点≥3 道路；内部自动车道组状态机版本敏感、非可编程接口；无相位/配时/绿波 UI | 15 册只把“信号控制类型/自适应研究”作为**概念背景**；写清“CS2 不可设置相位、周期、绿信比、黄灯/全红、绿波带宽或公交/应急/自行车信号优先”。禁止把“启用自适应算法/调绿波”写入提案卡动作 | 概念参考；操作排除 |
 | MDP、Q-learning/DQN/PPO/DDPG/MARL/奖励函数/状态空间/超参数 | 无对应 CS2 字段或控制器；CS2 只有路口控制模式与内部状态机 | **排除**：不写算法、奖励权重、状态输入、训练/推理、检测器布设、车联网/CAV；最多用一句话说明“外部研究关注自适应控制，但原版不可编程” | `excluded_non_cs2` |
 | 性能指标：排队长度、等待时间、延误、吞吐、停车次数、CO₂/油耗、冲突/碰撞、公平性 | `traffic`：flowPercent、volume、bottlenecks（按路段/交叉口车道）、四时段；`vehicles`：按类型统计、stoppedWaitingFor（车辆前方/红灯 Signal/交叉车流/对向车流/出车/主动选择 None）、queueHeads、deadlocks；无 v/c、HCM 延误秒数、米制排队长度、排放/公平字段 | 提案卡/验收只用游戏原生指标组合：flowPercent + 瓶颈空间分布 + 等待原因 + queueHeads/deadlocks；跨时段复测；多目标可转化为“拥堵/事故/公交/噪声政策”定性对照。缺测指标写 `UNOBSERVABLE_MANUAL_CHECK`，不得按 0 报正常 | 机制观测+概念多目标 |
 | 单/多智能体跨路口协调、网络规模扩展（Manhattan 2510/3971 等） | `road_graph` 拓扑、路口 `trafficLights/roundabout`、`traffic` 瓶颈空间分布 | 概念上把路网当整体找瓶颈迁移，而非只盯单路口；用 `road_graph` 查关键节点与相邻路口拥堵；不能写“多智能体协同配时/绿波控制”。改造后用基准槽+dryRun+同口径复测验证是否把瓶颈推向下游 | 概念/验证方法（不移植规模数字） |

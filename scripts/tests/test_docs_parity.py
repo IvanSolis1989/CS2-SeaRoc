@@ -46,30 +46,44 @@ class DocsParityTests(unittest.TestCase):
         self.assertEqual(len(manuals), 15)
         stale = re.compile(
             r"仍为 `pending`|待主控补登|待主控回填|未在本任务追加/更新转换卡|12\.5[–-]13 格|100 m（13 格）|"
-            r"DRAFT|PENDING_REAUDIT|PENDING_FULLTEXT|待独立复核|待独立红队|待主控收口|待完成回填|"
+            r"PENDING_REAUDIT|PENDING_FULLTEXT|待独立复核|待独立红队|待主控收口|待完成回填|"
             r"待办|待复核|待补图|未成文|当前不存在|再议审核状态"
         )
         bad = []
+        index = (REPO / "docs/manual/INDEX.md").read_text(encoding="utf-8")
+        current = next(l for l in index.splitlines() if l.startswith("> 当前审核状态"))
+        self.assertIn("DRAFT", current)
         for p in manuals:
             text = p.read_text(encoding="utf-8")
             if stale.search(text):
                 bad.append(p.name)
-            if "AUDITED" not in text:
-                bad.append(f"{p.name}: missing AUDITED status")
+            status = [l for l in text.splitlines() if l.startswith("> 状态：")]
+            if len(status) != 1 or "DRAFT" not in status[0]:
+                bad.append(f"{p.name}: current status differs from INDEX")
+            if "DRAFT" in "\n".join(l for l in text.splitlines() if not l.startswith("> 状态：")):
+                bad.append(f"{p.name}: unexpected DRAFT outside status")
             self.assertGreaterEqual(len(text.splitlines()), 120, p.name)
         self.assertFalse(bad, bad)
 
     def test_paper_manifest_misfiled_archive_cleaned_and_gap_recorded(self):
         pman = json.loads((REPO / "docs/papers/sources.json").read_text(encoding="utf-8"))
         papers = pman.get("papers") or []
-        self.assertEqual(len(papers), 65)
+        self.assertEqual(len(papers), 66)
         self.assertFalse(any("Freight_Macroscopic_Fundamental_Diagram_1" in str(e.get("target_file") or "") for e in papers))
         self.assertFalse(any(e.get("mismatch_note") for e in papers))
         self.assertTrue(any(e.get("target_file") == "docs/papers/Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf" for e in papers))
         self.assertTrue(any("Freight" in str(g.get("topic") or "") for g in (pman.get("known_gaps") or [])))
         ledger = json.loads((REPO / "docs/standards/READING_LEDGER.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(ledger.get("papers") or {}), 65)
+        self.assertEqual(len(ledger.get("papers") or {}), 66)
         self.assertFalse(any("Freight_Macroscopic_Fundamental_Diagram_1" in k for k in (ledger.get("papers") or {})))
+        law = [p for p in papers if p.get("doi") == "10.1109/WSC60868.2023.10407847"]
+        self.assertEqual(len(law), 1)
+        row = ledger["papers"][law[0]["target_file"]]
+        note = "docs/papers/reading-notes/16-law-2023-simulation-experiments.md"
+        self.assertEqual(row["sha256"], law[0]["sha256"])
+        self.assertIn(note, row["full_read"]["note_files"])
+        self.assertIn(law[0]["doi"], (REPO / note).read_text(encoding="utf-8"))
+
 
     def test_agent_books_bound_unique_and_exist_with_index(self):
         res = sync_agents.build(write=False)

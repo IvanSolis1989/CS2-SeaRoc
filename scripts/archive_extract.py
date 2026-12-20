@@ -209,8 +209,11 @@ def process_entry(e: dict[str, Any], out_dir: Path) -> dict[str, Any]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--verify", action="store_true", help="只校验台账引用的提取文本存在")
+    ap.add_argument("--verify", action="store_true", help="校验台账引用及本地可用原文的大小和 SHA-256")
     args = ap.parse_args()
+    if args.verify and not LEDGER.is_file():
+        print(f"missing reading ledger: {LEDGER}")
+        return 1
     if args.verify and LEDGER.is_file():
         led = json.loads(LEDGER.read_text(encoding="utf-8"))
         bad = []
@@ -221,6 +224,12 @@ def main() -> int:
                 ex = row.get("extraction") or {}
                 if ex.get("status") == "gap":
                     continue
+                source = ROOT / (row.get("target_file") or "")
+                if source.is_file():
+                    if source.stat().st_size != row.get("bytes"):
+                        bad.append(f"{k}: source bytes mismatch")
+                    if sha256_file(source) != row.get("sha256"):
+                        bad.append(f"{k}: source sha256 mismatch")
                 if ex.get("output") and not (ROOT / ex["output"]).is_file():
                     bad.append(f"{k}: missing extracted output {ex['output']}")
                 if ex.get("status") in ("needs_ocr", "error", "missing_file", "unsupported", "pending"):
@@ -253,6 +262,11 @@ def main() -> int:
 
     def preserve_progress(row: dict[str, Any], group: str, key: str) -> None:
         prev = (old_ledger.get(group) or {}).get(key) or {}
+        # A reading conclusion applies only to the exact source bytes reviewed.
+        if row.get("extraction", {}).get("status") != "gap" and (
+            not row.get("sha256") or row["sha256"] != prev.get("sha256")
+        ):
+            return
         if isinstance(prev.get("full_read"), dict):
             row["full_read"] = prev["full_read"]
         if isinstance(prev.get("conversion"), dict):

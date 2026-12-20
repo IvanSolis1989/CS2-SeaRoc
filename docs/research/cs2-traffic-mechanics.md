@@ -9,7 +9,7 @@
 
 1. **原版交通灯是“自动控制 + 玩家选择控制方式”，不是现实意义上的可编程信号机。** 玩家/游戏路口工具能做的是：给路口启用交通灯、移除交通灯、设全向停车（All-Way Stop）或恢复游戏自动选择；语料、CS2MCP 契约与官方 AMA 均未给出“逐路口编辑相位、绿信比、周期、黄灯时长或绿波协调”的原版界面。官方 AMA 明确把“精确的逐路口配时”视为更适合 mod 的专业控制。`[kb: roads §Road services/Road Attachments; kb-enc: trafficlights, trafficsigns; kb-research: iceflake-studios-reddit-ama §Traffic and transport behavior; code: vendor/cities-skylines-2-mcp/mcp-server/src/index.ts:1870-1877 + CS2MCP.Bridge/RequestHandlers.Junctions.cs:15-81]`
 2. **信号灯并非只在“有灯/无灯”二态间静态轮转。** 安装版 `Game.dll` 中存在按路口节点的 `TrafficLights` 运行态（当前/下一信号组、信号组数、计时器、状态机）以及按车道组的 `LaneSignal`（Stop / SafeStop / Yield / Go，`CanExtend` 等）；`UpdateTrafficLightsJob` 会按车道请求、优先级与组掩码选择并推进信号组。该结论来自二进制元数据/IL 抽查，属于**版本敏感的技术补充**，不是公开 API 承诺。`[bin: Game.dll 2026-11-11, Game.Net.TrafficLights, Game.Net.LaneSignal, Game.Net.LaneSignalType, Game.Simulation.TrafficLightSystem, .UpdateTrafficLightsJob]`
-3. **道路表里“Can have traffic lights”只出现在 ≥3 条机动车道的道路资产上；2 车道/1 车道/砂石/巷弄/两车道停车道路/两车道高速未标注。** 路口节点控制还要求节点连接 ≥3 条道路。两车道路口在 UI 里是否被硬拒绝仍需实机确认。`[kb: roads §Road types; code: RequestHandlers.Junctions.cs:38-50]`
+3. **道路表里“Can have traffic lights”只出现在 ≥3 条机动车道的道路资产上；2 车道/1 车道/砂石/巷弄/两车道停车道路/两车道高速未标注。** 锁定版本的 CS2MCP 路口节点控制还要求节点连接 ≥3 条道路。两车道路口在 UI 里是否被硬拒绝仍需实机确认。`[kb: roads §Road types; code: RequestHandlers.Junctions.cs:38-50]`
 4. **转向限制可玩家设置，车道箭头不能任意手绘。** 原版道路附件允许在路段末端加/删 No Left Turn、No Straight Ahead、No Right Turn（以及 Stop Sign、斑马线、宽人行道/草地、树、隔音屏障、公路照明）；百科明确说设置 No Turning 标志后**车道标线随之改变**。未发现原版“逐车道手动画箭头/设专用转向车道”的工具；左转/右转/直行/掉头能力由 `Game.Net.CarLane` 的车道标志与路口几何生成。`[kb-enc: trafficsigns; kb: roads §Road Services/Road Attachments; bin: Game.Net.CarLaneFlags (Forward, TurnLeft, TurnRight, GentleTurnLeft/Right, UTurnLeft/Right, Roundabout, ...)]`
 5. **Patch 1.7 的“反向车道方向”是玩家工具；同一补丁的“限制车辆类型”是资产编辑器组件设置。** 1.7 在 Base Game Changes > Gameplay 增加：建造定向道路时反向车道方向、Replace 模式支持 Flip/Reverse 及未绑定键位；在 Editor 增加：`Car Lane` 组件的 restricted vehicle types 设置，供资产创作者在寻路中排除特定车辆类型。玩家层面的车辆禁行另有区政策/道路升级，不等于逐车道任意配车型。`[kb: patch-1-7 §Base Game Changes > Gameplay / Editor]`
 6. **限速由道路资产预置 + 少数政策决定，未发现“任意逐路段数值限速”原版工具。** 城市道路速度档为 20/30/40/50/60/80/100/120 km/h；`High-Speed Highways` 城市政策取消高速限速、提高流量但增加噪声和轻微增加事故率；`Speed Bumps` 区政策降低区内车速、降低事故和噪声。`Highway rules` 是所有 Highways 类道路的表列属性，但精确运行时语义在语料中未充分说明，标“部分未确认”。`[kb: roads §Road types; kb: policies §City policies/District policies; bin: Game.Prefabs.RoadPrefab.m_SpeedLimit/m_TrafficLights/m_HighwayRules, RoadFlags.UseHighwayRules]`
@@ -39,7 +39,7 @@
 |---|---|---|
 | 道路类型表列 `Can have traffic lights` 的资产全部为 ≥3 条机动车道的道路（如 Three-Lane Asymmetric、Three-Lane One-Way、4/5/6/7 车道道路、4 车道停车道路、部分 4 车道以上桥/码头）；Two-Lane Road、1/2 车道 one-way、Gravel、Alley、2 车道停车道路、2 车道 Two-Way Highway 等未标 | `[kb: roads §Road types]`（按页面表逐行抽取：78 条资产记录，含桥/码头/DLC 变体） | 两车道路口在 UI 中是否被硬拒绝、是否能被脚本强开，**实机未确认** |
 | `RoadPrefab` 有 `m_TrafficLights`、`m_HighwayRules`、`m_SpeedLimit` 字段；`RoadFlags` 含 `PreferTrafficLights`、`UseHighwayRules` | `[bin: Game.Prefabs.RoadPrefab; Game.Prefabs.RoadFlags]` | 字段存在不等于所有道路可手动加灯；以 prefab 数据为准 |
-| 游戏路口控制工具针对“节点”：要求节点连接至少 3 条道路；模式为 `lights` / `nolights` / `stop`（all-way stop）/ `default`（游戏自动选择）；修改会重建该路口，工具说明要求先存档 | `[code: vendor/cities-skylines-2-mcp/mcp-server/src/index.ts:1870-1877; RequestHandlers.Junctions.cs:38-81]` | 3 条道路是节点工具门槛，不等于车道数门槛；两者是不同条件 |
+| 锁定 CS2MCP 路口控制写工具针对“节点”：要求节点连接至少 3 条道路；模式为 `lights` / `nolights` / `stop`（all-way stop）/ `default`（游戏自动选择）；修改会重建该路口，工具说明要求先存档 | `[code: vendor/cities-skylines-2-mcp/mcp-server/src/index.ts:1870-1877; RequestHandlers.Junctions.cs:38-81]` | 3 条道路是节点工具门槛，不等于车道数门槛；两者是不同条件 |
 | 道路附件可对交叉口添加/移除交通灯和 Stop Sign | `[kb: roads §Road services/Road Attachments; kb-enc: trafficlights, trafficsigns]` | — |
 
 ### 2.2 玩家可以控制什么
@@ -234,7 +234,7 @@
 
 15 册封板稿（AUDITED，2026-12-20）已把“是否可自定义相位/配时”回填为：
 
-- §1 表格“红绿灯”行改为确定口径：**玩家可选每路口控制模式（开灯/无灯/全向停车/恢复自动），不可编辑相位/周期/绿信比/黄灯/绿波；信号由游戏自动按车道组运行；可通过 `road_graph` 看是否 has trafficLights，通过 `vehicles` 看红灯等待、通过 `traffic` 看瓶颈/流量。** 附上道路表“≥3 车道资产标 Can have traffic lights”和节点需 ≥3 条道路的限制。
+- §1 表格“红绿灯”行改为确定口径：**锁定 CS2MCP 支持每节点控制模式（开灯/无灯/全向停车/恢复自动，按调用边界执行），不可编辑相位/周期/绿信比/黄灯/绿波；信号由游戏自动按车道组运行；可通过 `road_graph` 看是否 has trafficLights，通过 `vehicles` 看红灯等待、通过 `traffic` 看瓶颈/流量。** 附上道路表“≥3 车道资产标 Can have traffic lights”和节点需 ≥3 条道路的限制。
 - §1 “环岛/让行”行补上：进入环岛通常让行，但会抢行；成文让行优先顺序未确认；Stop Sign/全向停车是节点控制，不是可编程优先规则；无 Yield 标志玩家工具证据。
 - §1 “单行/方向”行补充：Patch 1.7 的 Reverse/Flip 是建造定向道路/Replace 的**玩家工具**；`Car Lane` 组件 restricted vehicle types 是 **Editor 资产设置**，不要写成玩家可逐车道配车型。玩家层面的车辆限制是区政策（Heavy Traffic Ban、Combustion Engine Ban、Bicycle Restriction）与道路升级（Bicycle Restriction）。
 - §1 “限速”行补全：20/30/40/50/60/80/100/120 km/h 档，高速规则仅 Highways 类；“High-Speed Highways”和“Speed Bumps”是玩家影响车速/事故/噪声的两条政策；没有任意数值限速工具。

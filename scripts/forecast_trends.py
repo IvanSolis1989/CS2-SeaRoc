@@ -3,11 +3,11 @@
 
 输入 JSON:
 {"thresholds":{"elementary_saturation_pct":{"limit":100,"direction":"above"}, "power_reserve_pct":{"limit":20,"direction":"below"}, "cash":{"limit":0,"direction":"below"}, "garbage_load_pct":{"limit":95,"direction":"above"}},
- "series":[{"t":"2026-Q1","metrics":{...},"interventions":[{"type":"tax_fare","name":"住宅税+2%","t":"2026-Q1"}]}],
- "interventions":[{"type":"transit_grade","name":"新地铁线","t":"2026-Q2"}]}
+ "series":[{"t":"2026-Q1","metrics":{...},"interventions":[{"type":"tax_fare","name":"住宅税+2%","t":"2026-Q1"}]}]}
 或 `--timeseries logs/metrics/timeseries.jsonl`（每行 {t, metrics, interventions?}）。
 身份口径：显式 --run-id 时严格只取该 run 的历史样本；缺省 --run-id 才允许同 save/synthetic/revision
 多 run 历史参与预测。顶层字段与 identity 嵌套字段冲突（含 revision）一律硬阻断。
+严格模式下，干预事件必须位于通过身份校验的时序行；独立 interventions 仅用于 Python 诊断。
 冷却窗口（防 PID 震荡）：tax_fare 2 月、transit_grade 3 月、school 6 月（可用 cooldown_months 覆盖）。
 冷却按干预类型与指标域映射；事件可用显式 `metrics` 覆盖作用域；未识别类别不全局冻结。
 冷却期内受影响指标输出 status="IN_COOLDOWN" 且 rollback_blocked=true；T1 存亡红线
@@ -196,7 +196,7 @@ def _active_cooldowns(series: list[dict], interventions: list[dict] | None) -> l
     return out
 
 
-def _identity_blocked(errors, *, samples=0, revision=None, run_id=None):
+def identity_blocked(errors, *, samples=0, revision=None, run_id=None):
     return {
         "ok": False,
         "pipeline_ok": True,
@@ -207,7 +207,7 @@ def _identity_blocked(errors, *, samples=0, revision=None, run_id=None):
         "summary": {"breached": 0, "critical": 0, "warning": 0, "in_cooldown": 0,
                     "t1_redline_override": 0},
         "cooldowns": [],
-        "policy": "时序身份校验失败：外来 save_id/synthetic、匿名行、顶层/identity 冲突或非法 synthetic 必须硬阻断，禁止静默过滤后参与预测。",
+        "policy": "时序身份校验失败：必须核对 save_id、run_id、synthetic 与当前 revision 后才能预测。",
         "forecasts": [],
         "identity_errors": list(errors),
         "identity_ok": False,
@@ -224,7 +224,7 @@ def forecast(series, thresholds=None, warn_steps=3, interventions=None, allow_t1
     if synthetic is not None:
         parsed_syn = parse_bool(synthetic)
         if parsed_syn is None:
-            return _identity_blocked([f"INVALID_SYNTHETIC:{synthetic!r}"], samples=0, revision=revision)
+            return identity_blocked([f"INVALID_SYNTHETIC:{synthetic!r}"], samples=0, revision=revision)
     sid = clean_id(save_id)
     rid = clean_id(run_id)
     rev = clean_id(revision)
@@ -236,8 +236,12 @@ def forecast(series, thresholds=None, warn_steps=3, interventions=None, allow_t1
             identity_errors.append("MISSING_SAVE_ID")
         if parsed_syn is None:
             identity_errors.append("MISSING_SYNTHETIC")
+        if rev is None and (series or interventions):
+            identity_errors.append("MISSING_REVISION")
+        if interventions:
+            identity_errors.append("UNBOUND_INTERVENTIONS: place events in their identity-bound timeseries rows")
         if identity_errors:
-            return _identity_blocked(identity_errors, samples=0, revision=revision, run_id=rid)
+            return identity_blocked(identity_errors, revision=rev, run_id=rid)
     if identity_filter_applied:
         kept = []
         for idx, row in enumerate(series, start=1):
@@ -252,16 +256,15 @@ def forecast(series, thresholds=None, warn_steps=3, interventions=None, allow_t1
                     f"TIMESERIES_IDENTITY_MISMATCH:index={idx}:top/identity conflict: "
                     f"{'; '.join(raw_conflicts)}")
                 continue
-            missing = validate_identity(ident, require_run_id=True, require_synthetic=True)
+            missing = validate_identity(ident, require_revision=rev is not None)
             if missing:
-                if strict_identity or (sid is not None or parsed_syn is not None):
+                if strict_identity or sid is not None or parsed_syn is not None or rev is not None:
                     identity_errors.append(
                         f"TIMESERIES_IDENTITY_UNKNOWN:index={idx}:{','.join(missing)}")
                 continue
             save_bad = sid is not None and ident.get("save_id") != sid
             syn_bad = parsed_syn is not None and ident.get("synthetic") != parsed_syn
-            rev_bad = bool(rev is not None and ident.get("revision") is not None
-                           and ident.get("revision") != rev)
+            rev_bad = rev is not None and ident.get("revision") != rev
             if save_bad or syn_bad or rev_bad:
                 if strict_identity or sid is not None or parsed_syn is not None or rev is not None:
                     identity_errors.append(
@@ -274,7 +277,7 @@ def forecast(series, thresholds=None, warn_steps=3, interventions=None, allow_t1
                 continue
             kept.append(row)
         if strict_identity and identity_errors:
-            return _identity_blocked(identity_errors, samples=len(kept), revision=revision, run_id=rid)
+            return identity_blocked(identity_errors, samples=len(kept), revision=revision, run_id=rid)
         series = kept
     th = dict(DEFAULT_TH)
     for k, v in (thresholds or {}).items():
@@ -399,7 +402,7 @@ def main(argv=None):
     ap.add_argument("--save-id", default=None, help="时序身份绑定 save_id（CLI 严格必填）")
     ap.add_argument("--run-id", default=None,
                     help="显式筛选 run_id（严格只取该 run 历史；缺省才允许多 run 历史参与）")
-    ap.add_argument("--revision", default=None, help="当前存档 revision（用于核对行内 revision）")
+    ap.add_argument("--revision", default=None, help="当前存档 revision（CLI 严格必填，每行须与之相同）")
     ap.add_argument("--synthetic", nargs="?", const="true", default=None,
                     help="显式 true/false（CLI 严格必填，禁止默认匿名/混合参与）")
     ap.add_argument("--out", "-o", default=None, help="输出 JSON 路径（默认 stdout）")
@@ -407,13 +410,16 @@ def main(argv=None):
     # Standalone CLI is strict by default: anonymous or mixed timeseries rows
     # must never silently participate, and invalid --synthetic fails closed.
     if args.save_id is None or clean_id(args.save_id) is None:
-        dump_json(_identity_blocked(["MISSING_SAVE_ID"]), args.out)
+        dump_json(identity_blocked(["MISSING_SAVE_ID"]), args.out)
         return 2
     if args.synthetic is None:
-        dump_json(_identity_blocked(["MISSING_SYNTHETIC"]), args.out)
+        dump_json(identity_blocked(["MISSING_SYNTHETIC"]), args.out)
         return 2
     if parse_bool(args.synthetic) is None:
-        dump_json(_identity_blocked([f"INVALID_SYNTHETIC:{args.synthetic!r}"]), args.out)
+        dump_json(identity_blocked([f"INVALID_SYNTHETIC:{args.synthetic!r}"]), args.out)
+        return 2
+    if clean_id(args.revision) is None:
+        dump_json(identity_blocked(["MISSING_REVISION"], run_id=args.run_id), args.out)
         return 2
     interventions = None
     try:
@@ -427,7 +433,7 @@ def main(argv=None):
                 except Exception as exc:
                     load_errors.append(f"TIMESERIES_MALFORMED:line={lineno}:{type(exc).__name__}")
             if load_errors:
-                dump_json(_identity_blocked(load_errors, revision=args.revision), args.out)
+                dump_json(identity_blocked(load_errors, revision=args.revision), args.out)
                 return 2
         else:
             payload = load_json(args.input)
@@ -437,10 +443,10 @@ def main(argv=None):
                 series = payload.get("series", [])
                 interventions = payload.get("interventions")
             else:
-                dump_json(_identity_blocked(["INVALID_INPUT_ROOT"], revision=args.revision), args.out)
+                dump_json(identity_blocked(["INVALID_INPUT_ROOT"], revision=args.revision), args.out)
                 return 2
     except Exception as exc:
-        dump_json(_identity_blocked([f"INPUT_ERROR:{type(exc).__name__}:{exc}"], revision=args.revision),
+        dump_json(identity_blocked([f"INPUT_ERROR:{type(exc).__name__}:{exc}"], revision=args.revision),
                   args.out)
         return 2
     th = {}

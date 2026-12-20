@@ -1242,6 +1242,29 @@
       },
       "cs2_mechanism": "30 km/h宁静化区（Zone 30）交通宁静化措施评估方法SPEIR（速度剖面、有效性指标、结果）及案例：限速合规、速度均匀性、不同宁静化设施（减速带/抬升交叉口等）的安全绩效比较；可映射CS2交通宁静化/道路限速/路口减速/慢行优先与安全评估概念。CS2不模拟具体设施几何尺寸、GNSS测速与事故统计计量模型。",
       "status": "full"
+    },
+    {
+      "id": "law-2023-simulation-experiments",
+      "topic": "仿真实验设计与输出分析",
+      "title": "Design and Analysis of Simulation Experiments Using Three Simple Statistical Formulas",
+      "authors": [
+        "Averill M. Law"
+      ],
+      "year": 2023,
+      "journal": "Proceedings of the 2023 Winter Simulation Conference",
+      "pages": "1487–1500",
+      "doi": "10.1109/WSC60868.2023.10407847",
+      "doi_url": "https://doi.org/10.1109/WSC60868.2023.10407847",
+      "pdf_url": "https://www.informs-sim.org/wsc23papers/124.pdf",
+      "target_file": "docs/papers/Law_2023_Design_and_Analysis_of_Simulation_Experiments_WSC.pdf",
+      "format": "pdf",
+      "bytes": 345439,
+      "sha256": "b1d59e196e6de4c2c3333421431d62b7ddd3a41f39312c2a17b93b41bfe48fd3",
+      "page_count": 14,
+      "oa_status": "public_conference_copy",
+      "oa_license": "IEEE copyright; redistribution permission not established",
+      "cs2_mechanism": "仿真实验与描述性对照方法，非游戏机制常量。",
+      "status": "full"
     }
   ],
   "known_gaps": [

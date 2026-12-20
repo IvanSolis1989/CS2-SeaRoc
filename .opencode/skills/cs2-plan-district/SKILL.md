@@ -24,7 +24,7 @@ description: 新区开荒总规：先查可建地块与坡度分级、定模式�
 3. 主控走 System 2 慢深思，两波会诊均含轨交局：
    - 第一波硬约束：road-network-agent + **traffic-control-agent** + **transit-rail-agent** + landuse-housing-agent + utilities-grid-agent；
    - 第二波按需专项：active-parking / freight-logistics / economy-fiscal / public-services / eco-resilience / urban-design-perf / industry-resources / tourism-leisure / public-safety / aviation-maritime，TOD/轨道加密时 transit-rail-agent 继续参与；输出 ≤20 行提案卡。
-4. TIA 施工前判定（批准前硬门禁，脚本 `audit_city_systems.py` 的 `tia_admission`）：须同时满足单次高密住宅 ≤2 个完整街坊、新增人口 ≤现有人口 10%–15%（10% 进入警戒带，15% 硬上限）、周边交叉口 v/c 经人工确认且 ≤0.85；0 人口白纸开荒走 bootstrap 固定上限（默认 ≤1200，以脚本常量为准），不机械套 10%–15%=0。
+4. TIA 施工前判定。对口规划局按方案确定适用性和受影响路口，`snapshot-analyst` 按 `docs/tia-admission.md` 调用 `audit_city_systems.py --tia-only` 并交回执摘要。适用方案要求逐路口人工 v/c ≤0.85；其中高密住宅须同时通过完整街坊、人口增量与 0 人口冷启动上限。审批及接单都须与 full 体检核对同一工单、方案、存档身份和 revision。
    - 任一缺失、未人工确认（`UNOBSERVABLE_MANUAL_CHECK`）或超限即 DENY；脚本事后 `max(1200,20%)` / `max(2400,35%)` 搬家潮告警不是准入绿灯。
    - `run_audit.py --manual-check-confirm METRIC` 仅用于逐项人工查面板后标记对应 blind observability，不可用 `all`/通配批量清空，`synthetic` 不自动豁免，且**不可覆盖 TIA 拒绝（`TIA_ADMISSION_BLOCKED`）、T1/breached、身份阻断**；TIA 的 v/c 人工证明须按施工前判定单独留证。严禁为凑绿灯批量确认。
 5. 人类市长审批：新片区总规、拆改、滨水/绿地/留白、水坝海岸/地形平整必须暂停并给 2 个备选；TIA 施工前判定通过后才可批准施工。

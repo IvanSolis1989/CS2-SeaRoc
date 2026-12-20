@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """check_service_coverage.py — 15 分钟生活圈服务盲区体检与补点建议（精简 JSON）。
 
-规则（服务半径，m；来源 docs/manual/02-zoning-and-economy.md 与国标 GB 50180）：
-  kindergarten 300 | primary_school 500 | middle_school 1000
+项目几何筛查半径（m；见 docs/manual/08-society-and-services.md）：
+  primary_school（Elementary School）500 | middle_school（High School，兼容键）1000
   clinic 300 | hospital 1000
   small_park/park 300 | community_park 500 | district_park/large_park/park_15min 1000
-  bus_stop 300(达标线)/500(覆盖线) | bus_hub 1000 | metro 800
+  bus_stop 300/500 | bus_hub 1000 | metro 800
+  kindergarten 300（仅显式选用，如自定义资产）
+默认以小学、高中、附近医疗、公园与地面公交候选站点筛查。医院、分级公园或地铁可按专项选查。
+几何覆盖基于直线距离，无法判断游戏服务范围、运营或容量。
 输入（文件或 stdin）：
 {
   "facilities": [{"id":"s1","type":"primary_school","x":0,"z":0}],
@@ -37,11 +40,15 @@ RULES_M = {
     "district_park": 1000.0, "large_park": 1000.0, "park_15min": 1000.0,
     "bus_stop": 300.0, "bus_stop_500": 500.0, "bus_hub": 1000.0, "metro": 800.0,
 }
-REQUIRED_DEFAULT = ["kindergarten", "primary_school", "middle_school", "clinic", "hospital",
-                    "small_park", "community_park", "district_park", "bus_stop", "bus_stop_500", "metro"]
+REQUIRED_DEFAULT = ["primary_school", "middle_school", "clinic", "small_park", "bus_stop", "bus_stop_500"]
+DEFAULT_FACILITY_GROUPS = {
+    "clinic": {"clinic", "hospital"},
+    "small_park": {"small_park", "park", "community_park", "district_park", "large_park", "park_15min"},
+}
 FACILITY_ALIASES = {
     "elementary_school": "primary_school", "school": "primary_school", "小学": "primary_school",
-    "中学": "middle_school", "初中": "middle_school", "health_clinic": "clinic", "诊所": "clinic",
+    "high_school": "middle_school", "高中": "middle_school", "中学": "middle_school", "初中": "middle_school",
+    "health_clinic": "clinic", "诊所": "clinic",
     "社区卫生服务站": "clinic", "医院": "hospital", "幼儿园": "kindergarten",
     "小游园": "small_park", "社区公园": "community_park", "居住区公园": "district_park",
     "公交站": "bus_stop", "bus": "bus_stop", "busstop": "bus_stop", "地铁": "metro", "地铁站": "metro",
@@ -258,9 +265,11 @@ def check(data: dict, *, rules_override: dict | None = None, grid_m: float | Non
         rules[_norm_type(k)] = float(v)
     grid = float(grid_m if grid_m is not None else data.get("blind_spot_grid_m", 200.0))
 
-    facilities_raw = data.get("facilities") or data.get("stops") or []
+    facilities_raw = data.get("facilities")
+    if not facilities_raw and not data.get("_source_aligned"):
+        facilities_raw = data.get("stops")
     facilities = []
-    for i, f in enumerate(facilities_raw):
+    for i, f in enumerate(facilities_raw or []):
         if not isinstance(f, dict):
             continue
         p = point(f)
@@ -286,8 +295,9 @@ def check(data: dict, *, rules_override: dict | None = None, grid_m: float | Non
                 if p:
                     demand.append({"id": str(b.get("id", f"b{i}")), "x": p[0], "z": p[1], "weight": float(b.get("weight", 1) or 1)})
     if required is None:
-        required = data.get("required_services") or REQUIRED_DEFAULT
-    required = [_norm_type(x) for x in required]
+        required = data.get("required_services") or None
+    use_default_groups = required is None
+    required = [_norm_type(x) for x in (REQUIRED_DEFAULT if required is None else required)]
     if not demand:
         # 无需求点时必须区分白纸开荒与数据缺失：只有 0–5000 人口且确无需求点才可 BOOTSTRAP。
         city = data.get("city") if isinstance(data.get("city"), dict) else {}
@@ -302,7 +312,7 @@ def check(data: dict, *, rules_override: dict | None = None, grid_m: float | Non
                 {"step": "first_zoning", "action": "首块低密住宅 bootstrap",
                  "detail": "单次 ≤1 个完整街坊、低密度起步；形成首批入住后再按 ≤2 街坊且新增人口 ≤10%–15% 做 TIA"},
                 {"step": "recheck", "action": "建立服务基线",
-                 "detail": "产生首批需求点/住宅入住后重跑 check_service_coverage，先补齐小学/诊所/公交站再扩大住宅"},
+                 "detail": "产生首批需求点/住宅入住后重跑 check_service_coverage，核查小学、附近医疗与公交候选站点"},
             ]
             res = {
                 "ok": True,
@@ -357,8 +367,6 @@ def check(data: dict, *, rules_override: dict | None = None, grid_m: float | Non
         return _attach_identity(res, city=city_name, save_id=save_id, run_id=run_id,
                                 synthetic=synthetic, revision=revision)
 
-    # For bus_stop coverage check, treat bus_stop_500 separately; metro only if metro facilities exist or requested explicitly.
-    explicit_services = {f["type"] for f in facilities}
     overall_suggestions: list[dict] = []
     services_out: dict[str, dict] = {}
     blind_cells: dict[str, dict[str, dict]] = defaultdict(dict)
@@ -377,13 +385,10 @@ def check(data: dict, *, rules_override: dict | None = None, grid_m: float | Non
         if svc == "bus_stop_500":
             base = "bus_stop"
             radius = float(rules.get("bus_stop_500", 500.0))
-        fac_svc = [f for f in facilities if f["type"] == base or
+        group = DEFAULT_FACILITY_GROUPS.get(base, ()) if use_default_groups else ()
+        fac_svc = [f for f in facilities if f["type"] == base or f["type"] in group or
                    (base == "small_park" and f["type"] == "park") or
-                   (base == "district_park" and f["type"] in ("large_park", "park_15min")) or
-                   (base == "metro" and f["type"] in ("train", "rail", "subway"))]
-        if base == "metro" and not fac_svc and "metro" not in explicit_services:
-            # still report unmet demand, but flag optional if no rail in this city snapshot
-            pass
+                   (base == "district_park" and f["type"] in ("large_park", "park_15min"))]
         covered = 0
         total_w = 0.0
         cov_w = 0.0
@@ -423,6 +428,7 @@ def check(data: dict, *, rules_override: dict | None = None, grid_m: float | Non
         weight_pct = round(100.0 * cov_w / max(1e-9, total_w), 1)
         rec = {
             "radius_m": radius, "facility_count": len(fac_svc),
+            "facility_types": sorted({facility["type"] for facility in fac_svc}),
             "demand_points": len(demand), "covered_points": covered, "coverage_pct": covered_pct,
             "weighted_coverage_pct": weight_pct,
             "uncovered_points": need,
@@ -457,6 +463,7 @@ def check(data: dict, *, rules_override: dict | None = None, grid_m: float | Non
         "geometry_unverified": False,
         "summary": {
             "status": "OK" if health_ok else "CRITICAL",
+            "coverage_basis": "planning_radius_proxy",
             "demand_points": len(demand), "facilities": len(facilities),
             "services_checked": len(required),
             "critical_services": critical_services,

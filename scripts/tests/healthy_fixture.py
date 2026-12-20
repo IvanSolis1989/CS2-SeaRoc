@@ -25,12 +25,11 @@
      支路不再接入快速路节点；``roads.roads`` 同步改写并保持 ``roadsMatched == len(roads)``，
      ``junctions`` 的 ``roadsConnected``/``segmentsConnected`` 同步为 n7:3→2、n4:2→3。
 3. 15 分钟生活圈服务覆盖类
-   - 基准：默认必查 11 项中 kindergarten/district_park 缺设施，small_park 仅 4/6、
-     bus_stop 仅 4/6 → ``check_service_coverage`` critical_services 非空、``health_ok=false``。
+   - 基准：bus_stop 仅 4/6 → ``check_service_coverage`` critical_services 非空、``health_ok=false``。
    - 修正依据（域内补充合成设施，不改断言/不删 issue）：
      在既有住宅需求点（6 个 residential building）周边补充建筑 prefab
-     ``Kindergarten`` / ``Large Park`` / ``Small Park``（覆盖全部需求点），并补 1 个
-     ``transit_stops`` 公交站；合计使默认必查 11 项服务全部 ``status=ok``、
+     ``Small Park``，并补 1 个
+     ``transit_stops`` 公交站；合计使默认必查服务全部 ``status=ok``、
      ``critical_services=[]``、``warn_services=[]``、``health_ok=true``。
 
 健康样本仍必须满足：full coverage + 健康时序 + 逐项人工确认全部当前盲区
@@ -137,8 +136,6 @@ def _fix_local_road_off_expressway_node(data: dict) -> None:
 
 # 域内修正 3：补齐默认必查服务覆盖（设施来自建筑 prefab 与 transit_stops，需求点即现有住宅建筑）
 HEALTHY_FACILITY_BUILDINGS = (
-    (313, "Kindergarten", -220, 160),   # kindergarten 半径 300 覆盖全部 6 个住宅需求点
-    (314, "Large Park", -220, 100),     # district_park 半径 1000 覆盖全部需求点
     (315, "Small Park", -240, 120),     # small_park 半径 300 补齐原小公园仅 4/6 的缺口
 )
 HEALTHY_BUS_STOP = {
@@ -158,7 +155,7 @@ HEALTHY_BUS_STOP = {
 
 
 def _add_healthy_facilities(data: dict) -> None:
-    """补充合成设施（建筑 prefab + transit stop），让默认 11 项必查服务全部健康。"""
+    """补充合成设施（建筑 prefab + transit stop），让默认必查服务全部健康。"""
     bld_block = data.get("buildings")
     buildings = bld_block.get("buildings") if isinstance(bld_block, dict) else None
     assert isinstance(buildings, list), "base fixture buildings block missing"
@@ -190,7 +187,7 @@ def build_healthy_snapshot() -> dict:
     _add_healthy_facilities(data)
     data["source"] = (str(data.get("source", "")) +
                       " | healthy_variant: budget OPEX 69.8% + local road 108 rerouted off ramp node n7"
-                      " + synthetic service facilities (kindergarten/large park/small park/bus stop)")
+                      " + synthetic service facilities (small park/bus stop)")
     return data
 
 

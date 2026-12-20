@@ -310,7 +310,12 @@ def collect(*, profile_path=DEFAULT_PROFILE, summary_path=DEFAULT_SUMMARY, times
         receipt_ident, r_ok = check_artifact(receipt, "map_receipt", "MAP_RECEIPT", adopt_run=False)
         receipt_rev = clean_id(receipt_ident.get("revision"))
         map_ok = bool(r_ok and receipt.get("ok") is not False)
-        if receipt.get("ok") is False:
+        if (receipt.get("renderer") == "cs2_carto_citymap"
+                or ("map_source" in receipt and receipt["map_source"] != "snapshot")):
+            map_ok = False
+            map_error = "地图来源未经核实，请从当前输入快照重新出图"
+            add_issue("MAP_RECEIPT_SOURCE_UNVERIFIED", "map_receipt", map_error)
+        elif receipt.get("ok") is False:
             map_error = "地图回执 ok=false"
     else:
         pngs = [f for f in Path(maps_dir).glob("*.png") if f.is_file()] if Path(maps_dir).is_dir() else []
@@ -341,16 +346,15 @@ def collect(*, profile_path=DEFAULT_PROFILE, summary_path=DEFAULT_SUMMARY, times
     # revision and a profile-vs-current difference is warning/policy, never a block.
     canonical_rev = req_rev
     if canonical_rev is None:
-        for cand in (summary_rev if summary_exists else None,
-                     receipt_rev if receipt else None,
-                     drev if cards else None):
+        for cand in (summary_rev if summary_exists and summary_ok else None,
+                     receipt_rev if receipt and map_ok else None,
+                     drev if cards and decisions_ok else None):
             if cand is not None:
                 canonical_rev = cand
                 break
 
-    # timeseries: strict save_id/synthetic identity; unknown/foreign/malformed rows are
-    # explicitly surfaced and block identity_ok (never silently filtered).  Multiple
-    # run_ids for the same save+synthetic are valid history and all participate.
+    # Several runs can contribute history for the same save, synthetic flag and
+    # current revision. Historical rows cannot establish the current revision.
     series: list[dict] = []
     ts = Path(timeseries_path)
     ts_total = 0
@@ -375,7 +379,7 @@ def collect(*, profile_path=DEFAULT_PROFILE, summary_path=DEFAULT_SUMMARY, times
                 ts_malformed += 1
                 continue
             ident = identity_of(obj)
-            missing = validate_identity(ident, require_run_id=True, require_synthetic=True)
+            missing = validate_identity(ident, require_revision=True)
             if missing:
                 ts_missing += 1
                 continue
@@ -391,18 +395,20 @@ def collect(*, profile_path=DEFAULT_PROFILE, summary_path=DEFAULT_SUMMARY, times
                     or ident.get("synthetic") != expected.get("synthetic")):
                 ts_mismatch += 1
                 continue
-            row_rev = ident.get("revision")
-            if canonical_rev is None and row_rev is not None:
-                canonical_rev = row_rev
-            if canonical_rev is not None and row_rev is not None and row_rev != canonical_rev:
+            if canonical_rev is None:
+                continue
+            if ident.get("revision") != canonical_rev:
                 ts_revision_mismatch += 1
                 continue
             if ident.get("run_id"):
                 ts_run_ids.add(str(ident["run_id"]))
             series.append(obj)
+    if ts_total and canonical_rev is None:
+        add_issue("TIMESERIES_CURRENT_REVISION_UNKNOWN", "timeseries",
+                  "缺少当前 revision，无法核对时序归属，请提供 --revision 或身份一致的当前产物", "revision")
     if ts_missing:
         add_issue("TIMESERIES_IDENTITY_UNKNOWN", "timeseries",
-                  f"{ts_missing} 行时序缺少 save_id/run_id/synthetic（或含非法 synthetic），已拒绝参与并阻断")
+                  f"{ts_missing} 行时序缺少 save_id/run_id/synthetic/revision（或含非法 synthetic），已拒绝参与并阻断")
     if ts_mismatch:
         add_issue("TIMESERIES_IDENTITY_MISMATCH", "timeseries",
                   f"{ts_mismatch} 行时序与当前 save_id/synthetic 不一致（外来或冲突行），已拒绝参与并阻断")
@@ -509,12 +515,17 @@ def collect(*, profile_path=DEFAULT_PROFILE, summary_path=DEFAULT_SUMMARY, times
         first = next(i for i in identity_issues if i.get("source") == "map_receipt")
         map_error = first.get("message")
 
-    fc = forecast_trends.forecast(series)
     synthetic_banner = bool(expected.get("synthetic") is True or any(observed_synthetic))
     identity_ok = bool(len(identity_issues) == 0
                        and expected.get("save_id") is not None
                        and expected.get("synthetic") is not None
                        and expected.get("run_id") is not None)
+    if identity_ok:
+        fc = forecast_trends.forecast(series, save_id=expected["save_id"], synthetic=expected["synthetic"],
+                                      revision=canonical_rev, strict_identity=True)
+    else:
+        fc = forecast_trends.identity_blocked([issue["code"] for issue in identity_issues],
+                                              revision=canonical_rev)
     pipeline_val = summary.get("pipeline_ok") if isinstance(summary, dict) else None
     city_health_val = summary.get("city_health_ok") if isinstance(summary, dict) else None
     build_val = summary.get("build_allowed") if isinstance(summary, dict) else None
@@ -530,10 +541,10 @@ def collect(*, profile_path=DEFAULT_PROFILE, summary_path=DEFAULT_SUMMARY, times
         "profile_key": profile_key,
         "summary": summary,
         "forecasts": fc,
-        "timeseries_samples": len(series),
+        "timeseries_samples": fc["samples"],
         "timeseries_total_lines": ts_total,
         "timeseries_filtered_other_run": ts_filtered_other_run,
-        "timeseries_run_ids": sorted(ts_run_ids),
+        "timeseries_run_ids": sorted(ts_run_ids) if identity_ok else [],
         "run_id_filter_applied": False,
         "map": map_info,
         "map_receipt": receipt if receipt else None,
@@ -657,7 +668,7 @@ def render_html(ctx: dict) -> str:
         ("城市/存档名（仅展示）", _e(p.get("city") or ident.get("city") or "未设置")),
         ("存档 ID (save_id)", _e(p.get("save_id") or ident.get("save_id") or "未绑定")),
         ("运行 ID (run_id)", _e(ident.get("run_id") or p.get("run_id") or "未绑定")),
-        ("存档修订 (revision)", _e(ident.get("revision") or p.get("revision") or "未提供")),
+        ("存档修订 (revision)", _e(ident.get("revision") or "未提供")),
         ("身份校验状态", badge(identity_status, "ok" if id_ok else "bad")),
         ("体检状态", badge(audit_status, "ok" if summary else "warn")),
         ("数据性质", badge(nature, "warn" if synthetic_val is True else ("info" if synthetic_val is False else "bad"))),
@@ -748,7 +759,7 @@ def render_html(ctx: dict) -> str:
         alerts_html = ("<table><thead><tr><th>指标</th><th>当前</th><th>斜率/步</th><th>阈值</th><th>击穿倒计时</th><th>严重度</th><th>冷却/红线</th></tr></thead>"
                        f"<tbody>{''.join(frows)}</tbody></table>")
     else:
-        alerts_html = "<p class='muted'>暂无匹配当前身份的时序数据（已按 save_id/run_id/synthetic 严格过滤）。</p>"
+        alerts_html = "<p class='muted'>暂无通过当前存档身份和 revision 校验的时序预测。</p>"
     if cooldowns:
         alerts_html += "<h4>生效中的干预冷却期</h4><ul>" + "".join(
             f"<li>{_e(c.get('name') or c.get('type'))} · {_e(c.get('category'))} · 冷却 {_e(c.get('cooldown_months'))} 月，"

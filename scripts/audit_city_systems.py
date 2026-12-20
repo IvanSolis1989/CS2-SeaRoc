@@ -358,7 +358,7 @@ def _tia_float(v: Any) -> float | None:
             if not v:
                 return None
         x = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if math.isnan(x) or math.isinf(x):
         return None
@@ -378,7 +378,7 @@ def _tia_bool(v: Any) -> bool:
 def evaluate_tia_admission(data: dict, *, max_blocks: int = TIA_DEFAULT_MAX_BLOCKS,
                            warn_pct: float = TIA_DEFAULT_WARN_PCT, hard_pct: float = TIA_DEFAULT_HARD_PCT,
                            bootstrap_max_population: float = TIA_DEFAULT_BOOTSTRAP_MAX_POP,
-                           max_vc: float = TIA_DEFAULT_MAX_VC) -> dict:
+                           max_vc: float = TIA_DEFAULT_MAX_VC, housing_applicable: bool = True) -> dict:
     """施工前 TIA 准入确定性判定（可复用纯函数）。
 
     规则：
@@ -433,44 +433,45 @@ def evaluate_tia_admission(data: dict, *, max_blocks: int = TIA_DEFAULT_MAX_BLOC
             if vc_raw is None:
                 vc_raw = _tia_first(sub, ("v_c", "vc", "vc_ratio", "v_c_ratio", "value", "ratio"))
             if confirmed_raw is None:
-                confirmed_raw = _tia_first(sub, ("confirmed", "verified", "manual_confirmed", "manual", "status"))
+                confirmed_raw = _tia_first(sub, ("confirmed", "verified", "manual_confirmed", "manual"))
             if status_raw is None:
                 status_raw = _tia_first(sub, ("status", "source"))
         elif sub is not None and confirmed_raw is None:
             confirmed_raw = sub
     vc_val = _tia_float(vc_raw)
-    vc_confirmed = _tia_bool(confirmed_raw) or _tia_bool(status_raw)
+    vc_confirmed = _tia_bool(status_raw if confirmed_raw is None else confirmed_raw)
 
     # 1) 完整街坊 ≤2
-    if blocks_raw is None or blocks_val is None:
-        violate("TIA_BLOCKS_MISSING", "缺少完整街坊数量，无法证明 ≤2 个完整街坊")
-    elif blocks_val < 0:
-        violate("TIA_BLOCKS_INVALID", f"完整街坊数量 {blocks_raw} 非法")
-    elif blocks_val > max_blocks + 1e-9:
-        violate("TIA_BLOCKS_EXCEEDED", f"完整街坊 {r1(blocks_val)} 个 > 上限 {max_blocks} 个")
+    if housing_applicable:
+        if blocks_raw is None or blocks_val is None:
+            violate("TIA_BLOCKS_MISSING", "缺少完整街坊数量，无法证明 ≤2 个完整街坊")
+        elif blocks_val < 0:
+            violate("TIA_BLOCKS_INVALID", f"完整街坊数量 {blocks_raw} 非法")
+        elif blocks_val > max_blocks + 1e-9:
+            violate("TIA_BLOCKS_EXCEEDED", f"完整街坊 {r1(blocks_val)} 个 > 上限 {max_blocks} 个")
 
     # 2) 人口增量：10%–15% 或 0 人口 bootstrap
-    bootstrap = bool(pop is not None and pop <= 0)
+    bootstrap = bool(housing_applicable and pop is not None and pop <= 0)
     limit10 = None
     limit15 = None
     max_allowed = None
-    if pop_raw is None or pop is None:
-        violate("TIA_POPULATION_UNKNOWN", "缺少现有人口，无法计算 10%–15% 人口增量上限")
-    elif pop < 0:
-        violate("TIA_POPULATION_INVALID", f"现有人口 {pop_raw} 非法")
-    elif bootstrap:
-        max_allowed = bootstrap_max_population
-    else:
-        limit10 = pop * warn_pct
-        limit15 = pop * hard_pct
-        max_allowed = limit15
+    if housing_applicable:
+        if pop_raw is None or pop is None:
+            violate("TIA_POPULATION_UNKNOWN", "缺少现有人口，无法计算 10%–15% 人口增量上限")
+        elif pop < 0:
+            violate("TIA_POPULATION_INVALID", f"现有人口 {pop_raw} 非法")
+        elif bootstrap:
+            max_allowed = bootstrap_max_population
+        else:
+            limit10 = pop * warn_pct
+            limit15 = pop * hard_pct
+            max_allowed = limit15
 
-    if inc_raw is None or inc is None:
-        violate("TIA_INCREMENT_MISSING", "缺少新增人口数量，无法校核 TIA 分期上限")
-    elif inc <= 0:
-        violate("TIA_INCREMENT_NONPOSITIVE", f"新增人口 {r1(inc)} 必须为正数")
-    elif max_allowed is not None:
-        if bootstrap:
+        if inc_raw is None or inc is None:
+            violate("TIA_INCREMENT_MISSING", "缺少新增人口数量，无法校核 TIA 分期上限")
+        elif inc <= 0:
+            violate("TIA_INCREMENT_NONPOSITIVE", f"新增人口 {r1(inc)} 必须为正数")
+        elif bootstrap and max_allowed is not None:
             if inc > max_allowed + 1e-9:
                 violate("TIA_BOOTSTRAP_INCREMENT_EXCEEDED",
                         f"0 人口 bootstrap 新增人口 {r1(inc)} > 启动上限 {r1(max_allowed)}")
@@ -489,12 +490,13 @@ def evaluate_tia_admission(data: dict, *, max_blocks: int = TIA_DEFAULT_MAX_BLOC
         violate("TIA_VC_MISSING", "缺少 v/c 数值，无法校核 ≤0.85")
     elif vc_val < 0:
         violate("TIA_VC_INVALID", f"v/c {vc_raw} 非法")
-    elif vc_val > max_vc + 1e-9:
-        violate("TIA_VC_EXCEEDED", f"v/c {r1(vc_val)} > 上限 {max_vc}")
+    elif vc_val > max_vc:
+        violate("TIA_VC_EXCEEDED", f"v/c {vc_val} > 上限 {max_vc}")
 
     build_allowed = not violations
     if build_allowed:
-        reasons.append("TIA_ADMITTED: 完整街坊、人口增量与人工确认 v/c 均满足准入红线")
+        reasons.append("TIA_ADMITTED: 完整街坊、人口增量与人工确认 v/c 均满足准入红线"
+                       if housing_applicable else "TIA_ADMITTED: 人工确认 v/c 满足准入红线")
     blocks_out = None if blocks_val is None else (int(blocks_val) if float(blocks_val).is_integer() else r1(blocks_val))
     return {
         "applicable": True,
@@ -514,7 +516,7 @@ def evaluate_tia_admission(data: dict, *, max_blocks: int = TIA_DEFAULT_MAX_BLOC
         "warn_pct": warn_pct,
         "hard_pct": hard_pct,
         "bootstrap_max_population": bootstrap_max_population,
-        "v_c": None if vc_val is None else round(vc_val, 3),
+        "v_c": vc_val,
         "v_c_confirmed": vc_confirmed,
         "max_v_c": max_vc,
         "reasons": reasons,
@@ -728,6 +730,8 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
     runway = finance.get("weeks_to_bankruptcy")
     if runway is None and income - expenses < 0:
         runway = money / abs(income - expenses) if money > 0 else 0.0
+        if source_aligned:
+            runway = round(runway * source_contract.WEEKS_PER_MONTH, 1)
     fin_out = {"income": r1(income), "expenses": r1(expenses),
                "maintenance": r1(maintenance) if maintenance_known else None,
                "maintenance_known": maintenance_known,
@@ -742,7 +746,7 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                 f"预计 {fin_out['weeks_to_bankruptcy']} 周耗尽现金", fin_out, "立即削减 OPEX、提高税基/税率，暂停扩张与高维护费项目")
         if fin_out["opex_ratio_pct"] is not None and fin_out["opex_ratio_pct"] > 85:
             add("FINITE_OPEX_RATIO_HIGH", "high" if fin_out["opex_ratio_pct"] <= 100 else "critical",
-                f"周支出/收入 = {fin_out['opex_ratio_pct']}%（>85%）", fin_out, "精简高 OPEX 服务，优先低成本分期发育")
+                f"支出/收入 = {fin_out['opex_ratio_pct']}%（>85%）", fin_out, "精简高 OPEX 服务，优先低成本分期发育")
         if fin_out["maintenance_ratio_pct"] is not None and fin_out["maintenance_ratio_pct"] > 35:
             add("FINITE_MAINTENANCE_HIGH", "medium", f"维护费/收入 = {fin_out['maintenance_ratio_pct']}%（>35%）", fin_out,
                 "新增项目先算维护费；分期建设，避免维护费吞噬预算")
@@ -1310,6 +1314,101 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                             synthetic=synthetic, revision=revision)
 
 
+def _tia_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value) and value == value.strip()
+
+
+def _evaluate_tia_proposal(data: Any, args: argparse.Namespace) -> dict:
+    """Check an explicit work-order proposal before applying the existing TIA thresholds."""
+    result = {"admission": "DENY", "applicable": None, "violations": []}
+
+    def deny(code: str, message: str) -> dict:
+        result["violations"].append({"code": code, "message": message})
+        return result
+
+    if not isinstance(data, dict):
+        return deny("TIA_INPUT_INVALID", "TIA 输入必须为 JSON 对象")
+
+    id_fields = ("save_id", "run_id", "wo_id", "proposal_id")
+    allowed_fields = {*id_fields, "synthetic", "revision", "proposal_types",
+                      "affected_intersection_ids", "observations", "housing"}
+    if data.keys() - allowed_fields:
+        return deny("TIA_INPUT_INVALID", "TIA 输入含未定义字段")
+    for field in id_fields:
+        if not _tia_text(data.get(field)) or data[field] != getattr(args, field):
+            return deny("TIA_IDENTITY_MISMATCH", f"{field} 缺失、无效或与当前工单不一致")
+    revision = data.get("revision")
+    if type(revision) is not int or revision < 1 or str(revision) != args.revision:
+        return deny("TIA_IDENTITY_MISMATCH", "revision 须为与当前工单一致的正整数")
+    synthetic = data.get("synthetic")
+    if type(synthetic) is not bool or ("true" if synthetic else "false") != args.synthetic:
+        return deny("TIA_IDENTITY_MISMATCH", "synthetic 须为与当前工单一致的布尔值")
+
+    result.update({"wo_id": data["wo_id"], "proposal_id": data["proposal_id"],
+                   "identity": {"save_id": data["save_id"], "run_id": data["run_id"],
+                                "synthetic": synthetic, "revision": revision}})
+    proposal_types = data.get("proposal_types")
+    supported_types = {"other", "high_density_housing", "landmark", "hub", "commercial_intensification"}
+    if (not isinstance(proposal_types, list) or not proposal_types
+            or any(not isinstance(kind, str) or kind not in supported_types for kind in proposal_types)
+            or len(proposal_types) != len(set(proposal_types))
+            or "other" in proposal_types and len(proposal_types) != 1):
+        return deny("TIA_PROPOSAL_TYPES_INVALID", "须明确且无冲突地列出工单方案类型")
+    result["proposal_types"] = proposal_types
+    if proposal_types == ["other"]:
+        if {"affected_intersection_ids", "observations", "housing"} & data.keys():
+            return deny("TIA_PROPOSAL_TYPES_INVALID", "other 类型与 TIA 证据字段并存，须核对触发类别")
+        return {**result, "admission": "NOT_APPLICABLE", "applicable": False}
+    result["applicable"] = True
+
+    scope = data.get("affected_intersection_ids")
+    if (not isinstance(scope, list) or not scope or any(not _tia_text(item) for item in scope)
+            or len(scope) != len(set(scope))):
+        return deny("TIA_INTERSECTION_SCOPE_INVALID", "须明确列出受影响路口，且不得重复")
+    observations = data.get("observations")
+    if not isinstance(observations, list):
+        return deny("TIA_OBSERVATIONS_INCOMPLETE", "缺少逐路口 v/c 实测记录")
+    observations_by_id: dict[str, dict] = {}
+    observation_fields = {"intersection_id", "v_c", "confirmed", "source", "evidence_ref"}
+    for record in observations:
+        if not isinstance(record, dict) or record.keys() - observation_fields:
+            return deny("TIA_OBSERVATION_INVALID", "路口记录格式无效或含未定义字段")
+        intersection_id = record.get("intersection_id")
+        if not _tia_text(intersection_id) or intersection_id in observations_by_id:
+            return deny("TIA_OBSERVATION_INVALID", "路口记录缺少标识或标识重复")
+        if record.get("confirmed") is not True:
+            return deny("TIA_VC_UNCONFIRMED", f"路口 {intersection_id} 须明确人工确认")
+        if record.get("source") != "game_road_panel" or not _tia_text(record.get("evidence_ref")):
+            return deny("TIA_VC_EVIDENCE_REQUIRED", f"路口 {intersection_id} 缺道路面板证据来源或引用")
+        vc = record.get("v_c")
+        if type(vc) not in (int, float) or _tia_float(vc) is None or vc < 0:
+            return deny("TIA_VC_INVALID", f"路口 {intersection_id} 须提供非负有限的 v/c 比值")
+        observations_by_id[intersection_id] = record
+    if observations_by_id.keys() != set(scope):
+        return deny("TIA_OBSERVATIONS_INCOMPLETE", "实测路口与方案声明的影响范围不一致")
+    worst = max(observations, key=lambda record: record["v_c"])
+    result.update({"affected_intersection_ids": scope, "observations": observations,
+                   "worst_intersection_id": worst["intersection_id"], "v_c": worst["v_c"]})
+
+    housing_applicable = "high_density_housing" in proposal_types
+    housing = data.get("housing")
+    numeric_fields = ("blocks", "population", "population_increment")
+    evaluator_input = {"v_c": worst["v_c"], "v_c_confirmed": True}
+    if housing_applicable:
+        if (not isinstance(housing, dict) or housing.keys() - {*numeric_fields, "population_evidence_ref"}
+                or not _tia_text(housing.get("population_evidence_ref"))
+                or any(type(housing.get(field)) is not int for field in numeric_fields)):
+            return deny("TIA_HOUSING_INVALID", "高密住宅须提供完整街坊数、人口和同批城市人口证据引用")
+        evaluator_input.update({field: housing[field] for field in numeric_fields})
+        result["housing"] = housing
+    elif "housing" in data:
+        return deny("TIA_HOUSING_INVALID", "方案包含住宅证据时须核对是否触发高密住宅判定")
+
+    decision = evaluate_tia_admission(evaluator_input, housing_applicable=housing_applicable)
+    result.update({field: decision[field] for field in ("admission", "max_v_c", "violations", "warnings")})
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="六大系统非交通体检：电力/供应链/教育代际/噪声污染/生命线（双轨 finite|unlimited，精简 JSON）")
     ap.add_argument("--input", "-i", default=None, help="输入 JSON；省略或 - 为 stdin")
@@ -1328,7 +1427,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--reserve", type=float, default=100000.0, help="有限模式现金储备红线（默认 100000）")
     ap.add_argument("--winter-uplift", type=float, default=1.25, help="无冬季峰值数据时峰值放大系数（默认 1.25）")
     ap.add_argument("--max-issues", type=int, default=60, help="最多输出问题条数（默认 60）")
+    ap.add_argument("--tia-only", action="store_true", help="独立施工前 TIA 判定，输入方案证据而非城市快照")
+    ap.add_argument("--wo-id", help="当前工单 ID（--tia-only 必填）")
+    ap.add_argument("--proposal-id", help="当前方案 ID（--tia-only 必填）")
     args = ap.parse_args(argv)
+    if args.tia_only:
+        try:
+            proposal = load_json(args.input)
+        except (ValueError, OSError) as exc:
+            result = {"admission": "DENY", "applicable": None, "violations": [
+                {"code": "TIA_INPUT_INVALID", "message": str(exc)}]}
+        else:
+            result = _evaluate_tia_proposal(proposal, args)
+        dump_json(result, args.out)
+        return 2 if result["admission"] == "DENY" else 0
+
     raw = load_json(args.input)
     ident_info = _resolve_cli_identity(raw, args, auto_prefix="audit")
     identity = ident_info["identity"]

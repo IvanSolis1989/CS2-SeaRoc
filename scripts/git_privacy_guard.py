@@ -152,24 +152,35 @@ def _looks_binary(data: bytes) -> bool:
 def _staged_files(repo: Path) -> list[str]:
     r = _git(["diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"], cwd=repo)
     if r.returncode != 0:
-        return []
+        raise RuntimeError("cannot enumerate staged files")
     return [p for p in r.stdout.split("\0") if p]
 
 
 def cmd_pre_commit(repo: Path) -> int:
     blocked = False
     redacted_files: list[tuple[str, int]] = []
-    for rel in _staged_files(repo):
+    pending: list[tuple[str, Path, bytes, int]] = []
+    try:
+        files = _staged_files(repo)
+    except RuntimeError as exc:
+        print(f"[privacy-guard] BLOCKED commit: {exc}", file=sys.stderr)
+        return 1
+    for rel in files:
         p = repo / rel
-        if not p.is_file():
-            continue
-        staged = _git(["show", f":{rel}"], cwd=repo)
+        staged = subprocess.run(["git", "show", f":{rel}"], cwd=repo, capture_output=True)
         if staged.returncode != 0:
+            print(f"[privacy-guard] BLOCKED commit: cannot read staged file {rel}", file=sys.stderr)
+            blocked = True
             continue
-        raw = staged.stdout.encode("utf-8", errors="replace")
+        raw = staged.stdout
         if _looks_binary(raw):
             continue
-        text = staged.stdout
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            print(f"[privacy-guard] BLOCKED commit: {rel} is not valid UTF-8", file=sys.stderr)
+            blocked = True
+            continue
         secrets = find_secrets(text)
         if secrets:
             print(f"[privacy-guard] BLOCKED commit: {rel}: credential pattern(s) {', '.join(secrets)}", file=sys.stderr)
@@ -177,14 +188,43 @@ def cmd_pre_commit(repo: Path) -> int:
             continue
         new_text, hits = redact_text(text, repo)
         if hits and new_text != text:
-            p.write_text(new_text, encoding="utf-8", newline="")
-            _git(["add", "--", rel], cwd=repo)
-            redacted_files.append((rel, hits))
+            index_oid = _git(["rev-parse", "--verify", f":{rel}"], cwd=repo)
+            work_oid = _git(["hash-object", f"--path={rel}", "--", rel], cwd=repo) if p.is_file() and not p.is_symlink() else None
+            diff = _git(["diff", "--quiet", "--", rel], cwd=repo)
+            # Preserve exact working-tree bytes as well as Git-visible changes.
+            # Filters and newline conversion can make the working tree differ
+            # from the index, so redact the working tree itself when possible.
+            if index_oid.returncode or work_oid is None or work_oid.returncode or diff.returncode or index_oid.stdout.strip() != work_oid.stdout.strip():
+                print(f"[privacy-guard] BLOCKED commit: {rel} has unstaged changes or cannot be safely read; stage or preserve them first.", file=sys.stderr)
+                blocked = True
+                continue
+            try:
+                work_text = p.read_bytes().decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                print(f"[privacy-guard] BLOCKED commit: cannot safely decode {rel}", file=sys.stderr)
+                blocked = True
+                continue
+            work_redacted, work_hits = redact_text(work_text, repo)
+            # Reject filters that change content beyond newline normalization.
+            if work_text.replace("\r\n", "\n") != text.replace("\r\n", "\n") or not work_hits:
+                print(f"[privacy-guard] BLOCKED commit: unsupported working-tree conversion in {rel}", file=sys.stderr)
+                blocked = True
+                continue
+            pending.append((rel, p, work_redacted.encode("utf-8"), work_hits))
         else:
             # re-scan after redaction in case a secret-like literal remained untouched
             if find_secrets(new_text):
                 blocked = True
                 print(f"[privacy-guard] BLOCKED commit: {rel}: credential pattern remains", file=sys.stderr)
+    if blocked:
+        return 1
+    for rel, p, new_bytes, hits in pending:
+        p.write_bytes(new_bytes)
+        added = _git(["add", "--", rel], cwd=repo)
+        if added.returncode:
+            print(f"[privacy-guard] BLOCKED commit: could not stage {rel}", file=sys.stderr)
+            return 1
+        redacted_files.append((rel, hits))
     for rel, hits in redacted_files:
         print(f"[privacy-guard] auto-redacted {hits} local identifier(s) in {rel} (re-staged)")
     if blocked:

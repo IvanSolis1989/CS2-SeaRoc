@@ -1,14 +1,14 @@
 # CS2-SeaRoc — 《都市：天际线 2》AI 规划院
 
-**SeaRoc 规划院**是一套离线、可审计的《都市：天际线 2》城市体检与规划协作框架。它不是让 AI 盲目堆路盖楼，而是把数据采集、真值校验、路网/轨交/家政/生态/财政等专业会诊、施工前门禁、原子施工与复测串成闭环：**先看证据，再经人类市长审批，最后由唯一施工专员 `builder-ops` 在写锁保护下执行**。
+**SeaRoc 规划院**是一套《都市：天际线 2》城市体检与规划协作框架。离线流程覆盖数据契约、专项体检、会诊与方案证据。实机流程由 `snapshot-analyst` 只读采数，由人类市长审批方案，由唯一施工专员 `builder-ops` 持工单锁执行和交付复测。
 
-> 当前手册状态：`docs/manual/INDEX.md` 为 `AUDITED / 已封板`（经独立红队 P0=0/P1=0 与人类市长验收批准，2026-12-20）。任何实机施工前仍须先解锁模式画像并经过人类审批；不要直接把 `build_allowed` 当成人类审批。
+> 2026-12-20 获准封板的是上一离线版本，本轮手册为修订候选。实机只读校准曾按市长指示暂停。恢复实机流程须完成只读校准、确认存档模式，再按工单分别核对 full 体检、适用的 TIA 回执和人类审批。`build_allowed` 仅表示该次体检的证据门禁结果。
 >
 > 本仓库不包含 `vendor/`、PDF 论文/标准原文、运行期快照与演示产物（见 `.gitignore`）；离线演练统一放 `logs/demo/`，正式 `logs/` 保留干净模板。
 
 ## 19 席规划院架构一览
 
-15 个专业规划局按 CS2 实际模拟系统分册只读分析，不直接操作游戏；4 个平台/工程席位分别负责采数、唯一施工、可视化与红队审计。席位与分类依据见 `docs/standards/TAXONOMY_REVIEW.md`。
+15 个专业规划局各有分册与专家卡。分册保存游戏机制和证据口径，专家卡写明本专业如何诊断、排除替代原因、比较方案、交接和复测。4 个平台席分别负责采数、唯一施工、可视化与红队审计。 [角色契约](docs/agents/CONTRACT.md) · [分册路由](docs/manual/INDEX.md)
 
 | 类别 | 席位 | 职责 |
 |---|---|---|
@@ -51,11 +51,13 @@
 
 | 服务名 | 作用 | 启动/配置要点 |
 |---|---|---|
-| `cs2` | 实时游戏只读感知与唯一施工通道 | 构建 `vendor/cities-skylines-2-mcp/mcp-server`，以 `node ".../_mcp-server/dist/index.js"` 启动；将 `CS2MCP.dll` 部署到游戏 `Mods\CS2MCP`；默认桥接 `http://127.0.0.1:8642` |
+| `cs2` | 实时游戏只读感知与唯一施工通道 | 构建 `vendor/cities-skylines-2-mcp/mcp-server`，以 `node ".../mcp-server/dist/index.js"` 启动；将 `CS2MCP.dll` 部署到游戏 `Mods\CS2MCP`；默认桥接 `http://127.0.0.1:8642` |
 | `cities2-kb` | 游戏机制百科与版本化资料查询 | 在 `vendor/Cities2-MCP` 中 `pip install -e .`，用 `python -m cities2_mcp.mcp_server --game-dir "<CS2 游戏安装目录>"` 启动，或设置 `CITIES2_GAME_DIR` |
 
-- 先启动游戏并载入存档，确认 `cs2_ping` 通后，再做体检/施工；`CS2MCP` 不可用时采用 `cs2-live-probe` 的 `BRIDGE_OFFLINE` 截图参谋流程，禁止复用旧快照或施工。
+- 获准恢复实机校准后，先走 `cs2-live-probe` 只读流程。`CS2MCP` 不可用时按 `BRIDGE_OFFLINE` 使用当前人工截图进行参谋，冻结施工和旧快照复用。
+- 适用方案在市长审批和 `builder-ops` 接单前都须核对同一工单的 TIA 准入回执。 [施工前 TIA 准入](docs/tia-admission.md)
 - 本仓库不保存 API Key、Token 或环境凭据；不要提交 `.env`、编辑器本地设置或 `*.bak-sync-*`。
+- OpenCode 历史对账、引擎限制与下一步上游选择见 [会话复盘与上游评估](docs/opencode-session-review.md)。
 - 施工/危险操作口令人工确认即可，不需要你手写脚本名或技术参数。
 
 ## 给人类市长的 4 句“纯人话”实战口令
@@ -104,9 +106,9 @@ vendor/                      本地上游源码与构建（Git 忽略，按 lock
 
 ## 上游同步维护入口
 
-- 当前锁定基线：`docs/upstream-lock.json`（CS2MCP commit `d035511273b912bf505aece3f31355f8d370f22d`，83 工具 = 45 只读 + 38 写；游戏 Steam AppID 949230、已安装 build 26404411、7 个 `Locale.cok` 哈希）。
+- 原运行期对齐基线记录于 `docs/upstream-lock.json`（CS2MCP `d035511273b912bf505aece3f31355f8d370f22d`，83 工具，游戏 build `26404411`）。本机已安装 build `26983845`（1.7.0f1），分册已按其安装与发布证据复核，运行期接口另验。 [本机版本证据](docs/research/cs2-build-26983845.md)
 - 强制联动流程：`docs/upstream-sync-sop.md`。核心顺序是 **源码 diff 核查 → 更新 `scripts/source_contract.py` 与 `docs/capability-truth-matrix.md` → 同步修改受影响 `scripts/*.py`、`docs/manual/01–15`、`docs/agents/` 与三端配置 → `python scripts/sync_agents.py` + `python scripts/sync_agents.py --check` + 全量 `unittest` → 独立 `redteam-auditor` 复审**。
-- `docs/manual/INDEX.md` 当前为 `AUDITED`（2026-12-20 封板）；后续任何标准/脚本/分册变更仍须由 `redteam-auditor` 五维审计，P0 清零并重跑测试后方可重新封板，不得自行改为 `AUDITED`。
+- `docs/manual/INDEX.md` 记录当前修订候选及 2026-12-20 的离线封板。变更按 `redteam-auditor` 五维复审、回归和人类批准流程验收。 [原文、OCR 与 15 册复核](docs/standards/ARCHIVE_REVIEW.md)
 
 ## Git 仓库与自动隐私守卫
 

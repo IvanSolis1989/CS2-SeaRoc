@@ -293,10 +293,14 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
     if _pick(data, "finance.balance", "budget.balance", default=None) is not None and not income and not expenses:
         balance = num(_pick(data, "finance.balance", "budget.balance"))
         income = max(income, abs(balance) if balance > 0 else 0.0)
+    # Source budget rates are monthly. Preserve the legacy weekly fallback convention.
+    weekly_balance = balance / sc.WEEKS_PER_MONTH if source_aligned else balance
     opex_ratio = (expenses / income) if income > 0 else (None if expenses <= 0 else 9.99)
     maint_ratio = (maintenance / income) if (maint_known and income > 0) else None
     if weeks_to_bankrupt is None and balance < 0:
         runway = money / abs(balance) if money > 0 else 0.0
+        if source_aligned:
+            runway = round(runway * sc.WEEKS_PER_MONTH, 1)
     elif weeks_to_bankrupt is not None:
         runway = num(weeks_to_bankrupt)
     else:
@@ -394,7 +398,7 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
             blocked.extend(["build_metro", "build_landmark", "build_university_hospital_big"])
         if runway is not None:
             if runway < 4:
-                add("P0", "BANKRUPTCY_RISK", "critical", f"预计 {round(runway,1)} 周耗尽现金（周平衡 {balance:,.0f}）",
+                add("P0", "BANKRUPTCY_RISK", "critical", f"预计 {round(runway,1)} 周耗尽现金（周平衡 {weekly_balance:,.0f}）",
                     "立即冻结非关键支出、提高税率/削减高 OPEX 服务；禁止新的高维护费建设")
                 blocked.extend(["new_high_density_district", "build_metro", "build_landmark", "build_university_hospital_big", "build_toll_free_transit"])
             elif runway < 8:
@@ -402,11 +406,11 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
                 blocked.extend(["build_metro", "build_landmark"])
         if opex_ratio is not None:
             if opex_ratio > 1.0:
-                add("P0", "OPEX_EXCEEDS_INCOME", "critical", f"周支出/收入 = {r1(opex_ratio*100)}% > 100%", "削减服务预算或提高税基；冻结所有扩张性支出")
+                add("P0", "OPEX_EXCEEDS_INCOME", "critical", f"支出/收入 = {r1(opex_ratio*100)}% > 100%", "削减服务预算或提高税基；冻结所有扩张性支出")
             elif opex_ratio > 0.85:
-                add("P1", "OPEX_RATIO_HIGH", "high", f"周支出/收入 = {r1(opex_ratio*100)}%（>85% 红线）", "停止新增高维护费设施，优先提高就业/税基")
+                add("P1", "OPEX_RATIO_HIGH", "high", f"支出/收入 = {r1(opex_ratio*100)}%（>85% 红线）", "停止新增高维护费设施，优先提高就业/税基")
             elif opex_ratio > 0.70:
-                add("P2", "OPEX_RATIO_WATCH", "medium", f"周支出/收入 = {r1(opex_ratio*100)}%", "监控月度现金流，保持 ≥15% 盈余")
+                add("P2", "OPEX_RATIO_WATCH", "medium", f"支出/收入 = {r1(opex_ratio*100)}%", "监控月度现金流，保持 ≥15% 盈余")
         if maint_ratio is not None and income > 0:
             if maint_ratio > 0.5:
                 add("P1", "MAINTENANCE_RATIO_CRITICAL", "high", f"维护费/收入 = {r1(maint_ratio*100)}%（>50%）", "关停/精简低效高维护设施，避免 OPEX 反噬")
@@ -486,7 +490,7 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
         "mode": mode, "mode_source": mode_source, "city": city_name,
         "summary": {
             "population": r1(pop), "money": None if mode == "unlimited" else r1(money),
-            "weekly_balance": r1(balance), "opex_ratio_pct": None if opex_ratio is None else r1(opex_ratio * 100),
+            "weekly_balance": r1(weekly_balance), "opex_ratio_pct": None if opex_ratio is None else r1(opex_ratio * 100),
             "maintenance_ratio_pct": None if maint_ratio is None else r1(maint_ratio * 100),
             "weeks_to_bankruptcy": None if runway is None else r1(runway),
             "rci": rci, "utilities": util_status, "infrastructure_skeleton": skeleton,

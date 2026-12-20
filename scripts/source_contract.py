@@ -58,7 +58,7 @@ _H_ECON = "请人工查看游戏内『经济/企业』面板，核对租金负�
 _H_WELFARE = "请人工查看游戏内『幸福度/城市服务』面板，核对健康与福祉分项因子；overview 只给平均幸福/健康总值。"
 _H_RESOURCE = "请人工查看游戏内『自然资源』面板，核对矿藏/石油/沃土/渔场剩余百分比与枯竭速度。"
 _H_LEISURE = "请人工查看游戏内『公园/休闲/旅游』面板，核对场所容量与游客/使用率。"
-_H_TRANSIT = "请人工查看游戏内『交通概览/线路』面板的日客流与运力；MCP 不保存线路历史客流，只给瞬时 usage/在车人数。"
+_H_TRANSIT = "请在游戏内『交通概览/线路』面板复核当下在车人数与载荷率；逐线日客流和日运力须有独立的同周期记录，缺证保持盲区。"
 _H_SERVICE = "请人工查看游戏内『教育/医疗/消防/治安/公园』服务覆盖视图与实际接纳能力；几何覆盖只能间接推算。"
 _H_MAINT = "请人工查看游戏内『预算/服务预算』面板的费用分项，确认维护费口径；budget 只给收入/支出分类。"
 _H_INFRA = "请人工查看游戏内电网/道路/轨交信息视图，确认高压环网、变电站数量、地下/高架主干、P+R 与铁路骨架。"
@@ -77,7 +77,7 @@ METRICS: list[dict[str, Any]] = [
     {"id": "budget_totals", "domain": "经济", "classification": "source_direct",
      "source": "cs2_budget: totalIncome/totalExpenses/totalTaxIncome/balance/moneyDelta/income{}/expenses{}", "scripts": "city_growth_check,audit_city_systems"},
     {"id": "city_demand_rci", "domain": "用地", "classification": "source_direct",
-     "source": "cs2_demand: residential{householdDemand,buildingDemand{low/medium/high},factors}/commercial/industrial/office/storage", "scripts": "city_growth_check,run_audit"},
+     "source": "cs2_demand: residential{householdDemand,buildingDemand{lowDensity,mediumDensity,highDensity},factors{lowDensity,mediumDensity,highDensity}}/commercial/industrial/office/storage", "scripts": "city_growth_check,run_audit"},
     {"id": "electricity_flow", "domain": "市政", "classification": "source_direct",
      "source": "cs2_city_services: electricity{production,consumption,fulfilledConsumption,batteryCharge,batteryCapacity,import,export}", "scripts": "audit_city_systems,city_growth_check"},
     {"id": "water_sewage_balance", "domain": "市政", "classification": "source_direct",
@@ -702,11 +702,13 @@ def _classify_receptor(prefab: str) -> str:
 
 def _classify_facility(prefab: str) -> str | None:
     p = _hint_prefab(prefab)
+    # 自定义教育 prefab 的兼容分类，原版默认覆盖检查不要求此类设施。
     if any(k in p for k in ("kindergarten", "幼儿园", "preschool")):
         return "kindergarten"
     if any(k in p for k in ("elementary", "primary", "小学")):
         return "primary_school"
-    if any(k in p for k in ("high school", "highschool", "middle school", "secondary", "中学")):
+    if any(k in p for k in ("high school", "highschool", "middle school", "secondary", "高中", "中学")):
+        # 原版 High School。沿用已有报告中的 middle_school 键。
         return "middle_school"
     if any(k in p for k in ("college", "university", "大学", "学院")):
         return "university"
@@ -714,9 +716,11 @@ def _classify_facility(prefab: str) -> str | None:
         return "clinic"
     if any(k in p for k in ("hospital", "医院")):
         return "hospital"
-    if any(k in p for k in ("large park", "district park", "大公园")):
+    if any(k in p for k in ("parking", "park maintenance", "parkmaintenance", "停车", "公园维护")):
+        return None
+    if any(k in p for k in ("large park", "large city park", "district park", "大公园")):
         return "district_park"
-    if any(k in p for k in ("community park", "社区公园")):
+    if any(k in p for k in ("community park", "community city park", "社区公园")):
         return "community_park"
     if any(k in p for k in ("small park", "pocket park", "公园", "park")):
         return "small_park"
@@ -753,6 +757,9 @@ def _gridmap_summary(data: dict[str, Any]) -> dict[str, Any]:
             "classification": "source_direct",
         }
     return out
+
+
+WEEKS_PER_MONTH = 4.345
 
 
 def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
@@ -793,14 +800,14 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
     weeks = None
     if isinstance(balance, (int, float)) and balance < 0 and isinstance(money, (int, float)) and money > 0:
         # totalIncome/totalExpenses/balance are monthly rates (budget note); convert months → weeks
-        weeks = round(money / abs(balance) * 4.345, 1)
+        weeks = round(money / abs(balance) * WEEKS_PER_MONTH, 1)
     exp_dict = budget.get("expenses") if isinstance(budget.get("expenses"), dict) else {}
     maint_vals = [v for k, v in exp_dict.items() if isinstance(v, (int, float)) and any(t in str(k).lower() for t in ("maintenance", "upkeep"))]
     maintenance = sum(maint_vals) if maint_vals else None
     finance = {
         "income": income, "expenses": expenses, "balance": balance, "money": money,
         "maintenance": maintenance, "loan_payment": None,
-        "weeks_to_bankruptcy": weeks, "months_to_zero": None if weeks is None else round(weeks / 4.345, 1),
+        "weeks_to_bankruptcy": weeks, "months_to_zero": None if weeks is None else round(weeks / WEEKS_PER_MONTH, 1),
         "expenses_by_category": dict(exp_dict), "income_by_category": dict(budget.get("income") or {}) if isinstance(budget.get("income"), dict) else {},
     }
 
@@ -916,7 +923,7 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
                       "hub_id": hub, "station": station, "lines": st.get("lines") or []})
         if any(k in typ for k in ("bus", "tram")):
             facilities.append({"id": sid, "type": "bus_stop", "x": x, "z": z, "prefab": st.get("prefab", typ)})
-        elif any(k in typ for k in ("metro", "subway", "train", "rail")):
+        elif typ in {"metro", "subway"}:
             facilities.append({"id": sid, "type": "metro", "x": x, "z": z, "prefab": st.get("prefab", typ)})
 
     lines_block = s.get("transit_lines") or {}
@@ -933,7 +940,7 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
         lines.append({
             "id": lid, "name": ln.get("name"), "type": ln.get("type"),
             "vehicles": ln.get("vehicles"), "utilization": usage,
-            "passengers": ln.get("passengersOnBoard"),
+            "on_board": ln.get("passengersOnBoard"),
             "lengthMeters": ln.get("lengthMeters"), "active": ln.get("active"),
             "isCargo": ln.get("isCargo"),
             "source_fields": "cs2_list_transit_lines",

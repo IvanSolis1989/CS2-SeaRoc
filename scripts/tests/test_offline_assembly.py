@@ -320,7 +320,7 @@ class AuditPipelineAndDashboardTests(unittest.TestCase):
             ts = Path(td) / "ts.jsonl"
             rows = []
             for i in (1, 2, 3):
-                rows.append({"t": f"2027-0{i}", "save_id": "S-1", "run_id": "R-1", "synthetic": True,
+                rows.append({"t": f"2027-0{i}", "save_id": "S-1", "run_id": "R-1", "synthetic": True, "revision": "1",
                              "metrics": {"cash": 100000 - i * 10000, "power_reserve_pct": 40 - i,
                                          "water_reserve_pct": 40, "garbage_load_pct": 30,
                                          "elementary_saturation_pct": 60 + i * 2,
@@ -330,7 +330,7 @@ class AuditPipelineAndDashboardTests(unittest.TestCase):
             ts.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
             out = Path(td) / "summary.json"
             outdir = Path(td) / "snap"
-            ident = ["--save-id", "S-1", "--run-id", "R-1", "--synthetic", "true"]
+            ident = ["--save-id", "S-1", "--run-id", "R-1", "--synthetic", "true", "--revision", "1"]
             cp = run_cli("run_audit.py", "--input", str(SRC_FIXTURE), "--profile", "full",
                          "--state-profile", str(prof), *ident,
                          "--timeseries", str(ts), "--out", str(out), "--out-dir", str(outdir))
@@ -363,7 +363,7 @@ class AuditPipelineAndDashboardTests(unittest.TestCase):
             healthy_json.write_text(json.dumps(healthy, ensure_ascii=False), encoding="utf-8")
             pre = run_audit.run(data=healthy, suite="full", mode_arg="finite", state_profile=prof,
                                 city="新港", timeseries=ts, out_dir=Path(td) / "healthy-pre",
-                                save_id="S-1", run_id="R-1", synthetic=True)
+                                save_id="S-1", run_id="R-1", synthetic=True, revision="1")
             blind = sorted({o["metric"] for o in pre["observability"]
                             if o.get("status") == sc.UNOBSERVABLE})
             self.assertIn("road_centerline_geometry", blind)
@@ -397,7 +397,7 @@ class AuditPipelineAndDashboardTests(unittest.TestCase):
             for suite in ("probe", "traffic", "economy", "utility"):
                 r = run_audit.run(data=read_fixture(), suite=suite, mode_arg="finite", state_profile=prof,
                                   timeseries=ts, out_dir=Path(td) / f"snap_{suite}",
-                                  save_id="S-1", run_id="R-1", synthetic=True)
+                                  save_id="S-1", run_id="R-1", synthetic=True, revision="1")
                 self.assertTrue(r["pipeline_ok"], (suite, r["steps"]))
                 self.assertTrue(all(st["ok"] for st in r["steps"].values()), (suite, r["steps"]))
                 self.assertFalse(r["build_allowed"])
@@ -411,7 +411,10 @@ class AuditPipelineAndDashboardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             maps = Path(td) / "maps"
             ident = ["--save-id", "S-1", "--run-id", "R-1", "--synthetic", "true"]
-            cp = run_cli("render_planning_map.py", "--input", str(SRC_FIXTURE), "--out-dir", str(maps),
+            snapshot = Path(td) / "snapshot.json"
+            snapshot.write_text(json.dumps({**read_fixture(), "save_id": "S-1", "run_id": "R-1",
+                                            "synthetic": True, "revision": 1}), encoding="utf-8")
+            cp = run_cli("render_planning_map.py", "--input", str(snapshot), "--out-dir", str(maps),
                          "--name", "offline_source", "--dpi", "80", *ident,
                          "--out", str(Path(td) / "map_receipt.json"))
             self.assertEqual(cp.returncode, 0, cp.stderr[:400])
@@ -445,11 +448,14 @@ class AuditPipelineAndDashboardTests(unittest.TestCase):
             ts = Path(td) / "ts.jsonl"
             ts.write_text("\n".join([
                 json.dumps({"t": "2027-01", "save_id": "S-1", "run_id": "R-1", "synthetic": True,
+                            "revision": "1",
                             "metrics": {"power_reserve_pct": 30, "high_rent_pct": 30}}),
                 json.dumps({"t": "2027-02", "save_id": "S-1", "run_id": "R-1", "synthetic": True,
+                            "revision": "1",
                             "metrics": {"power_reserve_pct": 15, "high_rent_pct": 33},
                             "interventions": [{"type": "tax_fare", "name": "税率", "t": "2027-02"}]}),
                 json.dumps({"t": "2027-03", "save_id": "S-1", "run_id": "R-1", "synthetic": True,
+                            "revision": "1",
                             "metrics": {"power_reserve_pct": 8, "high_rent_pct": 36}}),
             ]) + "\n", encoding="utf-8")
             decisions = Path(td) / "decisions.json"

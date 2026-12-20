@@ -4,14 +4,15 @@
 子命令：
     python scripts/archive_ocr.py scan
     python scripts/archive_ocr.py ocr [--only 关键字] [--workers 8] [--dpi 200] [--force]
-    python scripts/archive_ocr.py verify [--only 关键字]
+    python scripts/archive_ocr.py verify [--only 关键字] [--read-only]
     python scripts/archive_ocr.py html [--only 关键字] [--force]
-    python scripts/archive_ocr.py verify-all [--only 关键字]
+    python scripts/archive_ocr.py verify-all [--only 关键字] [--read-only]
 
 规则见 docs/standards/COLLATION_RULES.md。原始 PDF/HTML 永不修改；OCR/图表派生文本只保存在
 本地 docs/standards/_ocr/ 与 docs/standards/_html_assets/（.gitignore 排除），sources.json 只记录
 方法、校验统计与本地输出位置。依赖：PyMuPDF(fitz)、Pillow、opencv-python、numpy、
 rapidocr_onnxruntime、beautifulsoup4、lxml。
+verify-all 的范围是全卷 OCR 清单与 HTML 图片资产；单独保存的补页审计和文本层 PDF 不在此命令范围内。
 """
 from __future__ import annotations
 
@@ -374,6 +375,26 @@ def _split_spread(arr, layout: str):
     return [("left", np.ascontiguousarray(arr[:, :mid])), ("right", np.ascontiguousarray(arr[:, mid:]))]
 
 
+def _rotation_search(scores: dict[str, Any]) -> str:
+    return "upright_early_exit" if set(scores) == {"0"} else "four_angles"
+
+
+def _page_text(page: dict[str, Any], text: str) -> str:
+    return (
+        f"===== physical_page={page['physical_page']} logical_page={page['logical_page']} part={page['part']} ====="
+        f" [rotation_ccw={page['rotation_ccw']}, skew_deg={page['skew_deg']}, blank={page['blank']}]\n"
+        + ("[BLANK PAGE]\n" if page["blank"] else text + "\n")
+    )
+
+
+def _join_page_texts(texts: list[str]) -> str:
+    return "\n".join(text.strip() + "\n" for text in texts)
+
+
+def _line_text(lines: list[dict[str, Any]]) -> str:
+    return "\n".join(line["text"] for line in lines)
+
+
 def _ocr_lines(res) -> list[dict[str, Any]]:
     if not res:
         return []
@@ -429,8 +450,6 @@ def _ocr_lines(res) -> list[dict[str, Any]]:
 
 def _process_page_arrays(arrays: list[tuple[str, Any]], meta: dict[str, Any]) -> list[dict[str, Any]]:
     """对已拆分/渲染的 logical page 图像做定向、纠偏、精细 OCR。"""
-    import numpy as np
-
     summaries = []
     for part, arr in arrays:
         phys = meta["physical_page"]
@@ -445,26 +464,27 @@ def _process_page_arrays(arrays: list[tuple[str, Any]], meta: dict[str, Any]) ->
             arr = _rotate_pil(arr, skew)
         res, _ = _OCR(arr)
         lines = _ocr_lines(res)
-        text = "\n".join(x["text"] for x in lines)
+        text = _line_text(lines)
         sub = substantive_chars(text)
         # 仅站点/机关水印或极低墨迹的半页也按空白处理（正文页墨迹占比通常 >0.5%）。
         blank = ink_ratio < 0.0012 and len(sub) < 20
         confs = [x["conf"] for x in lines]
-        text_for_file = (
-            f"===== physical_page={phys} logical_page={logical} part={part} ====="
-            f" [rotation_ccw={rot}, skew_deg={skew}, blank={blank}]\n"
-            + ("[BLANK PAGE]\n" if blank else text + "\n")
-        )
         page_id = f"{logical:04d}"
         pdir = Path(meta["out_dir"]) / "pages"
         pdir.mkdir(parents=True, exist_ok=True)
-        (pdir / f"page_{page_id}.txt").write_text(text_for_file, encoding="utf-8")
+        physical_rot = meta["physical_rotation_ccw"]
+        physical_scores = meta["physical_rotation_scores"]
         page_obj = {
             "physical_page": phys,
             "logical_page": logical,
             "part": part,
             "rotation_ccw": rot,
             "rotation_scores": {k: list(v) for k, v in rot_stats.items()},
+            "rotation_search": _rotation_search(rot_stats),
+            "physical_rotation_ccw": physical_rot,
+            "physical_rotation_scores": {k: list(v) for k, v in physical_scores.items()},
+            "physical_rotation_search": _rotation_search(physical_scores),
+            "effective_rotation_ccw": (physical_rot + rot) % 360,
             "skew_deg": skew,
             "ink_ratio": round(ink_ratio, 6),
             "blank": blank,
@@ -475,8 +495,9 @@ def _process_page_arrays(arrays: list[tuple[str, Any]], meta: dict[str, Any]) ->
             "min_conf": round(min(confs), 4) if confs else 0.0,
             "lines": lines,
         }
+        (pdir / f"page_{page_id}.txt").write_text(_page_text(page_obj, text), encoding="utf-8")
         write_json(pdir / f"page_{page_id}.json", page_obj)
-        summaries.append({k: page_obj[k] for k in page_obj if k != "lines" and k != "rotation_scores"})
+        summaries.append({k: v for k, v in page_obj.items() if k not in {"lines", "rotation_scores", "physical_rotation_scores"}})
     return summaries
 
 
@@ -488,29 +509,20 @@ def _process_chunk(task: dict[str, Any]) -> list[dict[str, Any]]:
     for phys_idx in range(task["start"], task["end"]):
         arr = _render_page(pdf_path, phys_idx, dpi)
         # 先对整页定方向，再按双页拼版拆分；左右半页各自再校正一次方向（代价低，防止半页歪斜）。
-        full_rot, _ = _pick_orientation(arr)
+        full_rot, full_scores = _pick_orientation(arr)
         if full_rot:
             arr = _rotate_pil(arr, full_rot)
         parts = _split_spread(arr, layout)
-        if layout == "force":
+        for off, (part, subarr) in enumerate(parts):
             meta = {
                 "physical_page": phys_idx + 1,
-                "logical_base": phys_idx * 2 + 1,
-                "part_offset": 0,
+                "logical_base": phys_idx * len(parts) + 1,
+                "part_offset": off,
                 "out_dir": task["out_dir"],
+                "physical_rotation_ccw": full_rot,
+                "physical_rotation_scores": full_scores,
             }
-            # 整页已定向；半页仍逐块做定向/纠偏，偏移按左右半页写入。
-            for off, (part, subarr) in enumerate(parts):
-                meta_off = dict(meta)
-                meta_off["part_offset"] = off
-                # _process_page_arrays 会再次定位，先把 part 名称写入结果。
-                got = _process_page_arrays([(part, subarr)], meta_off)
-                for z in got:
-                    z["part"] = part
-                sums += got
-        else:
-            meta = {"physical_page": phys_idx + 1, "logical_base": phys_idx + 1, "part_offset": 0, "out_dir": task["out_dir"]}
-            sums += _process_page_arrays(parts, meta)
+            sums += _process_page_arrays([(part, subarr)], meta)
     return sums
 
 
@@ -630,7 +642,7 @@ def cmd_ocr(args: argparse.Namespace) -> int:
             pages.append(s)
             pfile = out_dir / "pages" / f"page_{s['logical_page']:04d}.txt"
             page_texts.append(pfile.read_text(encoding="utf-8"))
-        full_text = "\n".join(t.strip() + "\n" for t in page_texts)
+        full_text = _join_page_texts(page_texts)
         (out_dir / "full_text.txt").write_text(full_text, encoding="utf-8")
         nonblank = [p for p in pages if not p["blank"]]
         weighted_conf = (
@@ -666,9 +678,9 @@ def cmd_ocr(args: argparse.Namespace) -> int:
             "min_page_confidence": round(min((p["mean_conf"] for p in nonblank), default=0.0), 4),
             "low_confidence_or_sparse_pages": low_conf,
             "rotated_pages": [
-                {"logical_page": p["logical_page"], "rotation_ccw": p["rotation_ccw"]}
-                for p in nonblank
-                if p["rotation_ccw"] % 360 != 0
+                {"logical_page": p["logical_page"], "rotation_ccw": p["effective_rotation_ccw"]}
+                for p in pages
+                if p["effective_rotation_ccw"]
             ],
             "deskewed_pages": [
                 {"logical_page": p["logical_page"], "skew_deg": p["skew_deg"]}
@@ -677,7 +689,8 @@ def cmd_ocr(args: argparse.Namespace) -> int:
             ],
             "layout": layout,
             "dpi": args.dpi,
-            "ocr_engine": "RapidOCR (PP-OCRv3 det/rec + cls), PyMuPDF render, orientation 4-way, projection deskew",
+            "ocr_engine": "RapidOCR (PP-OCRv3 det/rec + cls), PyMuPDF render, physical-page and part orientation (upright early exit or four angles), projection deskew",
+            "rotation_evidence_version": 1,
             "created_at": _now(),
             "pages": pages,
         }
@@ -718,23 +731,103 @@ def cmd_ocr(args: argparse.Namespace) -> int:
 # OCR verification
 # ---------------------------------------------------------------------------
 
+def _valid_rotation_stage(page: dict[str, Any], prefix: str = "") -> bool:
+    scores = page.get(prefix + "rotation_scores")
+    angle = page.get(prefix + "rotation_ccw")
+    if not isinstance(scores, dict) or set(scores) not in ({"0"}, {"0", "90", "180", "270"}):
+        return False
+    if not all(isinstance(score, list) and len(score) == 4
+               and all(type(value) in (float, int) for value in score) for score in scores.values()):
+        return False
+    upright = scores["0"]
+    early = upright[0] >= 25 and upright[1] >= 1 and upright[1] >= upright[2]
+    if early != (set(scores) == {"0"}):
+        return False
+    best_angle = max(scores, key=lambda key: (scores[key][0], -(0, 180, 90, 270).index(int(key))))
+    expected_angle = int(best_angle) if scores[best_angle][0] >= 15 else 0
+    return type(angle) is int and angle == expected_angle and page.get(prefix + "rotation_search") == _rotation_search(scores)
+
+
+def _verify_page_evidence(mfile: Path, pages: list[dict[str, Any]],
+                          expected: list[tuple[int, str]], rotation_version: Any,
+                          issues: list[str]) -> list[str]:
+    directory = mfile.parent / "pages"
+    texts = []
+    physical_stages = {}
+    expected_names = {f"page_{i:04d}{suffix}" for i in range(1, len(expected) + 1) for suffix in (".txt", ".json")}
+    extra = sorted({p.name for p in directory.glob("page_*")} - expected_names)
+    if extra:
+        issues.append(f"unexpected page artifacts: {extra[:10]}")
+    for logical, (physical, part) in enumerate(expected, 1):
+        label = f"page {logical}"
+        identity = {"logical_page": logical, "physical_page": physical, "part": part}
+        summary = pages[logical - 1] if logical <= len(pages) else {}
+        if any(summary.get(k) != v for k, v in identity.items()):
+            issues.append(f"{label}: expected physical_page={physical}, part={part} in logical order")
+        try:
+            page = json.loads((directory / f"page_{logical:04d}.json").read_text(encoding="utf-8"))
+            text = (directory / f"page_{logical:04d}.txt").read_text(encoding="utf-8")
+            body = _line_text(page["lines"])
+            if (text != _page_text(page, body) or len(page["lines"]) != page["line_count"]
+                    or len(re.sub(r"\s+", "", body)) != page["chars"]
+                    or len(substantive_chars(body)) != page["substantive_chars"]):
+                issues.append(f"{label}: page txt/JSON disagree")
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            issues.append(f"{label}: unreadable page txt/JSON: {exc}")
+            continue
+        texts.append(text)
+        if any(page.get(k) != v for k, v in identity.items()) or any(page.get(k) != v for k, v in summary.items()):
+            issues.append(f"{label}: page JSON/manifest disagree")
+        if rotation_version == 1 or "physical_rotation_ccw" in page:
+            if not _valid_rotation_stage(page) or not _valid_rotation_stage(page, "physical_"):
+                issues.append(f"{label}: invalid two-stage rotation evidence")
+                continue
+            physical_stage = (page["physical_rotation_ccw"], page["physical_rotation_scores"])
+            if physical_stages.setdefault(physical, physical_stage) != physical_stage:
+                issues.append(f"{label}: physical rotation evidence disagrees across parts")
+            if page.get("effective_rotation_ccw") != (page["physical_rotation_ccw"] + page["rotation_ccw"]) % 360:
+                issues.append(f"{label}: effective rotation disagrees with both recorded stages")
+    return texts
+
+
 def verify_ocr_manifest(mfile: Path) -> tuple[bool, list[str], dict[str, Any]]:
     m = json.loads(mfile.read_text(encoding="utf-8"))
     issues: list[str] = []
+    warnings: list[str] = []
     src = ROOT / m["target_file"]
+    pages = m.get("pages") or []
+    layout = SPREAD_LAYOUT.get(src.name, "none")
+    if m.get("layout") != layout:
+        issues.append(f"layout differs from source configuration ({layout})")
+    expected = []
     if not src.is_file():
         issues.append(f"source missing: {m['target_file']}")
     elif sha256_file(src) != m.get("source_sha256"):
         issues.append("source sha256 changed")
-    pages = m.get("pages") or []
-    if len(pages) != m.get("logical_pages"):
-        issues.append(f"pages length {len(pages)} != logical_pages {m.get('logical_pages')}")
+    else:
+        import fitz
+
+        with fitz.open(str(src)) as doc:
+            physical_pages = doc.page_count
+        parts = ("left", "right") if layout == "force" else ("full",)
+        expected = [(physical, part) for physical in range(1, physical_pages + 1) for part in parts]
+        if m.get("physical_pages") != physical_pages:
+            issues.append(f"physical_pages differs from source PDF ({physical_pages})")
+        if len(pages) != len(expected) or m.get("logical_pages") != len(expected):
+            issues.append(f"expected {len(expected)} logical pages from PDF; manifest declares {m.get('logical_pages')} with {len(pages)} rows")
+    rotation_version = m.get("rotation_evidence_version")
+    if rotation_version is None:
+        warnings.append("legacy OCR: physical-page rotation and scores were not recorded; part rotation alone cannot establish final orientation")
+    elif rotation_version != 1:
+        issues.append(f"unsupported rotation evidence version: {rotation_version}")
+    page_texts = _verify_page_evidence(mfile, pages, expected, rotation_version, issues) if expected else []
     full = mfile.parent / "full_text.txt"
-    warnings: list[str] = []
     if not full.is_file():
         issues.append("full_text.txt missing")
     else:
         text = full.read_text(encoding="utf-8")
+        if expected and len(page_texts) == len(expected) and text != _join_page_texts(page_texts):
+            issues.append("full_text.txt disagrees with ordered page txt")
         compact_text = text.replace(" ", "")
         # 标准号数字应至少出现一次（封面/页眉）；住建部公开正文等无封面扫描件
         # 可能确实不含封面标准号，此时若标题核心汉字已出现则降为 warning。
@@ -763,14 +856,6 @@ def verify_ocr_manifest(mfile: Path) -> tuple[bool, list[str], dict[str, Any]]:
                     issues.append(f"standard number token {num} not found in OCR text")
         if len(substantive_chars(text)) < max(50, m.get("logical_pages", 0) * 20):
             issues.append("too few substantive chars")
-    missing_pages = [
-        p["logical_page"]
-        for p in pages
-        for f in [mfile.parent / "pages" / f"page_{int(p['logical_page']):04d}.txt"]
-        if not f.is_file()
-    ]
-    if missing_pages:
-        issues.append(f"missing page txt: {missing_pages[:10]}")
     empty_nonblank = [
         p["logical_page"]
         for p in pages
@@ -790,6 +875,7 @@ def verify_ocr_manifest(mfile: Path) -> tuple[bool, list[str], dict[str, Any]]:
         "min_page_confidence": m.get("min_page_confidence"),
         "low_confidence_pages": low_conf,
         "rotated_pages": len(m.get("rotated_pages") or []),
+        "rotation_evidence_version": rotation_version,
         "deskewed_pages": len(m.get("deskewed_pages") or []),
         "ok": not issues,
         "issues": issues,
@@ -801,21 +887,39 @@ def verify_ocr_manifest(mfile: Path) -> tuple[bool, list[str], dict[str, Any]]:
 def cmd_verify(args: argparse.Namespace) -> int:
     data = load_sources()
     entries = {e["target_file"]: e for e in (data.get("sources") or []) + (data.get("supplemental_files") or [])}
+    expected = {
+        OCR_DIR / Path(target).stem / "manifest.json": entry
+        for target, entry in entries.items()
+        if isinstance(entry.get("ocr"), dict) and entry["ocr"].get("status") == "complete"
+        and (not args.only or any(args.only.lower() in str(value).lower() for value in (target, entry.get("standard_id"))))
+    }
+    read_only = getattr(args, "read_only", False)
     changed = False
     total = ok = 0
-    for mfile in sorted(OCR_DIR.glob("*/manifest.json")):
+    for mfile in sorted(set(OCR_DIR.glob("*/manifest.json")) | expected.keys()):
         try:
             m = json.loads(mfile.read_text(encoding="utf-8"))
-        except Exception:
+            if not isinstance(m, dict):
+                raise ValueError("manifest must be a JSON object")
+        except (OSError, ValueError) as exc:
+            if mfile in expected or not args.only or args.only.lower() in mfile.parent.name.lower():
+                total += 1
+                print(f"[BAD] {mfile}: unreadable manifest: {exc}")
             continue
-        if m.get("status") != "complete":
-            continue
-        if args.only and args.only.lower() not in str(m.get("target_file", "")).lower() and args.only.lower() not in str(m.get("standard_id", "")).lower():
+        if mfile not in expected and args.only and args.only.lower() not in str(m.get("target_file", "")).lower() and args.only.lower() not in str(m.get("standard_id", "")).lower():
             continue
         total += 1
-        passed, issues, info = verify_ocr_manifest(mfile)
+        if m.get("status") != "complete" or (mfile in expected and m.get("target_file") != expected[mfile]["target_file"]):
+            print(f"[BAD] {mfile}: incomplete manifest or source identity mismatch")
+            continue
+        try:
+            passed, issues, info = verify_ocr_manifest(mfile)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
+            print(f"[BAD] {mfile}: invalid OCR evidence: {exc}")
+            continue
         ok += int(passed)
-        write_json(mfile.parent / "verification.json", {**info, "verified_at": _now()})
+        if not read_only:
+            write_json(mfile.parent / "verification.json", {**info, "verified_at": _now()})
         print(
             f"[{'OK' if passed else 'BAD'}] {m.get('standard_id')} pages={info['logical_pages']} "
             f"blank={info['blank_pages']} chars={info['substantive_chars']} conf={info['mean_confidence_weighted']} "
@@ -826,7 +930,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         for warning in info.get("warnings") or []:
             print("    ~", warning)
         e = entries.get(m.get("target_file"))
-        if e is not None and isinstance(e.get("ocr"), dict):
+        if not read_only and e is not None and isinstance(e.get("ocr"), dict):
             if e["ocr"].get("auto_verified") != passed:
                 e["ocr"]["auto_verified"] = passed
                 e["ocr"]["verified_at"] = _now()
@@ -936,7 +1040,7 @@ def extract_html_images(html_path: Path, only: str | None = None, force: bool = 
         else:
             res, _ = ocr(str(fpath))
         lines = _ocr_lines(res)
-        text = "\n".join(x["text"] for x in lines)
+        text = _line_text(lines)
         (out_dir / f"img_{idx:03d}.txt").write_text(text + "\n", encoding="utf-8")
         confs = [x["conf"] for x in lines]
         obj = {
@@ -959,9 +1063,12 @@ def extract_html_images(html_path: Path, only: str | None = None, force: bool = 
             "chars": len(re.sub(r"\s+", "", text)),
             "ocr_text": text,
             "ocr_lines": lines,
+            "ocr_status": "completed" if text.strip() else "empty",
             "visual_reviewed": False,
             "verified_transcription": None,
         }
+        if not text.strip():
+            obj["ocr_empty_reason"] = "Initial OCR ran on the extracted image and returned no text."
         write_json(out_dir / f"img_{idx:03d}.json", obj)
         assets.append(obj)
         full_lines.append(f"===== img_{idx:03d} | heading={head} | prev={prev} =====\n{text}\n")
@@ -1001,29 +1108,116 @@ def cmd_html(args: argparse.Namespace) -> int:
     return 0
 
 
+def _verify_image_evidence(directory: Path, asset: dict[str, Any], image_sha: str,
+                           retry: dict[str, Any] | None, issues: list[str]) -> None:
+    index = asset["index"]
+    label = f"asset {index}"
+    try:
+        record = json.loads((directory / f"img_{index:03d}.json").read_text(encoding="utf-8"))
+        text = (directory / f"img_{index:03d}.txt").read_text(encoding="utf-8")
+        fields = ("index", "file", "sha256", "ocr_text", "ocr_lines", "chars", "line_count")
+        if record.get("sha256") != image_sha or any(record[key] != asset[key] for key in fields):
+            issues.append(f"{label}: OCR JSON/image/manifest disagree")
+        ocr_text = _line_text(record["ocr_lines"])
+        if (text != ocr_text + "\n" or record["ocr_text"] != ocr_text
+                or record["line_count"] != len(record["ocr_lines"])
+                or record["chars"] != len(re.sub(r"\s+", "", ocr_text))):
+            issues.append(f"{label}: OCR txt and JSON output disagree")
+        if record.get("ocr_status", "completed" if ocr_text.strip() else "empty") != ("completed" if ocr_text.strip() else "empty"):
+            issues.append(f"{label}: initial OCR status disagrees with saved output")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        issues.append(f"{label}: unreadable OCR txt/JSON: {exc}")
+        return
+    transcription = asset.get("verified_transcription")
+    reviewed = asset.get("visual_reviewed") is True and isinstance(transcription, str) and bool(transcription.strip())
+    review_sha = asset.get("reviewed_image_sha256")
+    if asset.get("visual_reviewed") and not reviewed:
+        issues.append(f"{label}: visual review lacks independent transcription")
+    if review_sha is not None and review_sha != image_sha:
+        issues.append(f"{label}: transcription image hash mismatch")
+    if not ocr_text.strip():
+        reason = asset.get("ocr_empty_reason")
+        if not isinstance(reason, str) or not reason.strip() or not reviewed or review_sha != image_sha:
+            issues.append(f"{label}: empty initial OCR lacks a reason and hash-bound visual transcription")
+    if retry is not None:
+        retry_lines = retry["lines"]
+        retry_text = _line_text(retry_lines)
+        padded_text = [_line_text(attempt["lines"]).strip() for attempt in retry.get("padded_attempts", [])]
+        if (retry.get("source_sha256") != image_sha
+                or retry.get("original_size") != [record["width"], record["height"]]
+                or retry.get("text") != retry_text
+                or not retry.get("engine")):
+            issues.append(f"{label}: OCR retry evidence disagrees with original image or recorded lines")
+        elif not retry_text.strip() and not any(padded_text) and not reviewed:
+            issues.append(f"{label}: OCR retry is empty and lacks visual transcription")
+
+
+def _verify_html_manifest(mfile: Path, manifest: dict[str, Any],
+                          expected_source: Path | None) -> list[str]:
+    from bs4 import BeautifulSoup
+
+    issues = []
+    src = ROOT / manifest["html_file"]
+    if (manifest["status"] != "complete" or (expected_source is not None and src != expected_source)
+            or not src.is_file() or sha256_file(src) != manifest.get("source_sha256")):
+        return ["source HTML missing/changed or manifest incomplete"]
+    soup = BeautifulSoup(src.read_text(encoding="utf-8", errors="replace"), "lxml")
+    images = soup.find_all("img")
+    assets = manifest["assets"]
+    if len(images) != manifest["img_count"] or len(assets) != len(images):
+        issues.append("asset count differs from source HTML")
+    if [a["index"] for a in assets] != list(range(1, len(images) + 1)):
+        issues.append("asset indices must independently cover the source HTML in order")
+    retry_path = mfile.parent / "ocr_scale_retry.json"
+    retries = {}
+    if retry_path.exists():
+        for row in json.loads(retry_path.read_text(encoding="utf-8")):
+            index = row["index"]
+            if index in retries or index not in range(1, len(images) + 1):
+                issues.append(f"duplicate or unknown OCR retry asset: {index}")
+            retries[index] = row
+    for asset, image in zip(assets, images):
+        index = asset["index"]
+        if asset.get("status") == "external_or_empty":
+            issues.append(f"asset {index} not embedded")
+            continue
+        filename = asset["file"]
+        fp = mfile.parent / filename
+        if filename != fp.name or fp.stem != f"img_{index:03d}" or fp != ROOT / asset["relative_file"] or not fp.is_file():
+            issues.append(f"asset {index} missing or has an invalid file identity")
+            continue
+        image_sha = sha256_file(fp)
+        img_src = image.get("src", "")
+        if image_sha != asset["sha256"]:
+            issues.append(f"asset {index} image hash mismatch")
+        if img_src.startswith("data:"):
+            if sha256_bytes(base64.b64decode(img_src.split(",", 1)[1])) != image_sha:
+                issues.append(f"asset {index} image does not match embedded HTML data")
+        _verify_image_evidence(mfile.parent, asset, image_sha, retries.get(index), issues)
+    if assets and not any(a.get("visual_reviewed") is True for a in assets):
+        issues.append("no image has visual_reviewed/verified_transcription (key tables must be visually verified)")
+    return issues
+
+
 def verify_html_assets(only: str | None = None) -> tuple[int, int]:
     total = ok = 0
-    for mfile in sorted(HTML_ASSET_DIR.glob("*/assets_manifest.json")):
-        m = json.loads(mfile.read_text(encoding="utf-8"))
-        if only and only.lower() not in str(m.get("html_file", "")).lower():
-            continue
-        issues = []
-        src = ROOT / m["html_file"]
-        if not src.is_file() or sha256_file(src) != m.get("source_sha256"):
-            issues.append("source HTML missing/changed")
-        assets = m.get("assets") or []
-        if len(assets) != m.get("img_count"):
-            issues.append("asset count mismatch")
-        for a in assets:
-            if a.get("status") == "external_or_empty":
-                issues.append(f"asset {a.get('index')} not embedded")
+    expected = {
+        HTML_ASSET_DIR / Path(name).stem / "assets_manifest.json": STANDARDS_DIR / name
+        for name in HTML_FILES if (STANDARDS_DIR / name).is_file() and (not only or only.lower() in name.lower())
+    }
+    for mfile in sorted(set(HTML_ASSET_DIR.glob("*/assets_manifest.json")) | expected.keys()):
+        try:
+            m = json.loads(mfile.read_text(encoding="utf-8"))
+            if mfile not in expected and only and only.lower() not in str(m.get("html_file", "")).lower():
                 continue
-            fp = ROOT / a["relative_file"]
-            if not fp.is_file() or sha256_file(fp) != a.get("sha256"):
-                issues.append(f"asset {a.get('index')} missing/hash mismatch")
-        reviewed = sum(1 for a in assets if a.get("visual_reviewed"))
-        if assets and reviewed == 0:
-            issues.append("no image has visual_reviewed/verified_transcription (key tables must be visually verified)")
+            issues = _verify_html_manifest(mfile, m, expected.get(mfile))
+        except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+            if mfile in expected or not only or only.lower() in mfile.parent.name.lower():
+                print(f"[BAD] {mfile}: unreadable HTML evidence: {exc}")
+                total += 1
+            continue
+        assets = m.get("assets") or []
+        reviewed = sum(1 for a in assets if a.get("visual_reviewed") is True)
         total += 1
         ok += int(not issues)
         print(
@@ -1039,6 +1233,7 @@ def verify_html_assets(only: str | None = None) -> tuple[int, int]:
 
 
 def cmd_verify_all(args: argparse.Namespace) -> int:
+    print("verify-all scope: full-volume OCR manifests and HTML image assets; separate sparse-page audits are excluded")
     rc = cmd_verify(args)
     ok, total = verify_html_assets(args.only)
     print(f"verified HTML asset manifests={ok}/{total}")
@@ -1066,6 +1261,7 @@ def main() -> int:
 
     p_ver = sub.add_parser("verify", help="校验 OCR 输出完整性与覆盖")
     p_ver.add_argument("--only", help="按文件名/标准号子串过滤")
+    p_ver.add_argument("--read-only", action="store_true", help="只检查和输出诊断，不更新本地回执与来源清单")
     p_ver.set_defaults(func=cmd_verify)
 
     p_html = sub.add_parser("html", help="提取 HTML 内嵌图片并 OCR")
@@ -1073,8 +1269,9 @@ def main() -> int:
     p_html.add_argument("--force", action="store_true")
     p_html.set_defaults(func=cmd_html)
 
-    p_all = sub.add_parser("verify-all", help="同时校验 OCR 与 HTML 图表资产")
+    p_all = sub.add_parser("verify-all", help="校验全卷 PDF OCR 清单与 HTML 图片资产")
     p_all.add_argument("--only", help="按文件名/标准号子串过滤")
+    p_all.add_argument("--read-only", action="store_true", help="只检查和输出诊断，不更新本地回执与来源清单")
     p_all.set_defaults(func=cmd_verify_all)
 
     args = parser.parse_args()

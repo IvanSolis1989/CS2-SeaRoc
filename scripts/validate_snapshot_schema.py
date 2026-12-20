@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 import argparse, sys
+from math import inf
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import dump_json, load_json  # noqa: E402
@@ -37,20 +38,60 @@ def _is_int(v) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
+def _full_city_road_graph_issue(roads: list, traffic, report: dict) -> str | None:
+    # Unfiltered traffic.roadsInArea counts the same TrafficRoadQuery used by road_graph
+    # before traffic volume/ranking filters. The graph count alone covers only its radius.
+    if not isinstance(traffic, dict) or "area" not in traffic or traffic["area"] is not None:
+        return "road_graph full coverage requires the unfiltered traffic response (traffic.area=null)"
+    city_roads = traffic.get("roadsInArea")
+    if not _is_int(city_roads) or city_roads < 0:
+        return "road_graph full coverage requires a nonnegative integer traffic.roadsInArea"
+    report["city_traffic_roads"] = city_roads
+
+    entities: set[tuple[int, int]] = set()
+    traffic_roads = 0
+    for offset, edge in enumerate(roads):
+        entity = edge.get("road") if isinstance(edge, dict) else None
+        if not isinstance(entity, dict) or not all(_is_int(entity.get(k)) for k in ("index", "version")):
+            return f"road_graph.roads[{offset}] requires an integer road entity index and version"
+        entity_id = (entity["index"], entity["version"])
+        if entity_id in entities:
+            return f"road_graph.roads[{offset}] repeats road entity {entity_id}"
+        entities.add(entity_id)
+
+        # RoadGraph emits both values for Road components, and null for other networks.
+        if "flowPercent" not in edge or "volume" not in edge:
+            return f"road_graph.roads[{offset}] is missing the flowPercent/volume road classification fields"
+        flow, volume = edge["flowPercent"], edge["volume"]
+        if flow is None and volume is None:
+            continue
+        if not all(_is_num(value) and -inf < value < inf for value in (flow, volume)):
+            return f"road_graph.roads[{offset}] requires numeric flowPercent/volume or both null for other networks"
+        traffic_roads += 1
+
+    report["graph_traffic_roads"] = traffic_roads
+    if traffic_roads != city_roads:
+        return (f"road_graph covers {traffic_roads} distinct traffic roads, but unfiltered "
+                f"traffic.roadsInArea={city_roads}; whole-city traffic road coverage is unproven")
+    return None
+
+
 def _check_coverage(data: dict, requested_scope: str | None = None) -> tuple[list[str], list[str], dict]:
     """Verify limit-style blocks, full required blocks + explicit coverage metadata (fail-closed).
 
     - Every present limit-list block must expose count metadata (totalMatches/returned;
       notifications may use vendor field total) and consistent list length. Missing count
       metadata is COVERAGE_INCOMPLETE, never silently skipped.
-    - road_graph must expose roadsMatched and match len(road_graph.roads).
+    - road_graph must expose roadsMatched and match len(road_graph.roads). For FULL,
+      distinct traffic roads must also match the unfiltered traffic.roadsInArea count.
+      This only verifies coverage of the traffic road query, separate from other networks.
     - FULL scope (declared or requested) must include every block in
       source_contract.FULL_REQUIRED_BLOCKS; a missing block is a blocking
       COVERAGE_INCOMPLETE error and can never be excused by self-declared coverage.complete=true.
     - Matching counts alone do NOT prove full-city completeness. Explicit metadata is required:
       coverage={scope:"full"|"area"|"sample", complete:bool}, or top-level
       coverage_scope/coverage_complete. coverage metadata is only a range declaration, not a
-      completeness proof. Only scope=full + complete=true + all required blocks yields OK;
+      completeness proof. Only scope=full + complete=true + all required checks yields OK;
       area/sample are diagnostic-only and never obtain full-city coverage/build inheritance.
     """
     cov_errors: list[str] = []
@@ -248,6 +289,12 @@ def _check_coverage(data: dict, requested_scope: str | None = None) -> tuple[lis
                     f"{len(sc.FULL_REQUIRED_BLOCKS)} business blocks ({', '.join(sc.FULL_REQUIRED_BLOCKS)})",
                     block,
                 )
+        graph_report = blocks_report.get("road_graph")
+        if graph_report and graph_report["complete"]:
+            detail = _full_city_road_graph_issue(data["road_graph"]["roads"], data.get("traffic"), graph_report)
+            if detail:
+                graph_report.update(complete=False, detail=detail)
+                fail(detail, "road_graph")
 
     coverage_complete = not cov_errors and scope_norm == "full" and complete_decl is True
     status = sc.COVERAGE_OK if coverage_complete else sc.COVERAGE_INCOMPLETE
@@ -266,7 +313,8 @@ def _check_coverage(data: dict, requested_scope: str | None = None) -> tuple[lis
         "blocks": blocks_report,
         "contract": ("coverage={scope:'full'|'area'|'sample', complete:bool} or top-level "
                      "coverage_scope/coverage_complete; full requires scope=full+complete=true+all "
-                     "FULL_REQUIRED_BLOCKS present; metadata is only a range declaration"),
+                     "FULL_REQUIRED_BLOCKS and verified coverage of the traffic road query; "
+                     "metadata is only a range declaration"),
     }
     return cov_errors, cov_warnings, report
 

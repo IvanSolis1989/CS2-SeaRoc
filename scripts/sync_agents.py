@@ -20,6 +20,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_contract as sc  # noqa: E402
+import work_order_lock  # noqa: E402
 
 AGENTS_DIR = ROOT / "docs" / "agents"
 CLAUDE_AGENTS = ROOT / ".claude" / "agents"
@@ -183,9 +184,11 @@ def _raw_tool(t: str) -> str:
 
 
 def _oc_mcp_action(tool: str) -> str:
-    # mcp__<server>__<tool> -> <server>_<tool>; server hyphens are preserved.
+    # Role contracts use shorthand CS2 names; OpenCode uses server + raw MCP name.
     body = tool[len("mcp__"):]
     server, short = body.split("__", 1)
+    if server == "cs2":
+        short = _raw_tool(tool)
     return f"{server}_{short}"
 
 
@@ -221,16 +224,16 @@ def _opencode_rules_for(name: str, a: dict[str, Any]) -> list[dict[str, str]]:
     if any(t in SHELL_TOOLS for t in tools):
         add("shell", "*")
         rules.extend(dict(r) for r in SHELL_DENY_RULES)
-    # CS2 MCP: only builder-ops has the wildcard wildcard allow exception; all
+    # CS2 MCP: only builder-ops has the wildcard allow exception; all
     # other CS2 readers get exact per-tool allow entries after the deny base.
     if "mcp__cs2__*" in tools:
         add("cs2_*", "*")
     for t in tools:
         if t.startswith("mcp__cs2__") and t != "mcp__cs2__*":
-            add(_raw_tool(t), "*")
+            add(_oc_mcp_action(t))
     for t in tools:
         if t.startswith("mcp__cities2-kb__"):
-            add(_oc_mcp_action(t), "*")
+            add(_oc_mcp_action(t))
     return rules
 
 
@@ -260,7 +263,11 @@ def _render_opencode_agent(name: str, a: dict[str, Any]) -> str:
 def _render_claude_agent(name: str, a: dict[str, Any]) -> str:
     desc = a.get("description", name)
     tools = a.get("tools", [])
-    claude_tools = ", ".join(tools)
+    claude_tools = ", ".join(
+        f"mcp__cs2__{_raw_tool(tool)}"
+        if tool.startswith("mcp__cs2__") and tool != "mcp__cs2__*" else tool
+        for tool in tools
+    )
     return f"---\nname: {name}\ndescription: {desc}\nmodel: inherit\ntools: {claude_tools}\n---\n\n{_guarded_prompt(a)}\n"
 
 
@@ -513,25 +520,39 @@ def _agent_tools(agent_name: str) -> set[str]:
         return set()
 
 
-def evaluate_claude_hook(payload: dict[str, Any]) -> dict[str, Any] | None:
-    """Pure evaluation for the Claude Code PreToolUse hook (agent_type aware)."""
+def evaluate_claude_hook(
+    payload: dict[str, Any], *, lock_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Evaluate a Claude Code PreToolUse request without executing the tool."""
     tool = str(payload.get("tool_name") or "")
     tool_input = payload.get("tool_input") or {}
     if not isinstance(tool_input, dict):
         tool_input = {}
     agent_type = str(payload.get("agent_type") or "")
 
-    # 1) CS2 MCP tools: only builder-ops (all CS2 tools) and exact read-only
-    #    whitelists of snapshot-analyst / carto-visual-inspector.
+    # 1) CS2 MCP tools: source allowlists and role limits apply before the lock check.
     if tool.startswith("mcp__cs2__") or tool.startswith("cs2_"):
-        if agent_type == GAME_WRITER and tool.startswith("mcp__cs2__"):
-            return _hook_decision("allow", "builder-ops CS2 write/read allowed under approved work order")
-        if agent_type in ("snapshot-analyst", "carto-visual-inspector") and tool.startswith("mcp__cs2__"):
-            allowed = _agent_tools(agent_type)
-            if tool in allowed:
-                return _hook_decision("allow", f"{agent_type} whitelisted read-only CS2 tool")
+        if not tool.startswith("mcp__cs2__") or agent_type not in (GAME_WRITER, *EXPECTED_CS2_NON_WRITER_USERS):
+            return _hook_decision("deny", "CS2 MCP tools are denied for Main and non-whitelisted roles")
+        raw_tool = _raw_tool(tool)
+        read_only = raw_tool in sc.READ_ONLY_TOOLS
+        if agent_type != GAME_WRITER:
+            allowed = {_raw_tool(name) for name in _agent_tools(agent_type) if name.startswith("mcp__cs2__")}
+            camera_view = agent_type == "carto-visual-inspector" and raw_tool == "cs2_set_camera"
+            if raw_tool in allowed and (read_only or camera_view):
+                return _hook_decision("allow", f"{agent_type} whitelisted CS2 observation tool")
             return _hook_decision("deny", f"{agent_type} is not allowed to call {tool}")
-        return _hook_decision("deny", "CS2 MCP tools are denied for Main and non-whitelisted roles")
+        if read_only:
+            return _hook_decision("allow", "builder-ops whitelisted read-only CS2 tool")
+        if raw_tool not in sc.WRITE_TOOLS:
+            return _hook_decision("deny", "CS2 MCP tool is outside the source allowlists")
+        try:
+            lock = work_order_lock.read_lock(lock_path)
+        except (work_order_lock.LockError, UnicodeError) as exc:
+            return _hook_decision("deny", f"Invalid CS2 work-order lock: {exc}")
+        if lock is None or lock["synthetic"]:
+            return _hook_decision("deny", "builder-ops requires a formal work-order lock with synthetic=false")
+        return _hook_decision("allow", "builder-ops has a valid formal work-order lock record")
 
     # 2) File writes: redteam-auditor is a report-only writer (single path).
     if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
@@ -930,6 +951,13 @@ def build(write: bool = True) -> dict:
             errors.append("opencode.jsonc main build agent missing cs2_* deny rule")
         if any(r.get("action") == "cs2_*" and r.get("effect") == "allow" for r in build_rules):
             errors.append("opencode.jsonc main build agent must not have cs2_* allow")
+        for name in cs2_users:
+            rules = oc_obj.get("agents", {}).get(name, {}).get("permissions", [])
+            actual_actions = {r["action"] for r in rules
+                              if r["effect"] == "allow" and r["action"].startswith("cs2_")}
+            expected_actions = {f"cs2_{_raw_tool(t)}" for t in agents[name]["cs2_tools"]}
+            if actual_actions != expected_actions:
+                errors.append(f"opencode.jsonc {name} CS2 allow rules must match namespaced MCP actions")
         # Bridge host/port forms and common computed port expressions must be covered by deny rules.
         deny_checks = [("top-level", oc_obj.get("permissions", []))]
         for shell_agent in (GAME_WRITER, "snapshot-analyst", "carto-visual-inspector"):

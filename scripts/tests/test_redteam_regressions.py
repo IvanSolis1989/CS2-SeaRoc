@@ -64,7 +64,7 @@ def healthy_rows() -> list[dict]:
     out = []
     for i in range(3):
         out.append({
-            "t": f"2027-0{i + 1}", "save_id": SID, "run_id": RID, "synthetic": True,
+            "t": f"2027-0{i + 1}", "save_id": SID, "run_id": RID, "synthetic": True, "revision": "1",
             "metrics": {"cash": 100000 - i * 10000, "power_reserve_pct": 40 - i,
                         "water_reserve_pct": 40, "garbage_load_pct": 30,
                         "elementary_saturation_pct": 60 + i * 2, "high_rent_pct": 20,
@@ -355,7 +355,10 @@ class P002IdentityIsolationTests(unittest.TestCase):
     def test_p0_02_dashboard_identity_conflicts_block(self) -> None:
         td = self.td
         # 一致基线
-        cp = run_cli("render_planning_map.py", "--input", str(SRC_FIXTURE), "--out-dir", str(td / "maps"),
+        snapshot = td / "dashboard-snapshot.json"
+        snapshot.write_text(json.dumps({**read_fixture(), "save_id": SID, "run_id": RID,
+                                        "synthetic": True, "revision": 1}, ensure_ascii=False), encoding="utf-8")
+        cp = run_cli("render_planning_map.py", "--input", str(snapshot), "--out-dir", str(td / "maps"),
                      "--name", "reg", "--dpi", "60", "--save-id", SID, "--run-id", RID,
                      "--synthetic", "true", "--revision", "1", "--out", str(td / "receipt.json"))
         self.assertEqual(cp.returncode, 0, cp.stderr[:300])
@@ -539,8 +542,12 @@ class P003PermissionAndLockTests(unittest.TestCase):
         self.assertIn("CS2-SeaRoc", root)
         self.assertEqual(dec({"tool_name": "mcp__cs2__build_road", "agent_type": "",
                              "tool_input": {}}), "deny")
-        self.assertEqual(dec({"tool_name": "mcp__cs2__build_road", "agent_type": "builder-ops",
-                             "tool_input": {}}), "allow")
+        with tempfile.TemporaryDirectory() as tmp:
+            decision = sync_agents.evaluate_claude_hook(
+                {"tool_name": "mcp__cs2__cs2_build_road", "agent_type": "builder-ops", "tool_input": {}},
+                lock_path=Path(tmp) / "work-order.lock",
+            )
+            self.assertEqual(decision["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertEqual(dec({"tool_name": "mcp__cs2__build_road", "agent_type": "snapshot-analyst",
                              "tool_input": {}}), "deny")
         self.assertEqual(dec({"tool_name": "mcp__cs2__list_roads", "agent_type": "snapshot-analyst",
@@ -1133,22 +1140,26 @@ class P1RegressionTests(unittest.TestCase):
         # 已修截断的具体回归
         t02 = (REPO / "docs/manual/02-rail-and-transit.md").read_text(encoding="utf-8")
         self.assertFalse([l for l in t02.splitlines() if l.rstrip().endswith("换乘")])
-        self.assertIn("同 hub ≤150 m", t02)
+        self.assertRegex(t02, r"同枢纽跨模式换乘[^\n]*150 m")
+        self.assertIn("平面直线，不能证明通道步行长度", t02)
         t05 = (REPO / "docs/manual/05-zoning-and-housing.md").read_text(encoding="utf-8")
         self.assertIn("1200", t05)
         self.assertFalse(re.search(r"(?<!\d)120(?!\d)", t05))
         self.assertIn("TIA_DEFAULT_MAX_VC=0.85", t05)
         t10 = (REPO / "docs/manual/10-aesthetics-policy-perf.md").read_text(encoding="utf-8")
-        self.assertIn("AUDITED", t10)
-        self.assertNotIn("DRAFT", t10)
+        self.assertRegex(t10, r"(?m)^> 状态：.*DRAFT")
+        self.assertIn("2026-12-20", t10)
+        self.assertIn("2026-12-20 封板", t10)
 
-    def test_index_is_audited_after_human_release_approval(self) -> None:
+    def test_index_distinguishes_current_candidate_and_historical_approval(self) -> None:
         idx = (REPO / "docs/manual/INDEX.md").read_text(encoding="utf-8")
         status_line = idx.splitlines()[2]
-        self.assertIn("AUDITED", status_line)
-        self.assertNotIn("DRAFT", status_line)
+        self.assertIn("DRAFT", status_line)
+        self.assertNotIn("AUDITED", status_line)
         self.assertNotIn("PENDING_REAUDIT", status_line)
-        self.assertIn("2026-12-20", status_line)
+        historical = next(l for l in idx.splitlines() if l.startswith("> 历史审核状态"))
+        self.assertIn("AUDITED", historical)
+        self.assertIn("2026-12-20", historical)
 
     # --- P1 身份切换 fail-closed + reset ---
     def test_p1_identity_switch_fail_closed_with_reset(self) -> None:
@@ -1523,7 +1534,7 @@ class Round2ReviewerBypassTests(unittest.TestCase):
         multi = [dict(rows[0], run_id="R1"), dict(rows[1], run_id="R2"), dict(rows[2], run_id="R3")]
         ts = write_jsonl(self.td / "ts-multi.jsonl", multi)
         # 缺省 run_id 才允许同 save/synthetic/revision 多 run 历史参与预测
-        res = self.run_full(self.healthy, self.blind, "ts-multi", timeseries=ts, run_id=None)
+        res = self.run_full(dict(self.healthy, run_id=RID), self.blind, "ts-multi", timeseries=ts, run_id=None)
         self.assertTrue(res["pipeline_ok"], res["identity_errors"])
         self.assertNotIn("IDENTITY_BLOCKED", res["build_blockers"])
         self.assertEqual(res["steps"]["forecast"]["samples"], 3)
@@ -1541,7 +1552,7 @@ class Round2ReviewerBypassTests(unittest.TestCase):
 
     def test_r2_forecast_cli_rejects_anonymous_mixed_and_invalid_args(self) -> None:
         legal = run_cli("forecast_trends.py", "--timeseries", str(self.ts),
-                        "--save-id", SID, "--synthetic", "true")
+                        "--save-id", SID, "--synthetic", "true", "--revision", "1")
         self.assertEqual(legal.returncode, 0, legal.stderr[:300])
         anonymous = run_cli("forecast_trends.py", "--timeseries", str(self.ts))
         self.assertEqual(anonymous.returncode, 2)
@@ -1558,7 +1569,7 @@ class Round2ReviewerBypassTests(unittest.TestCase):
                             [dict(rows[0]), {"t": "2027-02", "metrics": {"cash": 1}},
                              dict(rows[1], save_id="other-save")])
         cp = run_cli("forecast_trends.py", "--timeseries", str(mixed),
-                     "--save-id", SID, "--synthetic", "true")
+                     "--save-id", SID, "--synthetic", "true", "--revision", "1")
         self.assertEqual(cp.returncode, 2)
         out = json.loads(cp.stdout)
         self.assertFalse(out["ok"])
@@ -1611,7 +1622,10 @@ class Round2ReviewerBypassTests(unittest.TestCase):
         }, ensure_ascii=False), encoding="utf-8")
         cls.dash_maps = cls.td / "dash-maps"
         cls.dash_receipt = cls.td / "dash-receipt.json"
-        cp = run_cli("render_planning_map.py", "--input", str(cls.snap),
+        snapshot = cls.td / "dash-snapshot.json"
+        snapshot.write_text(json.dumps({**cls.healthy, "save_id": SID, "run_id": "run-new",
+                                        "synthetic": True, "revision": 1}, ensure_ascii=False), encoding="utf-8")
+        cp = run_cli("render_planning_map.py", "--input", str(snapshot),
                      "--out-dir", str(cls.dash_maps), "--name", "dash", "--dpi", "60",
                      "--out", str(cls.dash_receipt), "--save-id", SID, "--run-id", "run-new",
                      "--synthetic", "true", "--revision", "1")
@@ -1911,7 +1925,7 @@ class Round2ReviewerBypassTests(unittest.TestCase):
                                  "--save-id", SID, "--synthetic", "true").returncode, 2)
         # forecast_trends: 合法 0 / 匿名 2
         self.assertEqual(run_cli("forecast_trends.py", "--timeseries", str(self.ts),
-                                 "--save-id", SID, "--synthetic", "true").returncode, 0)
+                                 "--save-id", SID, "--synthetic", "true", "--revision", "1").returncode, 0)
         self.assertEqual(run_cli("forecast_trends.py", "--timeseries", str(self.ts)).returncode, 2)
         # run_audit: 全绿放行 0 / 缺 save_id 1
         blind_args: list[str] = []
@@ -2230,7 +2244,7 @@ class Round3ContractRegressionTests(unittest.TestCase):
         dd.mkdir(exist_ok=True)
         snap2 = dd / "snap-rev2.json"
         h2 = copy.deepcopy(self.healthy)
-        h2["revision"] = "2"
+        h2.update(save_id=SID, run_id="run-new", synthetic=True, revision="2")
         snap2.write_text(json.dumps(h2, ensure_ascii=False), encoding="utf-8")
         maps = dd / "maps"
         maps.mkdir(exist_ok=True)
@@ -2375,7 +2389,7 @@ class Round3ContractRegressionTests(unittest.TestCase):
                 row["identity"][field] = other
                 ts_path = write_jsonl(dd / f"fc-conflict-{field}.jsonl", [row])
                 cp_fc = run_cli("forecast_trends.py", "--timeseries", str(ts_path),
-                                "--save-id", SID, "--synthetic", "true")
+                                "--save-id", SID, "--synthetic", "true", "--revision", "1")
                 self.assertEqual(cp_fc.returncode, 2, field)
                 out_fc = json.loads(cp_fc.stdout)
                 self.assertFalse(out_fc["ok"], field)
@@ -2439,6 +2453,163 @@ class Round3ContractRegressionTests(unittest.TestCase):
         self.assertEqual(one["samples"], 1)
         self.assertEqual(one["requested_run_id"], "R2")
         self.assertTrue(one["run_id_filter_applied"])
+
+    def test_r3_full_audit_snapshot_run_id_binds_output_and_keeps_default_history(self) -> None:
+        work = self.td / "snapshot-run-id"
+        work.mkdir()
+        snapshot = work / "raw.json"
+        identity = {"save_id": SID, "run_id": RID, "synthetic": True, "revision": "1"}
+        snapshot.write_text(json.dumps(dict(self.healthy, **identity)), encoding="utf-8")
+        rows = healthy_rows()
+        for row in rows[:2]:
+            row["run_id"] = "prior-run"
+        ts = write_jsonl(work / "samples.jsonl", rows)
+        args = ["--input", str(snapshot), "--profile", "full", "--mode", "finite",
+                "--state-profile", str(work / "no-profile.json"), "--save-id", SID,
+                "--synthetic", "true", "--revision", "1", "--timeseries", str(ts)]
+        for metric in self.blind:
+            args += ["--manual-check-confirm", metric]
+
+        for explicit in (False, True):
+            with self.subTest(explicit=explicit):
+                out = work / f"summary-{explicit}.json"
+                details = work / f"details-{explicit}"
+                run_args = ["--run-id", RID] if explicit else []
+                cp = run_cli("run_audit.py", *args, *run_args, "--out", str(out), "--out-dir", str(details))
+                result = json.loads(out.read_text(encoding="utf-8"))
+                self.assertEqual(cp.returncode, 0, result["build_blockers"])
+                self.assertEqual(result["run_id"], RID)
+                forecast = json.loads((details / "audit_forecast.json").read_text(encoding="utf-8"))
+                self.assertEqual(forecast["identity"]["run_id"], RID)
+                self.assertEqual(forecast["run_id_filter_applied"], explicit)
+                self.assertEqual(forecast["samples"], 1 if explicit else 3)
+                cash = next(item for item in forecast["forecasts"] if item["metric"] == "cash")
+                self.assertEqual(cash["slope_per_step"], 0.0 if explicit else -10000.0)
+                self.assertEqual(bool(forecast["cooldowns"]), not explicit)
+
+        identity.pop("run_id")
+        snapshot.write_text(json.dumps(dict(self.healthy, **identity)), encoding="utf-8")
+        out = work / "summary-missing-run.json"
+        cp = run_cli("run_audit.py", *args, "--out", str(out), "--out-dir", str(work / "blocked"))
+        blocked = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(cp.returncode, 1, cp.stderr)
+        self.assertEqual(blocked["status"], "IDENTITY_REQUIRED")
+        self.assertIsNone(blocked["run_id"])
+        self.assertFalse(blocked["build_allowed"])
+        self.assertIn("MISSING_RUN_ID", blocked["identity_errors"])
+
+    def test_r3_current_timeseries_requires_revision_at_all_cli_entry_points(self) -> None:
+        work = self.td / "timeseries-revision"
+        work.mkdir()
+        identity_args = ["--save-id", SID, "--synthetic", "true"]
+        snapshot = work / "snapshot.json"
+        data = dict(self.healthy)
+        data.pop("revision")
+        snapshot.write_text(json.dumps(data), encoding="utf-8")
+        summary = work / "result.json"
+        details = work / "details"
+        html_path = work / "dashboard.html"
+        for case in ("current", "missing-row", "null-row", "blank-row", "unknown-current"):
+            with self.subTest(case=case):
+                rows = healthy_rows()
+                rows[1]["run_id"] = "prior-run"
+                rows[1]["interventions"][0]["name"] = "prior-run-tax-change"
+                rev_args = ["--revision", "1"] if case != "unknown-current" else []
+                if case == "missing-row":
+                    rows[1].pop("revision")
+                elif case == "null-row":
+                    rows[1]["revision"] = None
+                elif case == "blank-row":
+                    rows[1]["revision"] = "  "
+                ts = write_jsonl(work / "samples.jsonl", rows)
+
+                audit = run_cli("run_audit.py", "--input", str(snapshot), "--profile", "traffic",
+                                "--mode", "finite", "--state-profile", str(self.prof),
+                                "--timeseries", str(ts), "--out", str(summary),
+                                "--out-dir", str(details), *identity_args, *rev_args)
+                audit_result = json.loads(summary.read_text(encoding="utf-8"))
+                audit_forecast = json.loads((details / "audit_forecast.json").read_text(encoding="utf-8"))
+                forecast = run_cli("forecast_trends.py", "--timeseries", str(ts), *identity_args, *rev_args)
+                cli_forecast = json.loads(forecast.stdout)
+                dash = run_cli("render_dashboard.py", "--profile", str(self.prof),
+                               "--audit-summary", str(work / "no-summary.json"),
+                               "--maps-dir", str(work / "no-maps"), "--decisions", str(work / "no-decisions.json"),
+                               "--timeseries", str(ts), "--out", str(html_path), "--run-id", RID,
+                               *identity_args, *rev_args)
+                receipt = self._stdout_receipt(dash)
+                html = html_path.read_text(encoding="utf-8")
+                if case == "current":
+                    self.assertTrue(audit_result["identity_ok"], audit_result["identity_errors"])
+                    self.assertEqual((forecast.returncode, dash.returncode), (0, 0))
+                    for result in (audit_forecast, cli_forecast):
+                        self.assertEqual(result["samples"], 3)
+                        self.assertTrue(result["cooldowns"])
+                    self.assertIn("prior-run-tax-change", html)
+                    continue
+
+                self.assertEqual((audit.returncode, forecast.returncode, dash.returncode), (1, 2, 1))
+                self.assertFalse(audit_result["build_allowed"])
+                self.assertEqual(audit_result["status"], "IDENTITY_BLOCKED")
+                for result in (audit_forecast, cli_forecast):
+                    self.assertIn("MISSING_REVISION", " ".join(result["identity_errors"]))
+                    self.assertEqual(result["forecasts"], [])
+                    self.assertEqual(result["cooldowns"], [])
+                self.assertEqual((receipt["forecasts"], receipt["cooldowns"]), (0, 0))
+                self.assertNotIn("prior-run-tax-change", html)
+                dash_code = ("TIMESERIES_CURRENT_REVISION_UNKNOWN" if case == "unknown-current"
+                             else "TIMESERIES_IDENTITY_UNKNOWN")
+                self.assertIn(dash_code, [item["code"] for item in receipt["identity_issues"]])
+                self.assertEqual(receipt["current_revision"], None if case == "unknown-current" else "1")
+
+    def test_r3_full_audit_requires_current_revision_even_without_history(self) -> None:
+        fixture = dict(self.healthy)
+        fixture.pop("revision")
+        snapshot = self.td / "revisionless.json"
+        snapshot.write_text(json.dumps(fixture), encoding="utf-8")
+        result = self.td / "revisionless-result.json"
+        args = ["--input", str(snapshot), "--state-profile", str(self.prof), "--mode", "finite",
+                "--timeseries", str(self.td / "no-history.jsonl"), "--out", str(result),
+                "--out-dir", str(self.td / "revisionless-details"), "--save-id", SID,
+                "--run-id", RID, "--synthetic", "true"]
+        for metric in self.blind:
+            args += ["--manual-check-confirm", metric]
+
+        full = run_cli("run_audit.py", "--profile", "full", *args)
+        self.assertEqual(full.returncode, 1, full.stderr)
+        blocked = json.loads(result.read_text(encoding="utf-8"))
+        self.assertEqual(blocked["status"], "IDENTITY_REQUIRED")
+        self.assertFalse(blocked["identity_ok"])
+        self.assertFalse(blocked["build_allowed"])
+        self.assertIn("MISSING_REVISION", blocked["identity_errors"])
+
+        current = run_cli("run_audit.py", "--profile", "full", "--revision", "1", *args)
+        self.assertEqual(current.returncode, 1, current.stderr)
+        assessed = json.loads(result.read_text(encoding="utf-8"))
+        self.assertTrue(assessed["identity_ok"], assessed["identity_errors"])
+        self.assertEqual(assessed["steps"]["forecast"]["status"], "NO_DATA")
+
+        diagnostic = run_cli("run_audit.py", "--profile", "probe", *args)
+        probe = json.loads(result.read_text(encoding="utf-8"))
+        self.assertIn("schema", probe["steps"], diagnostic.stderr)
+        self.assertFalse(probe["build_allowed"])
+
+    def test_r3_forecast_cli_rejects_interventions_without_row_identity(self) -> None:
+        inp = self.td / "unbound-interventions.json"
+        rows = healthy_rows()
+        events = rows[1].pop("interventions")
+        inp.write_text(json.dumps({"series": rows, "interventions": events}), encoding="utf-8")
+        args = ["--input", str(inp), "--save-id", SID, "--synthetic", "true", "--revision", "1"]
+        blocked = run_cli("forecast_trends.py", *args)
+        self.assertEqual(blocked.returncode, 2, blocked.stderr)
+        result = json.loads(blocked.stdout)
+        self.assertIn("UNBOUND_INTERVENTIONS", " ".join(result["identity_errors"]))
+        self.assertEqual(result["cooldowns"], [])
+
+        rows[1]["interventions"] = events
+        inp.write_text(json.dumps({"series": rows}), encoding="utf-8")
+        current = run_cli("forecast_trends.py", *args)
+        self.assertEqual(current.returncode, 0, current.stderr)
+        self.assertTrue(json.loads(current.stdout)["cooldowns"])
 
     def test_r3_six_independent_cli_identity_conflict_invalid_synthetic_and_legacy_diagnostic(self) -> None:
         conflict_data = read_fixture()

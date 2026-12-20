@@ -1,6 +1,7 @@
 # 规划院手册总路由 INDEX
 
-> 审核状态：**AUDITED / 已封板**（2026-12-20 人类市长验收并批准封板；独立 `redteam-auditor` 五维复核 P0=0、P1=0，剩余 P2 为非阻断 advisory；已按 `docs/standards/TAXONOMY_REVIEW.md` 重组为 15 本分册/19 席；全本阅读台账 `docs/standards/READING_LEDGER.json`、转换卡 `docs/standards/CS2_CONVERSION_MAP.md`、审计记录 `logs/manual-audit-report.md`。后续任何标准/脚本/分册变更仍须触发五维审计并重新封板。）
+> 当前审核状态：**DRAFT / 本轮修订候选**。复核目标为本机 Steam build `26983845`（1.7.0f1），见 [本机版本证据](../research/cs2-build-26983845.md) 与 [原文及复核记录](../standards/ARCHIVE_REVIEW.md)。实机验收与封板由市长另行决定。
+> 历史审核状态：**AUDITED / 已封板**。2026-12-20 人类市长批准上一离线版本，独立 `redteam-auditor` 当时报告 P0=0、P1=0。原批准和剩余披露见 `logs/manual-audit-report.md`。全本阅读台账和转换卡仍在 `docs/standards/`。
 > 加载纪律：严禁通读全部分册；先查本页，按工种仅加载 1–2 本对应分册。1 格 = 8 m，最大可生长地块 6×6 格。[机制: cities2-kb]
 > **CS2 适配铁律（固化）**：手册只写 CS2 真正模拟、能对应游戏面板/快照字段/`scripts/` 工具的机制、规则与概念；CS2 不模拟的现实工程/施工/设备/无字段指标（管道埋深、配筋、压实度、消防水压、dB(A) 直判、L/(人·d) 等）**不得写入手册**。标准/论文入册前必须先按 `docs/standards/COLLATION_RULES.md` 完成全本阅读台账（`READING_LEDGER.json`）与转换卡（`CS2_CONVERSION_MAP.md`）；无法转换的标 `excluded_non_cs2` / `参考概念`。
 > 行限政策（软区间）：分册建议 **200–500 行**，仅作编写建议、不是硬门禁；**严禁为凑行数截断句子或砍关键阈值**，内容与阈值完整性优先于篇幅。
@@ -14,7 +15,7 @@
 | 03 | 03-active-and-parking.md | active-parking-agent | 3×3 超级街区、慢行/过街/自行车、路内停车与寻泊、P+R、15 分钟可达性 |
 | 04 | 04-freight-and-ports.md | freight-logistics-agent | 陆路货运：货车/货运铁路/物流园区/仓储/重卡禁行/陆侧集疏运（港口机场本体归 14） |
 | 05 | 05-zoning-and-housing.md | landuse-housing-agent | 用地/区划类型密度、地价/租金、住房阶梯/无家可归、生活圈配建、TIA、增长时序 |
-| 06 | 06-economy-and-fiscal.md | economy-fiscal-agent | 预算/OPEX/CAPEX、税费/服务费/补贴/贷款、公司经济、需求与就业、地价税概念 |
+| 06 | 06-economy-and-fiscal.md | economy-fiscal-agent | 预算/OPEX/CAPEX、分类税费/服务费/补贴/贷款、公司经济、需求与就业 |
 | 07 | 07-utilities-lifelines.md | utilities-grid-agent | 电力、给排水、污水、垃圾、邮政、电信、卫星站、市政冗余与养护 |
 | 08 | 08-society-and-services.md | public-services-agent | 教育/科研、医疗/殡葬、福祉/幸福度、公共服务覆盖、公园休闲容量、人口结构 |
 | 09 | 09-ecology-and-resilience.md | eco-resilience-agent | 空气/水/土/噪声污染、蓝绿/通风、气候季节、自然灾害风险与空间韧性 |

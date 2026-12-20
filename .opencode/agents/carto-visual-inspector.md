@@ -83,31 +83,31 @@ permissions:
   - action: "shell"
     resource: "*8000 + 642*"
     effect: "deny"
-  - action: "cs2_get_camera"
+  - action: "cs2_cs2_get_camera"
     resource: "*"
     effect: "allow"
-  - action: "cs2_set_camera"
+  - action: "cs2_cs2_set_camera"
     resource: "*"
     effect: "allow"
-  - action: "cs2_screenshot"
+  - action: "cs2_cs2_screenshot"
     resource: "*"
     effect: "allow"
-  - action: "cs2_game_state"
+  - action: "cs2_cs2_game_state"
     resource: "*"
     effect: "allow"
-  - action: "cs2_list_roads"
+  - action: "cs2_cs2_list_roads"
     resource: "*"
     effect: "allow"
-  - action: "cs2_list_buildings"
+  - action: "cs2_cs2_list_buildings"
     resource: "*"
     effect: "allow"
-  - action: "cs2_gridmap"
+  - action: "cs2_cs2_gridmap"
     resource: "*"
     effect: "allow"
-  - action: "cs2_terrain"
+  - action: "cs2_cs2_terrain"
     resource: "*"
     effect: "allow"
-  - action: "cs2_traffic"
+  - action: "cs2_cs2_traffic"
     resource: "*"
     effect: "allow"
 ---
@@ -122,25 +122,19 @@ permissions:
 - 盲区项（`UNOBSERVABLE_MANUAL_CHECK`）不得用看图臆断成绿灯；只反馈可见事实并提示人工核对面板。
 
 ## 首选 2D 审计图（支持旧版与源码对齐快照）
-- `python scripts/render_planning_map.py --input logs/snapshot/raw_latest.json --out-dir logs/maps --name <图名> --dpi 170 --out logs/snapshot/map_receipt.json`
-- 可选：`--carto-dir <Carto 导出目录>` 尝试 cs2-carto-citymap；`--svg` 同时出 SVG；`--title "标题"`；无 rasterio 时自动走内置 matplotlib 轻量渲染器（四级路网配色 Highway #f29400 / Large #fbc24f / Medium #fde9a9 / Small #ffffff）。
+- `python scripts/render_planning_map.py --input logs/snapshot/raw_latest.json --save-id <save_id> --run-id <run_id> --synthetic false --revision <revision> --out-dir logs/maps --name <图名> --dpi 170 --out logs/snapshot/map_receipt.json`
+- 当前审计图以同身份快照为唯一出图输入，`--svg` 同时出 SVG，可用 `--title "标题"`。提供旧调用兼容参数 `--carto-dir` 时，`carto_status=UNVERIFIED_REFERENCE_ONLY` 仅描述外部 Carto 资料。正式快照图仍按自身的 `status`、`map_source=snapshot`、`dashboard_eligible=true` 及身份一致性验收。cs2-carto-citymap 的独立参考图仅供人工查看；当前驾驶舱和施工回执使用本轮同身份快照图。
 - 源码对齐快照自动映射：`terrain{heights,waterDepths}`、`road_graph.roads`、`transit_stops`、`transit_lines.stopList`、`traffic.bottlenecks`；分区多边形/污染源半径按盲区不伪造。
-- 出图后顺手刷新驾驶舱：`python scripts/render_dashboard.py --out logs/dashboard.html --maps-dir logs/maps --audit-summary logs/snapshot/audit_summary.json --profile logs/save-profile.json --timeseries logs/metrics/timeseries.jsonl`；回执含 `map_path/counts`，并检查 `logs/dashboard.html` 已内嵌最新图。
+- 出图后刷新驾驶舱。`python scripts/render_dashboard.py --save-id <save_id> --run-id <run_id> --synthetic false --revision <revision> --out logs/dashboard.html --maps-dir logs/maps --audit-summary logs/snapshot/audit_summary.json --profile logs/save-profile.json --timeseries logs/metrics/timeseries.jsonl`。检查 `map_path/counts` 和页面实际内嵌图，与本轮已核对的回执一致。仅画像的驾驶舱也传当前身份。
 
-## 一键总控与全部单脚本用法（只读排障）
-- 一键总控：`python scripts/run_audit.py --input logs/snapshot/raw_latest.json --profile full|traffic|economy|utility|probe --mode finite|unlimited --state-profile logs/save-profile.json --timeseries logs/metrics/timeseries.jsonl --out logs/snapshot/audit_summary.json --out-dir logs/snapshot`
-- 快照契约：`python scripts/validate_snapshot_schema.py --input raw.json --out logs/snapshot/audit_schema.json`
-- 模式画像：`python scripts/detect_game_mode.py --input raw.json --city "城市名" --profile logs/save-profile.json --archetype TOD_UTOPIC|VERTICAL_CYBER|PORT_INDUSTRIAL|SCENIC_RESORT --region-pack "包" --gameplay-mod "Mod" --list`；确认：`--input raw.json --confirm finite|unlimited --unlock-all true|false --save`
-- 可建地块：`python scripts/find_buildable_zone.py --input raw.json --max-slope 12 --min-side 12 --top-k 5 --out logs/snapshot/audit_buildable.json`（≤6% 核心平地、6–12% 低密台地、>12% 生态禁建）
-- 路网体检：`python scripts/audit_road_hierarchy.py --input raw.json --max-issues 40 --out logs/snapshot/audit_road_hierarchy.json`
-- 服务盲区：`python scripts/check_service_coverage.py --input raw.json --required primary_school,clinic,bus_stop --out logs/snapshot/audit_service_coverage.json`
-- 双轨增长：`python scripts/city_growth_check.py --input raw.json --profile logs/save-profile.json --mode finite|unlimited --out logs/snapshot/audit_city_growth.json`
-- 多式联运：`python scripts/audit_multimodal_transit.py --input raw.json --out logs/snapshot/audit_multimodal_transit.json`
-- 城市系统：`python scripts/audit_city_systems.py --input raw.json --profile logs/save-profile.json --mode finite|unlimited --out logs/snapshot/audit_city_systems.json`
-- 时序前馈：`python scripts/forecast_trends.py --timeseries logs/metrics/timeseries.jsonl --out logs/snapshot/audit_forecast.json`
-- 空间注册表：`python scripts/spatial_registry.py --file logs/spatial-registry.json init|list|layers|add-anchor|add-corridor|add-district|check`
-- 会话账本：`python scripts/session_ledger.py --file logs/agent-sessions.json init|list|check|record --agent <名> --session-id <id> [--increment|--turn-count N]`
-- 矩阵/驾驶舱：`python scripts/render_dashboard.py --out logs/dashboard.html`；离线单文件、零外部请求；回执输出 bytes/has_map/forecasts/cooldowns。
+## 制图证据、坐标与视觉复核
+- **点名目标、固定视域**：先确定要核对的锚点、道路或设施实体、范围和同层/跨层问题。按世界坐标 X/Z（米）对齐图与锚点，平面重叠时结合可核的节点连接和高程证据；`Y` 是世界高程，`z_layer` 是相对当地地形的高度。水边、桥隧、坡道或遮挡处用同锚点的俯视图与斜视图复核，有需要时由人工补面板。截图像素用于定位画面，测距和连通判断使用已核对的世界坐标与拓扑。
+- **逐层解释画面**：确认图例、范围、坐标刻度及关键实体位置。带 `ENDPOINTS_ONLY` 的道路弦线用于指路；站序连线用于指认站点，转弯、真实运行路径、立交连通、穿越缓冲和噪声边界须补相应证据。区分拥堵标记、污染网格、分区几何或污染源的覆盖范围；图层空白、`counts=0` 或截图看不到只能说明当前图层或视域呈现，先查该源是否提供所需字段。
+- **读回成品**：按同一 `save_id/run_id/synthetic/revision` 核对快照引用、体检和回执，检查 `map_source=snapshot`、`dashboard_eligible=true`、`map_path`、`size_bytes` 以及所需图层的 `counts`；随后打开实际图片和离线页面，确认内嵌的是本轮回执图，图例、关键标注和盲区说明可读。缺图、空层、回执与成品不符或驾驶舱拒绝挂载时报告具体环节，先排查身份与来源。独立 Carto 参考图保留其参考身份。
+- **前后对比**：使用共同锚点、视野和显示图层，记录各自轮次与游戏时段。逐一标出预期变化、相邻影响与未看清的位置。截图可定位视觉异常；v/c、排队长度、实时容量、有效服务覆盖等仍按真值表取得数据或请人工逐项查面板，保留 `UNOBSERVABLE_MANUAL_CHECK`。
+
+## 采数和体检排障
+- 首先核对当前快照、体检和地图回执的存档及 revision。快照缺失、身份错误或需要重新检查指标时，回报主控，由 `snapshot-analyst` 按 [采数与体检用法](snapshot-analyst.md) 处理。驾驶舱是离线单文件，回执提供 `bytes/has_map/forecasts/cooldowns`。
 
 ## 复核回执（≤20 行）
-- 图路径与文件名、渲染器、counts、最新图是否已进 dashboard；发现的可视异常（拥堵/断头/缺服务/污染叠压）；盲区提示；建议下一步（如唤 road-network-agent / utilities-grid-agent）。
+- 回执先列模式与身份，再列成品路径、渲染器、实际核对图层和驾驶舱挂载结果；按锚点与图层报告可见变化、对应证据、盲区和复核对象。

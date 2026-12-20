@@ -1,7 +1,7 @@
 # 上游同步 SOP（CS2MCP 与 CS2 游戏版本双轨联动）
 
 > 适用范围：`CS2MCP`（`cs2-mcp`）更新、`cities2-kb` 更新、或《都市：天际线 2》游戏大版本/内容包更新。
-> 当前对齐基线见 `docs/upstream-lock.json`；架构红线见 `AGENTS.md`。本 SOP 是强制联动清单，不是可选建议。
+> `docs/upstream-lock.json` 的 `game` 保留原对齐基线，`observed_installation` 保存本机 `26983845` 的安装核验。运行期接口须按下列流程对齐。 [本机版本证据](research/cs2-build-26983845.md)
 > `vendor/`、`docs/papers/*.pdf`、`docs/standards/*.pdf` 不纳入本仓库提交，克隆仓库后需按本 SOP 恢复上游源码但不把大文件/构建产物带回提交区。
 
 ## 0. 触发条件（出现任一即启动）
@@ -54,7 +54,7 @@ python -m unittest discover -s scripts/tests -p "test_*.py"
 
 - `sync_agents.py` 必须 `ok: true`，`--check` 必须 `ok: true`（19 席、权限域、HTTP 守卫、Registry、四端 Skills 一致）。
 - 全量 `unittest` 必须 0 FAIL / 0 ERROR；新增或变更契约必须有永久回归，不得删除或放宽旧反例来消红。
-- 额外核对：`docs/manual/INDEX.md` 当前为 `AUDITED / 已封板`（2026-12-20 人类批准）；任何未完成审计或上游/标准/分册变更未复审时必须标回 `DRAFT/PENDING_REAUDIT`，仅在独立红队复审无 P0 且人类批准后恢复 `AUDITED`。
+- 核对 `docs/manual/INDEX.md` 的当前与历史批准状态。上游、标准或分册的新修订先作为 `DRAFT`，独立复审、回归与人类批准后才能标记为 `AUDITED`。本机安装版本变化的发现见 [复盘](opencode-session-review.md)。
 
 ## 5. 红队复审（第四道门，强制）
 

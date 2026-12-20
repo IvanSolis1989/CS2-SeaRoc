@@ -12,7 +12,7 @@
 |---|---|---|---|
 | `[kb: page_id §section]` | 本地 cities2-kb Wiki 语料：`vendor/Cities2-MCP/cities2_mcp/data/index/{pages,chunks}.jsonl`（上游 `cities2-docs`） | 148 页 / 1320 chunks；manifest `generated_at=2026-12-05`，`current_game_version=1.7.0f1`；CC-BY-SA-3.0 | 正文引用 page_id 与章节。单页自带“last verified version”标签不一致：`services/economy/policies/zoning/climate` 等多标 1.0，`service-buildings` 标 1.5/1.6，`map-creation-*` 标 1.6 已验证，补丁页到 1.7。**旧页与补丁冲突时以较新补丁页/research 为准**。 |
 | `[kb-research: page_id §section]` | 本地 research 语料：`vendor/Cities2-MCP/cities2_mcp/research_data/index/{pages,chunks}.jsonl`（25 篇开发者日志/官方直播整理） | 221 chunks；最新报告 2026-07-23；MIT | 用于解释机制意图与版本变化；与更新补丁冲突处以更新补丁为准。 |
-| `[enc: entry_id]` | 安装版游戏百科缓存：`<USER_HOME>/AppData/Local/Cities2-MCP/cache/game-encyclopedia/entries.jsonl`（从安装版 `Locale.cok` 抽取） | 230 entries；元数据无 build_id/版本字段；条目以基础玩法术语为主，**不含** 1.7 Park District/Park Adventures 新条目 | 用于基础术语与操作说明交叉核对；不作为新 DLC 机制的唯一依据。 |
+| `[enc: entry_id]` | 从本机 `Game/Locale.cok` 读取的百科条目。旧缓存与安装文件来源分别核对 | `26983845` 基础文件含休闲、休闲多样性、公园分区及类型、教育路径和地价相关词条 | 术语与界面文字须结合对应 build、补丁、资产或工具说明确认实际行为。基础语言包中可出现尚未取得授权的 DLC 文案。 [本机哈希及版本](cs2-build-26983845.md) |
 | `[repo: docs/research/cs2-traffic-mechanics.md §x]` | 本仓已完成的交通机制研究（含 `Game.dll` 只读元数据/IL、CS2MCP 源码行号、补丁核对） | 2026-12-19；DLL 2026-11-11（该文记录） | 交通/信号/车道/养护/寻路引用此底稿，不重复逆向。 |
 | `[doc: ...]` / `[code: ...]` | 仓库契约：`docs/capability-truth-matrix.md`、`scripts/source_contract.py`、各 `scripts/*.py`、`docs/manual/INDEX.md`、`docs/standards/TAXONOMY_REVIEW.md` | 45 只读工具 / 38 写工具；81 指标 = 36 源码直读 + 21 间接推算 + 24 盲区 | 字段名、盲区与工具代理口径来源；脚本阈值属规划院 T4 代理，**不是游戏原生常量**。 |
 | `[未确认]` | 语料/工具/百科未给出可靠证据，或版本敏感尚无当前版本复核 | — | 不得在手写分册中写成游戏硬规则或精确数值。 |
@@ -51,10 +51,22 @@
 4. **版本更新多以“免费补丁改基础系统 + 付费包加资产/玩法模块”组合落地**：Bridges & Ports、Park Adventures 改变玩法机制；Supply Chains/Skyscrapers/City Stations/Office Evolution 等 CCP 主要加签名建筑/服务建筑/成长型资产/升级，不另起一套底层的生产/交通/区划系统（但会通过签名建筑全局效果影响效率/进出口/旅游等）。
 5. **灾害现状**：本地语料只确认基础版自然灾害 **Forest fire / Hail storm / Tornado**（开局/读档可开关），并确认水体模拟导致的水损/“Flood alert”通知识别；**未发现独立“Flood/洪水灾害事件”或“Earthquake/地震”机制证据**。
 6. **政策总量**：基础 + 补丁可核对的 city/district/building 政策共 16 条（City 6、District 9、Building 1），Park Adventures 另有 26 条公园（Park District）政策（本地语料只列名称，逐条效果未公开）。
-7. **交通可控边界**：信号灯是“自动逻辑 + 玩家选择路口控制模式（灯/无灯/全向停/默认）”，没有逐路口配时/相位/绿波 UI；限速由道路资产档位 + 少数政策决定，没有任意逐路段限速；U 形掉头/选道/寻路距离由补丁动态调参。`[repo: docs/research/cs2-traffic-mechanics.md §0/§5/§11]`
+7. **交通可控边界**：锁定 MCP 暴露节点的灯、无灯、全向停、默认四种控制模式，游戏信号仍由自动逻辑运行。可查看的路口与道路控制须分别核对资产和界面。限速由道路资产档位及实际可选政策决定，车道选择与寻路随补丁变化。`[repo: docs/research/cs2-traffic-mechanics.md §0/§5/§11]`
 8. **可观测缺口是硬约束**：CS2MCP 只读 45 工具、81 指标中 **24 项为 `[当前盲区/人工盯面板]`**（v/c、排队、车道/限速、冬季峰值/光伏拆分、变电站负载、逐线日客流、企业盈亏/租金投诉、福祉因子、教育容量/在校、企业利润、资源剩余%/枯竭、休闲容量、气象/温度等）。必须用 `UNOBSERVABLE_MANUAL_CHECK` + 人工面板提示，不得以 0 伪装绿灯。`[doc: docs/capability-truth-matrix.md §0/§2.3]`
 9. **Park Adventures 落地内容**（1.7.0f1，2026-12-02）：Park District、公园门票/员工/维护预算、访客星级（Appeal、Amenities、Crowdedness、Convenience、Value for Money、Maintenance）、公园 Exp/等级解锁、环境耐受（噪声/空气/地面污染）、5 类新休闲类型、26 条公园政策；同时基础版 1.7 已重做休闲与公园维护。
 10. **主责重排**：旧 10 册的 01/02/04/06/08/09/10 被拆分或重划，新 11/12/13/14/15 承接原先散落的产业资源、旅游休闲、公共安全应急、航空水运、交通控制。详见 §10。
+
+### 0.4 跨专业的机制与鉴别
+
+| 机制链 | 诊断时要区分的原因 | 联查接口与依据 |
+| --- | --- | --- |
+| 道路拓扑、出行方式与目的地 | 新接线既能改善片区连通，也可能让城外过境交通改走城区。先确认本地出入口、外联方向和替代路径，再判断瓶颈是否只是移到下游。 | 01／02／03／04／15。路网、交通切片及线路在车证据各自保留。 [交通 AI](https://www.paradoxinteractive.com/games/cities-skylines-ii/features/traffic-ai) |
+| 工作、消费、入学、就医与居民位置 | 居民同时可能是劳动力、顾客与服务使用者。岗位结构错配、服务无容量、入口连通差都可能伴随低客流。用职业、分区、可达及面板容量解释，避免由地图上有建筑推出已被服务。 | 05／06／08／11／13。劳动力与栅格稳定同轮，学校/医疗数据按实际能见度。 [居民模拟](https://www.paradoxinteractive.com/games/cities-skylines-ii/features/citizen-simulation-lifepath) |
+| 资源供应、企业经营与实际运输 | 当前供需缺口只说明一种资源经济信号。缺原料、缺合适劳动力、配送入口阻塞与顾客不足可表现为不同环节受压。至少在资源、岗位和实际货运路径中找到能区别的证据，才改供应、路网或税费。 | 04／06／11／14。`production` 与瞬时载荷不互相代替；装卸与港区设施按实际资产。 [经济与生产](https://www.paradoxinteractive.com/games/cities-skylines-ii/features/economy-production) · [桥梁与港口](https://www.paradoxinteractive.com/games/cities-skylines-ii/news/bridges-and-ports-now-available) |
+| 生命线、连通性、费率与服务反馈 | 全市总能力、局部连通、进口或派车条件会分别影响实际供应。服务费变化会改变负荷和收支，处置前先确认瓶颈属于产能、联网还是使用情况，避免按全市均值推断一栋楼已接入。 | 06／07／08／09。对照生产、消费、实际满足和贸易量；设备余量与环境盲区按板块复核。 [城市服务及政策](https://www.paradoxinteractive.com/games/cities-skylines-ii/features/city-services-districts-policies) |
+| 游客吸引、路径停留、实际访客与养护 | 1.7 免费版中休闲场所可显示当前访客、容量，吸引力还受效率影响。低访客可能来自维护、路径、停留选择或观察时点；拥挤可能只在相关时段。先看容量与效率，再扩大设施。付费园区收费能力按实际授权核对。 | 02／05／06／08／12。访客数、休闲吸引力和旅游吸引力分项，MCP 盲区由场所面板补足。 [1.7 免费更新](https://www.paradoxinteractive.com/games/cities-skylines-ii/news/park-adventures-free-update) |
+| 停车、慢行与服务响应 | 有步道或停车资产只说明可选设施。目的地入口断线、候车点阻塞、穿行或服务绕路可能共现。先对照接入警告、可达路径与影响对象，然后选择路侧、分区或公共交通措施。 | 01／02／03／08／13／15。核对选址图与小范围对照，保留道路控制及消防专员交接。 [交通 AI](https://www.paradoxinteractive.com/games/cities-skylines-ii/features/traffic-ai) · [本机补丁证据](cs2-build-26983845.md) |
+| 图面可视与模拟时钟 | 帧率、画质、模组显示、选择的模拟速度、实际时钟前进和自动暂停各自取证。样本如果只在暂停状态或不同速度取得，不能用它比较通行量、需求变化或施工前后性能。 | 02／07／10／15 与平台席。实际模拟状态见能力表，图面复核保留同修订地图及来源。 [接口能力表](../capability-truth-matrix.md) |
 
 ---
 
@@ -66,7 +78,7 @@
 
 - **模拟内容**：道路提供可建设区划格、步行/车行网络与预制的水电管线通道；路况随车辆通行衰减→车速降低、事故概率提高；Road Maintenance Depot 派维护车修路、除雪、清事故残骸/车辆残骸；道路等级/车道/单行/不对称/限速由道路资产决定；有专门停车道路与停车巷；路口可设灯/停牌/禁转标志；事故、天气、灾害影响道路。`[kb: services §List of services/Roads; roads §Road services/Road maintenance depot; enc: roadmaintenancedepot, roadservices, roadsidedecorations; repo: cs2-traffic-mechanics.md §3/§4/§6]`
 - **可观测**：Roads InfoView（路况 Bad/Red–Good/Green、维护车、停车可用性/停车收入 ₡/月）；Traffic InfoView（全城流量%与分时图）；MCP `cs2_traffic`（cityTrafficFlowPercent、cityTrafficVolume、worstRoads、congestedRoads{before50/before25}、bottlenecks{count,lanes,items}）、`cs2_vehicles`（driving/stopped、byType、queueHeads、deadlocks）、`cs2_road_graph`（road prefab/start/end/length/flowPercent/volume、junction trafficLights/roundabout/outsideConnection）、`cs2_list_roads`；脚本 `audit_road_hierarchy.py`（拓扑/割边割点/过境捷径/开口/短路段）、`run_audit.py`。**盲区**：`traffic_v_c_queue_lanes_speed`（无 v/c、排队米数、车道数、限速字段；曲线仅端点 `ENDPOINTS_ONLY`）。`[doc: docs/capability-truth-matrix.md §1–2]`
-- **规划可控动作**：选道路资产/升级（更换、添加/移除车道、人行道、停车、带隔音屏障/树/中央绿化、公交/电车轨道等）；建/拆/改线、桥隧高架、单行方向（1.7 反向车道/Replace Flip）；路口控制 `lights/nolights/stop/default`；道路附件（禁左/禁直/禁右、Stop Sign、斑马线、宽人行道、隔音屏障等）；建维护库/服务预算；停车费/区政策；禁行政策。`[kb: roads §Road construction and tools/Road services][kb: patch-1-7 §Base Game Changes > Gameplay][repo: cs2-traffic-mechanics.md §2–4][code: scripts/source_contract.py WRITE_TOOLS]`
+- **规划可控动作**：选道路资产/升级（更换、添加/移除车道、人行道、停车、带隔音屏障/树/中央绿化、公交/电车轨道等）；建/拆/改线、桥隧高架、单行方向（1.7 反向车道/Replace Flip）；锁定 CS2MCP 路口控制 `lights/nolights/stop/default`；道路附件（禁左/禁直/禁右、Stop Sign、斑马线、宽人行道、隔音屏障等）；建维护库/服务预算；停车费/区政策；禁行政策。`[kb: roads §Road construction and tools/Road services][kb: patch-1-7 §Base Game Changes > Gameplay][repo: cs2-traffic-mechanics.md §2–4][code: scripts/source_contract.py WRITE_TOOLS]`
 - **不模拟的工程细节**：路面结构层/沥青配比/压实度/路基承载力、桥梁结构计算/荷载等级/净空、隧道通风消防工程、道路排水设计、施工工期与资本化、HCM 服务水平/通行能力公式、信号配时秒数/相位方案、路段任意限速值、现实交通影响评价审批程序。
 - **主责**：01（路网骨架/等级/几何/Z 轴/曲线保真/桥隧）；15（路口与信号、车道/单行/限速政策、事故与养护、寻路行为）；03（路内停车/自行车/步行）；04（货运走廊与重卡禁行联动）；09（道路噪声/污染退界）。
 
@@ -524,7 +536,7 @@ Park tiers（Free Entry、Small Park、Standard Park、Premium Park）、Aggress
 | 领域 | 明确不模拟/不得入库的条目 | 游戏内实际代理/可写替代 | 证据 |
 |---|---|---|---|
 | 道路工程 | 路面结构层/沥青配比/压实度/路基承载力/弯沉、隧道通风消防、桥梁结构计算/荷载等级/净空美学细节、道路排水、施工工期/工序 | 道路资产等级/车道数/限速档、路况衰减→维护车→事故/车速；桥型/可动桥/净空以游戏资产为准 | `[kb: services §List of services/Roads][repo: cs2-traffic-mechanics.md §3/§6/§9]` |
-| 交通工程 | v/c、服务水平 LOS、HCM 延误、排队长度米、车道级信号配时/相位/绿波、任意逐路段限速值、逐车道手绘转向箭头、公交/电车信号优先、时刻表/运营图 | flowPercent/volume/bottlenecks（源码直读）；路口 lights/nolights/stop/default；附件禁转/停牌/斑马线；道路资产限速/政策；线路车辆数/运营时段 | `[doc: docs/capability-truth-matrix.md §2.3][kb: roads][repo: cs2-traffic-mechanics.md §2/§3/§5/§11]` |
+| 交通工程 | v/c、服务水平 LOS、HCM 延误、排队长度米、车道级信号配时/相位/绿波、任意逐路段限速值、逐车道手绘转向箭头、公交/电车信号优先、时刻表/运营图 | flowPercent/volume/bottlenecks（源码直读）；锁定 CS2MCP 路口 lights/nolights/stop/default；附件禁转/停牌/斑马线；道路资产限速/政策；线路车辆数/运营时段 | `[doc: docs/capability-truth-matrix.md §2.3][kb: roads][repo: cs2-traffic-mechanics.md §2/§3/§5/§11]` |
 | 给排水/环境工程 | 管径/埋深/管材/水力坡降/泵扬程曲线、水处理工艺与化学指标（浊度/COD/氨氮）、水库调蓄曲线、漏损率、雨污分流/CSO 工程、水压 | 取水/污染/水流方向/水处理回用/污水外排与污染扩散；InfoView 与 `cs2_city_services.water` | `[kb: pollution §Water pollution][kb: natural-resources §Groundwater][doc: docs/capability-truth-matrix.md §2.3]` |
 | 电力工程 | 电压等级 kV、交流潮流/频率/无功/短路电流、导线截面/阻抗、变压器 MVA、继电保护/N-1 校验、发电煤耗/碳核算/LCOE | 电厂/变压器/电池、低高压网络、瓶颈（超容量）、MW 供需/贸易/电池 kWh；冬季峰值/光伏拆分等为人工面板盲区 | `[enc: electricitynetwork, electricitybottleneck][doc: docs/capability-truth-matrix.md §2.3]` |
 | 结构与消防工程 | 耐火等级/防火分区/喷淋烟感、消防水压/流量/消火栓间距、消防车道净宽净高、火灾动力学、消防站辖区 km²/分钟响应 | 火灾风险、覆盖、消防车/直升机/瞭望塔、建筑损毁/伤亡/救援；消防站规划半径/间距为 T4 代理 | `[kb: services §List of services/Fire rescue][kb: roads sources][doc: docs/capability-truth-matrix.md §2.3]` |

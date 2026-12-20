@@ -1,6 +1,6 @@
 # 科研论文索引（docs/papers）
 
-- 数量：**65 篇完整 PDF**（既有归档 45 篇 + 2026-12-19 缺口审计新增 20 篇：15分钟/绿地健康/热岛/停车/固废/活力/产业/旅游/治安/应急公平 + 交通信号/车道/环岛/标线/宁静化）。
+- 数量：**66 篇完整 PDF**（既有归档 45 篇，专题缺口审计新增 20 篇，本轮新增 Law 2023 仿真实验方法 1 篇）。
 - 全部 PDF 为本地完整原文（本地忽略入库），清单/哈希/DOI/页数/验证证据见 `docs/papers/sources.json`；全本阅读概念笔记见 `docs/papers/reading-notes/`；阅读状态见 `docs/standards/READING_LEDGER.json`。
 - CS2 转换遵循 `docs/standards/COLLATION_RULES.md` 与 `docs/standards/CS2_CONVERSION_MAP.md`：论文只提供概念/机制/证据，不得把回归系数、问卷/模型数值直接写成游戏硬阈值；不可映射项标 `excluded_non_cs2`/`参考概念`。
 - 档案错配已清理（2026-12-20）：原误名 `Freight_Macroscopic_Fundamental_Diagram_1.pdf` 实为 Fuad et al. 2022 DQN 信号控制论文，已按实际题名 `Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf` 归档；选题 16「Freight MFD」正确原文未取得合法公开全文，登记为来源缺口（`sources.json` `known_gaps`），04 不引用 Freight MFD。
@@ -72,3 +72,4 @@
 | 63 | `Road_Marking_Sign_Visibility_Driver_Reaction_Time_2026_Vehicles.pdf` | The Influence of Road Marking and Sign Visibility on Driver Reaction Time: A Systematic Review（2026；Vehicles；DOI 10.3390/vehicles8110279） | 道路标线与交通标志可见性对驾驶人反应时间的影响（PRISMA 2020系统综述，114项研究，含实地/模拟器/实验室/事故数据分析，讨论标线磨损、雨天、眩光与ADAS）；可映射CS2道路标线/标志可视化、道路安全与驾驶行为、慢行/学校区域识 | full |
 | 64 | `Commuter_Route_Choice_Habit_vs_Traffic_Info_2022_Sensors.pdf` | Analysis of the Conflict between Car Commuter’s Route Choice Habitual Behavior and Traffic Information Search Behavior（2022；Sensors；DOI 10.3390/s22124382） | 通勤者路径选择习惯与交通信息搜索行为的行为实验：对比per-trip与en-route交通信息对习惯路径/最优路径切换、响应时间与信息搜索的影响及时间衰减；可映射CS2 agent寻路、习惯路径/拥堵反馈、路径重规划与信息诱导策略。CS2不 | full |
 | 65 | `Traffic_Calming_SPEIR_Methodology_2022_Sustainability.pdf` | Evaluation of the Effectiveness of Traffic Calming Measures by SPEIR Methodology: Framework and Case Studies（2022；Sustainability；DOI 10.3390/su14127325） | 30 km/h宁静化区（Zone 30）交通宁静化措施评估方法SPEIR（速度剖面、有效性指标、结果）及案例：限速合规、速度均匀性、不同宁静化设施（减速带/抬升交叉口等）的安全绩效比较；可映射CS2交通宁静化/道路限速/路口减速/慢行优先与 | full |
+| 66 | `Law_2023_Design_and_Analysis_of_Simulation_Experiments_WSC.pdf` | Design and Analysis of Simulation Experiments Using Three Simple Statistical Formulas（Law，2023；1487–1500；DOI 10.1109/WSC60868.2023.10407847） | 仿真实验设计、独立重复与输出分析，见 [阅读笔记](reading-notes/16-law-2023-simulation-experiments.md) | full |

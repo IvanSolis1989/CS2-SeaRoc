@@ -1,16 +1,16 @@
 # 04 陆路货运与铁路物流（freight-logistics-agent）
 
-> 状态：**AUDITED / 已封板**（2026-12-20 经独立 `redteam-auditor` 五维复核 P0=0/P1=0 并由人类市长验收批准封板；后续任何标准/脚本/分册变更须按 `AGENTS.md` §7 重新触发五维审计）。
+> 状态：**DRAFT / 待本轮五维复核**。本机 Steam build `26983845`，对应 [1.7.0f1 官方补丁](https://store.steampowered.com/news/app/949230/view/704412002724873322)。2026-12-20 的封板适用当时版本。
 > 范围：本册主责**陆路货运、货运铁路/物流园区/仓储、重卡与燃油车区政策、陆侧集疏运、末端配送规划概念**；**港口/码头/船舶/航道/岸线、机场/飞机/跑道/货运航空本体归 14 航空与水运局**，本册只写其陆侧道路/铁路/仓储接口；产业生产、资源与供应链主责归 11。
 > 加载纪律：仅引用本册 + `docs/manual/INDEX.md` 仲裁金字塔；1 格 = 8 m，1 km = 125 格。标准/论文只作转换后的概念或工具口径，不得把现实工程细节写进本册。
 > 前置：主控先锁定 `finite` / `unlimited` 经济模式并绑定 `save_id`/`run_id`/`synthetic`/`revision`；模式未锁定不得出建设类提案。[工具: detect_game_mode.py]
 
 ## 0. 核心思想（概念层优先）
 
-- **客货分离、过境剥离**：货运主廊道与铁路/水运/航空接口应走城市外缘和对外通道，不穿越居住、学校、医院、步行商业核心；重卡集疏运与生活性客流走廊分离。CS2 没有独立货车专用道，落地靠道路等级/线形（01）、单行与路口组织（15）、区政策与替代走廊，而不是“画一条卡车专用道”。[理念参考][机制: cities2-kb Roads/Policies]
+- **货运通达**：用货运站、仓储、工业和实际装卸点连通组织干线及配送；通过 `road_graph`、真实单行方向和瓶颈复测确认重货集散没有压住住区、学校和医院。客货分流是项目方案要求。
 - **物流网络与多式联运**：货运站、仓储/物流园区、港口/机场陆侧换装点是“干线—末端”转换节点；铁路、水运、航空承担中长距离干线，货车/配送车承担末端集散。节点选址必须同时接入对外干线、陆侧货运道路与本地配送网络。[机制: cities2-kb Transportation]
-- **外部性内化与末端配送概念**：末端配送是供应链中成本与外部性最高的环节之一（碎片化、低装载率、多路线）；外部性随总里程、载重/装载率、排放因子、平均速度与单位成本变化。规划上以“缩短运距、集中换装、减少穿行、保护敏感受体”内化外部性；CS2 不模拟 UCC、自提柜、配送时段、拥堵收费或电动车配送队。[论文: Ranieri et al. 2018][参考概念]
-- **就近供给与运距成本**：CS2 中企业倾向就近购销，货物运距增加会提高运输成本；本地“资源/加工—商业/消费”闭环可减少长距离公路运输，铁路/水运连接可降低贸易运输成本并减少高速卡车流。但均无可直算的货运 OD/吨位字段，只能定性判断与代理观测。[机制: cities2-kb Economy/Traffic]
+- **末端配送**：从实际货运设施、工业或商店出入口查送达路线，优先用连接清楚的集散道路。区域瞬时货车统计和资源平衡用于发现异常；缺逐车 OD、满载或日量时保持盲区。
+- **供给与运输**：本机百科确认火车、船与飞机可承担货运并降低货物运输成本。选址和改线后用 `production.resources[]` 缺口/产销、线路运营及车辆/瓶颈复测。 [本机百科: Cargo Transportation、Cargo Train Terminals]
 - **先隔离、先替代、后禁行**：先完成物理客货分离、污染/噪声缓冲与替代货运走廊，再启用区政策；Policy 不能替代选址隔离，也不能在切断服务/清运/应急通路的前提下启用。[规则: 本手册 §3.4、§4][INDEX T1]
 - **设施—政策—运营组合**：单靠修路建站或单靠禁行都不能治本；按“选址缓冲（09）→ 路网与集散（01/15）→ 仓储/铁路换装（04/02）→ 区政策与复测（04/15/06）”顺序组合，先基准档后试点、可回滚。[规则: 本手册 §3–§4][机制: cities2-kb]
 
@@ -21,19 +21,19 @@
 | 数据块/工具 | 真实可读内容 | 货运用途与边界 |
 |---|---|---|
 | `roads` / `road_graph` | `roads[].prefab/start/end/length`；`road_graph.roads[]` 含 `flowPercent/volume`，`junctions[]` 含 `roadsConnected/segmentsConnected/trafficLights/roundabout/outsideConnection` | 识别对外连接、道路等级（按 prefab 名间接推断）与货运路径拓扑；道路/轨道曲线仅端点，`ENDPOINTS_ONLY` 时端点弦线不得用于曲线穿区、噪声或接轨结论，须人工截图复核。[工具: source_contract.py] |
-| `traffic` | `cityTrafficFlowPercent`（100%=畅通，越低越堵，与 v/c 反向）、`cityTrafficVolume`、`bottlenecks{count,lanes,items}`、`worstRoads{flowPercent,volume,worstPeriodFlowPercent,flowByPeriod}` | 监测货运走廊/货运站出入口/节点的拥堵与瓶颈车道；**无 v/c、无米制排队长度、无逐车型 OD/吨位**；v/c 若要使用必须 `UNOBSERVABLE_MANUAL_CHECK`（人工看道路面板与交通视图）。[工具: source_contract.py][机制: capability-truth-matrix §2.3] |
+| `traffic` | `cityTrafficFlowPercent`、`cityTrafficVolume`、`bottlenecks{count,lanes,items}`、`worstRoads{flowPercent,volume,worstPeriodFlowPercent,flowByPeriod}` | 看走廊、出入口和集散节点的流畅度变化、最差时段与游戏标记瓶颈。`flowPercent` 属通行状态；v/c、米制排队长度、逐车型 OD 和货运吨位见盲区契约。 [机制: RequestHandlers.Traffic.cs][工具: source_contract.py] |
 | `vehicles` | `drivingVehicles/stoppedVehicles/byType{}`、`inArea{byType,destinations,stoppedWaitingFor}`、`queueHeads[]`、`deadlocks{count,items}`；`byType` 键含 `deliveryTruck`（配送货车）、`cargoTruck`（货运卡车）、`garbageTruck`、`postVan`、`workVehicle` 等 | `deliveryTruck`/`cargoTruck` 是配送/货运卡车的**瞬时代理统计**；可看停驶等待原因、queueHeads、deadlocks；**不是日车次/吨位/OD**。需要货运吨位、车次 OD、企业运费时统一标 `UNOBSERVABLE_MANUAL_CHECK`。[工具: CS2MCP RequestHandlers.Vehicles.cs:504-524] |
-| `transit_stops` / `transit_lines` | stops: `type/passenger/cargo/outsideConnection/prefab/position/station/road/active/lines[]`；lines: `type/isCargo/prefab/active/stops/vehicles/usage/lengthMeters` | 用于识别货运站点、对外连接属性与在运营货运线路；`usage` 为瞬时值，不保存逐线日吞吐/吨位历史；无货运 OD。[工具: source_contract.py] |
+| `transit_stops` / `transit_lines` | `cargo`、`outsideConnection`、`prefab`、`position`、`station`、`road`、`active`、`lines[]`；线路可读 `isCargo`、`usage`、`passengersOnBoard` 等 | 查真实货运站与运营线路。源 `usage` 是当下容量比，报告的货运载货量字段 `cargo_on_board` 为瞬时观测，日吞吐/吨位/OD 仍需另证。 |
 | `production` / `resources` | `production.resources[]`: `resource/unit/tradable/production/consumption/balance/status/households/companies/breakdown/panelFinalConsumers/importExport/stored/maxProduction`；`topDeficits/topSurpluses`；`resources` 为自然资源栅格/聚类 | 看资源缺口、产出/消费平衡、进出口净额代理与企业数；`importExport` 为贸易/仓储净额代理，不是精确进口占比或企业运费；`resources` 栅格不是剩余储量。企业利润/运费/租金诉求均无直读字段，需要时人工面板核验。[工具: source_contract.py][机制: cities2-kb Production] |
 | `policies` / `districts` | 区政策列表及 `activePolicies`、District 多边形节点/面积 | 核验 `Heavy Traffic Ban`、`Combustion Engine Ban` 是否生效、District 边界是否把工业/货运设施/敏感片区错误合并。[工具: cs2_district_policies/cs2_district_detail] |
 
-**观测盲区契约**：`v/c`、货运吨位、车次 OD、逐企业运费/利润、日配送车次、货运站吞吐量、排队米数与道路设计速度均无直接字段，统一输出 `status: "UNOBSERVABLE_MANUAL_CHECK"` 并附人工面板提示（交通视图、道路面板、货运线路面板、经济/企业面板）；不得按 0 报正常或绿灯。
+**观测盲区契约**：`v/c`、货运吨位、车次 OD、逐企业运费/利润、日配送车次、货运站吞吐量、排队米数和道路设计速度无直接字段。缺证输出 `UNOBSERVABLE_MANUAL_CHECK`；交通视图、货运线路与企业面板只能为实际显示或可核的项目补证。
 
 ### 1.2 盲区与人工复核提示（`UNOBSERVABLE_MANUAL_CHECK`）
 
 | 盲区 | 原生状态 | 人工核验入口/代理 |
 |---|---|---|
-| v/c、道路饱和度/服务水平、米制排队长度 | 无字段；`flowPercent` 不是 v/c，不能反向换算 | 游戏内道路信息面板/交通信息视图；`traffic` flowPercent/bottlenecks、`vehicles` queueHeads/deadlocks 仅作代理 |
+| v/c、道路饱和度/服务水平、米制排队长度 | 锁定快照没有这些字段 | `flowPercent`、瓶颈与 `queueHeads` 用于路段诊断；如需 v/c 或队列长度，必须有实际展示数据的来源，否则保持盲区。 |
 | 货运吨位、车次 OD、日货车车次 | 无字段；`vehicles.byType` 仅瞬时计数 | 人工看货运线路/车辆面板；`transit_lines.isCargo/stops/usage`、`production` 平衡作代理 |
 | 企业运费/利润、精确进口占比 | 无字段；`production.importExport` 为净额代理 | 经济/企业面板；用 `production.resources[]` 的 production/consumption/balance 估算并标注“代理/估算” |
 | 货运站/港口/机场吞吐吨位、仓储占用率 | 无字段；线路 `usage` 为瞬时容量比 | 货运线路/站点面板与截图；仓储建筑信息面板人工记录 |
@@ -45,21 +45,16 @@
 - **公路配送与就近购销**：企业通过配送货车/厢式车收发货；商业/工业建筑产生配送货车流；货运距离增加会提高企业运输成本，故企业倾向就近购销；城际过境车流会并入路网，外部连接间若修出更省成本捷径会把过境车引进来。[机制: cities2-kb Traffic/Transportation]
 - **货运火车站（`Cargo Train Terminal` / `Cargo Transfer Station`）**：属于“铁路—卡车”换装/仓储节点。建成后企业即使**没有货运线路**也可把车站当进出货仓储点使用，功能类似配送中心；建立货运火车线路后，列车将来货运至车站储存，再由本地配送货车分送。企业把货物送到车站经铁路外运，比用卡车直运外部连接**更便宜、更快**（wiki 表述）。车站会生成大量货车流，必须优先保障道路连接与集散能力；可升级仓储与额外轨道；具体可用 prefab 以 `cs2_find_prefabs` 查得为准。[机制: cities2-kb Transportation]
 - **多式联运接口（港口/机场分册归 14）**：`Cargo Harbor` 可升级铁路连接、额外吊机与仓储，`Cargo Plane`/机场货运航站属 14；港口/机场货运作业同样产生大量陆侧货车流。**04 只负责其陆侧道路/铁路接入、仓储缓冲与交通组织**；是否建、建在哪、岸线/航道/跑道/机型/泊位容量由 14 判定。[机制: cities2-kb Transportation/Service buildings][边界: 14 分册]
-- **重卡禁行 `Heavy Traffic Ban`（District 政策）**：禁止卡车及其他重型车辆进入该 District，可降低噪声与空气污染、缓解拥堵；**高速公路不受该政策影响**。它是 District 级政策而非逐路段/逐车道禁货；**本地配送、服务车辆是否豁免未确认**，不得假设豁免，也不得假设工业/港区车辆自动有例外。[机制: cities2-kb Policies §District policies][研究: cs2-traffic-mechanics §10.5]
-- **燃油车禁行 `Combustion Engine Ban`（District 政策）**：禁止燃油车辆进入，**District 内居民或企业所属车辆例外**；可降低区内噪声与空气污染。它不是电动车配送车队机制，也不等于重卡禁行；对外部配送/服务车辆的实际影响须实机或人工复核。[机制: cities2-kb Policies §District policies]
-- **单行、步行街与服务车寻路**：服务车辆按总路径成本分派；单行道不可逆行，会让垃圾、邮政、消防、商业配送等服务车绕远甚至无法到达；道路/区政策/步行街改造后需复测服务车是否被切断。`Pedestrian Street`（20 km/h 档）按道路表仅允许步行及服务/配送等车辆通行，但具体接入与服务车绕行仍须结合 03/15 与实机核验。[机制: cities2-kb Roads/Traffic][研究: §3.1、§5]
+- **重卡禁行 `Heavy Traffic Ban`**：作为区政策核对当前启用状态、作用范围、允许的车型及高速影响；优先用 1.7 的政策提示与替代通道复查。配送与服务车辆的地方例外待实机，不能用区边界或旧百科案例代作通过证据。
+- **燃油车禁行 `Combustion Engine Ban`**：区政策提示和区内车主/企业等适用例外待本机现行面板核验。政策启用后核工业/商店供给及外部配送、清运、邮政和消防可达。
+- **服务车接续**：1.7.0f1 公园养护车沿道路行驶，步行街、单行及 Park Service Road 的具体车型准入须逐资产确认。布局货运设施、公交站或步道时检查连接冲突，特别查装卸入口与独立替代路径。 [官方补丁 Gameplay 与 Park Adventures]
 - **无原版机制的常见误写**：无“逐路段禁货”、无“货车专用道”（公交专用道不能当货车专用道；车辆类型限制属 Editor 资产组件，不是玩家逐车道工具）；无拥堵费/区域定价/按距离定价、无配送时间窗、无装卸专用限时泊位、无 UCC/自提柜、无电动车/无人机配送车队、无 VRP 动态车队机制。[研究: §10.5；论文笔记 §5.4]
 
-## 2. 标准/论文转换表（来源 → 概念/指标 → CS2 机制 → 边界/定性）
+## 2. 核验依据与来源索引
 
-| 来源（原文入口） | 核心概念/原文数据 | CS2 机制/字段 | 本册落地与边界 | 定性 |
-|---|---|---|---|---|
-| Ranieri et al. (2018) *A Review of Last Mile Logistics Innovations in an Externalities Cost Reduction Vision*, Sustainability 10, 782（全文 18/18 页已读，见 `docs/papers/reading-notes/03-parking-freight-superblock.md` §5） | 末端配送是供应链低效/高成本环节（转引最高约 28% 交付总成本）；外部性框架 `EC=f(D总里程, M载重/装载率, E_i排放因子, v速度, c_k单位成本)`；五类创新：创新车辆、邻近站点/自提点、协作物流/UCC、运输管理与路径优化、公共政策与基础设施（时间窗、城市定价、流动性积分等） | 可用 `traffic` 瓶颈/flowPercent、`vehicles.byType(deliveryTruck/cargoTruck)`、`gridmaps` 污染/噪声、货运站/仓储布局与 `Heavy Traffic Ban` 作为规划代理；不能模拟装载率、VRP、排放因子或自提点 | 仅保留“缩短运距/集中换装/减少穿行/保护敏感受体”的规划概念与五类创新定性清单。**删除旧稿误归属**：论文未给出“外环1–2 km配送中心”“外部公路货运占比≤50%”“列车/货轮替代 OD”“电动车末端配送”条款；UCC/自提柜/时间窗/拥堵定价/EV/无人机/VRP 均不入原版机制。[论文笔记 §5.3–5.5、§9.7] | 参考概念（不可作硬阈值） |
-| GB/T 36670-2018《城市道路交通组织设计规范》（经 01/15 转换卡，概念层） | 先整体后局部的区域交通组织、单行/禁行/限行/出入口与路内管理 | 道路资产与等级、单行、No Left/Right/Straight、环岛、District 政策、交通灯/停牌（15 操作）；评价用 `traffic`/`vehicles`/`road_graph` | 04 只借用“区域分流—走廊组织—节点控制—方案复测”的组织思想；**不把货运专用道/逐路段禁货写成游戏可设机制**，不移植设计速度/宽度/配时等工程数值。[机制: CS2_CONVERSION_MAP §3.1] | 概念+机制（经 15） |
-| GB 3096-2008 声环境功能区、GB 50137-2011 用地分类（背景概念） | 噪声敏感建筑保护、工业/交通与居住用地分类及防护隔离思想 | `gridmaps.noisePollution/airPollution`、`NOISE_BUFFER_VIOLATION`、`POLLUTION_BUFFER_VIOLATION`、`zoning`/`buildings` 受体判定 | **不作 04 的数值依据**：两项标准原文均不含 400/500/800/1000 m 缓冲、500 m 货运站退界、150 m 货运禁行或 500/200 m 取水口条款；缓冲数值全部归 09 的脚本 T4 口径，dB(A) 不直写为游戏字段。[旧稿核对说明][工具 T4] | 概念参考（数值归 09 T4） |
-| 机制研究：`docs/research/cs2-traffic-mechanics.md` §10.5 与 `cities2-kb` Policies/Transportation | Heavy Traffic Ban（高速不受影响；本地配送/服务车豁免未确认）；Combustion Engine Ban（区居民/企业车辆例外）；单行影响服务车；Cargo Train 缩短外运成本/时间并减少高速卡车流；货运距离成本 | 见 §1.1–§1.3 字段与政策 | 作为本册机制主依据；旧稿“逐路段禁货/卡车专用道/OD 替代/电动车配送”等更正为机制边界或 `excluded_non_cs2`。 | 机制（版本敏感项待实测） |
-| `cities2-kb` Economy/Production 与供应链概念（11 分册接口） | 企业优先本地销售，出口越远利润越低/市场逐渐饱和；仓储可缓冲产销波动；本地加工延长供应链但无企业运费/利润直读字段 | `production.resources[]` 的 `production/consumption/balance/status/importExport/stored`、`demand.storage`、`companies/households`、`vehicles.byType` | 以本地“资源/加工—商业/消费”闭环缩短运距；仓储/物流园区靠近对外干线但不贴敏感受体；不得把 `importExport` 当精确进口占比，不得伪造吨位 OD；企业运费/利润标 `UNOBSERVABLE_MANUAL_CHECK`。[11 分册；机制 Economy/Zoning] | 机制+参考概念 |
-| 选题 16「Freight MFD」来源缺口 | 未取得合法公开全文；原误名文件实为 Fuad et al. (2022) DQN 信号控制论文（20 页），已按实际题名 `Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf` 归档，**不是货运 MFD**，无货运 MFD 模型/数据 | 无 | **本册不引用**；Freight MFD 模型/数据保留为来源缺口，取得正确原文并全本阅读前不写 Freight MFD 规则。[论文笔记 §3.0] | 来源缺口 |
+- **本机与源码**：百科 `cargotransportation`、`cargotrainterminals`、`cargoroutetool`、`transportationoverview`；锁定 `RequestHandlers.Transit.cs` 与 `RequestHandlers.Vehicles.cs`。货运终端近工业点且需真实道路接入，货运铁路线路按终端选择并闭合。 [本机百科]
+- 陆路货运和末端配送外部资料 [专项补读](../standards/reading-notes/07-04-02-gap2-special.md)、[配送论文档案](../papers/reading-notes/03-parking-freight-superblock.md)、[转换卡](../standards/CS2_CONVERSION_MAP.md)。
+- **编辑器能力**：1.7.0f1 发给资产创建者的 `Car Lane` 车辆类型限制与 `Net Object Restrictions` 可定义资产行为，不作为既有存档逐车道禁货、逐位置禁装站点的写操作或只读字段。 [官方补丁 Editor]
 
 ## 3. 货运分区 / 走廊 / 仓储 / 铁路陆侧 / 重卡禁行规则
 
@@ -77,16 +72,16 @@
 
 - 货运主廊道优先走对外高速/快速路—城市主干路—货运站/物流园区；**不让货运流穿行居住片区、学校/医院或步行商业核心**（旧稿无依据的 150 m 数值口径已删除，不设为数值红线）。
 - 对外连接与工业区之间应有直接、连续的货运路径；避免货运通道与公交走廊、生活性支路共线穿越。道路等级、匝道/立交与开口位置由 01 控制，单行/禁转/信号/环岛由 15 控制。
-- 工具 `audit_multimodal_transit.py`：`FREIGHT_THROUGH_RESIDENTIAL` 以日车次 ≥50（`--freight-threshold`，T4）判居住片区货运穿行冲突，但该判定需要人工/补充的 `industrial_flows`/`freight_flows` 或路段 `freight_flow`/`truck_volume` 数据；**CS2 原生快照不产出这些字段**，缺失时冲突判定应标 `UNOBSERVABLE_MANUAL_CHECK`，不得按 0 冲突放行。几何仅端点时同样标 `ENDPOINTS_ONLY`/人工截图复核。
-- 同一脚本对快速路相邻出入口 <1000 m、主干路沿街开口 <150 m 记 `DENSE_HIGHWAY_OPENING`（T4 工具口径，非国标原文），用于提醒 01/04 避免货运开口过密、冲突点过多。
-- **服务性配送与重卡的分离**：城市支路/居住街坊只承担末端配送轻型车流，重卡集疏运优先在快速路/主干路完成；若必须进入商业/工业服务点，设定短路径并从主路直接开口，避免借道居住支路。CS2 不能按车型定义道路（除 Editor 资产设置），所以只能靠路网拓扑、单行/转向与 District 政策引导，不能宣称“重卡禁止走这条路”。
+- 穿行诊断用 `traffic` 定位路段与时段，用 `vehicles.inArea.byType` 查看区域的 `deliveryTruck`/`cargoTruck` 瞬时量。`destinations` 和 `stoppedWaitingFor` 是区域分类汇总，不能建立逐货车 OD。`FREIGHT_THROUGH_RESIDENTIAL` 的 `--freight-threshold` 默认 50 日车次，须另有同口径流量、路径和住区边界输入。缺证标 `UNOBSERVABLE_MANUAL_CHECK`，端点弦线触发项须截图核真实走向。
+- `DENSE_HIGHWAY_OPENING` 按输入开口的道路等级和走廊分组，检查同组任意一对的 XZ 直线距离。默认快速路 `<1000 m`、主干路 `<150 m`；改造前再核真实走廊、方向、层位、出入口与瓶颈。 [工具 T4: audit_multimodal_transit.py]
+- **服务配送与重货集散**：在工业、货站、商店分别核实装卸出入口到集散走廊的可驶路径，避免为货站放大主干路新开口或诱导穿居住支路。可选路网、单行、禁转和区政策，经 01/15 联审。编辑器定义的资产限制要与普通存档路网操作分开。
 - **跨区过境与捷径**：跨城/过境车流会利用更省成本的外部连接捷径并入路网（包括货运卡车）；新修货运连接或高速出入口前查 `road_graph` 连通性、`audit_road_hierarchy.py` 的 shortcut/高穿行度路段与 `traffic.worstRoads`，避免把过境重卡引入城区（01/15 联审）。
 
 ### 3.3 仓储与铁路陆侧
 
 - **仓储/换装节点**：仓储/物流园区宜靠近对外货运走廊与工业组团，既服务本地配送，又避免配送车穿城；`demand.storage` 与 `production` 的缺口/盈余可作为仓储需求与布局的代理参考，最终以实际需求与预算复核。
 - **铁路陆侧**：`Cargo Train Terminal` / `Cargo Transfer Station` 应设于工业区或物流园区边缘，独立于客运站，接入铁路干线与对外铁路连接，并以高等级道路接入货运走廊；车站会产生大量配送货车流，道路集散优先级应与站场同等重要，不能只接一条生活支路。
-- **货运线路**：用 `transit_stops.cargo/outsideConnection` 与 `transit_lines.isCargo/active` 核对货运站点与运营线路；企业可无线路使用车站仓储，建立货运线后可接收来自外部连接的货运列车。车站仓储/线路可降低长途公路卡车流与贸易运输成本，但**不能伪造“每列/每艘替代多少卡车”或吨位 OD**；效果以 `vehicles.byType`、交通瓶颈、`production` 平衡与人工线路面板观察。
+- **货运线路**：用 `transit_stops.cargo/outsideConnection` 与 `transit_lines.isCargo/active` 核运营。按终端选择停靠并闭合线路，核车库和对外连接可达；未开行货线时单查仓储建筑面板的实际收发。对比车辆和资源缺口，避免从瞬时载荷估算日吨位或替代卡车数。 [本机百科: Cargo Route Tool]
 - **港口/机场陆侧接口**：14 选定港口/机场及其货运设施后，04 负责核验陆侧道路/铁路接入能力、仓储缓冲与集疏运组织；港口/机场货运入口与客运/游客集散入口分离，避免货车流直接穿过港区外的生活街坊或旅游核心。港区/机场本体、岸线、航道、泊位、跑道、码头外观与升级件由 14 提出，复杂接轨/外观/地形由人类手操 `[人工接管]`。
 - **仓储功能与边界**：仓储/物流地块用于缓冲产销、集中收发货与换装，不应替代工业生产用地；工业/仓储分区边界与本地配送需求匹配，避免“先大建仓储、无货源”或“有货源无集散空间”。大型仓储/枢纽不得贴邻旅游/滨水公共空间，涉及 12/14 时先联审。
 - **大型枢纽一体化**：货运站/港口/机场陆侧如配置铁路连接或仓储升级，须同步核验站场道路集散、轨道接入与 02/14 边界；货流高峰期不得把排队车辆溢到主干路/生活街坊；具体站场尺度/轨道几何由 01/02/14 与 `[人工接管]` 复核。
@@ -94,12 +89,12 @@
 ### 3.4 重卡禁行与燃油车禁行规则
 
 - **`Heavy Traffic Ban` 启用前置（缺一不得启用）**：
-  1. **已有替代货运走廊**：经 01/04 确认可经高速/外环或非禁行干线完成集疏运（高速不受该政策影响，但仍须能接入实际装卸点）；替代路径坐标/路段写入提案卡。
+  1. **已有替代货运走廊**：01/04 用实际单行方向、节点、区边界和装卸点验证走廊接续；不要仅凭存在一条高速推断区规避成功。记录政策实际说明、替代路径与受影响设施。
   2. **District 边界正确**：禁行 District 不包含工业区、物流园区、货运站、港口/机场货运大门等货源地与关键通道；居住/学校/医院/步行街等敏感片区优先纳入，但须与工业/货运点分属不同 District。District 混合居住与工业时先拆分边界或改路网，不能靠禁行硬切。
   3. **服务/清运/配送通路复核**：人工确认垃圾清运、回收、邮政、消防/急救、市政重型服务车与商业配送未被切断；**不得假设本地配送/服务车自动豁免**（原版机制未确认）。若唯一通道会被切断，先改 District 边界或修替代路。
   4. **启用前后复测**：核验 `FREIGHT_THROUGH_RESIDENTIAL`（有补录 flow 数据时）归零/不恶化、`vehicles.byType` 的 `deliveryTruck/cargoTruck` 与 `deadlocks`、`traffic` 瓶颈、`production` 缺货与商业/垃圾清运通知；至少观察 1 个游戏周期（人工复测口径，非脚本硬阈值），若配送失败/缺货/拥堵转移到相邻居住区，回滚政策。
 - **边界与例外**：禁行不能替代物理客货分离与 09 缓冲，不得以“已开禁行”为由让货运走廊贴居住区走；工业/港区/货运站周边不设重卡禁行。垃圾清运、回收与消防/应急路线见 07/13。
-- **`Combustion Engine Ban`**：仅按原版 District 政策使用（燃油车辆禁入，District 内居民/企业车辆例外）；不是电动车配送机制，也不替代公交/步行/轨道改善。启用前须联审 02/03/09/10/15 与 06 预算，确认外部配送/服务/应急车辆未被误伤；由人类审批并在启用后复测，不由 04 单独启用。
+- **燃油车禁行的项目门禁**：启用前看当前政策提示、边界和受影响车型，联审 02/03/09/10/15 与 06 预算，保留可回滚基线。启用后复测外部配送、服务和应急车，查缺货与清运变化。
 - **政策复测监控表（人工/代理口径）**：
 
 | 监控项 | 数据/来源 | 判定与动作 |
@@ -113,6 +108,13 @@
 
 - **政策叠加顺序**：先物理隔离/替代走廊，再重卡禁行（如确需），最后才评估燃油禁行；不要同时启用多个 District 政策导致归因困难；每次仅改一项并留基准档/截图。
 - **District 边界操作**：尽量以主干路/河流/铁路等天然屏障划分；每轮检查 `cs2_district_detail` 的 `nodes/polygonArea` 与政策列表，确保禁行边界不在工业地块或货运出入口上“切一刀”。
+
+### 3.5 资源短缺、终端库存和末端取货
+
+- **沿货物链逐段问证。** 货站能作暂存与换装节点，铁路货运仍需货站、可用站台、能回到起点的线路、车库和适用外部口。原版专题说明，即使未设货线，企业也可能通过终端仓储进行本地交付和取货，因此“有货车进站”和“有远端铁路补货”不是同一观测。港口在装有兼容铁路连接后可纳入联运，港区内部与机场设施归 14。当前资产和升级依存档解锁及 DLC 核对。 [本机百科 Cargo Route Tool、Cargo Train Terminals；Paradox 公共与货运交通](https://www.paradoxinteractive.com/games/cities-skylines-ii/features/public-cargo-transportation)
+- **对照同种资源的三个位置。** 全城 `production.resources[]` 的 `balance` 是产量减消费，负值可由贸易平衡；全城 `stored` 不等于一座货站库存。货站面板资源标色里的红色表示该建筑低于目标储备，绿色表示其有余货待外运，均不自动代表全城短缺或盈余。拿全城该物品 `balance`、实选终端储备和受影响工厂/商店的缺货通知对照，并核时间与统计口径。缺少终端面板或消费端证据时，仅报告观测到的一段。 [Paradox 货运库存说明](https://www.paradoxinteractive.com/games/cities-skylines-ii/news/quays-and-piers-patch)
+- **避免把相邻故障归在同一处。** 若终端有同种物品、消费端仍短缺且装卸口的 `cargoTruck`/ `deliveryTruck` 队首反复停在门户，先核道路方向、装卸进出和禁行边界；此时再加列车可能只堆库存。若门户可驶、全城与终端同种资源都偏紧且没有开行列车或外部接续证据，先查线路/外联及 11 的上游生产。若终端红色但消费端无缺货通知，可能只是储备回补；等待同口径下一次观测再判。车辆区域分类与瞬时 `cargo_on_board` 只能证明当次状态，无法确定资源 OD、日吨位或替代几车。
+- **低成本修复到结构备选。** 先核实际装卸点、车辆可驶性与运营配置，区分试点调整单行、出入口或时段，随后才比较切换集散线路、货站布置或铁路外联。交 01/15 附门户 ID、方向和队首；交 11 按同种资源附全城、终端、消费端证据；交 14 附陆侧断点。前后同资源、终端和时段复测库存、消费端告警、实际列车和周边道路，若只把拥堵转往居民支路，不能结案。
 
 ## 4. 污染 / 噪声 / 安全边界接口（引 09 / 13 / 15）
 
@@ -143,7 +145,7 @@
 - **论文纠偏与来源缺口**：删除 Ranieri 2018 未支持的“外环1–2 km配送中心/外部公路货运占比≤50%/每列货轮替代重卡 OD/电动车末端配送”全部归属与数值；原 Freight MFD 误名文件实为 Fuad et al. (2022) DQN 论文、已按实际题名归档，Freight MFD 原文列来源缺口，不得作为 04 依据；未取得完整原文或未完成全本阅读/转换卡的物流园区/货运枢纽国标数值不写入本册。
 - **非 CS2 业务口径**：企业战略/税收优惠、物流企业运营 KPI、城市配送碳核算、道路货运年检/从业许可等，均不作规划院游戏内判据。
 - **不得冒充 CS2 机制的标准概念**：货运枢纽分级/物流园区分类代码、仓储用地容积率/建筑系数、配送中心服务半径、共同配送组织模式等只可作规划背景，无游戏对应字段或资产时不得写成可执行规则；未取得完整原文或未完成全本台账的标准不引用数值。
-- **版本敏感规则**：重卡/燃油禁行规则以当前 `cities2-kb` Policies 与实机为准；城市政策/补丁可能调整解锁里程碑、参数或豁免，旧稿数值不作永久承诺。
+- **版本敏感边界**：区政策文字、车型例外、Park Service Road 与实际装卸可达需本机观察；1.7.0f1 官方已列 Supply Chains Creator Pack 的 Livestock Processing Facility 可能报 `No Pedestrian Access`，单一通知还应核对真实路径。
 
 ## 6. 提案卡字段与跨局联动（≤20 行提案卡）
 
@@ -209,4 +211,4 @@
 - **待实机/人工复核**：`Heavy Traffic Ban` 对本地配送/服务车是否豁免、工业/商业内部是否有准入例外；`Combustion Engine Ban` 对外部配送/服务/应急车辆的实际影响；单行/步行街/禁行组合下服务车绕行与缺货风险；不同 District 边界与政策叠加的实际效果；`Cargo Train Terminal`/`Cargo Transfer Station`/仓储 prefab 可用性与接轨形态；`audit_multimodal_transit.py` 的货运冲突判定在补录 flow 数据下的表现；几何 `ENDPOINTS_ONLY` 曲线段需人工截图确认。
 - **版本/工具常量**：`POLLUTION_BUFFER`/`NOISE_BUFFER`/`FREIGHT_THROUGH_RESIDENTIAL` 阈值等以脚本当前常量为准；脚本更新或上游 CS2MCP 变化须按 `docs/upstream-sync-sop.md` 与项目规则复审本册，手册不替代脚本常量。
 - **台账与转换卡**：本册 Ranieri 概念、09 T4 接口、货运机制已登记到 `CS2_CONVERSION_MAP.md` §6；`READING_LEDGER.json` 对应标准/论文 `full_read=complete`；GB/T 21334 等物流园区标准仅取概念、不写数值规则。
-- **状态与复核记录**：本文件已随 INDEX 于 2026-12-20 封板为 **AUDITED / 已封板**（独立 `redteam-auditor` 五维复核 P0=0/P1=0，人类市长批准）；后续变更须重新触发五维审计。
+- **状态与复核记录**：2026-12-20 封板记录适用当时修订版。本轮修订待独立五维复核。

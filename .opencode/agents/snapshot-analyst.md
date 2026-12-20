@@ -83,139 +83,139 @@ permissions:
   - action: "shell"
     resource: "*8000 + 642*"
     effect: "deny"
-  - action: "cs2_ping"
+  - action: "cs2_cs2_ping"
     resource: "*"
     effect: "allow"
-  - action: "cs2_game_state"
+  - action: "cs2_cs2_game_state"
     resource: "*"
     effect: "allow"
-  - action: "cs2_city_overview"
+  - action: "cs2_cs2_city_overview"
     resource: "*"
     effect: "allow"
-  - action: "cs2_demand"
+  - action: "cs2_cs2_demand"
     resource: "*"
     effect: "allow"
-  - action: "cs2_screenshot"
+  - action: "cs2_cs2_screenshot"
     resource: "*"
     effect: "allow"
-  - action: "cs2_budget"
+  - action: "cs2_cs2_budget"
     resource: "*"
     effect: "allow"
-  - action: "cs2_city_services"
+  - action: "cs2_cs2_city_services"
     resource: "*"
     effect: "allow"
-  - action: "cs2_labor"
+  - action: "cs2_cs2_labor"
     resource: "*"
     effect: "allow"
-  - action: "cs2_statistics"
+  - action: "cs2_cs2_statistics"
     resource: "*"
     effect: "allow"
-  - action: "cs2_get_taxes"
+  - action: "cs2_cs2_get_taxes"
     resource: "*"
     effect: "allow"
-  - action: "cs2_policies"
+  - action: "cs2_cs2_policies"
     resource: "*"
     effect: "allow"
-  - action: "cs2_service_budgets"
+  - action: "cs2_cs2_service_budgets"
     resource: "*"
     effect: "allow"
-  - action: "cs2_find_prefabs"
+  - action: "cs2_cs2_find_prefabs"
     resource: "*"
     effect: "allow"
-  - action: "cs2_list_buildings"
+  - action: "cs2_cs2_list_buildings"
     resource: "*"
     effect: "allow"
-  - action: "cs2_list_zones"
+  - action: "cs2_cs2_list_zones"
     resource: "*"
     effect: "allow"
-  - action: "cs2_list_roads"
+  - action: "cs2_cs2_list_roads"
     resource: "*"
     effect: "allow"
-  - action: "cs2_get_camera"
+  - action: "cs2_cs2_get_camera"
     resource: "*"
     effect: "allow"
-  - action: "cs2_terrain"
+  - action: "cs2_cs2_terrain"
     resource: "*"
     effect: "allow"
-  - action: "cs2_gridmap"
+  - action: "cs2_cs2_gridmap"
     resource: "*"
     effect: "allow"
-  - action: "cs2_zoning"
+  - action: "cs2_cs2_zoning"
     resource: "*"
     effect: "allow"
-  - action: "cs2_notifications"
+  - action: "cs2_cs2_notifications"
     resource: "*"
     effect: "allow"
-  - action: "cs2_inspect"
+  - action: "cs2_cs2_inspect"
     resource: "*"
     effect: "allow"
-  - action: "cs2_get_loan"
+  - action: "cs2_cs2_get_loan"
     resource: "*"
     effect: "allow"
-  - action: "cs2_get_fees"
+  - action: "cs2_cs2_get_fees"
     resource: "*"
     effect: "allow"
-  - action: "cs2_list_objects"
+  - action: "cs2_cs2_list_objects"
     resource: "*"
     effect: "allow"
-  - action: "cs2_tiles_info"
+  - action: "cs2_cs2_tiles_info"
     resource: "*"
     effect: "allow"
-  - action: "cs2_list_districts"
+  - action: "cs2_cs2_list_districts"
     resource: "*"
     effect: "allow"
-  - action: "cs2_district_policies"
+  - action: "cs2_cs2_district_policies"
     resource: "*"
     effect: "allow"
-  - action: "cs2_list_transit_stops"
+  - action: "cs2_cs2_list_transit_stops"
     resource: "*"
     effect: "allow"
-  - action: "cs2_production"
+  - action: "cs2_cs2_production"
     resource: "*"
     effect: "allow"
-  - action: "cs2_resources"
+  - action: "cs2_cs2_resources"
     resource: "*"
     effect: "allow"
-  - action: "cs2_list_transit_lines"
+  - action: "cs2_cs2_list_transit_lines"
     resource: "*"
     effect: "allow"
-  - action: "cs2_list_map_tiles"
+  - action: "cs2_cs2_list_map_tiles"
     resource: "*"
     effect: "allow"
-  - action: "cs2_traffic"
+  - action: "cs2_cs2_traffic"
     resource: "*"
     effect: "allow"
-  - action: "cs2_vehicles"
+  - action: "cs2_cs2_vehicles"
     resource: "*"
     effect: "allow"
-  - action: "cs2_road_graph"
+  - action: "cs2_cs2_road_graph"
     resource: "*"
     effect: "allow"
-  - action: "cs2_prefab_info"
+  - action: "cs2_cs2_prefab_info"
     resource: "*"
     effect: "allow"
-  - action: "cs2_buildings_near"
+  - action: "cs2_cs2_buildings_near"
     resource: "*"
     effect: "allow"
-  - action: "cs2_line_policies"
+  - action: "cs2_cs2_line_policies"
     resource: "*"
     effect: "allow"
-  - action: "cs2_line_vehicles"
+  - action: "cs2_cs2_line_vehicles"
     resource: "*"
     effect: "allow"
-  - action: "cs2_popups"
+  - action: "cs2_cs2_popups"
     resource: "*"
     effect: "allow"
-  - action: "cs2_wait_simulation"
+  - action: "cs2_cs2_wait_simulation"
     resource: "*"
     effect: "allow"
-  - action: "cs2_grid_status"
+  - action: "cs2_cs2_grid_status"
     resource: "*"
     effect: "allow"
-  - action: "cs2_district_detail"
+  - action: "cs2_cs2_district_detail"
     resource: "*"
     effect: "allow"
-  - action: "cs2_tool_status"
+  - action: "cs2_cs2_tool_status"
     resource: "*"
     effect: "allow"
   - action: "cities2-kb_search_encyclopedia"
@@ -245,20 +245,31 @@ permissions:
 - 门禁范围与覆盖：仅 `--profile full` 可输出具有施工放行语义的 `build_allowed`；`probe`/`traffic`/`economy`/`utility` 只诊断，不得产出 `build_allowed=true` 或作为施工/派发依据。`full` 快照必须具备全部 19 个 `FULL_REQUIRED_BLOCKS` 业务块（`state`、`city_overview`、`budget`、`demand`、`services`、`labor`、`roads`、`buildings`、`terrain`、`gridmaps`、`zoning`、`notifications`、`traffic`、`vehicles`、`road_graph`、`transit_stops`、`transit_lines`、`production`、`resources`），各 limit-list 块须 `totalMatches`/`returned`/数组长度一致、`road_graph.roadsMatched` 与 `roads` 一致；`coverage={scope:"full",complete:true}` 只是范围声明，**自报 full 不能替代真实业务块与计数**，缺块或自报 full → `MISSING_REQUIRED_BLOCK`/`COVERAGE_INCOMPLETE`、`full_coverage=false`、`build_allowed=false`。任一非 forecast 专项输出 `health_ok=false`（含 critical 服务或 `service_coverage` 的 `DATA_MISSING`）即 `STEP_HEALTH_FAIL`/`CITY_HEALTH_NOT_OK`，`city_health_ok=false` 并阻断 `build_allowed`（forecast 的 breached/critical/T1 独立阻断）。dashboard 画像按 `save_id`+`synthetic` 持久，跨 run/revision 复用不因 `profile.run_id` 或 `profile.revision` 与当前不同而失效/阻断；summary/map_receipt/decisions 须与当前 `save_id`/`run_id`/`synthetic`/`revision` 一致，时序行须完整身份且同 `save_id`+`synthetic`+当前 `revision`（多 run 历史口径见下）。
 
 ## 一键总控（首选，直接对真实意图说人话）
-- 全城体检（`SUITES["full"]` = schema+mode+buildable+road_hierarchy+service_coverage+city_growth+multimodal_transit+city_systems+forecast；**仅 full 可输出施工放行 `build_allowed`**）：`python scripts/run_audit.py --input logs/snapshot/raw_latest.json --profile full --save-id <save_id> --run-id <run_id> --synthetic false --revision <revision> --state-profile logs/save-profile.json --timeseries logs/metrics/timeseries.jsonl --out logs/snapshot/audit_summary.json --out-dir logs/snapshot`
+- `full` 采数时无 `x/z` 调用 `cs2_traffic`，保留 `area:null` 与 `roadsInArea`；`road_graph` 保留道路实体的 `road.index`、`road.version`、`flowPercent`、`volume`。校验以全域公路段数量和图中不重复公路段数量交叉证明道路覆盖。局部图仅供诊断；轨道等其他网络与道路曲线保真仍按各自证据报告。
+- 施工前另按 `docs/tia-admission.md` 调用 `audit_city_systems.py --tia-only`。以对口局提交的方案、人工路口证据和同轮人口基数生成小回执，交回方案及工单标识、存档身份、结论及缺证项。原快照保持源字段契约。
+- 全城体检（`SUITES["full"]` = schema+mode+buildable+road_hierarchy+service_coverage+city_growth+multimodal_transit+city_systems+forecast；**仅 full 可输出施工放行 `build_allowed`**）：`python scripts/run_audit.py --input logs/snapshot/raw_latest.json --profile full --save-id <save_id> --synthetic false --revision <revision> --state-profile logs/save-profile.json --timeseries logs/metrics/timeseries.jsonl --out logs/snapshot/audit_summary.json --out-dir logs/snapshot`
 - 交通专项（schema+mode+road_hierarchy+multimodal_transit+forecast，不含 city_systems；**只诊断，不产生 build_allowed 放行**）：`python scripts/run_audit.py --input <raw.json> --profile traffic --save-id <save_id> --run-id <run_id> --synthetic false --revision <revision> --state-profile logs/save-profile.json --out logs/snapshot/audit_summary.json --out-dir logs/snapshot`
 - 经济专项（schema+mode+city_growth+city_systems+forecast；**只诊断**）：`python scripts/run_audit.py --input <raw.json> --profile economy --save-id <save_id> --run-id <run_id> --synthetic false --revision <revision> --state-profile logs/save-profile.json --out logs/snapshot/audit_summary.json --out-dir logs/snapshot`
 - 市政专项（schema+mode+buildable+service_coverage+city_systems+forecast；**只诊断**）：`python scripts/run_audit.py --input <raw.json> --profile utility --save-id <save_id> --run-id <run_id> --synthetic false --revision <revision> --state-profile logs/save-profile.json --out logs/snapshot/audit_summary.json --out-dir logs/snapshot`
 - 首次进游戏只读对表（probe = schema+mode；**只诊断，永不产生 build_allowed 施工放行**）：`python scripts/run_audit.py --input <raw.json> --profile probe --save-id <save_id> --run-id <run_id> --synthetic false --revision <revision> --state-profile logs/save-profile.json --out logs/snapshot/audit_summary.json --out-dir logs/snapshot`
 - 离线 demo（独立 `logs/demo/`，必须显式 `--synthetic true` + `--save-id` + **完整 `--run-id <run_id>`** + `--revision <revision>`）：`python scripts/run_audit.py --input logs/demo/snapshot/raw_latest.json --profile full --save-id demo-xingang --run-id <run_id> --synthetic true --revision <revision> --state-profile logs/demo/save-profile.json --timeseries logs/demo/metrics/timeseries.jsonl --out logs/demo/snapshot/audit_summary.json --out-dir logs/demo/snapshot`
 - 桥接失联降级：`python scripts/run_audit.py --bridge-offline --profile probe --save-id <save_id> --run-id <run_id> --synthetic false --revision <revision> --out logs/snapshot/audit_summary.json`（仅返回 `BRIDGE_OFFLINE`；禁止施工/写时序/复用旧 audit）
-- 通用参数：`--save-id` 必填；`run_audit.py` 的 `--run-id` 缺省自动生成，但输入快照与 CLI 的 `save_id`/`run_id`/`synthetic`/`revision` 必须逐项一致，缺失或不一致硬阻断（demo 不得省略 `--run-id`，必须是完整显式值）。**run_id 过滤统一口径：显式 `--run-id <run_id>` 严格只过滤/只保留该 run_id 的行；缺省不传 `--run-id` 时同一 `save_id`+`synthetic` 下多个 run 的历史行全部参与斜率计算；summary/map_receipt/decisions 始终绑定当前 `run_id`，不得把时序历史行要求为当前 `run_id`。**`--synthetic [true|false]` 默认 false（真机），demo 必须显式 true；`--revision` 必须与输入快照和当前产物一致；`--manual-check-confirm METRIC` 可重复，只允许当前 blind ID（见下）；`--mode finite|unlimited` 可覆盖模式（默认读同 `save_id`+`synthetic` 已确认画像）；`--profile` 为 full/traffic/economy/utility/probe；`--state-profile` 默认 `logs/save-profile.json`；`--timeseries` 默认 `logs/metrics/timeseries.jsonl`；`--out` 默认 `logs/snapshot/audit_summary.json`；`--out-dir` 默认 `logs/snapshot`。门禁字段：`status`/`ok`/`pipeline_ok`/`city_health_ok`/`build_allowed`/`health_blockers`/`build_blockers`；`ok` 不等于绿灯，T1/breached/盲区/身份失败必须如实回执；`probe`/`traffic`/`economy`/`utility` 的 `build_allowed` 不得为施工放行真值。**独立 CLI 身份命令**（`find_buildable_zone.py`、`audit_road_hierarchy.py`、`check_service_coverage.py`、`city_growth_check.py`、`audit_multimodal_transit.py`、`audit_city_systems.py`、`forecast_trends.py`、`spatial_registry.py`、`session_ledger.py`、`render_dashboard.py`、`work_order_lock.py`）必须显式传 `--save-id`/`--run-id`/`--synthetic`/`--revision` 完整身份，缺失即拒绝；`--allow-legacy` **仅用于旧诊断**（输出 `diagnostic_only=true`，不得作为正式审计/施工依据）。
+- 通用参数：`--save-id` 必填；full 使用快照中的当前 `run_id`，只有诊断套餐可在两处均缺时生成诊断轮次。输入快照与已提供的 CLI 的 `save_id`/`run_id`/`synthetic`/`revision` 必须逐项一致，缺失或不一致硬阻断（demo 不得省略 `--run-id`，必须是完整显式值）。**run_id 过滤统一口径：显式 `--run-id <run_id>` 严格只过滤/只保留该 run_id 的行；缺省不传 `--run-id` 时同一 `save_id`+`synthetic` 下多个同 revision 的 run 历史行全部参与斜率计算；summary/map_receipt/decisions 始终绑定当前 `run_id`，不得把时序历史行要求为当前 `run_id`。**`--synthetic [true|false]` 默认 false（真机），demo 必须显式 true；`--revision` 必须与输入快照和当前产物一致；`--manual-check-confirm METRIC` 可重复，只允许当前 blind ID（见下）；`--mode finite|unlimited` 可覆盖模式（默认读同 `save_id`+`synthetic` 已确认画像）；`--profile` 为 full/traffic/economy/utility/probe；`--state-profile` 默认 `logs/save-profile.json`；`--timeseries` 默认 `logs/metrics/timeseries.jsonl`；`--out` 默认 `logs/snapshot/audit_summary.json`；`--out-dir` 默认 `logs/snapshot`。门禁字段：`status`/`ok`/`pipeline_ok`/`city_health_ok`/`build_allowed`/`health_blockers`/`build_blockers`；`ok` 不等于绿灯，T1/breached/盲区/身份失败必须如实回执；`probe`/`traffic`/`economy`/`utility` 的 `build_allowed` 不得为施工放行真值。**独立 CLI 身份命令**（`find_buildable_zone.py`、`audit_road_hierarchy.py`、`check_service_coverage.py`、`city_growth_check.py`、`audit_multimodal_transit.py`、`audit_city_systems.py`、`forecast_trends.py`、`spatial_registry.py`、`session_ledger.py`、`render_dashboard.py`、`work_order_lock.py`）必须显式传 `--save-id`/`--run-id`/`--synthetic`/`--revision` 完整身份，缺失即拒绝；`--allow-legacy` **仅用于旧诊断**（输出 `diagnostic_only=true`，不得作为正式审计/施工依据）。
 - 无需求点口径（`service_coverage`）：人口 `0–5000` 且确无需求点（0 人口/0 住宅建筑）才输出 `status=BOOTSTRAP`、`reason=NOT_APPLICABLE`、`ok/health_ok=true`，仅给最小路网/水电气/首块低密住宅冷启动基线，**不得伪造 100% 覆盖**；无需求点但人口缺失或 `>5000`（例如 `26000` 人口）判 `status=DATA_MISSING`、`reason=DEMAND_DATA_MISSING`、`ok=false`、`health_ok=false`，阻断 `build_allowed`。
+
+## 采样、差异归因与复测
+- **先定比较口径**：按主控问题锁定要证明的指标、空间范围、对象和游戏内时间。采集首尾读取 `state` 的加载状态与 `simulation.frameIndex/gameDateTime`，注明采集窗口及模拟是否运行。切换存档、进入加载或施工改变 revision 时终止拼接，按当前身份重新采集。运行中的多次调用按时段样本报告，影响结论的跨时段数据分开采集，采数员不为对齐而改速。
+- **同域交叉验证**：流量、`queueHeads`、`deadlocks` 和路网使用同一范围与对象，按可回读的 `entity{index,version}` 或端点定位，不按同名道路合并。全城先验所有业务块及截断、重复实体、无区域过滤的公路总数，再解读最差路段。公交 `usage` 属瞬时在车口径，预算 `balance` 属月率。并列两个值时说明单位、统计时段与分母，同一对象的相关信号用于相互校验，单个代理指标只支持定位可疑点。
+- **按最早失败环节处置**：依次核对来源可用性、身份、范围与计数、字段语义，再排查计算。局部证据只能在对应的 `area`/`sample` 诊断中使用；缺响应、截断或字段异常时保留原错和影响范围，优先补采缺项并复验覆盖。全域条件仍缺时报告受影响结论及已有局部证据，保持施工阻断。桥接失联按 `BRIDGE_OFFLINE` 契约降级。
+- **按证据层次报告**：本机 build 和 `Locale.cok` 确认版本与术语，锁定源码确认接口字段和含义，本轮同身份响应或逐项人工面板证据确认存档实际值。1.7 的游戏面板或百科新增项目先核对 [本机版本证据](../research/cs2-build-26983845.md) 与真值表；字段未暴露、尚未采到、来源读取失败、证实为零分别回报。
+- **复测优先回答干预是否有效**：和干预前证据共用范围、指标口径及可比游戏时段，前后各按自身身份验真。受影响对象和邻近替代路径分别比较，核对是否把拥堵或服务压力移到别处；同时列出游戏日期、同期其他变化及仍在冷却的指标。跨 revision 的前后对照留在回执和证据引用中，按时序契约保留各自身份。
+- **交通受控回放（按需）**：按 `docs/traffic-replay-template.md`，以 `case_id` 关联 A1、A2、B1，各分支按当次采集保留实际 `save_id/run_id/synthetic/revision`，同一案例内分别归档。候车用 `includeStops=true` 匹配实际线路和停靠站序，将两支 A 与 B 的在役数和目标站服务证据分列。事先约定共同游戏日期与当天的采样窗口，对同一对象和读数口径配对；每轮首尾用 `cs2_game_state` 记录 `gameDateTime/frameIndex/effectiveSpeed/forcedPause`，并把读数对应到实际窗口。加载未完成、窗口错位或强制暂停打断时，标明哪组读数不可直接比较。
+- 公交和交通样本、地图与回执只在所属分支身份内有效。分支证据分别归档，不写入正式 `logs/metrics/timeseries.jsonl`。主控只收 ≤20 行摘要，列 case/分支、身份、实际窗口、配对结果和有效性缺口。
 
 ## 盲区逐项人工确认（`--manual-check-confirm METRIC`）
 - 使用前提：人类已在游戏内对应面板**逐项**核对某盲区并留证后，才可对该指标精确传 `--manual-check-confirm <METRIC>`；参数可重复，每次一个精确 metric ID，只接受本轮 `observability` 中当前 `status=UNOBSERVABLE_MANUAL_CHECK` 的 blind ID。
 - 正确示例（已人工查道路面板 v/c 后，仅确认该指标；其余盲区仍阻断）：`python scripts/run_audit.py --input logs/snapshot/raw_latest.json --profile traffic --save-id <save_id> --run-id <run_id> --synthetic false --revision <revision> --state-profile logs/save-profile.json --manual-check-confirm traffic_v_c_queue_lanes_speed --out logs/snapshot/audit_summary.json --out-dir logs/snapshot`
-- 正确示例（两个不同面板分别核对；完整命令）：`python scripts/run_audit.py --input logs/snapshot/raw_latest.json --profile full --save-id <save_id> --run-id <run_id> --synthetic false --revision <revision> --state-profile logs/save-profile.json --manual-check-confirm traffic_v_c_queue_lanes_speed --manual-check-confirm winter_peak_solar_split --out logs/snapshot/audit_summary.json --out-dir logs/snapshot`（仅当这两个 metric 本轮确实以 `UNOBSERVABLE_MANUAL_CHECK` 出现在 observability 中；若套餐不含对应域，该 ID 被判 `UNKNOWN_BLIND_METRIC` 并继续阻断）。
+- 正确示例（两个不同面板分别核对；完整命令）：`python scripts/run_audit.py --input logs/snapshot/raw_latest.json --profile full --save-id <save_id> --synthetic false --revision <revision> --state-profile logs/save-profile.json --manual-check-confirm traffic_v_c_queue_lanes_speed --manual-check-confirm winter_peak_solar_split --out logs/snapshot/audit_summary.json --out-dir logs/snapshot`（仅当这两个 metric 本轮确实以 `UNOBSERVABLE_MANUAL_CHECK` 出现在 observability 中；若套餐不含对应域，该 ID 被判 `UNKNOWN_BLIND_METRIC` 并继续阻断）。
 - 生效范围：仅被列出且当前为 `UNOBSERVABLE` 的项标为 `status=MANUAL_CONFIRMED`（`confirmed_by=cli_manual`、`confirmed_at`、`manual_cleared_from=UNOBSERVABLE_MANUAL_CHECK`）；未列出的盲区仍为 `UNOBSERVABLE_MANUAL_CHECK` 并阻断 `build_allowed`。
 - 禁止 `all`、`*`、通配、空串、非 blind ID 或本轮不存在的 ID：会记 `UNKNOWN_BLIND_METRIC:<id>` / `NOT_BLIND_METRIC:<id>` / `INVALID_BLIND_METRIC:<...>` 并输出 `MANUAL_CLEARANCE_INVALID` 继续阻断。
 - `synthetic`（demo）不自动豁免任何盲区，仍需同样逐项人工确认。`--manual-check-confirm` 只改变对应 observability 确认状态，**不可覆盖** `T1_REDLINE_OVERRIDE`/`breached`/`critical`、身份阻断 `IDENTITY_*`、TIA 拒绝 `TIA_ADMISSION_BLOCKED`、schema/pipeline 错误或其他 blocker。
@@ -281,7 +292,7 @@ permissions:
 - 工单锁（仅 `builder-ops` 获取/释放，其他角色只读 `status`）：`python scripts/work_order_lock.py acquire --owner builder-ops --save-id <save_id> --run-id <run_id> --wo-id <wo_id> --synthetic false --revision <revision>`；查询 `python scripts/work_order_lock.py status`；释放 `python scripts/work_order_lock.py release --token <token>`。锁文件字段固定 `owner/token/save_id/run_id/wo_id/synthetic/revision/pid/timestamp`；`revision` 必须为正整数（`>=1`，缺失/0/负数/非整数拒绝），与当前轮次 revision 一致；`bridge_guard.py` 写 POST 同样校验锁内 `revision`；空闲/完工不得遗留 `logs/work-order.lock`。
 
 ## 时序与冷却口径（写入 logs/metrics/timeseries.jsonl）
-- 每行必须带身份与指标：`{"t":"2027-03","save_id":"<save_id>","run_id":"<run_id>","synthetic":false,"revision":"<revision>","metrics":{"cash":...,"power_reserve_pct":...,"elementary_saturation_pct":...},"interventions":[{"type":"tax_fare","name":"住宅税+2%","t":"2027-03"}]}`；缺少 `save_id`/`run_id`/`synthetic` 的匿名/不完整行判 `TIMESERIES_IDENTITY_UNKNOWN` 并硬阻断；出现外来 `save_id` 或 `synthetic` 不一致的行同样硬阻断（不得静默过滤后放行）；`revision` 记录当前版本，current timeseries 行必须与当前 `revision` 一致（不一致行硬阻断；跨 revision 改动须新 run 全量重扫并将旧 revision 行归档，不得混入当前 revision 时序）；**缺省不按 run_id 过滤，同 save_id+synthetic 的多个 run 历史行全部参与斜率计算；显式 `--run-id` 时才严格只保留该 run_id 行**。demo 写到 `logs/demo/metrics/timeseries.jsonl`，须 `synthetic:true` + 完整显式 `save_id`/`run_id`，不得写入正式 `logs/`。
+- 每行必须带身份与指标：`{"t":"2027-03","save_id":"<save_id>","run_id":"<run_id>","synthetic":false,"revision":"<revision>","metrics":{"cash":...,"power_reserve_pct":...,"elementary_saturation_pct":...},"interventions":[{"type":"tax_fare","name":"住宅税+2%","t":"2027-03"}]}`；缺少 `save_id`/`run_id`/`synthetic` 的匿名/不完整行判 `TIMESERIES_IDENTITY_UNKNOWN` 并硬阻断；出现外来 `save_id` 或 `synthetic` 不一致的行同样硬阻断（不得静默过滤后放行）；`revision` 记录当前版本，current timeseries 行必须与当前 `revision` 一致（不一致行硬阻断；跨 revision 改动须新 run 全量重扫并将旧 revision 行归档。依据批准工单或原始干预回执，将仍生效的干预及其原游戏日期登记到已核验的当前行，归档本身不结束冷却）；**缺省不按 run_id 过滤，同 save_id+synthetic 的多个 run 历史行全部参与斜率计算；显式 `--run-id` 时才严格只保留该 run_id 行**。demo 写到 `logs/demo/metrics/timeseries.jsonl`，须 `synthetic:true` + 完整显式 `save_id`/`run_id`，不得写入正式 `logs/`。
 - 类型默认冷却：`tax_fare`=2 月、`transit_grade`=3 月、`school`=6 月；可用 `cooldown_months` 覆盖。冷却期内前馈项状态 `IN_COOLDOWN`（仅作用于事件声明/映射指标域），禁止因短期阵痛判回滚或反复微调；T1 存亡红线（断电/断水/破产等）仍单独 `T1_REDLINE_OVERRIDE` 立即预警/允许立即处置。
 - 追加前先快照备份 `logs/metrics/timeseries.jsonl`；`BRIDGE_OFFLINE` 期间禁止追加；字段缺失或来源不明严禁填入猜测数字。
 

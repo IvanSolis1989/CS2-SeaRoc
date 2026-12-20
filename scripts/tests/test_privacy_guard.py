@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,6 +56,79 @@ class PrivacyGuardTests(unittest.TestCase):
             self.assertIn("<USER_HOME>", (repo / "note.md").read_text(encoding="utf-8"))
             staged = subprocess.check_output(["git", "show", ":note.md"], cwd=td, text=True, encoding="utf-8")
             self.assertIn("<USER_HOME>", staged)
+
+    def test_pre_commit_preserves_unstaged_changes_before_any_redaction(self) -> None:
+        synthetic = "C:" + chr(92) + "Users" + chr(92) + "alice" + chr(92) + "data.txt"
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_repo(td)
+            for name in ("a.md", "b.md"):
+                (repo / name).write_text(synthetic + "\n", encoding="utf-8")
+            subprocess.run(["git", "add", "a.md", "b.md"], cwd=td, check=True)
+            (repo / "b.md").write_text(synthetic + "\nlocal edit\n", encoding="utf-8")
+            cp = subprocess.run([sys.executable, str(SCRIPT), "pre-commit"], cwd=td, capture_output=True, text=True)
+            self.assertEqual(cp.returncode, 1)
+            self.assertIn("unstaged", cp.stderr)
+            for name in ("a.md", "b.md"):
+                staged = subprocess.check_output(["git", "show", ":" + name], cwd=td, text=True, encoding="utf-8")
+                self.assertEqual(staged, synthetic + "\n")
+            self.assertEqual((repo / "a.md").read_text(encoding="utf-8"), synthetic + "\n")
+            self.assertEqual((repo / "b.md").read_text(encoding="utf-8"), synthetic + "\nlocal edit\n")
+
+    def test_pre_commit_allows_unrelated_unstaged_changes(self) -> None:
+        synthetic = "C:" + chr(92) + "Users" + chr(92) + "alice" + chr(92) + "data.txt"
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_repo(td)
+            (repo / "a.md").write_text(synthetic + "\n", encoding="utf-8")
+            (repo / "b.md").write_text("staged\n", encoding="utf-8")
+            subprocess.run(["git", "add", "a.md", "b.md"], cwd=td, check=True)
+            (repo / "b.md").write_text("local edit\n", encoding="utf-8")
+            cp = subprocess.run([sys.executable, str(SCRIPT), "pre-commit"], cwd=td, capture_output=True, text=True)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            self.assertIn("<USER_HOME>", (repo / "a.md").read_text(encoding="utf-8"))
+            self.assertEqual((repo / "b.md").read_text(encoding="utf-8"), "local edit\n")
+            self.assertEqual(subprocess.check_output(["git", "show", ":b.md"], cwd=td, text=True), "staged\n")
+            self.assertIn("<USER_HOME>", subprocess.check_output(["git", "show", ":a.md"], cwd=td, text=True))
+
+    def test_pre_commit_preserves_crlf_and_blocks_invalid_utf8(self) -> None:
+        synthetic = b"C:" + bytes([92]) + b"Users" + bytes([92]) + b"alice"
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_repo(td)
+            subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=td, check=True)
+            file = repo / "note.md"
+            file.write_bytes(synthetic + b"\r\nunchanged\r\n")
+            subprocess.run(["git", "add", "note.md"], cwd=td, check=True)
+            cp = subprocess.run([sys.executable, str(SCRIPT), "pre-commit"], cwd=td, capture_output=True)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            expected = b"<USER_HOME>\r\nunchanged\r\n"
+            self.assertEqual(file.read_bytes(), expected)
+            self.assertEqual(subprocess.check_output(["git", "show", ":note.md"], cwd=td), expected)
+            invalid = synthetic + b"\ninvalid: \xff\n"
+            file.write_bytes(invalid)
+            subprocess.run(["git", "add", "note.md"], cwd=td, check=True)
+            cp = subprocess.run([sys.executable, str(SCRIPT), "pre-commit"], cwd=td, capture_output=True)
+            self.assertEqual(cp.returncode, 1)
+            self.assertEqual(file.read_bytes(), invalid)
+            self.assertEqual(subprocess.check_output(["git", "show", ":note.md"], cwd=td), invalid)
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable mode")
+    def test_pre_commit_blocks_unstaged_mode_change(self) -> None:
+        synthetic = "C:" + chr(92) + "Users" + chr(92) + "alice"
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._init_repo(td)
+            subprocess.run(["git", "config", "core.filemode", "true"], cwd=td, check=True)
+            file = repo / "note.md"
+            file.write_text(synthetic, encoding="utf-8")
+            file.chmod(0o644)
+            subprocess.run(["git", "add", "note.md"], cwd=td, check=True)
+            file.chmod(0o755)
+            cp = subprocess.run([sys.executable, str(SCRIPT), "pre-commit"], cwd=td, capture_output=True)
+            self.assertEqual(cp.returncode, 1)
+            self.assertEqual(file.read_text(encoding="utf-8"), synthetic)
+            self.assertEqual(subprocess.check_output(["git", "show", ":note.md"], cwd=td).decode(), synthetic)
+
+    def test_enumeration_failure_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(gpg.cmd_pre_commit(Path(td)), 1)
 
     def test_pre_commit_blocks_secret_and_pre_push_blocks_history_leak(self) -> None:
         bs = chr(92)

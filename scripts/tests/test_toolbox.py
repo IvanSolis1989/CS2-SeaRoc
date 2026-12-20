@@ -123,6 +123,74 @@ class RoadHierarchyTests(unittest.TestCase):
 
 
 class ServiceCoverageTests(unittest.TestCase):
+    def test_base_game_education_uses_elementary_and_high_school(self) -> None:
+        data = load_fixture("source_aligned_sample.json")
+        res = check_service_coverage.check(data)
+        self.assertNotIn("kindergarten", res["services"])
+        self.assertEqual(res["services"]["primary_school"]["facility_count"], 1)
+        self.assertEqual(res["services"]["middle_school"]["facility_count"], 1)
+
+        schools = data["buildings"]["buildings"]
+        schools[:] = [building for building in schools if building["prefab"] != "High School"]
+        self.assertIn("middle_school", check_service_coverage.check(data)["summary"]["critical_services"])
+        res = check_service_coverage.check(data, required=["high_school"])
+        self.assertEqual(res["services"]["middle_school"]["status"], "missing_service")
+        self.assertFalse(res["health_ok"])
+
+    def test_legacy_kindergarten_remains_an_explicit_coverage_check(self) -> None:
+        data = {"demand_points": [{"x": 0, "z": 0}], "required_services": ["幼儿园"]}
+        res = check_service_coverage.check(data)
+        self.assertEqual(res["services"]["kindergarten"]["status"], "missing_service")
+
+        data["facilities"] = [{"type": "kindergarten", "x": 0, "z": 0}]
+        res = check_service_coverage.check(data)
+        self.assertEqual(res["services"]["kindergarten"]["radius_m"], 300.0)
+        self.assertEqual(res["services"]["kindergarten"]["status"], "ok")
+
+    def test_default_geometry_checks_shared_services_without_specialized_assets(self) -> None:
+        data = load_fixture("source_aligned_sample.json")
+        buildings = data["buildings"]["buildings"]
+        home = next(b for b in buildings if b["prefab"] == "Low Density Residential")
+        facilities = {"Elementary School", "High School", "Hospital"}
+        buildings[:] = [home] + [b for b in buildings if b["prefab"] in facilities]
+        for index, prefab in enumerate(("Large City Park", "Small Parking Lot"), start=313):
+            buildings.append({"entity": {"index": index, "version": 1}, "prefab": prefab,
+                              "position": home["position"], "isSubBuilding": False})
+        for building in buildings:
+            building["position"] = home["position"]
+        stops = data["transit_stops"]["stops"]
+        stops[:] = [stop for stop in stops if stop["type"] == "Bus"]
+        for stop in stops:
+            stop["position"] = home["position"]
+
+        result = check_service_coverage.check(data)
+        self.assertTrue(result["health_ok"], result["summary"])
+        self.assertEqual(result["summary"]["coverage_basis"], "planning_radius_proxy")
+        self.assertEqual(set(result["services"]), {"primary_school", "middle_school", "clinic",
+                                                   "small_park", "bus_stop", "bus_stop_500"})
+        self.assertEqual(result["services"]["clinic"]["facility_types"], ["hospital"])
+        self.assertEqual(result["services"]["small_park"]["facility_types"], ["district_park"])
+
+        result = check_service_coverage.check(data, required=["clinic", "hospital", "small_park",
+                                                              "community_park", "district_park"])
+        self.assertEqual(result["summary"]["critical_services"], ["clinic", "small_park", "community_park"])
+        self.assertEqual(result["summary"]["ok_services"], ["hospital", "district_park"])
+
+    def test_explicit_metro_uses_source_metro_not_train(self) -> None:
+        data = load_fixture("source_aligned_sample.json")
+        result = check_service_coverage.check(data, required=["metro"])
+        self.assertEqual(result["services"]["metro"]["facility_count"], 1)
+
+        data["buildings"]["buildings"] = data["buildings"]["buildings"][:6]
+        stops = data["transit_stops"]["stops"]
+        stops[:] = [stop for stop in stops if stop["type"] == "Train"]
+        result = check_service_coverage.check(data, required=["metro"])
+        self.assertEqual(result["services"]["metro"]["status"], "missing_service")
+
+        legacy = {"demand_points": [{"x": 0, "z": 0}], "facilities": [{"type": "train", "x": 0, "z": 0}]}
+        result = check_service_coverage.check(legacy, required=["metro"])
+        self.assertEqual(result["services"]["metro"]["status"], "ok")
+
     def test_coverage_and_suggestions(self) -> None:
         res = check_service_coverage.check(load_fixture("service_coverage.json"),
                                            required=["primary_school", "clinic", "district_park", "bus_stop", "metro"])

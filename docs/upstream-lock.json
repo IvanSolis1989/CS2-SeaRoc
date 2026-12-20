@@ -34,7 +34,8 @@
     "cs2_agent_helpers": {
       "path": "vendor/cs2-agent-helpers",
       "repository": "https://github.com/Zedas030/cs2-agent-helpers.git",
-      "commit": "c741eaee55a2c8a97a617e7fe3ce4fbe2588a93b"
+      "commit": "c741eaee55a2c8a97a617e7fe3ce4fbe2588a93b",
+      "license": "MIT"
     },
     "cs2_carto_citymap": {
       "path": "vendor/cs2-carto-citymap",
@@ -50,7 +51,23 @@
     "derived": 21,
     "blind": 24
   },
+  "observed_installation": {
+    "steam_app_id": 949230,
+    "installed_steam_build_id": "26983845",
+    "steam_target_build_id": "26983845",
+    "steam_last_updated_unix": 1797690112,
+    "main_depot_manifest_id": "5551867107616082783",
+    "release": "1.7.0f1",
+    "primary_locale": {
+      "relative_path": "Cities2_Data/Content/Game/Locale.cok",
+      "bytes": 24984733,
+      "sha256": "ec33aa6dd00741a056fd0128f6052590a95edf412377069fb7f246f8f43ad5c9"
+    },
+    "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK",
+    "evidence": "docs/research/cs2-build-26983845.md"
+  },
   "game": {
+    "record_kind": "historical_alignment_baseline",
     "name": "Cities: Skylines II",
     "steam_app_id": 949230,
     "installed_steam_build_id": "26404411",

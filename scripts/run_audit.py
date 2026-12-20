@@ -2,15 +2,15 @@
 """run_audit.py — 一键体检总控：契约校验 + 模式画像 + 全套专项体检 + 时序前馈，输出精简总索引。
 
 用法：
-  python scripts/run_audit.py --input raw.json --profile full --save-id <id> --run-id <id> [--synthetic]
+  python scripts/run_audit.py --input raw.json --profile full --save-id <id> --revision <revision> [--run-id <id>] [--synthetic]
   python scripts/run_audit.py --input raw.json --profile traffic|economy|utility|probe --save-id <id>
   python scripts/run_audit.py --bridge-offline --save-id <id> --run-id <id>
 参数：
   --profile 体检套餐（full / traffic / economy / utility / probe）
   --mode finite|unlimited 显式模式（否则读 --state-profile 中同一 save_id 的已确认画像）
   --save-id 存档唯一 ID（必填；画像/时序/快照身份主键）
-  --run-id 本次运行 ID（绑定 summary/detail；显式提供时 forecasting 历史严格过滤为该 run_id，
-           缺省才允许同 save/synthetic/revision 多 run 历史参与预测）
+  --run-id 本次运行 ID（缺省采用快照的 run_id；full 要求当前 run_id）。显式提供时严格筛选单轮历史；
+           缺省时允许同 save/synthetic/revision 多 run 历史参与预测。
   --synthetic 显式声明离线合成演示数据（demo 必须 true + save_id；默认 live=false）
   --bridge-offline 返回最小 BRIDGE_OFFLINE 结果：build_allowed=false、UNOBSERVABLE、禁止旧数据接力
   --state-profile 画像路径（默认 logs/save-profile.json）
@@ -465,11 +465,9 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
             resolved_run = v
         elif resolved_run != v:
             _input_issue("RUN_ID_MISMATCH", f"{label}={v!r} != 已解析 run_id={resolved_run!r}")
-    if req_run_id is not None:
-        resolved_run = req_run_id
-    # Explicit run_id (CLI or snapshot identity) bounds the forecast history strictly.
-    explicit_run_filter = resolved_run
-    eff_run_id = resolved_run or _auto_run_id()
+    # The snapshot binds the output run, while only the CLI option selects a history slice.
+    explicit_run_filter = req_run_id
+    eff_run_id = resolved_run if suite == "full" else (resolved_run or _auto_run_id())
     for label, val in raw_identity_values(data, "synthetic"):
         parsed = parse_bool(val)
         if parsed is None:
@@ -506,6 +504,16 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
     if bridge_offline or (isinstance(data, dict) and (
             str(data.get("status") or "").upper() == "BRIDGE_OFFLINE" or data.get("bridge_offline") is True)):
         return _bridge_offline_result(suite=suite, input_label=input_label, identity=identity)
+
+    if suite == "full":
+        missing_current = validate_identity(identity, require_revision=True)
+        if missing_current:
+            return _base_result(
+                suite=suite, input_label=input_label, identity=identity, city=city,
+                status="IDENTITY_REQUIRED", ok=False, pipeline_ok=False, city_health_ok=False,
+                build_allowed=False, identity_ok=False, identity_errors=missing_current,
+                error="IDENTITY_REQUIRED: 全城体检需要快照或 CLI 提供当前 run_id 与 revision。",
+                health_blockers=["IDENTITY_REQUIRED"], build_blockers=["IDENTITY_REQUIRED", *missing_current])
 
     # Profile identity preflight: an existing entry for this save_id must carry the same
     # save_id + synthetic namespace. Same city name with another save_id is never reused.
@@ -708,7 +716,7 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                                 f"TIMESERIES_IDENTITY_MISMATCH:line={lineno}:"
                                 f"top/identity conflict: {'; '.join(raw_conflicts)}")
                             continue
-                        missing = validate_identity(ident, require_run_id=True, require_synthetic=True)
+                        missing = validate_identity(ident, require_revision=True)
                         if missing:
                             series_issues.append(
                                 f"TIMESERIES_IDENTITY_UNKNOWN:line={lineno}:{','.join(missing)}")
@@ -719,8 +727,11 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                                 f"TIMESERIES_IDENTITY_MISMATCH:line={lineno}:"
                                 f"save_id={ident.get('save_id')!r}:synthetic={ident.get('synthetic')!r}")
                             continue
-                        if (eff_revision is not None and ident.get("revision") is not None
-                                and ident.get("revision") != eff_revision):
+                        if eff_revision is None:
+                            if "MISSING_REVISION" not in series_issues:
+                                series_issues.append("MISSING_REVISION")
+                            continue
+                        if ident.get("revision") != eff_revision:
                             filtered_foreign += 1
                             series_issues.append(
                                 f"TIMESERIES_IDENTITY_MISMATCH:line={lineno}:"
@@ -735,24 +746,23 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                         runs_used.add(str(ident.get("run_id")))
                         series.append(obj)
                 if series_issues:
-                    for issue in series_issues:
-                        if issue not in identity_errors:
-                            identity_errors.append(issue)
-                res = forecast_trends.forecast(
-                    series, save_id=eff_save_id, run_id=explicit_run_filter,
-                    synthetic=syn, revision=eff_revision,
-                    strict_identity=True)
+                    res = forecast_trends.identity_blocked(
+                        series_issues, revision=eff_revision, run_id=explicit_run_filter)
+                else:
+                    res = forecast_trends.forecast(
+                        series, save_id=eff_save_id, run_id=explicit_run_filter,
+                        synthetic=syn, revision=eff_revision, strict_identity=True)
                 for issue in res.get("identity_errors") or []:
                     if issue not in identity_errors:
                         identity_errors.append(str(issue))
                 res["series_stats"] = {
-                    "file": str(ts), "total_used": len(series),
+                    "file": str(ts), "total_used": res.get("samples", 0),
                     "filtered_foreign_save_or_synthetic": filtered_foreign,
                     "filtered_other_run": filtered_run,
                     "identity_errors": series_issues,
                     "run_id_filter_applied": bool(explicit_run_filter),
                     "run_id_filter": explicit_run_filter,
-                    "runs_in_series": sorted(runs_used),
+                    "runs_in_series": sorted(runs_used) if not series_issues else [],
                     "runs_seen_in_file": sorted(runs_seen),
                 }
                 fc_sum = res.get("summary") or {}
@@ -1117,7 +1127,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--city", default=None, help="城市显示名（不作为画像复用主键）")
     ap.add_argument("--save-id", default=None, help="存档唯一 ID（必填）")
     ap.add_argument("--run-id", default=None,
-                    help="本次运行 ID（缺省自动生成）；显式提供时 forecast 历史严格过滤为该 run_id，缺省才允许多 run")
+                    help="本次运行 ID（缺省采用快照 run_id，full 必须有当前值）；显式提供时只取该轮历史，缺省允许多轮")
     ap.add_argument("--revision", default=None, help="存档 revision 元数据（与快照/画像/地图回执核对并持久化）")
     ap.add_argument("--synthetic", nargs="?", const="true", default=None,
                     help="显式 synthetic 标记（--synthetic 或 --synthetic true/false；demo 必须 true + save-id）")

@@ -3126,227 +3126,227 @@
           "effect": "deny"
         },
         {
-          "action": "cs2_ping",
+          "action": "cs2_cs2_ping",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_game_state",
+          "action": "cs2_cs2_game_state",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_city_overview",
+          "action": "cs2_cs2_city_overview",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_demand",
+          "action": "cs2_cs2_demand",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_screenshot",
+          "action": "cs2_cs2_screenshot",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_budget",
+          "action": "cs2_cs2_budget",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_city_services",
+          "action": "cs2_cs2_city_services",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_labor",
+          "action": "cs2_cs2_labor",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_statistics",
+          "action": "cs2_cs2_statistics",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_get_taxes",
+          "action": "cs2_cs2_get_taxes",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_policies",
+          "action": "cs2_cs2_policies",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_service_budgets",
+          "action": "cs2_cs2_service_budgets",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_find_prefabs",
+          "action": "cs2_cs2_find_prefabs",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_list_buildings",
+          "action": "cs2_cs2_list_buildings",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_list_zones",
+          "action": "cs2_cs2_list_zones",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_list_roads",
+          "action": "cs2_cs2_list_roads",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_get_camera",
+          "action": "cs2_cs2_get_camera",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_terrain",
+          "action": "cs2_cs2_terrain",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_gridmap",
+          "action": "cs2_cs2_gridmap",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_zoning",
+          "action": "cs2_cs2_zoning",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_notifications",
+          "action": "cs2_cs2_notifications",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_inspect",
+          "action": "cs2_cs2_inspect",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_get_loan",
+          "action": "cs2_cs2_get_loan",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_get_fees",
+          "action": "cs2_cs2_get_fees",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_list_objects",
+          "action": "cs2_cs2_list_objects",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_tiles_info",
+          "action": "cs2_cs2_tiles_info",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_list_districts",
+          "action": "cs2_cs2_list_districts",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_district_policies",
+          "action": "cs2_cs2_district_policies",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_list_transit_stops",
+          "action": "cs2_cs2_list_transit_stops",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_production",
+          "action": "cs2_cs2_production",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_resources",
+          "action": "cs2_cs2_resources",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_list_transit_lines",
+          "action": "cs2_cs2_list_transit_lines",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_list_map_tiles",
+          "action": "cs2_cs2_list_map_tiles",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_traffic",
+          "action": "cs2_cs2_traffic",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_vehicles",
+          "action": "cs2_cs2_vehicles",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_road_graph",
+          "action": "cs2_cs2_road_graph",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_prefab_info",
+          "action": "cs2_cs2_prefab_info",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_buildings_near",
+          "action": "cs2_cs2_buildings_near",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_line_policies",
+          "action": "cs2_cs2_line_policies",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_line_vehicles",
+          "action": "cs2_cs2_line_vehicles",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_popups",
+          "action": "cs2_cs2_popups",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_wait_simulation",
+          "action": "cs2_cs2_wait_simulation",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_grid_status",
+          "action": "cs2_cs2_grid_status",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_district_detail",
+          "action": "cs2_cs2_district_detail",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_tool_status",
+          "action": "cs2_cs2_tool_status",
           "resource": "*",
           "effect": "allow"
         },
@@ -3661,47 +3661,47 @@
           "effect": "deny"
         },
         {
-          "action": "cs2_get_camera",
+          "action": "cs2_cs2_get_camera",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_set_camera",
+          "action": "cs2_cs2_set_camera",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_screenshot",
+          "action": "cs2_cs2_screenshot",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_game_state",
+          "action": "cs2_cs2_game_state",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_list_roads",
+          "action": "cs2_cs2_list_roads",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_list_buildings",
+          "action": "cs2_cs2_list_buildings",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_gridmap",
+          "action": "cs2_cs2_gridmap",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_terrain",
+          "action": "cs2_cs2_terrain",
           "resource": "*",
           "effect": "allow"
         },
         {
-          "action": "cs2_traffic",
+          "action": "cs2_cs2_traffic",
           "resource": "*",
           "effect": "allow"
         }

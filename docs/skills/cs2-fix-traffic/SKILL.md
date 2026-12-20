@@ -6,6 +6,7 @@ description: 立体治堵闭环：先体检定位拥堵，按客货分离→立�
 
 ## 何时用
 - 用户说"堵得不行，帮我治堵""这个路口/主干道老是排队""把通勤理顺"。
+- 用户要求确认“是不是这项改动带来的改善”、从同一基准复测或做配对回放时，使用 `docs/traffic-replay-template.md`。单次交通审计仍用于定位问题。
 
 ## 流程
 1. 先读 `logs/lessons-learned.md` 热生效教训；snapshot-analyst 采数并运行交通套餐（`SUITES["traffic"]` = schema + mode + road_hierarchy + multimodal_transit + forecast），确认模式已锁定与 `save_id`/`run_id`/`synthetic`/`revision` 输入和 CLI 一致（缺失或不一致硬阻断 `IDENTITY_*`）。
@@ -16,8 +17,13 @@ description: 立体治堵闭环：先体检定位拥堵，按客货分离→立�
    客货分离 → 立体人车分流/三维分层（`z_layer` 为**相对地形抬升米数**，非绝对海拔；`cs2_road_graph` start/end 含 x,y,z，按地形高差容差判定，跨层/超差/缺数据标 `AMBIGUOUS_LAYER`/`OUT_OF_TOLERANCE`/`UNKNOWN`，不硬贴标签：+20m/+10m 跨水桥与高架、0m 地面超街区/轻轨、-10m 地下连廊/环道、-20m 常规地铁、-30m 快轨/货运隧道）→ 停车/P+R 拦截 → 轨交与接驳分流 → 路口渠化与立交优化。
 3. 涉及既有主干路/立交/滨水/拆改/新总规，主控先暂停并给人类市长 2 个备选；无拆迁、无既有主干路/立交/滨水/绿地改动的低风险微调走 System 1 快反射直达施工；新增/改造轨交、立交、跨河桥隧、主干路或高密住宅/大型公建走 System 2 稀疏会诊（road-network + transit-rail + active-parking，按需 freight）。
 4. 时序上记录本次干预（`transit_grade` 冷却 3 月 / `tax_fare` 2 月），冷却期内只观察，不因短期阵痛反复回滚；T1 存亡红线输出 `T1_REDLINE_OVERRIDE` 立即处置。
+   - 交通改造合并高密住宅、地标、枢纽或商业加密时，按 `docs/tia-admission.md` 在审批前取得同一方案的 TIA 回执，由 `builder-ops` 在接单时核对。
 5. 施工由 builder-ops 唯一执行：先取原子工单锁 `python scripts/work_order_lock.py acquire --owner builder-ops --save-id <save_id> --run-id <run_id> --wo-id <wo_id> --synthetic false --revision <revision>`（锁字段 `owner/token/save_id/run_id/wo_id/synthetic/revision/pid/timestamp`，`revision` 必须为正整数 ≥1，缺失/非法拒绝；释放 `python scripts/work_order_lock.py release --token <token>`，查询 `python scripts/work_order_lock.py status`，空闲无锁，桥接写 POST 同样校验 revision）；先路后楼两阶段（Phase A 铺路验收并回读真实 `road_id`/路肩坐标 → Phase B 再挂建筑/划区），5 槽滚动基准档 `pre_wo_slot_1..5`；正式 `logs/` 只写真机 `synthetic:false` 产物，demo 隔离在 `logs/demo/` 且显式完整 `save_id`/`run_id`/`synthetic:true`。工具边界：[CS2-BRIDGE-GUARD] 非 builder-ops 不得直接 HTTP/socket/curl/Python/PowerShell/WebFetch 访问桥接；所有获授权 HTTP 只能经 `scripts/bridge_guard.py`（只读 GET 白名单仅限授权只读角色 snapshot-analyst/carto-visual-inspector；builder-ops 写 POST 必须持有效 `logs/work-order.lock`（owner/token/save_id/run_id/wo_id/synthetic/revision 完整且 token 匹配）并限制在已知 mutating paths）；桥接地址覆盖 `127.0.0.1:8642`、`localhost:8642`、`[::1]:8642`、`127.1:8642` 或 `CS2_BRIDGE_URL`；CS2 实时接口优先只经白名单 MCP。此为协作式执行边界，不声称能阻止恶意任意代码，残余 OS 层风险另报；不是 OS 防火墙或隔离。
 6. 复测 KPI（flowPercent/bottlenecks/deadlocks/公交 usage 等），更新 `logs/city-log.md` 与空间注册表（写入须 `--save-id`/`--run-id`/`--revision <正整数>`，demo 加 `--synthetic=true`，正式写加 `--confirm-live`，切换身份用 `--reset`，同 save 新 revision 用 `--reset` 或 `--accept-revision`；`check X Z --z-layer <层>` 须做跨层检查并报告同层/跨层冲突），刷新地图与驾驶舱（`render_dashboard.py` 即使仅画像 profile-only 也必须显式完整 `--save-id`/`--run-id`/`--synthetic`/`--revision`，不得省略 run_id；economy_mode 画像按 `save_id`+`synthetic` 持久，跨 run/revision 复用不因 `profile.run_id` 或 `profile.revision` 不同失效/阻断）。道路中心线仅端点（`road_centerline_geometry=ENDPOINTS_ONLY/UNOBSERVABLE`，仅缺曲线控制点 b/c，不是缺 y）时，曲线/噪声/穿区判断不得以弦线绿灯，必须人工截图复核并单独确认 `road_centerline_geometry`；人工改动后递增 `revision`，按新 `save_id`/`run_id`/`synthetic`/`revision` 全量重扫并作废旧 revision 空间项。
 
+## 同基准对照验收
+1. 选定对照时，在批准前用 `docs/traffic-replay-template.md` 登记冻结基准档、允许的一项改动、对象与对照范围、共同游戏日期及窗口、主指标和护栏。测试分支的真实操作仍按上述流程核对模式、审批、健康证据和唯一写锁。
+2. 每支从经核实的同一基准恢复，A1/A2 原样运行，B1 仅执行已获准的一项。同一游戏窗口复测原堵点、下游及替代接入。每支的身份、配置回读、实际生效证据、样本和案例回执归入案例目录；正式台账、空间注册表和驾驶舱按第 6 步处理已获批准的正式工程。
+3. 主控先审可比性、改动是否实际生效和是否向下游转移，再审原样波动与 B 的差值。随机种子及独立重复未证实时按描述性结果判读。结束或停试后由市长恢复并确认预定安全状态。正式存档采用另按批准工单与适用冷却处理。
 ## 验收
 - 施工前后 KPI 对照有证据；仅 `full` 且 19 个 `FULL_REQUIRED_BLOCKS` 齐全可给 `build_allowed`，缺块/自报 full 判 `MISSING_REQUIRED_BLOCK`/`COVERAGE_INCOMPLETE`、专项 `health_ok=false` 阻断 build，未被其它套餐替代；`service_coverage` 0–5000 无需求点 BOOTSTRAP、人口缺失/>5000（含 26000）DATA_MISSING 未放行；工单锁命令含正整数 `--revision` 且字段完整；无盲区假绿灯，任何 `--manual-check-confirm` 均有逐项人工面板证据且无批量通配；几何保真为 `ENDPOINTS_ONLY/UNOBSERVABLE` 的项已人工截图复核并单独确认 `road_centerline_geometry`；输入与 CLI 身份/版本一致、demo 有完整 `run_id`、显式 run_id 严格单 run 与缺省多 run 历史口径未矛盾、外来/匿名/异 revision 时序行被硬阻断、跨 run/revision 画像持久且 profile revision 不误阻断、profile-only dashboard 也带完整 run_id；失败熔断 ≤2 次；城市台账已追加；身份与 demo/正式目录未混用。
