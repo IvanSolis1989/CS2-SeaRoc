@@ -1,0 +1,1191 @@
+diff --git a/CS2MCP.Bridge/BridgeGridBuilderSystem.cs b/CS2MCP.Bridge/BridgeGridBuilderSystem.cs
+index cdadb4f75dd312ad514016340ca342bd1ad46197..c8168fa4032f6dc11ae3405ad6c3a289d0bad30b 100644
+--- a/CS2MCP.Bridge/BridgeGridBuilderSystem.cs
++++ b/CS2MCP.Bridge/BridgeGridBuilderSystem.cs
+@@ -126,0 +127 @@ namespace CS2MCP
++        internal bool HasPendingWork => m_Deferred.Count != 0 || m_Jobs.Exists(job => !IsFinished(job));
+diff --git a/CS2MCP.Bridge/BridgeMapTileRefreshSystem.cs b/CS2MCP.Bridge/BridgeMapTileRefreshSystem.cs
+index 7978ab42a0e0b9e8d09c2b4b3860b32c34119f01..a6359f4a0c0b579fc02eb3fae892cac702c94fce 100644
+--- a/CS2MCP.Bridge/BridgeMapTileRefreshSystem.cs
++++ b/CS2MCP.Bridge/BridgeMapTileRefreshSystem.cs
+@@ -20,0 +21 @@ namespace CS2MCP
++        internal bool HasPendingWork => m_Pending.Count != 0;
+diff --git a/CS2MCP.Bridge/BridgeRequest.cs b/CS2MCP.Bridge/BridgeRequest.cs
+index 89d551d797807d6697c9177e9ecce4305d2f36b6..64620612799cead8fc01d89a088f5b2e5a30e0c4 100644
+--- a/CS2MCP.Bridge/BridgeRequest.cs
++++ b/CS2MCP.Bridge/BridgeRequest.cs
+@@ -23,0 +24,2 @@ namespace CS2MCP
++        internal long TerrainCityGeneration;
++        internal TerraformRequestLifetime TerraformLifetime;
+diff --git a/CS2MCP.Bridge/BridgeSystem.cs b/CS2MCP.Bridge/BridgeSystem.cs
+index 26a4fa749ddb269d69db4d3e43c3624534583fc9..ddf82bf646bdfc9f0b4007752e018d94613f2a18 100644
+--- a/CS2MCP.Bridge/BridgeSystem.cs
++++ b/CS2MCP.Bridge/BridgeSystem.cs
+@@ -2,0 +3 @@ using System.Collections.Concurrent;
++using System.Threading;
+@@ -26,0 +28,3 @@ namespace CS2MCP
++        private long m_TerrainCityGeneration;
++        internal long TerrainCityGeneration => Interlocked.Read(ref m_TerrainCityGeneration);
++        internal bool BridgeIsRunning => m_Server != null;
+@@ -71 +75 @@ namespace CS2MCP
+-            m_Server = new HttpBridgeServer(port, m_Pending.Enqueue);
++            m_Server = new HttpBridgeServer(port, EnqueueRequest);
+@@ -83,0 +88,15 @@ namespace CS2MCP
++        private void EnqueueRequest(BridgeRequest request)
++        {
++            if (request.TerraformLifetime != null)
++                request.TerrainCityGeneration = TerrainCityGeneration;
++            m_Pending.Enqueue(request);
++        }
++
++        [Preserve]
++        protected override void OnGameLoaded(Context context)
++        {
++            Interlocked.Increment(ref m_TerrainCityGeneration);
++            m_Handlers.InterruptTerraform("city data was reloaded");
++            base.OnGameLoaded(context);
++        }
++
+@@ -86,0 +106,2 @@ namespace CS2MCP
++            Interlocked.Increment(ref m_TerrainCityGeneration);
++            m_Handlers.InterruptTerraform("the city changed");
+@@ -94,0 +116 @@ namespace CS2MCP
++            m_Handlers.PumpTerraform();
+@@ -106 +128 @@ namespace CS2MCP
+-            if ((AutoDismissPopups || RunDismissesPopups) && --m_PopupCheckCountdown <= 0)
++            if (!m_Handlers.TerraformActive && (AutoDismissPopups || RunDismissesPopups) && --m_PopupCheckCountdown <= 0)
+@@ -146,0 +169,2 @@ namespace CS2MCP
++            Interlocked.Increment(ref m_TerrainCityGeneration);
++            m_Handlers?.InterruptTerraform("the bridge stopped");
+diff --git a/CS2MCP.Bridge/BridgeTransitRenameSystem.cs b/CS2MCP.Bridge/BridgeTransitRenameSystem.cs
+index 20b6301554bf50d1ff1d83d7f95863559b6c3379..e7b1d4647fb942900f699eacd8e840844d97b29c 100644
+--- a/CS2MCP.Bridge/BridgeTransitRenameSystem.cs
++++ b/CS2MCP.Bridge/BridgeTransitRenameSystem.cs
+@@ -27,0 +28 @@ namespace CS2MCP
++        internal bool HasPendingWork => m_Pending.Count != 0;
+diff --git a/CS2MCP.Bridge/HttpBridgeServer.cs b/CS2MCP.Bridge/HttpBridgeServer.cs
+index f710f3dc9f2cb9392308842f00dcc7b78f0f9e9c..12bc9dd1e3264ff2f738d210ed64026b516f17e5 100644
+--- a/CS2MCP.Bridge/HttpBridgeServer.cs
++++ b/CS2MCP.Bridge/HttpBridgeServer.cs
+@@ -22,0 +23 @@ namespace CS2MCP
++        internal const string TerraformPath = "/build/terraform";
+@@ -27,0 +29 @@ namespace CS2MCP
++        private readonly bool m_TerraformEnabled;
+@@ -38,0 +41,2 @@ namespace CS2MCP
++            m_TerraformEnabled = Environment.GetEnvironmentVariable("CS2MCP_TERRAFORM_ENABLED") == "1"
++                && !string.IsNullOrEmpty(m_Token);
+@@ -144,0 +149,7 @@ namespace CS2MCP
++            if (request.Path == TerraformPath)
++            {
++                if (!m_TerraformEnabled)
++                    return BridgeResponse.Error(403, "terrain endpoint disabled; requires explicit opt-in and bridge authentication");
++                request.TerraformLifetime = new TerraformRequestLifetime(7000);
++            }
++
+@@ -146,0 +158,13 @@ namespace CS2MCP
++            if (response == null && request.TerraformLifetime != null)
++            {
++                bool enteredBrushCall = request.TerraformLifetime.Stop();
++                return BridgeResponse.Json(new
++                {
++                    status = "interrupted",
++                    applied = enteredBrushCall ? (bool?)null : false,
++                    terrain_effect = enteredBrushCall ? "possibly_changed" : "not_written",
++                    error = enteredBrushCall
++                        ? "terrain bridge deadline elapsed after brush entry; check the original city before attempting another edit"
++                        : "terrain bridge deadline elapsed before brush entry",
++                }, 503);
++            }
+diff --git a/CS2MCP.Bridge/RequestHandlers.Meta.cs b/CS2MCP.Bridge/RequestHandlers.Meta.cs
+index 165588fc194565ba80bad923500a39f6db4293e3..640b0b10d2a88122737cad7ef0082c1f89d091c0 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Meta.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Meta.cs
+@@ -172 +172,2 @@ namespace CS2MCP
+-            _ = GameManager.instance.Save(name, saveInfo, Colossal.IO.AssetDatabase.AssetDatabase.user, preview);
++            m_BridgeSaves.RemoveAll(save => save.IsCompleted);
++            m_BridgeSaves.Add(GameManager.instance.Save(name, saveInfo, Colossal.IO.AssetDatabase.AssetDatabase.user, preview));
+diff --git a/CS2MCP.Bridge/RequestHandlers.Terraform.cs b/CS2MCP.Bridge/RequestHandlers.Terraform.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7894bd180b568ef36c5513531ae6c3257428e701
+--- /dev/null
++++ b/CS2MCP.Bridge/RequestHandlers.Terraform.cs
+@@ -0,0 +1,323 @@
++// SPDX-License-Identifier: MIT
++// Native height-brush sequencing adapted from Nacho CS2 MCP, MIT:
++// https://github.com/nachocheesedog/cs2-mcp/blob/20bb131ba863e3e349b59d6dbdaec6a98aebb27f/mod/Terraform.cs
++using System;
++using System.Collections.Generic;
++using System.Threading.Tasks;
++using Colossal.Mathematics;
++using Game.Prefabs;
++using Game.SceneFlow;
++using Game.Simulation;
++using Game.Tools;
++using Newtonsoft.Json;
++using Unity.Collections;
++using Unity.Entities;
++using Unity.Mathematics;
++using UnityEngine;
++
++namespace CS2MCP
++{
++    public sealed partial class RequestHandlers
++    {
++        private sealed class TerrainStroke
++        {
++            public Brush Brush;
++            public Bounds2 Bounds;
++            public float? After;
++        }
++
++        private sealed class TerraformRun
++        {
++            public BridgeRequest Request;
++            public Entity City;
++            public TerrainSystem Terrain;
++            public Texture Texture;
++            public string ToolName;
++            public string BrushName;
++            public TerrainStroke[] Strokes;
++            public int Frames;
++            public int FramesCompleted;
++            public int BrushCalls;
++            public int BrushCallsCompleted;
++        }
++
++        private TerraformRun m_Terraform;
++        private readonly List<Task> m_BridgeSaves = new List<Task>();
++        internal bool TerraformActive => m_Terraform != null;
++
++        private BridgeResponse StartTerraform(BridgeRequest request)
++        {
++            if (request.TerraformLifetime == null)
++                return BridgeResponse.Error(403, "terrain request did not enter through the authenticated bridge");
++            if (!request.TerraformLifetime.MayApply)
++                return BridgeResponse.Error(409, "terrain deadline elapsed before any brush call");
++            if (!TryGetTerraformCity(request, out Entity city))
++                return BridgeResponse.Error(409, "terrain request needs the same fully loaded city");
++
++            TerraformParameters parameters;
++            try
++            {
++                parameters = TerraformParameters.Parse(request.Body, kWorldHalfSize);
++            }
++            catch (Exception error) when (error is ArgumentException || error is JsonException)
++            {
++                return BridgeResponse.Error(400, error.Message);
++            }
++
++            if (!parameters.DryRun && !TerraformMayWrite())
++                return BridgeResponse.Error(409, "terrain execution requires paused simulation and idle game and bridge tools");
++
++            TerrainSystem terrain = World.GetExistingSystemManaged<TerrainSystem>();
++            if (terrain == null)
++                return BridgeResponse.Error(409, "loaded city terrain is unavailable");
++            float2 playableMin = terrain.playableOffset;
++            float2 playableMax = playableMin + terrain.playableArea;
++            if (!math.all(math.isfinite(playableMin)) || !math.all(math.isfinite(playableMax))
++                || math.any(playableMin >= playableMax))
++                return BridgeResponse.Error(409, "loaded city terrain has no playable bounds");
++            TerrainHeightData height = parameters.DryRun ? terrain.GetHeightData() : ReadUpdatedHeightData(terrain);
++            if (!height.heights.IsCreated || math.any(height.resolution <= 2)
++                || !math.isfinite(height.scale.y) || height.scale.y <= 0f || !math.isfinite(height.offset.y))
++                return BridgeResponse.Error(409, "loaded city height data is unavailable");
++
++            PrefabSystem prefabs = World.GetExistingSystemManaged<PrefabSystem>();
++            if (prefabs == null)
++                return BridgeResponse.Error(409, "loaded city has no prefab system");
++            Entity tool = GetLevelTerrainTool(prefabs, out string toolName);
++            if (tool == Entity.Null)
++                return BridgeResponse.Error(409, "loaded city has no level tool for terrain height");
++            BrushPrefab brushPrefab = FindTerrainBrush(prefabs, parameters.BrushName);
++            if (brushPrefab == null)
++                return parameters.BrushName == null
++                    ? BridgeResponse.Error(409, "loaded city has no usable brush texture")
++                    : BridgeResponse.Error(400, "brush does not match a usable loaded brush prefab");
++
++            var run = new TerraformRun
++            {
++                Request = request,
++                City = city,
++                Terrain = terrain,
++                Texture = brushPrefab.m_Texture,
++                ToolName = toolName,
++                BrushName = brushPrefab.name,
++                Frames = parameters.Frames,
++                Strokes = new TerrainStroke[parameters.Points.Length],
++            };
++            for (int i = 0; i < run.Strokes.Length; i++)
++            {
++                TerraformParameters.Point point = parameters.Points[i];
++                var target = new float3(point.X, point.Target, point.Z);
++                float encoded = TerrainUtils.ToHeightmapSpace(ref height, target).y;
++                if (!math.isfinite(encoded) || encoded < 0f || encoded > ushort.MaxValue)
++                    return BridgeResponse.Error(400, $"points[{i}] target is outside the loaded heightmap's representable range");
++                var position = new float3(point.X, 0f, point.Z);
++                position.y = TerrainUtils.SampleHeight(ref height, position);
++                if (!math.isfinite(position.y))
++                    return BridgeResponse.Error(409, $"points[{i}] baseline height is unavailable");
++                var brush = new Brush
++                {
++                    m_Tool = tool,
++                    m_Position = position,
++                    m_Target = target,
++                    m_Start = position,
++                    m_Angle = 0f,
++                    m_Size = parameters.Size,
++                    m_Strength = parameters.Strength,
++                    m_Opacity = 1f,
++                };
++                Bounds2 bounds = ToolUtils.GetBounds(brush);
++                if (math.any(bounds.min < playableMin) || math.any(bounds.max > playableMax))
++                    return BridgeResponse.Error(400, $"points[{i}] brush footprint exceeds the playable heightmap");
++                run.Strokes[i] = new TerrainStroke { Brush = brush, Bounds = bounds };
++            }
++
++            if (parameters.DryRun)
++                return TerraformReceipt(run, "dry_run");
++            m_Terraform = run;
++            return null;
++        }
++
++        private bool TryGetTerraformCity(BridgeRequest request, out Entity city)
++        {
++            city = Entity.Null;
++            GameManager manager = GameManager.instance;
++            return m_System.BridgeIsRunning && request.TerrainCityGeneration == m_System.TerrainCityGeneration
++                && manager != null && !manager.isGameLoading && manager.state == GameManager.State.WorldReady
++                && TryGetCity(out city, out _);
++        }
++
++        private bool TerraformMayWrite()
++        {
++            ToolSystem tools = World.GetExistingSystemManaged<ToolSystem>();
++            SimulationSystem simulation = World.GetExistingSystemManaged<SimulationSystem>();
++            return simulation != null && simulation.selectedSpeed == 0f && m_System.AutoPauseTargetFrame == 0
++                && tools != null && tools.activeTool is DefaultToolSystem
++                && !GridToolsBusy() && !World.GetOrCreateSystemManaged<BridgeGridBuilderSystem>().HasPendingWork
++                && !World.GetOrCreateSystemManaged<BridgeTransitRenameSystem>().HasPendingWork
++                && !World.GetOrCreateSystemManaged<BridgeMapTileRefreshSystem>().HasPendingWork
++                && !m_BridgeSaves.Exists(save => !save.IsCompleted);
++        }
++
++        private Entity GetLevelTerrainTool(PrefabSystem prefabs, out string name)
++        {
++            using var query = EntityManager.CreateEntityQuery(ComponentType.ReadOnly<PrefabData>(), ComponentType.ReadOnly<TerraformingData>());
++            using var entities = query.ToEntityArray(Allocator.Temp);
++            Entity match = Entity.Null;
++            name = null;
++            foreach (Entity entity in entities)
++            {
++                var data = EntityManager.GetComponentData<TerraformingData>(entity);
++                if (data.m_Type != TerraformingType.Level || data.m_Target != TerraformingTarget.Height
++                    || !prefabs.TryGetPrefab<PrefabBase>(entity, out var prefab))
++                    continue;
++                if (name == null || string.CompareOrdinal(prefab.name, name) < 0)
++                {
++                    match = entity;
++                    name = prefab.name;
++                }
++            }
++            return match;
++        }
++
++        private BrushPrefab FindTerrainBrush(PrefabSystem prefabs, string name)
++        {
++            using var query = EntityManager.CreateEntityQuery(ComponentType.ReadOnly<PrefabData>(), ComponentType.ReadOnly<BrushData>());
++            using var entities = query.ToEntityArray(Allocator.Temp);
++            BrushPrefab selected = null;
++            foreach (Entity entity in entities)
++            {
++                if (!prefabs.TryGetPrefab<BrushPrefab>(entity, out var brush) || brush.m_Texture == null
++                    || (name != null && !string.Equals(brush.name, name, StringComparison.OrdinalIgnoreCase)))
++                    continue;
++                bool circle = brush.name.IndexOf("circle", StringComparison.OrdinalIgnoreCase) >= 0;
++                bool selectedCircle = selected != null && selected.name.IndexOf("circle", StringComparison.OrdinalIgnoreCase) >= 0;
++                if (selected == null || (circle && !selectedCircle)
++                    || (circle == selectedCircle && string.CompareOrdinal(brush.name, selected.name) < 0))
++                    selected = brush;
++            }
++            return selected;
++        }
++
++        internal void PumpTerraform()
++        {
++            TerraformRun run = m_Terraform;
++            if (run == null)
++                return;
++            try
++            {
++                if (!TryGetTerraformCity(run.Request, out Entity city) || city != run.City
++                    || World.GetExistingSystemManaged<TerrainSystem>() != run.Terrain)
++                {
++                    InterruptTerraform("the terrain operation lost its original loaded city");
++                    return;
++                }
++                if (run.FramesCompleted == run.Frames)
++                {
++                    FinishTerraform(run, "applied", null, 200, sample: true);
++                    return;
++                }
++                if (!TerraformMayWrite() || run.Texture == null || !EntityManager.Exists(run.Strokes[0].Brush.m_Tool))
++                {
++                    FinishTerraform(run, "interrupted", "simulation or tool state changed during terrain execution", 409, sample: true);
++                    return;
++                }
++                foreach (TerrainStroke stroke in run.Strokes)
++                {
++                    if (!run.Request.TerraformLifetime.TryEnterBrushCall())
++                    {
++                        FinishTerraform(run, "interrupted", "terrain brush deadline elapsed", 409, sample: true);
++                        return;
++                    }
++                    run.BrushCalls++;
++                    run.Terrain.ApplyBrush(TerraformingType.Level, stroke.Bounds, stroke.Brush, run.Texture);
++                    run.BrushCallsCompleted++;
++                }
++                run.FramesCompleted++;
++            }
++            catch (Exception error)
++            {
++                Mod.Log.Warn($"terrain operation failed: {error}");
++                FinishTerraform(run, "failed", "native terrain brush or readback failed", 500, sample: false);
++            }
++        }
++
++        internal void InterruptTerraform(string reason)
++        {
++            if (m_Terraform != null)
++                FinishTerraform(m_Terraform, "interrupted", reason, 409, sample: false);
++        }
++
++        private void FinishTerraform(TerraformRun run, string status, string error, int httpStatus, bool sample)
++        {
++            run.Request.TerraformLifetime.Stop();
++            if (sample && run.BrushCalls != 0)
++            {
++                TerrainHeightData height = ReadUpdatedHeightData(run.Terrain);
++                if (!height.heights.IsCreated || math.any(height.resolution <= 2))
++                    throw new InvalidOperationException("terrain readback returned no height data");
++                foreach (TerrainStroke stroke in run.Strokes)
++                {
++                    float after = TerrainUtils.SampleHeight(ref height, stroke.Brush.m_Position);
++                    if (!math.isfinite(after))
++                        throw new InvalidOperationException("terrain readback returned a non-finite height");
++                    stroke.After = after;
++                }
++            }
++            run.Request.Complete(TerraformReceipt(run, status, error, httpStatus));
++            m_Terraform = null;
++        }
++
++        private static TerrainHeightData ReadUpdatedHeightData(TerrainSystem terrain)
++        {
++            // Finishing a pending readback may enqueue its replacement when a later
++            // stroke superseded it. Wait for that replacement before sampling.
++            terrain.GetHeightData(true);
++            return terrain.GetHeightData(true);
++        }
++
++        private static BridgeResponse TerraformReceipt(TerraformRun run, string status, string error = null, int httpStatus = 200)
++        {
++            var heights = new object[run.Strokes.Length];
++            bool anyChange = false;
++            for (int i = 0; i < heights.Length; i++)
++            {
++                TerrainStroke stroke = run.Strokes[i];
++                float3 position = stroke.Brush.m_Position;
++                anyChange |= stroke.After.HasValue && stroke.After.Value != position.y;
++                heights[i] = new
++                {
++                    x = position.x, z = position.z, before = position.y, after = stroke.After, target = stroke.Brush.m_Target.y,
++                    bounds = new
++                    {
++                        min_x = stroke.Bounds.min.x, min_z = stroke.Bounds.min.y,
++                        max_x = stroke.Bounds.max.x, max_z = stroke.Bounds.max.y,
++                    },
++                };
++            }
++            bool applied = run.BrushCalls != 0;
++            return BridgeResponse.Json(new
++            {
++                status,
++                applied = !applied ? false : status == "applied" ? true : (bool?)null,
++                terrain_effect = !applied ? "not_written" : status != "applied" ? "possibly_changed"
++                    : anyChange ? "sampled_change" : "no_change_at_samples",
++                type = "level",
++                target = "height",
++                tool = run.ToolName,
++                brush = run.BrushName,
++                size = run.Strokes[0].Brush.m_Size,
++                strength = run.Strokes[0].Brush.m_Strength,
++                points = heights.Length,
++                frames = run.Frames,
++                frames_completed = run.FramesCompleted,
++                brush_calls_attempted = run.BrushCalls,
++                brush_calls_completed = run.BrushCallsCompleted,
++                heights,
++                preview_scope = status == "dry_run" ? "parameters_brush_footprint_baseline_only" : null,
++                sample_scope = "cpu_heightmap_at_brush_centers",
++                undo_supported = false,
++                error,
++            }, httpStatus);
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/RequestHandlers.cs b/CS2MCP.Bridge/RequestHandlers.cs
+index 1d030258a050bf8154910cf167ac795c3f13014e..391d7ff3294103827aae726cb0caacf75584c5b7 100644
+--- a/CS2MCP.Bridge/RequestHandlers.cs
++++ b/CS2MCP.Bridge/RequestHandlers.cs
+@@ -51,0 +52,3 @@ namespace CS2MCP
++            if (TerraformActive && HttpBridgeServer.IsMutatingPath(request.Path))
++                return BridgeResponse.Error(409, "a terrain operation owns the bridge write slot");
++
+@@ -85,0 +89,2 @@ namespace CS2MCP
++                case HttpBridgeServer.TerraformPath:
++                    return StartTerraform(request);
+diff --git a/CS2MCP.Bridge/TerraformParameters.cs b/CS2MCP.Bridge/TerraformParameters.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4317834628f18758f1b6c74febcd228cc1542c72
+--- /dev/null
++++ b/CS2MCP.Bridge/TerraformParameters.cs
+@@ -0,0 +1,108 @@
++using System;
++using Newtonsoft.Json;
++using Newtonsoft.Json.Linq;
++
++namespace CS2MCP
++{
++    internal sealed class TerraformParameters
++    {
++        internal readonly struct Point
++        {
++            public readonly float X;
++            public readonly float Z;
++            public readonly float Target;
++
++            public Point(float x, float z, float target) => (X, Z, Target) = (x, z, target);
++        }
++
++        public Point[] Points { get; private set; }
++        public string BrushName { get; private set; }
++        public float Size { get; private set; }
++        public float Strength { get; private set; }
++        public int Frames { get; private set; }
++        public bool DryRun { get; private set; }
++
++        public static TerraformParameters Parse(string body, float worldHalfSize)
++        {
++            var input = JObject.Parse(body ?? "", new JsonLoadSettings
++            {
++                DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error,
++            });
++            foreach (JProperty property in input.Properties())
++            {
++                switch (property.Name)
++                {
++                    case "type": case "target": case "points": case "target_height": case "brush":
++                    case "size": case "strength": case "frames": case "dry_run":
++                        break;
++                    default:
++                        throw new ArgumentException($"unknown terrain field '{property.Name}'");
++                }
++            }
++
++            if ((input["type"] != null && !IsString(input["type"], "level"))
++                || (input["target"] != null && !IsString(input["target"], "height")))
++                throw new ArgumentException("supported terrain operation is type=level and target=height");
++            if (!(input["points"] is JArray points) || points.Count < 1 || points.Count > 8)
++                throw new ArgumentException("points must contain 1–8 entries [x,z] or [x,z,target_y]");
++
++            JToken globalHeight = input["target_height"];
++            float? target = globalHeight == null ? (float?)null : Number(globalHeight, "target_height", -float.MaxValue, float.MaxValue);
++            var result = new TerraformParameters { Points = new Point[points.Count] };
++            for (int i = 0; i < points.Count; i++)
++            {
++                if (!(points[i] is JArray point) || (point.Count != 2 && point.Count != 3))
++                    throw new ArgumentException($"points[{i}] must be [x,z] or [x,z,target_y]");
++                float x = Number(point[0], $"points[{i}].x", -worldHalfSize, worldHalfSize);
++                float z = Number(point[1], $"points[{i}].z", -worldHalfSize, worldHalfSize);
++                float y = point.Count == 3
++                    ? Number(point[2], $"points[{i}].target_y", -float.MaxValue, float.MaxValue)
++                    : target ?? throw new ArgumentException($"points[{i}] needs an explicit target_y or target_height");
++                result.Points[i] = new Point(x, z, y);
++            }
++
++            JToken brush = input["brush"];
++            if (brush != null)
++            {
++                if (brush.Type != JTokenType.String)
++                    throw new ArgumentException("brush must be a prefab name");
++                result.BrushName = brush.Value<string>();
++                if (string.IsNullOrWhiteSpace(result.BrushName) || result.BrushName.Length > 128
++                    || result.BrushName.Trim() != result.BrushName)
++                    throw new ArgumentException("brush must be 1–128 characters without surrounding whitespace");
++            }
++            JToken frames = input["frames"];
++            if (frames != null && frames.Type != JTokenType.Integer)
++                throw new ArgumentException("frames must be an integer");
++            JToken dryRun = input["dry_run"];
++            if (dryRun != null && dryRun.Type != JTokenType.Boolean)
++                throw new ArgumentException("dry_run must be a boolean");
++            result.Size = input["size"] == null ? 40f : Number(input["size"], "size", 8f, 128f);
++            result.Strength = input["strength"] == null ? 1f : Number(input["strength"], "strength", 0f, 1f);
++            if (result.Strength == 0f)
++                throw new ArgumentException("strength must be greater than zero");
++            result.Frames = frames == null ? 30 : (int)Number(frames, "frames", 1, 90);
++            result.DryRun = dryRun == null || dryRun.Value<bool>();
++            return result;
++        }
++
++        private static bool IsString(JToken token, string value) =>
++            token.Type == JTokenType.String && token.Value<string>() == value;
++
++        private static float Number(JToken token, string field, float minimum, float maximum)
++        {
++            if (token.Type != JTokenType.Integer && token.Type != JTokenType.Float)
++                throw new ArgumentException($"{field} must be a number");
++            // BigInteger tokens can overflow conversion before the range checks.
++            double value;
++            try { value = token.Value<double>(); }
++            catch (Exception error) when (error is OverflowException || error is InvalidCastException)
++            {
++                throw new ArgumentException($"{field} must be representable as a finite number", error);
++            }
++            if (double.IsNaN(value) || value < minimum || value > maximum)
++                throw new ArgumentException($"{field} must be finite and between {minimum} and {maximum}");
++            return (float)value;
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/TerraformRequestLifetime.cs b/CS2MCP.Bridge/TerraformRequestLifetime.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f1a6907a91d56d4cfc752a0e8db26282357baf2
+--- /dev/null
++++ b/CS2MCP.Bridge/TerraformRequestLifetime.cs
+@@ -0,0 +1,48 @@
++using System.Diagnostics;
++using System.Threading;
++
++namespace CS2MCP
++{
++    /// <summary>
++    /// A bounded permit shared by the HTTP waiter and the simulation thread.
++    /// Revocation and entry into an engine call are ordered by the same atomic state.
++    /// </summary>
++    internal sealed class TerraformRequestLifetime
++    {
++        private const int Stopped = 1;
++        private const int EnteredBrushCall = 2;
++        private readonly long m_Deadline;
++        private int m_State;
++
++        public TerraformRequestLifetime(int milliseconds)
++        {
++            m_Deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * milliseconds / 1000;
++        }
++
++        public bool MayApply => Stopwatch.GetTimestamp() < m_Deadline
++            && (Volatile.Read(ref m_State) & Stopped) == 0;
++
++        public bool TryEnterBrushCall()
++        {
++            while (MayApply)
++            {
++                int state = Volatile.Read(ref m_State);
++                if ((state & Stopped) != 0)
++                    break;
++                if (Interlocked.CompareExchange(ref m_State, state | EnteredBrushCall, state) == state)
++                    return true;
++            }
++            return false;
++        }
++
++        public bool Stop()
++        {
++            while (true)
++            {
++                int state = Volatile.Read(ref m_State);
++                if (Interlocked.CompareExchange(ref m_State, state | Stopped, state) == state)
++                    return (state & EnteredBrushCall) != 0;
++            }
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/tests/Test-TerraformOffline.ps1 b/CS2MCP.Bridge/tests/Test-TerraformOffline.ps1
+new file mode 100644
+index 0000000000000000000000000000000000000000..0a13666ae96a16c3e2f962d532a1cb3bfba9fe4b
+--- /dev/null
++++ b/CS2MCP.Bridge/tests/Test-TerraformOffline.ps1
+@@ -0,0 +1,62 @@
++param(
++    [string] $BridgeAssembly = (Join-Path $PSScriptRoot '../bin/Release/CS2MCP.dll')
++)
++
++$ErrorActionPreference = 'Stop'
++$bridge = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $BridgeAssembly).Path)
++$parameters = $bridge.GetType('CS2MCP.TerraformParameters', $true)
++$lifetime = $bridge.GetType('CS2MCP.TerraformRequestLifetime', $true)
++$parse = $parameters.GetMethod('Parse')
++
++function Assert-That([bool] $Condition, [string] $Name) {
++    if (!$Condition) { throw "FAIL: $Name" }
++    Write-Output "PASS: $Name"
++}
++
++function Read-TerrainParameters([string] $Json) {
++    $parse.Invoke($null, [object[]]@($Json, [single] 7168))
++}
++
++$default = Read-TerrainParameters '{"points":[[0,0,125]]}'
++Assert-That ($default.DryRun -and $default.Frames -eq 30 -and $default.Size -eq 40 -and $default.Strength -eq 1) 'safe defaults'
++$mixed = Read-TerrainParameters '{"points":[[1.2,-7],[9,12,80]],"target_height":20,"frames":90,"size":128,"strength":0.5,"dry_run":false}'
++Assert-That (!$mixed.DryRun -and $mixed.Points.Count -eq 2 -and $mixed.Points[0].Target -eq 20 -and $mixed.Points[1].Target -eq 80) 'global height and per-point override in request order'
++
++$invalid = [ordered]@{
++    'no explicit height' = '{"points":[[0,0]]}'
++    'explicit null height' = '{"points":[[0,0,null]],"target_height":50}'
++    'out of map center' = '{"points":[[7169,0,10]]}'
++    'unsupported native mode' = '{"points":[[0,0,10]],"type":"slope"}'
++    'unsupported non-height target' = '{"points":[[0,0,10]],"target":"ore"}'
++    'quoted number' = '{"points":[["0",0,10]]}'
++    'non-finite number' = '{"points":[[NaN,0,10]]}'
++    'too large to represent' = '{"points":[[0,0,1e40]]}'
++    'fractional frames' = '{"points":[[0,0,10]],"frames":1.5}'
++    'too many frames' = '{"points":[[0,0,10]],"frames":91}'
++    'zero strength' = '{"points":[[0,0,10]],"strength":0}'
++    'strength that rounds to zero' = '{"points":[[0,0,10]],"strength":1e-50}'
++    'oversized brush' = '{"points":[[0,0,10]],"size":129}'
++    'ambiguous duplicate key' = '{"points":[[0,0,10]],"dry_run":true,"dry_run":false}'
++    'unknown shape' = '{"points":[[0,0,10]],"line":[[0,0],[100,100]]}'
++    'empty work' = '{"points":[]}'
++    'too many points' = '{"points":[[0,0,10],[1,0,10],[2,0,10],[3,0,10],[4,0,10],[5,0,10],[6,0,10],[7,0,10],[8,0,10]]}'
++}
++foreach ($item in $invalid.GetEnumerator()) {
++    $rejected = $false
++    try { $null = Read-TerrainParameters $item.Value }
++    catch {
++        $rootCause = $_.Exception.GetBaseException()
++        if ($rootCause -isnot [ArgumentException] -and $rootCause.GetType().Namespace -ne 'Newtonsoft.Json') { throw }
++        $rejected = $true
++    }
++    Assert-That $rejected $item.Key
++}
++
++$enter = $lifetime.GetMethod('TryEnterBrushCall')
++$stop = $lifetime.GetMethod('Stop')
++$revoked = [Activator]::CreateInstance($lifetime, [object[]]@(7000))
++Assert-That (!$stop.Invoke($revoked, @()) -and !$enter.Invoke($revoked, @())) 'revocation before dispatch blocks all brush calls'
++$expired = [Activator]::CreateInstance($lifetime, [object[]]@(0))
++Assert-That (!$enter.Invoke($expired, @()) -and !$stop.Invoke($expired, @())) 'expired request cannot start on late queue drain'
++$inflight = [Activator]::CreateInstance($lifetime, [object[]]@(7000))
++Assert-That ($enter.Invoke($inflight, @()) -and $stop.Invoke($inflight, @()) -and !$enter.Invoke($inflight, @())) 'revocation preserves earlier brush-entry evidence and blocks the next call'
+diff --git a/LICENSE.nachocheesedog b/LICENSE.nachocheesedog
+new file mode 100644
+index 0000000000000000000000000000000000000000..39f6f86be69d52cd4405d500f4a020a52ff2c9c2
+--- /dev/null
++++ b/LICENSE.nachocheesedog
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2026 nachocheesedog
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/mcp-server/src/index.ts b/mcp-server/src/index.ts
+index 01bdb2613790fa2f699b6d75963b24776f401c21..279c02d050b76af54a4d60d8370b1cbca3f943dc 100644
+--- a/mcp-server/src/index.ts
++++ b/mcp-server/src/index.ts
+@@ -13,0 +14 @@ import { waitForSimulation } from "./simulation-wait.js";
++import { terraformInputSchema, terraformViaGuard } from "./terraform-guard.js";
+@@ -506,0 +508,20 @@ server.registerTool(
++server.registerTool(
++  "cs2_terraform",
++  {
++    title: "Level terrain with a bounded brush",
++    description:
++      "Use the builder's active, approved terrain work order to level an area in a paused city. " +
++      "Provide 1–8 world coordinates within its approved footprint and specify the target height. " +
++      "Dry run is the default and checks inputs, brush availability and bounds, and samples current heights. " +
++      "It cannot predict the terrain result, costs, collisions, or water behavior. " +
++      "Set dry_run to false to apply. An applied receipt reports brush submission and sampled heights. " +
++      "If execution was interrupted or the outcome is unknown, inspect the save before any further attempt.",
++    inputSchema: terraformInputSchema,
++    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
++  },
++  async (input) => {
++    const { payload, isError } = await terraformViaGuard(input);
++    return { ...jsonResult(payload), ...(isError ? { isError } : {}) };
++  },
++);
++
+diff --git a/mcp-server/src/terraform-guard.ts b/mcp-server/src/terraform-guard.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c64d55cbcf07d2eabea50563e0305c1cce0302ec
+--- /dev/null
++++ b/mcp-server/src/terraform-guard.ts
+@@ -0,0 +1,175 @@
++import { execFile } from "node:child_process";
++import { isAbsolute } from "node:path";
++import { z } from "zod";
++
++const coordinate = z.number().finite().min(-7168).max(7168);
++const height = z.number().finite().refine((value) => Number.isFinite(Math.fround(value)), "Height must fit a game float");
++
++export const terraformInputSchema = z.object({
++  type: z.literal("level").optional().describe("Terrain action, defaults to level"),
++  target: z.literal("height").optional().describe("Terrain target, defaults to height"),
++  points: z.array(z.union([z.tuple([coordinate, coordinate]), z.tuple([coordinate, coordinate, height])]))
++    .min(1).max(8).describe("World coordinates [x,z] or [x,z,targetY] in meters. A point's targetY overrides target_height."),
++  target_height: height.optional().describe("Target height in meters, required for any point without targetY"),
++  brush: z.string().min(1).max(128).refine((name) => name === name.trim())
++    .optional().describe("Exact brush prefab name. Omit to use the bridge-selected brush."),
++  size: z.number().finite().min(8).max(128).optional().describe("Brush size in meters, defaults to 40"),
++  strength: z.number().finite().gt(0).max(1).optional().describe("Brush strength in (0,1], defaults to 1"),
++  frames: z.number().int().min(1).max(90).optional().describe("Maximum brush frames per point, defaults to 30"),
++  dry_run: z.boolean().optional().describe("Defaults to true. Set false explicitly to submit brush work."),
++}).strict();
++
++const guardOutput = z.union([
++  z.object({ http_status: z.number().int().min(100).max(599), body: z.string(), request_sent: z.literal(true) }),
++  z.object({ http_status: z.null(), error: z.string(), detail: z.string(), request_sent: z.union([z.literal(false), z.null()]) }),
++]);
++
++const samplesSchema = z.array(z.object({
++  x: coordinate, z: coordinate, before: height, after: height.nullable(), target: height,
++}));
++
++const terraformReceipt = z.object({
++  status: z.enum(["dry_run", "applied"]),
++  applied: z.boolean(),
++  terrain_effect: z.enum(["not_written", "possibly_changed", "sampled_change", "no_change_at_samples"]),
++  size: z.number().finite(),
++  strength: z.number().finite(),
++  heights: z.array(z.object({
++    bounds: z.object({
++      min_x: z.number().finite(), min_z: z.number().finite(),
++      max_x: z.number().finite(), max_z: z.number().finite(),
++    }),
++  })),
++});
++
++const verifyBeforeRetry = "Inspect the save and verify terrain effects before any further attempt.";
++
++type TerraformInput = z.infer<typeof terraformInputSchema>;
++type TerraformResult = { payload: unknown; isError: boolean };
++
++function runGuard(script: string, token: string, body: TerraformInput): Promise<string> {
++  const env = Object.fromEntries(Object.entries(process.env)
++    .filter(([key]) => !["CS2_WORK_ORDER_TOKEN", "PYTHONIOENCODING"].includes(key.toUpperCase())));
++  env.PYTHONIOENCODING = "utf-8";
++  const args = [script, "--role", "builder-ops", "--method", "POST", "--path", "/build/terraform",
++    "--terraform-candidate", "--execute", "--timeout", "35"];
++  const options = { env, timeout: 45_000, maxBuffer: 256 * 1024, windowsHide: true, encoding: "utf8" as const };
++  return new Promise((resolve, reject) => {
++    const child = execFile(process.env.CS2_TERRAFORM_PYTHON || "python", args, options, (error, stdout) => {
++      if (error?.killed || error?.signal || (error && typeof error.code !== "number")) {
++        reject(new Error("The terrain guard could not complete or return its receipt."));
++        return;
++      }
++      resolve(stdout);
++    });
++    // The guard can exit before reading stdin. Its captured exit result remains authoritative.
++    child.stdin?.on("error", () => {});
++    child.stdin?.end(JSON.stringify({ lock_token: token, body }));
++  });
++}
++
++export async function terraformViaGuard(input: TerraformInput): Promise<TerraformResult> {
++  const body = { ...input, dry_run: input.dry_run ?? true };
++  const script = process.env.CS2_TERRAFORM_GUARD;
++  const token = process.env.CS2_WORK_ORDER_TOKEN;
++
++  const rejectBeforeDispatch = (error: string): TerraformResult => ({
++    payload: { status: "rejected", request_sent: false, applied: false, error },
++    isError: true,
++  });
++
++  if (body.target_height === undefined && body.points.some((point) => point.length === 2)) {
++    return rejectBeforeDispatch("target_height is required for points without a target Y coordinate.");
++  }
++  if (!script || !isAbsolute(script) || !token?.trim()) {
++    return rejectBeforeDispatch("The terrain candidate requires an absolute guard path and an active builder work-order token.");
++  }
++
++  function uncertain(error: string, details: object = {}): TerraformResult {
++    return {
++      payload: {
++        status: "unknown", applied: null, ...details, error, recovery: verifyBeforeRetry,
++      },
++      isError: true,
++    };
++  }
++
++  let stdout: string;
++  try {
++    stdout = await runGuard(script, token, body);
++  } catch (err) {
++    const message = err instanceof Error ? err.message : "The terrain guard failed to run.";
++    return uncertain(message, { request_sent: null });
++  }
++
++  const redact = (value: string) => {
++    for (const secret of [token, process.env.CS2MCP_TOKEN?.trim()]) {
++      if (secret) value = value.replaceAll(secret, "[redacted]");
++    }
++    return value;
++  };
++
++  let result: z.infer<typeof guardOutput>;
++  try {
++    result = guardOutput.parse(JSON.parse(stdout));
++  } catch {
++    return uncertain("The terrain guard returned an invalid receipt.", { request_sent: null });
++  }
++
++  if (result.http_status === null) {
++    const error = `${redact(result.error)}: ${redact(result.detail)}`;
++    return result.request_sent === false ? rejectBeforeDispatch(error) : uncertain(error, { request_sent: null });
++  }
++
++  const { http_status } = result;
++  let receipt: unknown;
++  const responseText = redact(result.body);
++  try {
++    receipt = JSON.parse(responseText);
++  } catch {
++    receipt = responseText;
++  }
++  const details = { http_status, request_sent: true, bridge_receipt: receipt };
++  const samples = typeof receipt === "object" && receipt !== null && "heights" in receipt ? receipt.heights : undefined;
++  const parsedSamples = samplesSchema.safeParse(samples);
++  if (samples !== undefined) {
++    if (!parsedSamples.success || parsedSamples.data.length !== body.points.length || parsedSamples.data.some((sample, index) => {
++      const [x, z, target = body.target_height] = body.points[index];
++      return target === undefined || Math.fround(sample.x) !== Math.fround(x) || Math.fround(sample.z) !== Math.fround(z) ||
++        Math.fround(sample.target) !== Math.fround(target);
++    })) {
++      return uncertain("The bridge receipt samples do not match the requested points and heights.", details);
++    }
++  }
++  if (http_status === 503 && samples === undefined) {
++    return uncertain("The bridge could not confirm completion of the terrain operation.", details);
++  }
++  if (http_status < 200 || http_status >= 300) {
++    return {
++      payload: {
++        ...details,
++        ...(!body.dry_run ? { recovery: verifyBeforeRetry } : {}),
++      },
++      isError: true,
++    };
++  }
++
++  const parsed = terraformReceipt.safeParse(receipt);
++  const expectedStatus = body.dry_run ? "dry_run" : "applied";
++  if (http_status !== 200 || !parsed.success || !parsedSamples.success ||
++      parsed.data.status !== expectedStatus || parsed.data.applied === body.dry_run ||
++      parsedSamples.data.some((item) => (item.after === null) !== body.dry_run) ||
++      (parsed.data.terrain_effect === "not_written") !== body.dry_run) {
++    return uncertain("The bridge response does not confirm the requested terrain operation.", details);
++  }
++  if (Math.fround(parsed.data.size) !== Math.fround(body.size ?? 40) ||
++      Math.fround(parsed.data.strength) !== Math.fround(body.strength ?? 1) ||
++      parsed.data.heights.some(({ bounds }, index) => {
++        const { x, z } = parsedSamples.data[index];
++        return bounds.min_x >= bounds.max_x || bounds.min_z >= bounds.max_z ||
++          x < bounds.min_x || x > bounds.max_x || z < bounds.min_z || z > bounds.max_z;
++      })) {
++    return uncertain("The bridge receipt brush dimensions or bounds do not match the requested terrain operation.", details);
++  }
++  return { payload: receipt, isError: false };
++}
+diff --git a/mcp-server/test/fixtures/terraform-guard.mjs b/mcp-server/test/fixtures/terraform-guard.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f476000c27b0d0babc4a7fb8a0aece8e12e4c812
+--- /dev/null
++++ b/mcp-server/test/fixtures/terraform-guard.mjs
+@@ -0,0 +1,85 @@
++import assert from "node:assert/strict";
++import { appendFileSync, readFileSync } from "node:fs";
++
++assert.deepEqual(process.argv.slice(2), [
++  "--role", "builder-ops", "--method", "POST", "--path", "/build/terraform", "--terraform-candidate", "--execute", "--timeout", "35",
++]);
++assert.equal(process.env.CS2_WORK_ORDER_TOKEN, undefined);
++assert.equal(process.env.PYTHONIOENCODING, "utf-8");
++const { lock_token, body } = JSON.parse(readFileSync(0, "utf8"));
++assert.equal(lock_token, "EXAMPLE_TERRAFORM_WORK_ORDER_TOKEN");
++appendFileSync(process.env.TERRAFORM_TEST_LOG, `${JSON.stringify(body)}\n`);
++
++const size = Math.fround(body.size ?? 40);
++const radius = size / 2;
++const heights = body.points.map(([x, z, target = body.target_height]) => ({
++  x: Math.fround(x), z: Math.fround(z), before: 10, after: body.dry_run ? null : 12, target: Math.fround(target),
++  bounds: { min_x: x - radius, min_z: z - radius, max_x: x + radius, max_z: z + radius },
++}));
++const success = {
++  status: body.dry_run ? "dry_run" : "applied",
++  applied: !body.dry_run,
++  terrain_effect: body.dry_run ? "not_written" : "sampled_change",
++  size,
++  strength: Math.fround(body.strength ?? 1),
++  heights,
++};
++
++function reply(http_status, receipt) {
++  console.log(JSON.stringify({ http_status, body: JSON.stringify(receipt), request_sent: true }));
++}
++
++switch (body.points[0][0]) {
++  case 3:
++    console.log(JSON.stringify({ http_status: null, error: "forbidden", detail: "Inactive work order", request_sent: false }));
++    process.exitCode = 2;
++    break;
++  case 4:
++    reply(409, { status: "interrupted", applied: null, terrain_effect: "possibly_changed", error: "Timed out",
++      heights: [{ ...heights[0], bounds: undefined }] });
++    break;
++  case 5:
++    console.log(JSON.stringify({ http_status: null, error: "transport error", detail: "Connection closed", request_sent: null }));
++    process.exitCode = 2;
++    break;
++  case 6:
++    reply(200, { status: "applied", applied: true });
++    break;
++  case 7:
++    console.log(JSON.stringify({ http_status: 500, body: "bridge returned a non-JSON failure", request_sent: true }));
++    break;
++  case 8:
++    reply(200, { ...success,
++      heights: [{ ...heights[0], target: heights[0].target + 1 }] });
++    break;
++  case 9:
++    reply(409, { status: "interrupted", applied: null, terrain_effect: "possibly_changed",
++      heights: [{ ...heights[0], x: heights[0].x + 1 }] });
++    break;
++  case 10:
++    reply(503, { status: "interrupted", applied: null, terrain_effect: "possibly_changed" });
++    break;
++  case 11:
++    reply(200, { ...success, heights: [{ ...heights[0], bounds: undefined }] });
++    break;
++  case 12:
++    reply(200, { ...success, heights: [{ ...heights[0], bounds: { min_x: 13, min_z: -5, max_x: 11, max_z: 5 } }] });
++    break;
++  case 13:
++    reply(200, { ...success, heights: [{ ...heights[0], bounds: { min_x: 14, min_z: -5, max_x: 20, max_z: 5 } }] });
++    break;
++  case 14:
++    reply(200, { ...success, size: size + 8 });
++    break;
++  case 15:
++    reply(200, { ...success, strength: 0.5 });
++    break;
++  case 16:
++    reply(200, { ...success, heights: [{ ...heights[0], bounds: { ...heights[0].bounds, max_z: Infinity } }] });
++    break;
++  case 17:
++    reply(200, { ...success, heights: [{ ...heights[0], bounds: { min_x: 17, max_x: 17, min_z: 0, max_z: 0 } }] });
++    break;
++  default:
++    reply(200, success);
++}
+diff --git a/mcp-server/test/terraform-tool.test.mjs b/mcp-server/test/terraform-tool.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6784cba808148a46f9fa5f16e9bad42e4468669b
+--- /dev/null
++++ b/mcp-server/test/terraform-tool.test.mjs
+@@ -0,0 +1,177 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++import { mkdtemp, readFile, rm } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { fileURLToPath } from "node:url";
++import { Client } from "@modelcontextprotocol/sdk/client/index.js";
++import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
++
++async function openCandidate(t, envOverrides = {}) {
++  const temp = await mkdtemp(join(tmpdir(), "cs2-terraform-test-"));
++  const testLog = join(temp, "requests.jsonl");
++  const client = new Client({ name: "terraform-tests", version: "1.0.0" });
++  t.after(async () => {
++    await client.close();
++    await rm(temp, { recursive: true, force: true });
++  });
++  await client.connect(new StdioClientTransport({
++    command: process.execPath,
++    args: [fileURLToPath(new URL("../dist/index.js", import.meta.url))],
++    env: {
++      ...process.env,
++      CS2_BRIDGE_URL: "http://127.0.0.1:1",
++      CS2MCP_TOKEN: "",
++      CS2_TERRAFORM_GUARD: fileURLToPath(new URL("fixtures/terraform-guard.mjs", import.meta.url)),
++      CS2_TERRAFORM_PYTHON: process.execPath,
++      CS2_WORK_ORDER_TOKEN: "EXAMPLE_TERRAFORM_WORK_ORDER_TOKEN",
++      TERRAFORM_TEST_LOG: testLog,
++      ...envOverrides,
++    },
++    stderr: "pipe",
++  }));
++  return {
++    client,
++    call: (args) => client.callTool({ name: "cs2_terraform", arguments: args }),
++    calls: async () => (await readFile(testLog, "utf8")).trim().split("\n").map((row) => JSON.parse(row)),
++    testLog,
++  };
++}
++
++function data(result) {
++  return JSON.parse(result.content[0].text);
++}
++
++test("terraform is a bounded write tool and dispatches only validated requests", async (t) => {
++  const { client, call, calls } = await openCandidate(t);
++  const { tools } = await client.listTools();
++  const tool = tools.find(({ name }) => name === "cs2_terraform");
++  assert.equal(tools.length, 84);
++  assert.equal(tool.annotations.readOnlyHint, false);
++  assert.equal(tool.annotations.destructiveHint, true);
++  assert.equal(tool.annotations.idempotentHint, false);
++  assert.equal(tool.inputSchema.additionalProperties, false);
++  assert.equal(tool.inputSchema.properties.points.maxItems, 8);
++  assert.ok(!Object.hasOwn(tool.inputSchema.properties, "lock_token"));
++
++  const preview = await call({ points: [[1, 0.1]], target_height: 20.1 });
++  assert.ok(!preview.isError, JSON.stringify(preview));
++  assert.equal(data(preview).status, "dry_run");
++  assert.equal(data(preview).size, 40);
++  assert.equal(data(preview).strength, 1);
++  assert.equal(data(preview).heights[0].bounds.max_x, 21);
++  assert.equal(data(preview).heights[0].after, null);
++
++  const apply = await call({ type: "level", target: "height", points: [[2, 16, 20], [16, 2]], target_height: 15,
++    brush: "Circle", size: 48.2, strength: 0.3, frames: 25, dry_run: false });
++  assert.ok(!apply.isError, JSON.stringify(apply));
++  assert.deepEqual(data(apply).heights.map(({ target }) => target), [20, 15]);
++  assert.equal(data(apply).size, Math.fround(48.2));
++  assert.equal(data(apply).strength, Math.fround(0.3));
++  assert.equal(data(apply).terrain_effect, "sampled_change");
++
++  for (const invalid of [
++    { points: [] },
++    { points: Array.from({ length: 9 }, () => [1, 0, 20]) },
++    { points: [[1, 0, 20]], type: "raise" },
++    { points: [[1, 7169, 20]] },
++    { points: [[1, 0]] },
++    { points: [[1, 0, 20]], dryRun: false },
++    { points: [[1, 0, 20]], dry_run: "false" },
++    { points: [[1, 0, 20]], size: 129 },
++    { points: [[1, 0, 20]], strength: 0 },
++    { points: [[1, 0, 20]], frames: 30.5 },
++    { points: [[1, 0, 20]], brush: " Circle " },
++  ]) {
++    const failure = await call(invalid);
++    assert.equal(failure.isError, true, JSON.stringify(invalid));
++  }
++  assert.deepEqual(await calls(), [
++    { points: [[1, 0.1]], target_height: 20.1, dry_run: true },
++    { type: "level", target: "height", points: [[2, 16, 20], [16, 2]], target_height: 15,
++      brush: "Circle", size: 48.2, strength: 0.3, frames: 25, dry_run: false },
++  ]);
++});
++
++test("terraform preserves partial receipts and never resubmits failed writes", async (t) => {
++  const { call, calls } = await openCandidate(t);
++  const apply = (x) => call({ points: [[x, 0, 20]], dry_run: false });
++
++  const denied = await apply(3);
++  assert.equal(denied.isError, true);
++  assert.equal(data(denied).applied, false);
++  assert.equal(data(denied).request_sent, false);
++
++  const interrupted = await apply(4);
++  assert.equal(interrupted.isError, true);
++  assert.equal(data(interrupted).http_status, 409);
++  assert.equal(data(interrupted).bridge_receipt.status, "interrupted");
++  assert.equal(data(interrupted).bridge_receipt.applied, null);
++  assert.equal(data(interrupted).bridge_receipt.heights[0].after, 12);
++  assert.equal(data(interrupted).bridge_receipt.heights[0].bounds, undefined);
++  assert.match(data(interrupted).recovery, /Inspect the save/);
++
++  const lost = await apply(5);
++  assert.equal(lost.isError, true);
++  assert.equal(data(lost).status, "unknown");
++  assert.equal(data(lost).applied, null);
++  assert.equal(data(lost).request_sent, null);
++
++  const incomplete = await apply(6);
++  assert.equal(incomplete.isError, true);
++  assert.equal(data(incomplete).status, "unknown");
++  assert.equal(data(incomplete).applied, null);
++
++  const plain = await apply(7);
++  assert.equal(plain.isError, true);
++  assert.equal(data(plain).bridge_receipt, "bridge returned a non-JSON failure");
++
++  const wrongTarget = await apply(8);
++  assert.equal(wrongTarget.isError, true);
++  assert.equal(data(wrongTarget).status, "unknown");
++  assert.equal(data(wrongTarget).bridge_receipt.heights[0].target, 21);
++
++  const wrongPartialPoint = await apply(9);
++  assert.equal(wrongPartialPoint.isError, true);
++  assert.equal(data(wrongPartialPoint).status, "unknown");
++  assert.equal(data(wrongPartialPoint).bridge_receipt.heights[0].x, 10);
++
++  const bridgeTimeout = await apply(10);
++  assert.equal(bridgeTimeout.isError, true);
++  assert.equal(data(bridgeTimeout).status, "unknown");
++  assert.equal(data(bridgeTimeout).bridge_receipt.status, "interrupted");
++  assert.deepEqual((await calls()).map(({ points }) => points[0][0]), [3, 4, 5, 6, 7, 8, 9, 10]);
++});
++
++test("terraform requires the brush footprint and requested dimensions in successful receipts", async (t) => {
++  const { call, calls } = await openCandidate(t);
++  const expectations = [
++    [11, ({ heights }) => assert.equal(heights[0].bounds, undefined)],
++    [12, ({ heights }) => assert.equal(heights[0].bounds.min_x, 13)],
++    [13, ({ heights }) => assert.equal(heights[0].bounds.min_x, 14)],
++    [14, ({ size }) => assert.equal(size, 48)],
++    [15, ({ strength }) => assert.equal(strength, 0.5)],
++    [16, ({ heights }) => assert.equal(heights[0].bounds.max_z, null)],
++    [17, ({ heights }) => assert.deepEqual(heights[0].bounds, { min_x: 17, max_x: 17, min_z: 0, max_z: 0 })],
++  ];
++  for (const [x, assertOriginalReceipt] of expectations) {
++    const result = await call({ points: [[x, 0, 20]] });
++    assert.equal(result.isError, true, JSON.stringify(result));
++    const outcome = data(result);
++    assert.equal(outcome.status, "unknown");
++    assert.equal(outcome.http_status, 200);
++    assertOriginalReceipt(outcome.bridge_receipt);
++  }
++  assert.deepEqual((await calls()).map(({ points }) => points[0][0]), [11, 12, 13, 14, 15, 16, 17]);
++});
++
++test("terraform rejects an unconfigured guard or work order before starting any child", async (t) => {
++  const request = { points: [[2, 0, 20]], dry_run: false };
++  for (const config of [{ CS2_TERRAFORM_GUARD: "" }, { CS2_WORK_ORDER_TOKEN: "" }]) {
++    const candidate = await openCandidate(t, config);
++    const result = await candidate.call(request);
++    assert.equal(result.isError, true);
++    assert.equal(data(result).request_sent, false);
++    await assert.rejects(readFile(candidate.testLog), { code: "ENOENT" });
++  }
++});

@@ -131,6 +131,8 @@ vendor/                      本地上游源码与构建（Git 忽略，按 lock
 
 ## 上游同步维护入口
 
+- [上游锁表](docs/upstream-lock.json)统一记录受控上游和移植来源，[变更日志](CHANGELOG.md)记录观察到的上游功能变化、已采纳内容与待验范围。
+
 - 原运行期对齐基线记录于 `docs/upstream-lock.json`（CS2MCP `d035511273b912bf505aece3f31355f8d370f22d`，83 工具，游戏 build `26404411`）。本机已安装 build `26983845`（1.7.0f1），分册已按其安装与发布证据复核，运行期接口另验。 [本机版本证据](docs/research/cs2-build-26983845.md)
 - 强制联动流程：`docs/upstream-sync-sop.md`。核心顺序是 **源码 diff 核查 → 更新 `scripts/source_contract.py` 与 `docs/capability-truth-matrix.md` → 同步修改受影响 `scripts/*.py`、`docs/manual/01–15`、`docs/agents/` 与三端配置 → `python scripts/sync_agents.py` + `python scripts/sync_agents.py --check` + 全量 `unittest` → 独立 `redteam-auditor` 复审**。
 - `docs/manual/INDEX.md` 记录本轮离线复核和实机验收进度，并保留 2026-12-20 的历史封板。变更按 `redteam-auditor` 五维复审、回归和人类批准流程验收。 [原文、OCR 与 15 册复核](docs/standards/ARCHIVE_REVIEW.md)

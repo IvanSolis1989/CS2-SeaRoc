@@ -93,3 +93,34 @@ Copy-Item "$env:USERPROFILE\.config\opencode\opencode.jsonc.bak-cs2-<timestamp>"
 - 冒烟：tools=13；`source_status` 显示 wiki 148 页/1320 块、game_encyclopedia available=true、230 条目（`Locale.cok` 读取成功）。
 - 备份路径模板：`~/.codex/config.toml.bak-cities2kb-<timestamp>`、`~/.claude.json.bak-cities2kb-<timestamp>`、`~/.config/opencode/opencode.jsonc.bak-cities2kb-<timestamp>`。
 - 三端注册（服务名 `cities2-kb`，与 `cs2` 共存）：Codex `[mcp_servers.cities2-kb]`（`codex mcp get cities2-kb` 显示 command/args/env）；Claude user scope（`claude mcp get cities2-kb` 显示 User config + 环境变量）；OpenCode `opencode mcp list` 显示 `✓ cities2-kb connected` 且 `✓ cs2 connected`。当前会话已加载 `cities2-kb` 13 个工具。
+
+## 7. 地形平整隔离候选
+
+本候选在 LancerComet 的锁定版本上增加 `cs2_terraform`。在一个单独检出上重放 [源码补丁](../patches/cs2mcp/cs2-terraform.patch)，保留原 vendor、生产工具注册和已安装的桥接。补丁与许可出处见 [上游锁](upstream-lock.json)，候选的实机状态见 [变更日志](../CHANGELOG.md)。
+
+### 重建与证据
+
+将已恢复的 LancerComet 基线独立克隆到 `.local/upstreams/cs2mcp-terraform`，再将 `$cs2TerrainCheckout` 指向这个候选。在 SeaRoc 根目录执行以下命令，先核对准确基线与干净状态再应用补丁。
+
+```powershell
+$cs2TerrainBase = 'd035511273b912bf505aece3f31355f8d370f22d'
+$cs2TerrainPatch = (Resolve-Path 'patches/cs2mcp/cs2-terraform.patch').Path
+if ((git -C $cs2TerrainCheckout rev-parse HEAD) -ne $cs2TerrainBase) { throw 'Wrong base' }
+if (git -C $cs2TerrainCheckout status --porcelain) { throw 'Checkout must be clean' }
+git -C $cs2TerrainCheckout apply --index --check --unidiff-zero $cs2TerrainPatch
+if ($LASTEXITCODE -ne 0) { throw 'Patch preflight failed' }
+git -C $cs2TerrainCheckout apply --index --unidiff-zero $cs2TerrainPatch
+if ($LASTEXITCODE -ne 0) { throw 'Patch application failed' }
+dotnet build (Join-Path $cs2TerrainCheckout 'CS2MCP.Bridge/CS2MCP.Bridge.csproj') -p:SkipDeploy=true
+if ($LASTEXITCODE -ne 0) { throw 'Bridge build failed' }
+npm --prefix (Join-Path $cs2TerrainCheckout 'mcp-server') ci
+if ($LASTEXITCODE -ne 0) { throw 'MCP dependency restore failed' }
+npm --prefix (Join-Path $cs2TerrainCheckout 'mcp-server') test
+```
+
+### 使用和实机放行
+
+- 候选桥默认禁用地形端点。经批准在目标存档副本验收时，游戏进程才设置 `CS2MCP_TERRAFORM_ENABLED=1` 并启用现有 `CS2MCP_TOKEN` 鉴权。候选 DLL 只替换同一个桥，另存现用 DLL 以便恢复。源补丁重放和编译均使用 `SkipDeploy`，已安装桥在这两步中照常保留。
+- 新工具当前用于 `level` 局部平整，每次提交 1–8 个有明确目标高程的刷点。默认 `dry_run=true`，回执包含刷心高程及原生笔刷范围。实际写入前按同档同 revision 逐刷确认完整范围落在批准边界内，并核实目标高程、基准档和停工条件。流向和改动结果须实机复测。
+- 只有 `builder-ops` 持当前正式工单锁时走 `bridge_guard.py` 的专用候选路由，锁与真机身份、模式及批准记录逐项核对。用候选 MCP 时，在本工单的独立进程中以 `CS2_TERRAFORM_GUARD` 指向项目守卫脚本，并继承 `CS2_WORK_ORDER_TOKEN`。常驻客户端保持既有工具集。守卫也接受持锁者经 stdin 传入 `lock_token` 与请求 `body` 的专用调用，令牌值保留在工单进程范围内。
+- 首验使用 `26983845` 的有备份副本，选远离道路、建筑和水岸的小块区域。先预检，再按已批准工单单次应用，用 `cs2_terrain` 及原版高度图层核对改动位置和周边。请求超时、中断或回执与目标不符时保留「可能有改动」结果，停工并读回，避免重复刷地。恢复走基准档，确认恢复结果，并在任何真实地形变化后按新 revision 复采。

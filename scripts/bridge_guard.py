@@ -18,6 +18,10 @@ an OS firewall and not a defense against malicious arbitrary code. The CLI is
 validate-only by default and never performs a network request unless
 ``--execute`` is passed. Python callers use ``authorize_request`` for pure
 validation or ``guarded_request`` with an injectable transport for tests.
+
+The isolated terraform candidate uses an explicit opt-in. Its CLI accepts the
+work-order token and request body through stdin as ``{"lock_token": ..., "body": ...}``.
+Builder-ops must check human T0 approval and scope in the work order before calling the guard.
 """
 from __future__ import annotations
 
@@ -45,6 +49,7 @@ WRITER_ROLE = "builder-ops"
 READ_ONLY_ROLES = frozenset({"snapshot-analyst", "carto-visual-inspector"})
 ALLOWED_ROLES = READ_ONLY_ROLES | {WRITER_ROLE}
 MAX_BODY_BYTES = 1024 * 1024
+TERRAFORM_CANDIDATE_PATH = "/build/terraform"
 
 # Read-only GET routes from the CS2MCP bridge route table (RequestHandlers.cs).
 READ_ONLY_GET_PATHS = frozenset({
@@ -389,7 +394,7 @@ def validate_work_order_lock(
     if not isinstance(lock_token, str) or not lock_token.strip():
         raise BridgeLockError(
             "BRIDGE_LOCK_TOKEN_REQUIRED",
-            "builder-ops POST requires --lock-token matching the active logs/work-order.lock",
+            "builder-ops POST requires a token matching the active logs/work-order.lock",
         )
     path = DEFAULT_LOCK_PATH if lock_path is None else Path(lock_path)
     try:
@@ -439,12 +444,15 @@ def authorize_request(
     lock_path: str | os.PathLike[str] | None = None,
     bridge_url: str | None = None,
     environ: Mapping[str, str] | None = None,
+    terraform_candidate: bool = False,
 ) -> dict[str, Any]:
     """Validate and authorize a bridge request without performing network I/O."""
     endpoint = parse_bridge_url(bridge_url, environ=environ)
     if not isinstance(method, str) or method not in ("GET", "POST"):
         raise BridgeMethodError("BRIDGE_METHOD_DENIED", f"method must be GET or POST, got {method!r}")
     route = _validate_request_target(path)
+    if terraform_candidate and (method != "POST" or path != TERRAFORM_CANDIDATE_PATH):
+        raise BridgePathError("BRIDGE_PATH_DENIED", "terraform candidate only permits POST /build/terraform")
     if not isinstance(role, str) or role not in ALLOWED_ROLES:
         raise BridgeAuthError(
             "BRIDGE_ROLE_DENIED",
@@ -472,9 +480,11 @@ def authorize_request(
                 "BRIDGE_ROLE_DENIED",
                 f"POST to bridge is allowed only to {WRITER_ROLE} under work-order lock",
             )
-        if route not in MUTATING_POST_PATHS:
+        if route not in MUTATING_POST_PATHS and not terraform_candidate:
             raise BridgePathError("BRIDGE_PATH_DENIED", f"path {route!r} is not in the known mutating POST whitelist")
         lock_summary = validate_work_order_lock(lock_token, lock_path=lock_path)
+        if terraform_candidate and lock_summary["synthetic"]:
+            raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "terraform candidate requires a formal work-order lock with synthetic=false")
         authorization = "builder_locked_post"
     return {
         "allowed": True,
@@ -520,16 +530,22 @@ def _urllib_transport(
     headers: Mapping[str, str],
     body: bytes | None,
     timeout: float,
+    preserve_http_error: bool = False,
 ) -> dict[str, Any]:
     request = urllib.request.Request(url, data=body, headers=dict(headers), method=method)
     # Disable environment proxies and redirects so loopback/token traffic never leaks.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
     try:
-        with opener.open(request, timeout=timeout) as response:
+        try:
+            response = opener.open(request, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            if not preserve_http_error:
+                exc.close()
+                raise BridgeTransportError("BRIDGE_HTTP_ERROR", f"bridge returned HTTP {exc.code}") from exc
+            response = exc
+        with response:
             raw = response.read(2_000_000)
             return {"status": int(response.status), "body": raw.decode("utf-8", "replace")}
-    except urllib.error.HTTPError as exc:
-        raise BridgeTransportError("BRIDGE_HTTP_ERROR", f"bridge returned HTTP {exc.code}") from exc
     except urllib.error.URLError as exc:
         raise BridgeTransportError("BRIDGE_UNREACHABLE", f"cannot reach bridge: {exc.reason}") from exc
     except TimeoutError as exc:
@@ -548,6 +564,7 @@ def guarded_request(
     timeout: float = 12.0,
     transport: Callable[..., Any] | None = None,
     environ: Mapping[str, str] | None = None,
+    terraform_candidate: bool = False,
 ) -> dict[str, Any]:
     """Authorize and optionally execute a bridge request via the given transport.
 
@@ -563,12 +580,15 @@ def guarded_request(
         lock_path=lock_path,
         bridge_url=bridge_url,
         environ=environ,
+        terraform_candidate=terraform_candidate,
     )
     if method == "GET":
         if body is not None:
             raise BridgeRequestError("BRIDGE_BODY_NOT_ALLOWED", "GET request must not include a body")
         data, content_type = None, None
     else:
+        if terraform_candidate and not isinstance(body, dict):
+            raise BridgeRequestError("BRIDGE_BODY_INVALID", "terraform candidate requires a JSON object body")
         data, content_type = _serialize_body(body)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < float(timeout) <= 120:
         raise BridgeRequestError("BRIDGE_TIMEOUT_INVALID", "timeout must be a number in (0, 120] seconds")
@@ -579,8 +599,11 @@ def guarded_request(
     bridge_token = env.get("CS2MCP_TOKEN")
     if isinstance(bridge_token, str) and bridge_token.strip():
         headers["X-CS2MCP-Token"] = bridge_token.strip()
-    sender = transport or _urllib_transport
-    response = sender(method=method, url=auth["url"], headers=headers, body=data, timeout=float(timeout))
+    request = dict(method=method, url=auth["url"], headers=headers, body=data, timeout=float(timeout))
+    if transport is None:
+        response = _urllib_transport(**request, preserve_http_error=terraform_candidate)
+    else:
+        response = transport(**request)
     result: dict[str, Any] = {"executed": True, "authorization": auth}
     if isinstance(response, dict):
         result.update(response)
@@ -600,43 +623,78 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--body", default=None, help="POST body (JSON string or text); GET must not have a body")
     parser.add_argument("--timeout", type=float, default=12.0, help="request timeout seconds in (0, 120]")
     parser.add_argument("--execute", action="store_true", help="send the HTTP request after authorization (default: no network)")
+    parser.add_argument("--terraform-candidate", action="store_true",
+                        help="authorize only POST /build/terraform; read lock_token and body as JSON on stdin")
     return parser
+
+
+def _terraform_stdin() -> tuple[str, dict[str, Any]]:
+    max_input = MAX_BODY_BYTES + 1024
+    data = sys.stdin.buffer.read(max_input + 1)
+    if len(data) > max_input:
+        raise BridgeRequestError("BRIDGE_BODY_TOO_LARGE", "terraform candidate stdin exceeds the input limit")
+    try:
+        payload = json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        raise BridgeRequestError("BRIDGE_BODY_INVALID", "terraform candidate stdin must contain UTF-8 JSON") from exc
+    if (not isinstance(payload, dict) or set(payload) != {"lock_token", "body"}
+            or not isinstance(payload["lock_token"], str) or not isinstance(payload["body"], dict)):
+        raise BridgeRequestError("BRIDGE_BODY_INVALID", "terraform candidate stdin requires lock_token and an object body")
+    return payload["lock_token"], payload["body"]
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
+        lock_token, body = args.lock_token, args.body
+        if args.terraform_candidate:
+            if lock_token is not None or body is not None:
+                raise BridgeRequestError("BRIDGE_BODY_INVALID", "terraform candidate accepts lock_token and body only on stdin")
+            lock_token, body = _terraform_stdin()
         if args.execute:
             result = guarded_request(
                 args.method,
                 args.path,
                 role=args.role,
-                lock_token=args.lock_token,
-                body=args.body,
+                lock_token=lock_token,
+                body=body,
                 timeout=args.timeout,
+                terraform_candidate=args.terraform_candidate,
             )
+            if args.terraform_candidate:
+                result = {"http_status": result["status"], "body": result["body"], "request_sent": True}
         else:
             auth = authorize_request(
                 args.method,
                 args.path,
                 role=args.role,
-                lock_token=args.lock_token,
+                lock_token=lock_token,
+                terraform_candidate=args.terraform_candidate,
             )
-            if args.method == "GET" and args.body is not None:
+            if args.method == "GET" and body is not None:
                 raise BridgeRequestError("BRIDGE_BODY_NOT_ALLOWED", "GET request must not include a body")
             if args.method == "POST":
-                _serialize_body(args.body)
+                _serialize_body(body)
                 if isinstance(args.timeout, bool) or not 0 < float(args.timeout) <= 120:
                     raise BridgeRequestError("BRIDGE_TIMEOUT_INVALID", "timeout must be a number in (0, 120] seconds")
             result = {"dry_run": True, "executed": False, **auth}
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        print(json.dumps(result, ensure_ascii=args.terraform_candidate, indent=None if args.terraform_candidate else 2))
         return 0
     except BridgeGuardError as exc:
-        print(json.dumps({"error": exc.code, "detail": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        result = {"error": exc.code, "detail": str(exc)}
+        if args.terraform_candidate:
+            result.update(http_status=None, request_sent=None if isinstance(exc, BridgeTransportError) else False)
+            print(json.dumps(result))
+        else:
+            print(json.dumps(result, ensure_ascii=False), file=sys.stderr)
         return exc.exit_code
     except Exception as exc:  # fail closed without echoing input/tokens
-        print(json.dumps({"error": "BRIDGE_GUARD_INTERNAL_ERROR", "detail": type(exc).__name__}, ensure_ascii=False),
-              file=sys.stderr)
+        result = {"error": "BRIDGE_GUARD_INTERNAL_ERROR", "detail": type(exc).__name__}
+        if args.terraform_candidate:
+            result.update(http_status=None, request_sent=None)
+            print(json.dumps(result))
+        else:
+            print(json.dumps(result, ensure_ascii=False), file=sys.stderr)
         return 1
 
 
@@ -656,6 +714,7 @@ __all__ = [
     "MUTATING_POST_PATHS",
     "READ_ONLY_GET_PATHS",
     "READ_ONLY_ROLES",
+    "TERRAFORM_CANDIDATE_PATH",
     "WRITER_ROLE",
     "authorize_request",
     "guarded_request",

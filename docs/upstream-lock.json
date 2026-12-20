@@ -7,10 +7,12 @@
     "cs2_mcp": {
       "path": "vendor/cities-skylines-2-mcp",
       "repository": "https://github.com/LancerComet/cities-skylines-2-mcp.git",
+      "role": "运行期 CS2MCP 桥接 Mod 与 MCP 服务的源码基线",
       "commit": "d035511273b912bf505aece3f31355f8d370f22d",
       "mcp_server_name": "cs2-mcp",
       "mcp_server_version": "0.8.0",
       "license": "Apache-2.0",
+      "license_evidence": "https://github.com/LancerComet/cities-skylines-2-mcp/blob/d035511273b912bf505aece3f31355f8d370f22d/LICENSE",
       "bridge_default_url": "http://127.0.0.1:8642",
       "tool_count_total": 83,
       "tool_count_read_only": 45,
@@ -27,22 +29,90 @@
     "cities2_kb": {
       "path": "vendor/Cities2-MCP",
       "repository": "https://github.com/mayor-modder/Cities2-MCP.git",
+      "role": "CS2 机制百科、游戏版本语料与 Mod 工作流知识 MCP",
       "commit": "5c6c11d66e3954af20827cb5f6bab977a9dc6fc7",
       "package_version": "0.6.0",
-      "license": "MIT"
+      "license": "MIT",
+      "license_evidence": "https://github.com/mayor-modder/Cities2-MCP/blob/5c6c11d66e3954af20827cb5f6bab977a9dc6fc7/LICENSE"
     },
     "cs2_agent_helpers": {
       "path": "vendor/cs2-agent-helpers",
       "repository": "https://github.com/Zedas030/cs2-agent-helpers.git",
+      "role": "城市增长、网格道路与设施布置流程的参考实现",
       "commit": "c741eaee55a2c8a97a617e7fe3ce4fbe2588a93b",
-      "license": "MIT"
+      "license": "MIT",
+      "license_evidence": "https://github.com/Zedas030/cs2-agent-helpers/blob/c741eaee55a2c8a97a617e7fe3ce4fbe2588a93b/LICENSE"
     },
     "cs2_carto_citymap": {
       "path": "vendor/cs2-carto-citymap",
       "repository": "https://github.com/HamsterPark/cs2-carto-citymap.git",
+      "role": "Carto 导出数据和城市专题图渲染的参考实现",
       "commit": "8826125a010653901c75f8f3debc20006fb82f0d",
       "package_version": "1.1.0",
-      "license": "MIT"
+      "license": "MIT",
+      "license_evidence": "https://github.com/HamsterPark/cs2-carto-citymap/blob/8826125a010653901c75f8f3debc20006fb82f0d/LICENSE",
+      "assets_license": "CC-BY-4.0",
+      "assets_license_evidence": "https://github.com/HamsterPark/cs2-carto-citymap/blob/8826125a010653901c75f8f3debc20006fb82f0d/LICENSE-ASSETS"
+    }
+  },
+  "source_ports": {
+    "cs2_terraform": {
+      "donor": {
+        "repository": "https://github.com/nachocheesedog/cs2-mcp.git",
+        "role": "地形工具移植的源码捐赠者",
+        "commit": "20bb131ba863e3e349b59d6dbdaec6a98aebb27f",
+        "source_evidence": "https://github.com/nachocheesedog/cs2-mcp/blob/20bb131ba863e3e349b59d6dbdaec6a98aebb27f/mod/Terraform.cs",
+        "license": "MIT",
+        "license_evidence": "https://github.com/nachocheesedog/cs2-mcp/blob/20bb131ba863e3e349b59d6dbdaec6a98aebb27f/LICENSE",
+        "candidate_license_path": "LICENSE.nachocheesedog",
+        "candidate_license_sha256": "2b52dadd04783784cb99cf6e70f003345b464b6253da423487f3c6c7aaa4da6b"
+      },
+      "candidate_base": {
+        "component": "cs2_mcp",
+        "role": "单 Mod 移植的隔离宿主基线",
+        "path": ".local/upstreams/cs2mcp-terraform",
+        "commit": "d035511273b912bf505aece3f31355f8d370f22d",
+        "license": "Apache-2.0"
+      },
+      "patch": "patches/cs2mcp/cs2-terraform.patch",
+      "patch_sha256": "0a04421ec077abf18505fc6546488afe9a63fe8649d2203ba9ae4cfc80058ab8",
+      "candidate_source_tree": "cfa17a2af51e9e2852c04de91e4ff02a6da3a75c",
+      "scope": "cs2_terraform：level 局部平整、1–8 个显式刷点，默认预检",
+      "offline_validation": {
+        "installed_steam_build_id": "26983845",
+        "game_dll_sha256": "7e90cbafeccca140f70e91fd7f57c5c4bda5c1a7797187eb01bc05f6593b2760",
+        "build": "Release, SkipDeploy=true",
+        "candidate_dll_sha256": "c69b45f57602edbb088de191d84c196bb9a239fb9ab9d493c4fd6abb754cb540",
+        "preserved_mcp_tools": 83,
+        "isolated_mcp_tools": 84
+      },
+      "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
+    }
+  },
+  "upstream_observation": {
+    "checked_at": "2026-12-20",
+    "method": "git ls-remote --symref <repository> HEAD",
+    "heads": {
+      "cs2_mcp": {
+        "default_branch": "master",
+        "commit": "d035511273b912bf505aece3f31355f8d370f22d"
+      },
+      "cities2_kb": {
+        "default_branch": "main",
+        "commit": "5c6c11d66e3954af20827cb5f6bab977a9dc6fc7"
+      },
+      "cs2_agent_helpers": {
+        "default_branch": "main",
+        "commit": "c741eaee55a2c8a97a617e7fe3ce4fbe2588a93b"
+      },
+      "cs2_carto_citymap": {
+        "default_branch": "main",
+        "commit": "8826125a010653901c75f8f3debc20006fb82f0d"
+      },
+      "cs2_terraform_donor": {
+        "default_branch": "main",
+        "commit": "20bb131ba863e3e349b59d6dbdaec6a98aebb27f"
+      }
     }
   },
   "capability_matrix": {
