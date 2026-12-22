@@ -71,7 +71,11 @@ OPTIONAL_SIMPLE = {
     "loan": ("/city/loan", {}),
     "fees": ("/city/fees", {}),
     "popups": ("/ui/popups", {}),
+    "map_tiles": ("/city/tiles/list", {"limit": 1000}),
+    "outside_connections": ("/city/outside-connections", {}),
 }
+# ore 已在必需块 resources 里。
+RESOURCE_MAP_TYPES = ("fertility", "oil", "fish", "forest")
 
 
 class CaptureError(RuntimeError):
@@ -261,6 +265,8 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
         problems.append("公交线路端点单次最多返回 200 条，只能按类型拆分，仍取不全；重采无效，需人工核对或合并线路")
     for name, (path, params) in OPTIONAL_SIMPLE.items():
         take(name, lambda path=path, params=params: collector.get(path, **params), required=False)
+    take("resource_maps", lambda: {kind: collector.get("/city/resources", resource=kind, resolution=128)
+                                   for kind in RESOURCE_MAP_TYPES}, required=False)
     take("statistics", lambda: {kind: collector.get("/city/statistics", type=kind, samples=32)
                                 for kind in STATISTIC_TYPES}, required=False)
     # 只有带城市事实分区的候选桥才有这个端点；旧桥返回 404，盲区照旧等人工确认。

@@ -23,20 +23,29 @@ def spillback(data):
 
 
 class RoadQueueObservabilityTests(unittest.TestCase):
-    def test_geometry_only_risk_keeps_critical_and_reports_missing_queue(self):
+    def test_only_a_measured_queue_filling_the_link_is_critical(self):
+        for native in (True, False, None):  # native: whether the map itself came with this road
+            for queue, severity in ((None, "high"), (29, "high"), (30, "critical")):
+                with self.subTest(native=native, queue=queue):
+                    data = arterial()
+                    data["edges"][0]["native"] = native
+                    data["traffic"] = {"edges": [{"id": "e1", "queue_m": queue}]}
+                    self.assertEqual(spillback(data)["severity"], severity)
+
+    def test_geometry_only_risk_reports_missing_queue(self):
         issue = spillback(arterial())
-        self.assertEqual(issue["severity"], "critical")
+        self.assertEqual(issue["severity"], "high")
         self.assert_missing_queue(issue["entities"])
         self.assertIsNone(issue["entities"]["v_c"])
         self.assertIsNone(issue["entities"]["estimated_queue_m"])
 
     def test_legacy_measurement_aliases_preserve_zero_and_positive_queue(self):
-        for length, queue in ((30, "0"), (100, "120")):
+        for length, queue, severity in ((30, "0", "high"), (100, "120", "critical")):
             with self.subTest(queue=queue):
                 data = arterial(length)
                 data["traffic"] = {"links": [{"edge_id": "e1", "queue": queue, "saturation": "0.9"}]}
                 issue = spillback(data)
-                self.assertEqual(issue["severity"], "critical")
+                self.assertEqual(issue["severity"], severity)
                 entities = issue["entities"]
                 self.assertEqual(entities["queue_status"], "OBSERVED")
                 self.assertEqual(entities["queue_m"], float(queue))
@@ -77,7 +86,7 @@ class RoadQueueObservabilityTests(unittest.TestCase):
                 data = arterial()
                 data["traffic"] = [{"id": "e1", "queue_m": invalid, "v_c": invalid}]
                 issue = spillback(data)
-                self.assertEqual(issue["severity"], "critical")
+                self.assertEqual(issue["severity"], "high")
                 self.assert_missing_queue(issue["entities"])
                 self.assertIsNone(issue["entities"]["estimated_queue_m"])
                 self.assertIsNone(issue["entities"]["v_c"])
@@ -87,6 +96,40 @@ class RoadQueueObservabilityTests(unittest.TestCase):
         self.assertEqual(entities["queue_status"], sc.UNOBSERVABLE)
         hint = sc.observability_for(["traffic_v_c_queue_lanes_speed"])[0]["manual_check_hint"]
         self.assertEqual(entities["manual_check_hint"], hint)
+
+
+class ThroughTrafficTests(unittest.TestCase):
+    def issues(self, center_class, **extra):
+        nodes = {"G1": -2000, "C1": -300, "C2": 300, "G2": 2000}
+        data = {"nodes": [{"id": n, "x": x, "z": 0, "gateway": n[0] == "G"} for n, x in nodes.items()],
+                "edges": [{"id": u + v, "from": u, "to": v, "class": cls} for u, v, cls in (
+                    ("G1", "C1", "expressway"), ("C1", "C2", center_class), ("C2", "G2", "expressway"))], **extra}
+        return [i["severity"] for i in audit_road_hierarchy.audit(data)["issues"] if i["code"] == "THROUGH_TRAFFIC_SHORTCUT"]
+
+    def test_needs_a_real_center_and_a_city_street_and_is_never_critical(self):
+        center = {"city_center_m": [0, 0]}
+        zone = {"zones": [{"id": "z", "x": 0, "z": 0}]}
+        for label, cls, extra, expected in (
+                ("no zones or center", "arterial", {}, []), ("motorway only", "expressway", center, []),
+                ("street in the center", "arterial", center, ["high"]), ("center from zones", "arterial", zone, ["high"])):
+            with self.subTest(label):
+                self.assertEqual(self.issues(cls, **extra), expected)
+
+
+class NativeRoadTests(unittest.TestCase):
+    def test_only_map_supplied_roads_are_exempt_from_critical(self):
+        for local, highway, severity in ((True, True, "high"), (False, True, "critical"),
+                                         (True, False, "critical"), (None, None, "critical")):
+            with self.subTest(local=local, highway=highway):
+                roads = [{"road": {"index": i, "version": 1}, "prefab": prefab, "startNode": a, "endNode": b,
+                          "start": {"x": x0, "y": 0, "z": z0}, "end": {"x": x1, "y": 0, "z": z1}, "length": 500,
+                          **({} if native is None else {"native": native})}
+                         for i, prefab, a, b, x0, z0, x1, z1, native in (
+                             (1, "Highway Oneway - 3 lanes", 1, 2, 0, 0, 500, 0, highway),
+                             (2, "Small Road", 2, 3, 500, 0, 500, 500, local))]
+                result = audit_road_hierarchy.audit({"schema_version": 2, "road_graph": {"roads": roads}})
+                issue = next(i for i in result["issues"] if i["code"] == "LOCAL_DIRECTLY_CONNECTS_EXPRESSWAY")
+                self.assertEqual(issue["severity"], severity)
 
 
 class RoadBridgeIsolationTests(unittest.TestCase):
@@ -111,6 +154,10 @@ class RoadBridgeIsolationTests(unittest.TestCase):
                 self.assertEqual(issue["entities"]["isolated_nodes"], 3)
                 self.assertEqual(issue["entities"]["isolated_zones"], ["residential"])
                 self.assertEqual(issue["entities"]["isolation_basis"], "KNOWN_GATEWAYS_IN_GRAPH")
+        self.data["edges"][1]["native"] = True
+        issue = next(item for item in audit_road_hierarchy.audit(self.data)["issues"]
+                     if item["code"] == "SINGLE_POINT_OF_FAILURE_BRIDGE" and item["entities"]["edge_id"] == "AB")
+        self.assertEqual(issue["severity"], "high")
 
     def test_second_gateway_preserves_graph_access_on_both_sides(self):
         self.data["nodes"][3]["gateway"] = True

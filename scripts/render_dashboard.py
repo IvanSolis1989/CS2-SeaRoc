@@ -533,9 +533,11 @@ def collect(*, profile_path=DEFAULT_PROFILE, summary_path=DEFAULT_SUMMARY, times
     pipeline_val = summary.get("pipeline_ok") if isinstance(summary, dict) else None
     city_health_val = summary.get("city_health_ok") if isinstance(summary, dict) else None
     build_val = summary.get("build_allowed") if isinstance(summary, dict) else None
+    gap_fill_val = summary.get("gap_fill_allowed") if isinstance(summary, dict) else None
     if not identity_ok:
         city_health_val = False
         build_val = False
+        gap_fill_val = False
     audit_status = "PRESENT" if summary_exists else "MISSING"
     identity_status = "OK" if identity_ok else "BLOCKED"
     return {
@@ -578,6 +580,7 @@ def collect(*, profile_path=DEFAULT_PROFILE, summary_path=DEFAULT_SUMMARY, times
         "pipeline_ok": pipeline_val,
         "city_health_ok": city_health_val,
         "build_allowed": build_val,
+        "gap_fill_allowed": gap_fill_val,
     }
 
 
@@ -588,7 +591,7 @@ def _e(v) -> str:
 GREEN_STATUSES = {"OK", "PASS", "SUCCESS", "PROFILE_CONFIRMED", "SOURCE_DIRECT", "MANUAL_CONFIRMED",
                   "BRIDGE_OBSERVED"}
 WARN_TOKENS = ("BOOTSTRAP", "UNOBSERVABLE", "NEEDS_CONFIRMATION", "NEEDS_MODE_CONFIRMATION", "IN_COOLDOWN",
-               "WARNING", "NO_DATA", "NOT_RUN", "WATCH")
+               "WARNING", "NO_DATA", "NOT_RUN", "WATCH", "MANUAL_ABNORMAL")
 BAD_TOKENS = ("ERROR", "SCHEMA_ERROR", "BLOCKED", "IDENTITY", "BREACHED", "CRITICAL",
               "T1_REDLINE", "ISSUES", "FAIL")
 
@@ -700,6 +703,7 @@ def render_html(ctx: dict) -> str:
             f"<span>pipeline_ok {_bool_badge(None)}</span>"
             f"<span>city_health_ok {_bool_badge(None)}</span>"
             f"<span>build_allowed {_bool_badge(None)}</span>"
+            f"<span>gap_fill_allowed {_bool_badge(None)}</span>"
             "</div>"
             "<p class='note'><b>AUDIT_MISSING · profile-only</b> — 尚无 audit_summary.json，"
             "仅画像/CLI 身份已解析；没有任何体检绿灯，禁止把未体检当作 city_health_ok=true 或允许施工。</p>"
@@ -711,6 +715,7 @@ def render_html(ctx: dict) -> str:
                 f"<span>pipeline_ok {_bool_badge(summary.get('pipeline_ok'))}</span>"
                 f"<span>city_health_ok {_bool_badge(summary.get('city_health_ok'))}</span>"
                 f"<span>build_allowed {_bool_badge(summary.get('build_allowed'))}</span>"
+                f"<span>gap_fill_allowed {_bool_badge(summary.get('gap_fill_allowed'))}</span>"
                 f"<span>ok {_bool_badge(summary.get('ok'))}</span>"
                 f"<span>门禁状态 {badge(summary.get('status') or '—', _status_cls(summary.get('status'), summary.get('ok')))}</span>"
                 "</div>")
@@ -720,6 +725,17 @@ def render_html(ctx: dict) -> str:
         if id_ok and summary.get("build_scope") == "LIFELINES_FIRST":
             missing = "、".join(str(r) for r in summary.get("bootstrap_requirements") or [])
             gate_html += "<p class='note'>" + badge("首期只放行道路和生命线", "warn") + _e(f" 还缺：{missing}；不得划区") + "</p>"
+        if id_ok and summary.get("gap_fill_allowed") is True:
+            kinds = "、".join(dict.fromkeys(f for item in summary["gap_fill"] for f in item["facilities"]))
+            gate_html += ("<p class='note'>" + badge("只放行补缺口", "warn")
+                          + _e(f" {kinds}；每单仍要市长批准，不得划区") + "</p>")
+        if id_ok and summary.get("traffic_fix_allowed") is True:
+            fixes = "；".join(f"{item['code']}（{item['direction']}）" for item in summary["traffic_fix"])
+            gate_html += ("<p class='note'>" + badge("可逐单治堵", "warn") + _e(f" {fixes}；每单仍要市长批准，不得划区") + "</p>")
+        if id_ok and (summary.get("gap_fill_allowed") is True or summary.get("traffic_fix_allowed") is True):
+            deferred = "；".join(f"{item['code']}（{item['reason']}）" for item in summary["gap_fill_deferred"])
+            if deferred:
+                gate_html += "<p class='note'>暂缓：" + _e(deferred) + "</p>"
         blockers = summary.get("build_blockers") or []
         if blockers:
             gate_html += "<p class='note'>build_blockers：" + _e(", ".join(str(b) for b in blockers)) + "</p>"
@@ -943,6 +959,7 @@ def main(argv=None) -> int:
         "pipeline_ok": ctx.get("pipeline_ok"),
         "city_health_ok": ctx.get("city_health_ok"),
         "build_allowed": ctx.get("build_allowed"),
+        "gap_fill_allowed": ctx.get("gap_fill_allowed"),
     }
     dump_json(receipt)
     return 0 if ctx.get("identity_ok") else 1

@@ -127,6 +127,9 @@ permissions:
 - 源码对齐快照自动映射：`terrain{heights,waterDepths}`、`road_graph.roads`、`transit_stops`、`transit_lines.stopList`、`traffic.bottlenecks`；分区多边形/污染源半径按盲区不伪造。
 - 出图后刷新驾驶舱。`python scripts/render_dashboard.py --save-id <save_id> --run-id <run_id> --synthetic false --revision <revision> --out logs/dashboard.html --maps-dir logs/maps --audit-summary logs/snapshot/audit_summary.json --profile logs/save-profile.json --timeseries logs/metrics/timeseries.jsonl`。检查 `map_path/counts` 和页面实际内嵌图，与本轮已核对的回执一致。仅画像的驾驶舱也传当前身份。
 
+## 拟建总规图
+- 先运行 `python scripts/city_plan.py render-input --plan <方案> --snapshot <快照> --out <输入>`，再把结果交给 `render_planning_map.py`。拟建图不写 `logs/snapshot/map_receipt.json`，不进驾驶舱。
+
 ## 制图证据、坐标与视觉复核
 - **点名目标、固定视域**：先确定要核对的锚点、道路或设施实体、范围和同层/跨层问题。按世界坐标 X/Z（米）对齐图与锚点，平面重叠时结合可核的节点连接和高程证据；`Y` 是世界高程，`z_layer` 是相对当地地形的高度。水边、桥隧、坡道或遮挡处用同锚点的俯视图与斜视图复核，有需要时由人工补面板。截图像素用于定位画面，测距和连通判断使用已核对的世界坐标与拓扑。
 - **逐层解释画面**：确认图例、范围、坐标刻度及关键实体位置。带 `ENDPOINTS_ONLY` 的道路弦线用于指路；站序连线用于指认站点，转弯、真实运行路径、立交连通、穿越缓冲和噪声边界须补相应证据。区分拥堵标记、污染网格、分区几何或污染源的覆盖范围；图层空白、`counts=0` 或截图看不到只能说明当前图层或视域呈现，先查该源是否提供所需字段。

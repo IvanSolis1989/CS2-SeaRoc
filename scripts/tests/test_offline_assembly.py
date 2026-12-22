@@ -135,6 +135,13 @@ class SchemaAndSourceAlignedTests(unittest.TestCase):
         bad_terrain = json.loads(json.dumps(data))
         bad_terrain["terrain"]["heights"] = bad_terrain["terrain"]["heights"][:-1]
         self.assertFalse(validate_snapshot_schema.validate(bad_terrain)["ok"])
+        for layer in ("heights", "waterDepths"):
+            for value in (None, float("nan"), "12", True):
+                bad_terrain = json.loads(json.dumps(data))
+                bad_terrain["terrain"][layer][7] = value
+                res = validate_snapshot_schema.validate(bad_terrain)
+                self.assertFalse(res["ok"], (layer, value))
+                self.assertTrue(any(f"terrain.{layer}[7]" in e for e in res["errors"]), res["errors"])
         # legacy 兼容执行，但永远是 LEGACY_UNVERIFIED（非 source 绿灯）
         legacy = validate_snapshot_schema.validate({"city": {"name": "a"}, "roads": []})
         self.assertTrue(legacy["ok"])
@@ -211,6 +218,17 @@ class SchemaAndSourceAlignedTests(unittest.TestCase):
             self.assertEqual(spatial_registry.main(["--file", reg, "check", "0", "0", "--z-layer", "-20m"]), 0)
             self.assertEqual(spatial_registry.main(["--file", reg, "add-anchor", "Bad", "0", "0",
                                                     "--z-layer", "+99m", *ident]), 2)
+            # 漏填高度层不得按 0m 入册；旧文件里没有高度层的走廊按任意层相交处理。
+            for command in (["add-anchor", "Metro", "0", "0"], ["add-corridor", "Metro", "0", "0", "80", "80"],
+                            ["add-district", "D1", "0", "0", "80", "80"]):
+                self.assertEqual(spatial_registry.main(["--file", reg, *command, *ident]), 2, command[0])
+            data = json.loads(Path(reg).read_text(encoding="utf-8"))
+            self.assertEqual((list(data["anchors"]), data["districts"], data["reserved_corridors"]), (["CBD"], [], []))
+            data["reserved_corridors"].append({"name": "old", "rect": [0, 0, 80, 80]})
+            Path(reg).write_text(json.dumps(data), encoding="utf-8")
+            out = Path(td) / "check.json"
+            spatial_registry.main(["--file", reg, "--out", str(out), "check", "8", "8", "--z-layer", "-20m"])
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["hit_corridors"], ["old"])
 
     def test_audits_emit_manual_check_not_green(self):
         data = read_fixture()

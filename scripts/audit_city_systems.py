@@ -13,15 +13,18 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import math
+import re
 import sys
 import uuid
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import (DEFAULT_CITY_LOG, DEFAULT_PROFILE, ModeUnknown, clean_id, dump_json, load_json, num,  # noqa: E402
-                     parse_bool, parse_city_log_residential_added, point, r1, raw_identity_values,
+from _common import (DEFAULT_CITY_LOG, DEFAULT_PROFILE, REPO_ROOT, ModeUnknown, clean_id, dump_json, identity_of, load_json,  # noqa: E402
+                     num, parse_bool, parse_city_log_residential_added, point, r1, raw_identity_values,
                      resolve_mode, with_identity)
 from finance_period import cash_runway_weeks, expense_ratio  # noqa: E402
 import city_facts  # noqa: E402
@@ -399,13 +402,15 @@ def _tia_bool(v: Any) -> bool:
 def evaluate_tia_admission(data: dict, *, max_blocks: int = TIA_DEFAULT_MAX_BLOCKS,
                            warn_pct: float = TIA_DEFAULT_WARN_PCT, hard_pct: float = TIA_DEFAULT_HARD_PCT,
                            bootstrap_max_population: float = TIA_DEFAULT_BOOTSTRAP_MAX_POP,
-                           max_vc: float = TIA_DEFAULT_MAX_VC, housing_applicable: bool = True) -> dict:
+                           max_vc: float = TIA_DEFAULT_MAX_VC, housing_applicable: bool = True,
+                           vc_applicable: bool = True) -> dict:
     """施工前 TIA 准入确定性判定（可复用纯函数）。
 
     规则：
       - 单次 ≤2 个完整街坊；
       - 新增人口 ≤ 现有人口 10%（警戒带起点）–15%（硬上限）；0 人口/白纸开荒走 bootstrap 固定上限；
-      - v/c 必须经人工确认且 ≤0.85，未人工确认一律不得放行。
+      - v/c 必须经人工确认且 ≤0.85，未人工确认一律不得放行；
+      - vc_applicable=False 仅用于所有受影响路口都已按“路口通畅核实”取证并通过的方案，此时不看 v/c。
     输入可为 {"tia": {...}, "city": {...}} 或直接传入 tia 字典。
     """
     raw = data if isinstance(data, dict) else {}
@@ -505,19 +510,21 @@ def evaluate_tia_admission(data: dict, *, max_blocks: int = TIA_DEFAULT_MAX_BLOC
                      f"新增人口 {r1(inc)} 位于 {warn_pct*100:.0f}%–{hard_pct*100:.0f}% 区间（>{r1(limit10)} 至 ≤{r1(limit15)}），需同步扩容学校/水电/垃圾并严格控制搬家潮")
 
     # 3) v/c 必须人工确认且 ≤0.85
-    if not vc_confirmed:
-        violate("TIA_VC_UNCONFIRMED", "v/c 未经人工确认，不得放行（需人工查看游戏内道路面板/提供人工证明）")
-    if vc_val is None:
-        violate("TIA_VC_MISSING", "缺少 v/c 数值，无法校核 ≤0.85")
-    elif vc_val < 0:
-        violate("TIA_VC_INVALID", f"v/c {vc_raw} 非法")
-    elif vc_val > max_vc:
-        violate("TIA_VC_EXCEEDED", f"v/c {vc_val} > 上限 {max_vc}")
+    if vc_applicable:
+        if not vc_confirmed:
+            violate("TIA_VC_UNCONFIRMED", "v/c 未经人工确认，不得放行（需人工查看游戏内道路面板/提供人工证明）")
+        if vc_val is None:
+            violate("TIA_VC_MISSING", "缺少 v/c 数值，无法校核 ≤0.85")
+        elif vc_val < 0:
+            violate("TIA_VC_INVALID", f"v/c {vc_raw} 非法")
+        elif vc_val > max_vc:
+            violate("TIA_VC_EXCEEDED", f"v/c {vc_val} > 上限 {max_vc}")
 
     build_allowed = not violations
     if build_allowed:
-        reasons.append("TIA_ADMITTED: 完整街坊、人口增量与人工确认 v/c 均满足准入红线"
-                       if housing_applicable else "TIA_ADMITTED: 人工确认 v/c 满足准入红线")
+        traffic = "人工确认 v/c " if vc_applicable else "路口通畅核实"
+        reasons.append(f"TIA_ADMITTED: 完整街坊、人口增量与{traffic}均满足准入红线"
+                       if housing_applicable else f"TIA_ADMITTED: {traffic}满足准入红线")
     blocks_out = None if blocks_val is None else (int(blocks_val) if float(blocks_val).is_integer() else r1(blocks_val))
     return {
         "applicable": True,
@@ -539,7 +546,7 @@ def evaluate_tia_admission(data: dict, *, max_blocks: int = TIA_DEFAULT_MAX_BLOC
         "bootstrap_max_population": bootstrap_max_population,
         "v_c": vc_val,
         "v_c_confirmed": vc_confirmed,
-        "max_v_c": max_vc,
+        "max_v_c": max_vc if vc_applicable else None,
         "reasons": reasons,
         "violations": violations,
         "warnings": warnings,
@@ -696,7 +703,11 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
         sub_out.append({"id": s.get("id", f"s{i}"), "load_mw": r1(load), "capacity_mw": r1(scap), "load_pct": r1(ratio * 100)})
         observed = "bottleneck" in s
         if observed and not s["bottleneck"] and s.get("steps_down") is False:
-            continue  # 升压外售把余电送满是常态，不影响供电
+            # 升压外售把余电送满是常态，不影响供电，只提示。
+            if ratio > 0.95:
+                advise("SUBSTATION_EXPORT_FULL", f"升压站 {sub_out[-1]['id']} 满载 {r1(ratio * 100)}%，游戏未标瓶颈",
+                       "余电外送受限时再扩容；本地供电不受影响")
+            continue
         if ratio > 0.95:
             sub_pressure += 1
             # 游戏逐站送满再用下一站，满载不等于缺电；桥读到的以游戏自己的瓶颈标志为准。
@@ -1490,7 +1501,94 @@ def _tia_text(value: Any) -> bool:
     return isinstance(value, str) and bool(value) and value == value.strip()
 
 
-def _evaluate_tia_proposal(data: Any, args: argparse.Namespace) -> dict:
+def _check_junction_records(data: dict, records: list[dict], vc_ids: list[str], identity: dict) -> dict:
+    """核对“路口通畅核实”证据：核对单未被改动、身份与范围相符，再由原始读数重算每个路口。"""
+    import junction_review as jr  # 只有这种证据才需要；它反过来复用本文件的几何函数
+
+    violations: list[dict] = []
+    reference = data.get("junction_review")
+    scope = data["affected_intersection_ids"]
+
+    def add(code: str, message: str) -> dict:
+        violations.append({"code": code, "message": message})
+        return {"violations": violations}
+
+    if (not isinstance(reference, dict) or reference.keys() != {"path", "sha256"}
+            or not all(_tia_text(value) for value in reference.values())):
+        return add("TIA_JUNCTION_REVIEW_INVALID", "须以 path 和 sha256 指明市长签字所依据的核对单")
+    try:
+        raw = (REPO_ROOT / reference["path"]).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != reference["sha256"].lower():
+            return add("TIA_JUNCTION_REVIEW_INVALID", "核对单内容与签字时不同，须重新核对签字")
+        review = jr.validate_review(json.loads(raw))
+    except (OSError, ValueError) as exc:
+        return add("TIA_JUNCTION_REVIEW_INVALID", f"核对单不可用：{exc}")
+    mismatched = [key for key, value in identity.items()
+                  if type(review.get(key)) is not type(value) or review[key] != value]
+    if review["samples"][-1]["run_id"] != identity["run_id"]:
+        mismatched.append("samples[-1].run_id")
+    if mismatched:
+        return add("TIA_IDENTITY_MISMATCH", "核对单与当前工单不一致：" + "、".join(mismatched))
+
+    for code, message in jr.review_problems(review):
+        add(code, message)
+    last_sample = jr.aware_time(review["samples"][-1]["sampled_at"])
+
+    def signed(record: Any) -> bool:
+        moment = jr.aware_time(record.get("confirmed_at")) if isinstance(record, dict) else None
+        return (moment is not None and moment >= last_sample and record.get("confirmed") is True
+                and all(_tia_text(record.get(key)) for key in ("confirmed_by", "evidence_ref")))
+
+    signing = f"须由市长在最后一次取样（{review['samples'][-1]['sampled_at']}）之后明确签字，并附签字人、带时区的时间和证据"
+    readings = {junction["intersection_id"]: junction["readings"] for junction in review["junctions"]}
+
+    def judge(name: str, checks: dict | None = None) -> dict:
+        return jr.evaluate_junction(readings[name], review["samples"], review["basis"], checks)
+
+    missing = set(review["required_intersection_ids"]) - set(scope)
+    if missing:
+        add("TIA_JUNCTION_SCOPE_INCOMPLETE", "方案漏报受影响路口：" + "、".join(sorted(missing)))
+    indexes: dict[str, float] = {}
+    for record in records:
+        name = record["intersection_id"]
+        if not signed(record):
+            add("TIA_JUNCTION_UNCONFIRMED", f"路口 {name} {signing}")
+        if name not in readings:
+            add("TIA_JUNCTION_SCOPE_INCOMPLETE", f"核对单里没有路口 {name} 的读数")
+            continue
+        checks = record.get("checks")
+        verdict = judge(name, checks if isinstance(checks, dict) else {})
+        indexes[name] = verdict["index"]
+        for code, message in verdict["violations"]:
+            add(code, f"路口 {name}：{message}")
+    for name in vc_ids:
+        # 核对单已读到堵塞时，改报 v/c 不能绕过；取样次数只约束路口通畅核实。
+        verdict = judge(name) if name in readings else {"violations": (), "queue_check": False}
+        for code, message in verdict["violations"]:
+            if code != "TIA_JUNCTION_SAMPLES_INSUFFICIENT":
+                add(code, f"路口 {name}（改报 v/c）：{message}")
+        if verdict["queue_check"]:
+            add("TIA_JUNCTION_CHECK_FAILED", f"路口 {name} 须看排队能否清空，不能改报 v/c；请改用 game_traffic_view 并签 queue_clears")
+    passed = [name for name in review["pass_through_intersection_ids"] if name not in scope]
+    for name in passed:
+        verdict = judge(name)
+        if verdict["loaded"] or verdict["queue_check"]:
+            add("TIA_JUNCTION_SCOPE_INCOMPLETE", f"途经路口 {name} 有车或有排队，须列入受影响路口单独签字")
+            continue
+        for code, message in verdict["violations"]:
+            add(code, f"途经路口 {name}：{message}")
+    if passed and not signed(data.get("pass_through_confirmed")):
+        add("TIA_JUNCTION_UNCONFIRMED", f"途经的 {len(passed)} 个空路口（pass_through_confirmed）{signing}")
+    warnings = []
+    if review["basis"] == "segment":
+        warnings.append({"code": "TIA_JUNCTION_DIRECTION_UNSPLIT",
+                         "message": "当前桥不分行车方向、读不到路口内部，且车流已取整；单向拥堵看颜色看不出来，"
+                                    "须逐个进口看 3 次放行是否清空"})
+    return {"violations": violations, "warnings": warnings, "indexes": indexes, "basis": review["basis"], "passed": passed,
+            "note": jr.NOTE, "recheck_frames": jr.FRAMES_PER_DAY, "site": review.get("site")}
+
+
+def _evaluate_tia_proposal(data: Any, args: argparse.Namespace, snapshot: Any = None) -> dict:
     """Check an explicit work-order proposal before applying the existing TIA thresholds."""
     result = {"admission": "DENY", "applicable": None, "violations": []}
 
@@ -1503,7 +1601,8 @@ def _evaluate_tia_proposal(data: Any, args: argparse.Namespace) -> dict:
 
     id_fields = ("save_id", "run_id", "wo_id", "proposal_id")
     allowed_fields = {*id_fields, "synthetic", "revision", "proposal_types",
-                      "affected_intersection_ids", "observations", "housing"}
+                      "affected_intersection_ids", "observations", "junction_review",
+                      "pass_through_confirmed", "housing", "plan_sha256"}
     if data.keys() - allowed_fields:
         return deny("TIA_INPUT_INVALID", "TIA 输入含未定义字段")
     for field in id_fields:
@@ -1519,6 +1618,10 @@ def _evaluate_tia_proposal(data: Any, args: argparse.Namespace) -> dict:
     result.update({"wo_id": data["wo_id"], "proposal_id": data["proposal_id"],
                    "identity": {"save_id": data["save_id"], "run_id": data["run_id"],
                                 "synthetic": synthetic, "revision": revision}})
+    if "plan_sha256" in data:
+        if not isinstance(data["plan_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", data["plan_sha256"]):
+            return deny("TIA_INPUT_INVALID", "plan_sha256 须为总规哈希的 64 位小写十六进制")
+        result["plan_sha256"] = data["plan_sha256"]
     proposal_types = data.get("proposal_types")
     supported_types = {"other", "high_density_housing", "landmark", "hub", "commercial_intensification"}
     if (not isinstance(proposal_types, list) or not proposal_types
@@ -1528,7 +1631,8 @@ def _evaluate_tia_proposal(data: Any, args: argparse.Namespace) -> dict:
         return deny("TIA_PROPOSAL_TYPES_INVALID", "须明确且无冲突地列出工单方案类型")
     result["proposal_types"] = proposal_types
     if proposal_types == ["other"]:
-        if {"affected_intersection_ids", "observations", "housing"} & data.keys():
+        if {"affected_intersection_ids", "observations", "junction_review", "pass_through_confirmed",
+                "housing"} & data.keys():
             return deny("TIA_PROPOSAL_TYPES_INVALID", "other 类型与 TIA 证据字段并存，须核对触发类别")
         return {**result, "admission": "NOT_APPLICABLE", "applicable": False}
     result["applicable"] = True
@@ -1539,15 +1643,27 @@ def _evaluate_tia_proposal(data: Any, args: argparse.Namespace) -> dict:
         return deny("TIA_INTERSECTION_SCOPE_INVALID", "须明确列出受影响路口，且不得重复")
     observations = data.get("observations")
     if not isinstance(observations, list):
-        return deny("TIA_OBSERVATIONS_INCOMPLETE", "缺少逐路口 v/c 实测记录")
+        return deny("TIA_OBSERVATIONS_INCOMPLETE", "缺少逐路口证据记录")
     observations_by_id: dict[str, dict] = {}
     observation_fields = {"intersection_id", "v_c", "confirmed", "source", "evidence_ref"}
+    junction_fields = {"intersection_id", "source", "confirmed", "confirmed_by", "confirmed_at", "checks", "evidence_ref"}
+    check_fields = {"no_jam_icon", "colors_match_sheet", "queue_clears"}
+    vc_records: list[dict] = []
+    junction_records: list[dict] = []
     for record in observations:
-        if not isinstance(record, dict) or record.keys() - observation_fields:
+        by_junction = isinstance(record, dict) and record.get("source") == "game_traffic_view"
+        if not isinstance(record, dict) or record.keys() - (junction_fields if by_junction else observation_fields):
             return deny("TIA_OBSERVATION_INVALID", "路口记录格式无效或含未定义字段")
         intersection_id = record.get("intersection_id")
         if not _tia_text(intersection_id) or intersection_id in observations_by_id:
             return deny("TIA_OBSERVATION_INVALID", "路口记录缺少标识或标识重复")
+        if by_junction:
+            checks = record.get("checks")
+            if isinstance(checks, dict) and checks.keys() - check_fields:
+                return deny("TIA_OBSERVATION_INVALID", f"路口 {intersection_id} 的 checks 含未定义项")
+            observations_by_id[intersection_id] = record
+            junction_records.append(record)
+            continue
         if record.get("confirmed") is not True:
             return deny("TIA_VC_UNCONFIRMED", f"路口 {intersection_id} 须明确人工确认")
         if record.get("source") != "game_road_panel" or not _tia_text(record.get("evidence_ref")):
@@ -1556,16 +1672,38 @@ def _evaluate_tia_proposal(data: Any, args: argparse.Namespace) -> dict:
         if type(vc) not in (int, float) or _tia_float(vc) is None or vc < 0:
             return deny("TIA_VC_INVALID", f"路口 {intersection_id} 须提供非负有限的 v/c 比值")
         observations_by_id[intersection_id] = record
+        vc_records.append(record)
     if observations_by_id.keys() != set(scope):
         return deny("TIA_OBSERVATIONS_INCOMPLETE", "实测路口与方案声明的影响范围不一致")
-    worst = max(observations, key=lambda record: record["v_c"])
+    worst = max(vc_records, key=lambda record: record["v_c"], default=None)
     result.update({"affected_intersection_ids": scope, "observations": observations,
-                   "worst_intersection_id": worst["intersection_id"], "v_c": worst["v_c"]})
+                   "evidence_basis": ["v_c"] * bool(vc_records) + ["junction_flow"] * bool(junction_records),
+                   "worst_intersection_id": worst and worst["intersection_id"], "v_c": worst and worst["v_c"]})
+    junction_result = None
+    if junction_records or "junction_review" in data:
+        identity = {**result["identity"], "wo_id": data["wo_id"], "proposal_id": data["proposal_id"]}
+        junction_result = _check_junction_records(data, junction_records, [r["intersection_id"] for r in vc_records],
+                                                  identity)
+        if junction_result["violations"]:
+            result["violations"] = junction_result["violations"]
+            return result
+        lowest = min(junction_result["indexes"], key=junction_result["indexes"].__getitem__, default=None)
+        result.update({"junction_review": data["junction_review"], "junction_site": junction_result["site"],
+                       "basis": junction_result["basis"],
+                       "worst_junction_index": None if lowest is None else r1(junction_result["indexes"][lowest]),
+                       "evidence_note": junction_result["note"]})
+        if junction_result["passed"]:
+            result.update(pass_through_intersection_ids=junction_result["passed"],
+                          pass_through_confirmed=data["pass_through_confirmed"])
+        if worst is None:
+            result["worst_intersection_id"] = lowest
+    elif "pass_through_confirmed" in data:
+        return deny("TIA_INPUT_INVALID", "没有附 junction_review 时不得附 pass_through_confirmed")
 
     housing_applicable = "high_density_housing" in proposal_types
     housing = data.get("housing")
     numeric_fields = ("blocks", "population", "population_increment")
-    evaluator_input = {"v_c": worst["v_c"], "v_c_confirmed": True}
+    evaluator_input = {"v_c": worst["v_c"], "v_c_confirmed": True} if worst else {}
     if housing_applicable:
         if (not isinstance(housing, dict) or housing.keys() - {*numeric_fields, "population_evidence_ref"}
                 or not _tia_text(housing.get("population_evidence_ref"))
@@ -1573,11 +1711,31 @@ def _evaluate_tia_proposal(data: Any, args: argparse.Namespace) -> dict:
             return deny("TIA_HOUSING_INVALID", "高密住宅须提供完整街坊数、人口和同批城市人口证据引用")
         evaluator_input.update({field: housing[field] for field in numeric_fields})
         result["housing"] = housing
+        if not args.snapshot:
+            return deny("TIA_POPULATION_UNVERIFIED", "高密住宅须用 --snapshot 附同次快照，核对现有人口")
+        overview = snapshot.get("city_overview") if isinstance(snapshot, dict) else None
+        population = overview.get("population") if isinstance(overview, dict) else None
+        taken = identity_of(snapshot)
+        if any(taken[key] != (str(value) if key == "revision" else value) for key, value in result["identity"].items()):
+            return deny("TIA_IDENTITY_MISMATCH", "--snapshot 不是当前工单同轮次的快照")
+        if type(population) not in (int, float) or population != housing["population"]:
+            return deny("TIA_POPULATION_MISMATCH",
+                        f"housing.population 填 {housing['population']}，同次快照为 {population}，须一致")
     elif "housing" in data:
         return deny("TIA_HOUSING_INVALID", "方案包含住宅证据时须核对是否触发高密住宅判定")
 
-    decision = evaluate_tia_admission(evaluator_input, housing_applicable=housing_applicable)
+    decision = evaluate_tia_admission(evaluator_input, housing_applicable=housing_applicable,
+                                      vc_applicable=worst is not None)
     result.update({field: decision[field] for field in ("admission", "max_v_c", "violations", "warnings")})
+    if junction_result is None:
+        result["warnings"] = [*result["warnings"], {
+            "code": "TIA_SCOPE_UNVERIFIED", "message": "只有 v/c 记录，没有附路口取样；路口有没有列全、现在堵不堵由审批人核对"}]
+    else:
+        result["warnings"] = [*junction_result["warnings"], *result["warnings"]]
+        if result["admission"] == "ALLOW" and junction_records:
+            result["post_build_recheck"] = {
+                "required": True, "intersection_ids": [record["intersection_id"] for record in junction_records],
+                "min_frames_after_occupancy": junction_result["recheck_frames"], "action": "复测不过则暂停下一批"}
     return result
 
 
@@ -1602,15 +1760,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tia-only", action="store_true", help="独立施工前 TIA 判定，输入方案证据而非城市快照")
     ap.add_argument("--wo-id", help="当前工单 ID（--tia-only 必填）")
     ap.add_argument("--proposal-id", help="当前方案 ID（--tia-only 必填）")
+    ap.add_argument("--snapshot", help="--tia-only 时核对现有人口用的同次快照 JSON；高密住宅须给")
     args = ap.parse_args(argv)
     if args.tia_only:
         try:
             proposal = load_json(args.input)
+            snapshot = load_json(args.snapshot) if args.snapshot else None
         except (ValueError, OSError) as exc:
             result = {"admission": "DENY", "applicable": None, "violations": [
                 {"code": "TIA_INPUT_INVALID", "message": str(exc)}]}
         else:
-            result = _evaluate_tia_proposal(proposal, args)
+            result = _evaluate_tia_proposal(proposal, args, snapshot)
         dump_json(result, args.out)
         return 2 if result["admission"] == "DENY" else 0
 

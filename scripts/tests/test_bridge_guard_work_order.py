@@ -1,0 +1,109 @@
+"""守卫对施工执行器开放的口子：预演路由、持锁回读、错误正文带回，以及划区门禁没有因此走漏。"""
+from __future__ import annotations
+
+import io
+import json
+import sys
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import bridge_guard as bg  # noqa: E402
+from work_order_lock import WorkOrderLock  # noqa: E402
+
+# 第一批真预演对应的原路由，照接口约定抄录，不从被测代码取。
+PREVIEWED = ("/build/place", "/build/place/roadside", "/build/place/shoreline", "/build/road", "/build/road/connect",
+             "/build/road/replace", "/build/net/replace", "/build/upgrade", "/build/demolish", "/build/zone")
+
+
+class WorkOrderGuardTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.lock_path = Path(temp.name) / "work-order.lock"
+        self.summary = Path(temp.name) / "audit_summary.json"
+
+    def lock(self) -> WorkOrderLock:
+        return WorkOrderLock(owner="builder-ops", save_id="s", run_id="r", wo_id="w", synthetic=False, revision=2,
+                             lock_path=self.lock_path)
+
+    def authorize(self, method: str, path: str, token: str | None = None, role: str = "builder-ops", **extra) -> dict:
+        return bg.authorize_request(method, path, role=role, lock_token=token, lock_path=self.lock_path, environ={},
+                                    audit_summary=self.summary, **extra)
+
+    def denied(self, code: str, *args, **kwargs) -> None:
+        with self.assertRaises(bg.BridgeGuardError) as caught:
+            self.authorize(*args, **kwargs)
+        self.assertEqual(caught.exception.code, code)
+
+    def test_only_the_ten_previews_are_listed_and_need_the_lock(self):
+        previews = {"/build/preview/" + route.removeprefix("/build/") for route in PREVIEWED}
+        self.assertEqual({p for p in bg.MUTATING_POST_PATHS if p.startswith("/build/preview")}, previews)
+        with self.lock() as lock:
+            for path in previews:
+                self.assertTrue(self.authorize("POST", path + "?x=1", lock.token)["allowed"])
+                self.denied("BRIDGE_LOCK_TOKEN_REQUIRED", "POST", path)
+                self.denied("BRIDGE_ROLE_DENIED", "POST", path, lock.token, role="snapshot-analyst")
+                self.denied("BRIDGE_METHOD_DENIED", "GET", path, lock.token)
+            for path in ("/build/preview/grid", "/build/preview/district/reshape", "/build/preview/specialized-area",
+                         "/build/preview", "/build/preview/zone/x", "/build/preview/terraform"):
+                self.denied("BRIDGE_PATH_DENIED", "POST", path, lock.token)
+            self.denied("BRIDGE_PATH_INVALID", "POST", "/build/preview/../zone?zone=EU", lock.token)
+
+    def test_preview_zoning_is_open_but_real_zoning_still_needs_the_audit(self):
+        with self.lock() as lock:
+            self.assertTrue(self.authorize("POST", "/build/preview/zone?zone=EU&x1=0", lock.token)["allowed"])
+            self.denied("BRIDGE_BUILD_SCOPE", "POST", "/build/zone?zone=EU&x1=0", lock.token)
+            self.denied("BRIDGE_BUILD_SCOPE", "POST", "/build/zone?Zone=EU", lock.token)
+            audit = {"save_id": "s", "revision": 2, "synthetic": False, "build_allowed": True, "build_scope": "NORMAL"}
+            self.summary.write_text(json.dumps(audit), encoding="utf-8")
+            self.assertTrue(self.authorize("POST", "/build/zone?zone=EU", lock.token)["allowed"])
+
+    def test_encoded_slash_is_data_in_the_query_but_never_in_the_path(self):
+        with self.lock() as lock:
+            for query in ("name=M1%2FM2", "name=M1%5cM2", "name=..%2f..%2Fbuild%2Fzone", "a=1&name=%2F%2F?x"):
+                allowed = self.authorize("POST", "/transit/lines/create?" + query, lock.token)
+                self.assertEqual((allowed["route"], allowed["path"]), ("/transit/lines/create", "/transit/lines/create?" + query))
+            for target in ("/transit%2Flines/create?name=a", "/transit/lines%2f..%2fcreate", "/build%5Czone?x=1",
+                           "/transit/lines/create%3Fname=a%2Fb", "/transit/lines/../../build/zone?a=%2F",
+                           "/transit/lines/%2e%2e/create?a=%2F", "//host/transit/lines/create?a=%2F",
+                           "/transit/lines/create?name=a%00", "/transit/lines/create?name=a%0D", "/transit/lines/create?name=a%0a",
+                           "/transit/lines/create?name=a\\b", "/transit/lines/create#%2F"):
+                with self.subTest(target=target), self.assertRaises(bg.BridgePathError):
+                    self.authorize("POST", target, lock.token)
+            # 双重编码在路径里解不出斜杠，仍不在白名单内；划区门禁也不受查询串里的斜杠影响。
+            self.denied("BRIDGE_PATH_DENIED", "POST", "/transit%252Flines/create", lock.token)
+            self.denied("BRIDGE_BUILD_SCOPE", "POST", "/build/zone?note=%2F&zone=EU", lock.token)
+
+    def test_builder_reads_only_with_its_own_lock(self):
+        self.denied("BRIDGE_ROLE_DENIED", "GET", "/city/road-graph")
+        self.denied("BRIDGE_LOCK_NOT_HELD", "GET", "/city/road-graph", "stale-token")
+        with self.lock() as lock:
+            self.assertEqual(self.authorize("GET", "/city/road-graph?x=0", lock.token)["authorization"], "builder_locked_get")
+            self.denied("BRIDGE_ROLE_DENIED", "GET", "/city/road-graph")
+            self.denied("BRIDGE_LOCK_TOKEN_REQUIRED", "GET", "/city/road-graph", "")
+            self.denied("BRIDGE_LOCK_TOKEN_MISMATCH", "GET", "/city/road-graph", "wrong")
+            self.denied("BRIDGE_METHOD_DENIED", "GET", "/build/zone", lock.token)
+            for role in ("road-network-agent", "redteam-auditor"):
+                self.denied("BRIDGE_ROLE_DENIED", "GET", "/city/road-graph", lock.token, role=role)
+        self.assertTrue(self.authorize("GET", "/city/outside-connections", role="snapshot-analyst")["allowed"])
+
+    def test_error_body_comes_back_only_on_request(self):
+        def opener(*_):
+            refusal = io.BytesIO(b'{"error":"would_demolish"}')
+            return Mock(open=Mock(side_effect=urllib.error.HTTPError("u", 409, "Conflict", {}, refusal)))
+
+        with self.lock() as lock, patch.object(bg.urllib.request, "build_opener", opener):
+            send = dict(role="builder-ops", lock_token=lock.token, lock_path=self.lock_path, environ={})
+            with self.assertRaises(bg.BridgeTransportError) as caught:
+                bg.guarded_request("POST", "/build/road/connect", **send)
+            self.assertEqual((caught.exception.code, str(caught.exception)), ("BRIDGE_HTTP_ERROR", "bridge returned HTTP 409"))
+            reply = bg.guarded_request("POST", "/build/road/connect", return_http_error=True, **send)
+        self.assertEqual((reply["status"], reply["body"]), (409, '{"error":"would_demolish"}'))
+
+
+if __name__ == "__main__":
+    unittest.main()

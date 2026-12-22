@@ -14,7 +14,7 @@ description: 进游戏首次只读对表：未锁定存档前先做只读探测�
 - 不改档、不加速、不关弹窗；模式未锁定前不派发任何建设类子 Agent。
 - `BRIDGE_OFFLINE` 期间：禁止 `builder-ops` 施工，禁止追加 `logs/metrics/timeseries.jsonl`，禁止复用旧 `audit_*.json`/旧快照/旧地图当现状，禁止伪造替代 JSON。
 - [CS2-BRIDGE-GUARD] 桥接边界：非 builder-ops 不得直接 HTTP/socket/curl/Python/PowerShell/WebFetch 访问桥接；所有获授权 HTTP 只能经 `scripts/bridge_guard.py`（只读 GET 白名单仅限授权只读角色 snapshot-analyst/carto-visual-inspector；builder-ops 写 POST 必须持有效 `logs/work-order.lock` 且 token 匹配，并限制在 `bridge_guard.py` 已知 mutating paths）。桥接地址覆盖 `127.0.0.1:8642`、`localhost:8642`、`[::1]:8642`、`127.1:8642` 或 `CS2_BRIDGE_URL`；CS2 实时只读优先只经白名单 MCP 工具。此为协作式执行边界，不声称能阻止恶意任意代码，残余 OS 层风险另报；不是 OS 防火墙或隔离。
-- 探测套餐 `probe` 只诊断（schema+mode），永远不产生 `build_allowed` 施工放行；仅 `--profile full` 可输出施工门禁语义的 `build_allowed`，traffic/economy/utility/probe 均只诊断。
+- 探测套餐 `probe` 只诊断（schema+mode），永远不产生 `build_allowed` 或 `gap_fill_allowed`；仅 `--profile full` 可输出施工门禁语义的 `build_allowed`，traffic/economy/utility/probe 均只诊断。
 
 ## 身份契约（首次进入必须显式确认识别）
 - 每次采数/确认识别 `save_id`（存档槽稳定 ID，禁止用城市显示名代替）、`run_id`（本轮采集/审计唯一 ID；demo 也必须显式完整值，不得省略/占位/自动生成）、`synthetic`（真机 `false`，仅显式离线 demo 为 `true`）、`revision`（人工修改或施工后递增）。快照输入与 CLI 的 `--save-id`/`--run-id`/`--synthetic`/`--revision` 必须逐项一致，缺失或不一致硬阻断（`IDENTITY_*`）。

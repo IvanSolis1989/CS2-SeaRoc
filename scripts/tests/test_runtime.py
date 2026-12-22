@@ -34,8 +34,8 @@ class RuntimeTests(unittest.TestCase):
             reg=Path(td)/"reg.json"
             cp=run("spatial_registry.py","--file",str(reg),"init"); self.assertEqual(cp.returncode,0)
             ident=["--save-id","rt-save","--synthetic","true"]
-            self.assertEqual(run("spatial_registry.py","--file",str(reg),"add-anchor","CBD","800","800",*ident).returncode,0)
-            self.assertEqual(run("spatial_registry.py","--file",str(reg),"add-corridor","ring_reserve","0","0","576","576",*ident).returncode,0)
+            self.assertEqual(run("spatial_registry.py","--file",str(reg),"add-anchor","CBD","800","800","--z-layer","0m",*ident).returncode,0)
+            self.assertEqual(run("spatial_registry.py","--file",str(reg),"add-corridor","ring_reserve","0","0","576","576","--z-layer","0m",*ident).returncode,0)
             cp=run("spatial_registry.py","--file",str(reg),"check","300","300"); out=json.loads(cp.stdout); self.assertTrue(out["blocked"]); self.assertIn("ring_reserve",out["hit_corridors"])
             data=json.loads((F/"find_buildable.json").read_text(encoding="utf-8")); data["reserved_corridors"]=json.loads(reg.read_text(encoding="utf-8"))["reserved_corridors"]
             res=find_buildable_zone.find_buildable(data,min_side=8,top_k=3)

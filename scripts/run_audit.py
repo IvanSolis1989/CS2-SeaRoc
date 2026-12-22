@@ -7,6 +7,7 @@
   python scripts/run_audit.py --bridge-offline --save-id <id> --run-id <id>
 参数：
   --profile 体检套餐（full / traffic / economy / utility / probe）
+  --manual-check-abnormal METRIC 人已看过面板、结论是异常的盲区指标（可重复）：不再算未确认，但仍拦正常施工
   --mode finite|unlimited 显式模式（否则读 --state-profile 中同一 save_id 的已确认画像）
   --save-id 存档唯一 ID（必填；画像/时序/快照身份主键）
   --run-id 本次运行 ID（缺省采用快照的 run_id；full 要求当前 run_id）。显式提供时严格筛选单轮历史；
@@ -23,7 +24,10 @@
   city_health_ok  是否无红灯（forecast breached/critical/T1 override，或任何专项显式
                   res.health_ok/city_health_ok=false、critical_services 非空、或步骤健康失败；
                   触发 health_blockers=NON_FORECAST_HEALTH_FAIL）
-  build_allowed   pipeline_ok + city_health_ok + 身份绑定 + 模式确认 + 无 UNOBSERVABLE 人工盲区阻断
+  build_allowed   pipeline_ok + city_health_ok + 身份绑定 + 模式确认 + 无 UNOBSERVABLE 人工盲区阻断 + 无人工认定异常
+  gap_fill_allowed 健康红灯以外的门禁都过、且有能靠补建解决的缺口（判断见 gap_fill.py）；
+  traffic_fix_allowed 同样的门禁都过、且有要靠修路改路消除的红灯；
+                  只说明哪些设施补得上，不改上面几项，每单仍要市长批准，不放行划区
   ok              总门禁 = build_allowed（禁止把 T1/breached/盲区包装成绿灯）
 """
 from __future__ import annotations
@@ -46,6 +50,7 @@ import audit_multimodal_transit  # noqa: E402
 import audit_city_systems  # noqa: E402
 import forecast_trends  # noqa: E402
 import record_metrics  # noqa: E402
+import gap_fill  # noqa: E402
 
 DEFAULT_TIMESERIES = REPO_ROOT / "logs" / "metrics" / "timeseries.jsonl"
 DEFAULT_SUMMARY = REPO_ROOT / "logs" / "snapshot" / "audit_summary.json"
@@ -288,6 +293,50 @@ def _unrecorded_metrics(data: dict[str, Any], mode: Any) -> list[str]:
     return sorted(set(record_metrics.metrics_of(data)[0]) - ({"cash"} if mode == "unlimited" else set()))
 
 
+def _gap_sources(step: str, res: dict[str, Any]) -> list[dict[str, Any]]:
+    """该步骤让城市不健康的每一项，供补缺口判断；同一键只留第一条。
+
+    直接读原始返回值：health_findings 只留前 20 条，会把排在后面的缺口挤掉。
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for item in [*(res.get("issues") or []), *(res.get("priorities") or [])]:
+        if any(_item_critical_or_t1(item)):
+            key = gap_fill.key_of(item)
+            src = {"step": step, "code": item.get("code"), "key": key,
+                   "detail": item.get("detail") or item.get("message")}
+            if key == "UTILITY_ELECTRICITY_CRITICAL" and gap_fill.electricity_is_network(res):
+                src["facilities"] = ["substation"]
+            kept = out.setdefault(key, src)
+            if key in gap_fill.TRAFFIC:
+                kept.setdefault("places", []).append(item.get("entities") or {})
+    for row in _scan_specialty_health(res)["health_findings"]["critical_services"]:
+        name = row["service"]
+        rec = (res.get("services") or {}).get(name) or {}
+        out.setdefault(f"service:{name}", {
+            "step": step, "code": name, "key": f"service:{name}",
+            "detail": f"{rec.get('status')}，覆盖 {rec.get('coverage_pct')}%"})
+    for row in res.get("forecasts") or []:
+        if row["severity"] in ("breached", "critical"):
+            out[row["metric"]] = {
+                "step": step, "code": row["metric"], "key": row["metric"], "cooldown": row["status"] == "IN_COOLDOWN",
+                "detail": f"当前 {row['current']}，红线 {row['limit']}，{row['severity']}"}
+    return list(out.values())
+
+
+def _metric_tokens(raw: Any) -> tuple[list[str], list[str]]:
+    """逐项解析人工登记的盲区指标，返回（指标，错误）。"""
+    tokens: list[str] = []
+    errors: list[str] = []
+    for item in (raw.split(",") if isinstance(raw, str) else list(raw or [])):
+        if not isinstance(item, str):
+            errors.append(f"INVALID_BLIND_METRIC:<{type(item).__name__}>")
+        elif item.strip():
+            tokens.append(item.strip())
+        else:
+            errors.append("INVALID_BLIND_METRIC:<empty>")
+    return list(dict.fromkeys(tokens)), errors
+
+
 def _count_items(res: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if "issues" in res and isinstance(res["issues"], list):
@@ -333,6 +382,7 @@ def _base_result(*, suite: str, input_label: str, identity: dict[str, Any], city
         "run_id": identity.get("run_id"),
         "synthetic": identity.get("synthetic"),
         "revision": identity.get("revision"),
+        "population": None,
         "identity": identity,
         "identity_ok": identity_ok,
         "identity_errors": identity_errors or [],
@@ -357,6 +407,7 @@ def _base_result(*, suite: str, input_label: str, identity: dict[str, Any], city
         "build_blockers": build_blockers or [],
         "steps": steps or {},
         "observability": observability or [],
+        **gap_fill.empty(),
     }
     if error:
         out["error"] = error
@@ -373,6 +424,8 @@ def _base_result(*, suite: str, input_label: str, identity: dict[str, Any], city
         "pipeline_ok": bool(pipeline_ok),
         "city_health_ok": bool(city_health_ok),
         "build_allowed": bool(build_allowed),
+        "gap_fill_allowed": out["gap_fill_allowed"],
+        "traffic_fix_allowed": out["traffic_fix_allowed"],
         "identity_ok": bool(identity_ok),
         "audit_scope": out.get("audit_scope"),
         "sample_or_full": out.get("sample_or_full"),
@@ -427,7 +480,8 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
         timeseries: str | Path = DEFAULT_TIMESERIES, out_dir: str | Path = DEFAULT_OUT_DIR,
         input_label: str = "stdin", save_id: str | None = None, run_id: str | None = None,
         synthetic: bool | str | None = False, bridge_offline: bool = False,
-        manual_confirmed_metrics: Any = None, revision: str | None = None) -> dict[str, Any]:
+        manual_confirmed_metrics: Any = None, manual_abnormal_metrics: Any = None,
+        revision: str | None = None) -> dict[str, Any]:
     if suite not in SUITES:
         raise ValueError(f"unknown suite/profile '{suite}'; choices {list(SUITES)}")
 
@@ -492,22 +546,22 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
 
     # Explicit per-metric manual clearances (never implicit for synthetic data and never
     # a wildcard). Unknown / non-blind IDs are recorded and fail closed later.
-    manual_errors_pre: list[str] = []
-    manual_tokens: list[str] = []
-    if manual_confirmed_metrics is not None:
-        raw_items = manual_confirmed_metrics.split(",") if isinstance(manual_confirmed_metrics, str) \
-            else list(manual_confirmed_metrics)
-        for item in raw_items:
-            if isinstance(item, str):
-                tok = item.strip()
-                if tok:
-                    manual_tokens.append(tok)
-                else:
-                    manual_errors_pre.append("INVALID_BLIND_METRIC:<empty>")
-            else:
-                manual_errors_pre.append(f"INVALID_BLIND_METRIC:<{type(item).__name__}>")
-    manual_tokens = list(dict.fromkeys(manual_tokens))
+    manual_tokens, manual_errors_pre = _metric_tokens(manual_confirmed_metrics)
     manual_set = set(manual_tokens)
+    abnormal: dict[str, list[str]] = {}  # 指标 -> 登记的缺口类别，没写类别的为空串
+    abnormal_raw, abnormal_errors = _metric_tokens(manual_abnormal_metrics)
+    for tok in abnormal_raw:
+        metric, colon, category = (part.strip() for part in tok.partition(":"))
+        if colon and not category:
+            abnormal_errors.append(f"INVALID_BLIND_METRIC:{tok}")
+        else:
+            abnormal.setdefault(metric, []).append(category)
+    abnormal_tokens = list(abnormal)
+    manual_errors_pre += abnormal_errors
+    manual_errors_pre += [f"CONFIRMED_AND_ABNORMAL:{tok}" for tok in abnormal_tokens if tok in manual_set]
+    if "game_economy_mode_unlock_all" in abnormal_tokens:  # 经济模式没有“异常”一说，只能锁定
+        abnormal_tokens.remove("game_economy_mode_unlock_all")
+        manual_errors_pre.append("MODE_MUST_BE_LOCKED:game_economy_mode_unlock_all")
     manual_confirmed_at = now_iso()
 
     # Input snapshot top-level / identity metadata must agree with CLI arguments.
@@ -640,6 +694,10 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
     steps_plan = SUITES[suite]
     steps: dict[str, dict[str, Any]] = {}
     all_obs: dict[str, dict[str, Any]] = {}
+    gap_sources: list[dict[str, Any]] = []
+    gap_blockers: list[str] = []
+    gap_cash: float | None = None
+    nothing_to_forecast = False
     identity_errors: list[str] = []
     mode: str | None = None
     mode_source: str | None = None
@@ -663,6 +721,8 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
             e["confirmed_by"] = "cli_manual"
             e["confirmed_at"] = manual_confirmed_at
             e["manual_cleared_from"] = source_contract.UNOBSERVABLE
+        elif e.get("metric") in abnormal_tokens and e.get("status") == source_contract.UNOBSERVABLE:
+            e.update(status="MANUAL_ABNORMAL", confirmed_by="cli_manual", confirmed_at=manual_confirmed_at)
         return e
 
     bridge_readings = city_facts.observe(data)
@@ -688,6 +748,7 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
         nonlocal coverage_scope, coverage_complete, coverage_status, full_coverage, geometry_manual_review
         nonlocal road_geometry_not_applicable, road_geometry_input
         nonlocal not_applicable, no_residents, undeveloped, bootstrap_requirements
+        nonlocal gap_cash, nothing_to_forecast
         t0 = time.perf_counter()
         entry: dict[str, Any] = {"ok": False, "status": "ERROR"}
 
@@ -776,8 +837,13 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
 
             if step == "buildable":
                 res = find_buildable_zone.find_buildable(data)
+                if res.get("status") == "NO_DATA":  # 没有地形就没有选址依据，按流水线错误处理
+                    entry.update({"ok": False, "pipeline_ok": False, "status": "ERROR", "error": res["error"]})
+                    finish(res)
+                    return
             elif step == "road_hierarchy":
-                res = audit_road_hierarchy.audit(road_geometry_input)
+                # 治堵单要逐处点名，默认只留 40 条会漏掉位置。
+                res = audit_road_hierarchy.audit(road_geometry_input, max_issues=400)
             elif step == "service_coverage":
                 res = check_service_coverage.check(data)
             elif step == "city_growth":
@@ -887,9 +953,11 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                     if unrecorded:
                         entry["next"] = (f"快照里有可登记的指标（{'、'.join(unrecorded)}），先运行 "
                                          "record_metrics.py --input <本轮快照> 再体检")
-                    elif no_residents and not filtered_run and not old_basis:
-                        # 没有居民，也没有任何可预测的指标；别轮已有登记时不豁免。
-                        fc_status, fc_health = "BOOTSTRAP", True
+                    elif not filtered_run and not old_basis:  # 别轮已有登记时不豁免
+                        nothing_to_forecast = True
+                        if no_residents:
+                            fc_status, fc_health = "BOOTSTRAP", True
+                gap_sources.extend(_gap_sources(step, res))
                 add_obs(res.get("observability"))
                 finish(res, {
                     "ok": fc_health,
@@ -921,6 +989,12 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
             # BOOTSTRAP (e.g. 0-population service coverage) is a successful execution,
             # not an ERROR and never a fake 100% coverage. Preserve its own status.
             health_info = _scan_specialty_health(res)
+            gap_sources.extend(_gap_sources(step, res))
+            if step == "city_growth":
+                gap_cash = res["summary"].get("money")
+            elif step in ("city_systems", "road_hierarchy") and res["summary"]["by_severity"].get("critical", 0) > sum(
+                    i.get("severity") == "critical" for i in res["issues"]):
+                gap_blockers.append(f"GAP_FILL_EVIDENCE:{step}:TRUNCATED")
             missing_lifelines = (_missing_lifelines(res, health_info, undeveloped=undeveloped)
                                  if step in ("city_growth", "city_systems") and no_residents else [])
             explicit_health_flags: list[bool] = []
@@ -1066,6 +1140,10 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
             manual_confirmed_valid.append(tok)
         else:
             manual_clearance_errors.append(f"NOT_BLIND_METRIC:{tok}")
+    manual_abnormal_valid = [tok for tok in abnormal_tokens
+                             if all_obs.get(tok, {}).get("status") == "MANUAL_ABNORMAL"]
+    manual_clearance_errors += [f"{'NOT' if tok in all_obs else 'UNKNOWN'}_BLIND_METRIC:{tok}"
+                                for tok in abnormal_tokens if tok not in manual_abnormal_valid]
     manual_clearance_errors = list(dict.fromkeys(manual_clearance_errors))
     manual_clearance_ok = not manual_clearance_errors
     unobservable_items = [m for m, o in all_obs.items()
@@ -1136,11 +1214,25 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
         build_blockers.extend(manual_clearance_errors)
     if unobservable_blocking:
         build_blockers.append("UNOBSERVABLE_MANUAL_CHECK")
+    build_blockers.extend(f"MANUAL_ABNORMAL:{tok}" for tok in manual_abnormal_valid)
     build_blockers = list(dict.fromkeys(build_blockers))
-    build_allowed = bool(full_scope_ok and pipeline_ok and city_health_ok and identity_ok
-                         and not needs_confirm and bool(mode) and not unobservable_blocking
-                         and not admission_denied_steps and manual_clearance_ok)
+    # 健康以外的门禁，正常施工和补缺口都要过。
+    gates_ok = bool(full_scope_ok and pipeline_ok and identity_ok
+                    and not needs_confirm and bool(mode) and not unobservable_blocking
+                    and not admission_denied_steps and manual_clearance_ok)
+    build_allowed = gates_ok and city_health_ok and not manual_abnormal_valid
     ok = build_allowed
+
+    gap_sources += [{"step": "manual", "code": tok, "key": f"manual:{tok}:{category}".rstrip(":"),
+                     "detail": "人工看面板认定异常"} for tok in manual_abnormal_valid for category in abnormal[tok]]
+    if not gates_ok:
+        gap_blockers.insert(0, "GATES_NOT_OK")
+    # 不健康却说不出是哪一项，属于证据不足，不能按缺口处理。
+    explained = {src["step"] for src in gap_sources}
+    unhealthy = [*non_forecast_health_fail, *([] if forecast_health_ok or nothing_to_forecast else ["forecast"])]
+    gap_blockers += [f"GAP_FILL_EVIDENCE:{name}:{steps[name].get('status')}"
+                     for name in unhealthy if name not in explained]
+    gap = gap_fill.review(gap_sources, build_allowed=build_allowed, mode=mode, cash=gap_cash, blockers=gap_blockers)
 
     if identity_errors:
         top_status = "IDENTITY_BLOCKED"
@@ -1172,6 +1264,9 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
     else:
         top_status = "BUILD_BLOCKED"
 
+    overview = data.get("city_overview")
+    population = overview.get("population") if isinstance(overview, dict) else None
+
     result = _base_result(
         suite=suite, input_label=input_label, identity=identity, city=city,
         status=top_status, ok=ok, pipeline_ok=pipeline_ok, city_health_ok=city_health_ok,
@@ -1181,6 +1276,7 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
         health_blockers=health_blockers, build_blockers=build_blockers,
         extra={
             "bridge_offline": False,
+            "population": population if source_contract._finite_num(population) else None,
             "audit_scope": audit_scope,
             "sample_or_full": sample_or_full,
             "coverage_scope": coverage_scope,
@@ -1192,6 +1288,7 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
             "manual_confirmed_items": manual_confirmed_items,
             "build_scope": "LIFELINES_FIRST" if bootstrap_requirements else "NORMAL",
             "bootstrap_requirements": bootstrap_requirements,
+            **gap,
             "bridge_observed_items": bridge_observed_items,
             "bridge_unconfirmed_sections": bridge_unconfirmed,
             "bridge_registry_error": city_facts.registry_error(),
@@ -1283,6 +1380,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--manual-check-confirm", action="append", default=[], metavar="METRIC",
                     help="可重复：显式人工面板确认一个 blind 指标（标 MANUAL_CONFIRMED/confirmed_by=cli_manual）；"
                          "未列出的盲区仍阻断，禁止 all 通配")
+    ap.add_argument("--manual-check-abnormal", action="append", default=[], metavar="METRIC[:类别]",
+                    help="可重复：人已看过面板、结论是异常的盲区指标（标 MANUAL_ABNORMAL）；"
+                         "仍拦正常施工，能靠补建解决的进 gap_fill 清单。service_actual_coverage_capacity 须写明缺哪类服务，"
+                         f"可补的类别：{', '.join(gap_fill.COVERAGE_SERVICES)}")
     ap.add_argument("--timeseries", default=str(DEFAULT_TIMESERIES), help="logs/metrics/timeseries.jsonl 路径")
     ap.add_argument("--out", "-o", default=str(DEFAULT_SUMMARY), help="总索引 JSON 输出路径")
     ap.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR), help="单项体检 JSON 输出目录")
@@ -1297,7 +1398,8 @@ def main(argv: list[str] | None = None) -> int:
               city=args.city, timeseries=args.timeseries, out_dir=args.out_dir,
               input_label=input_label, save_id=args.save_id, run_id=args.run_id,
               synthetic=args.synthetic, bridge_offline=args.bridge_offline,
-              manual_confirmed_metrics=args.manual_check_confirm, revision=args.revision)
+              manual_confirmed_metrics=args.manual_check_confirm,
+              manual_abnormal_metrics=args.manual_check_abnormal, revision=args.revision)
     dump_json(res, args.out)
     if res.get("ok"):
         return 0

@@ -39,7 +39,7 @@
 - **服务/应急/跨城**：服务车辆按总路径成本分派；应急车辆可作危险决策并触发其他车让行，但 AMA 指出应急行为仍是已知短板，不承诺成熟优先；城际车流会并入路网，修短路可能把外城车流引入。[机制: cities2-kb: Traffic][研究: §5]
 - **事故**：路况、照明条件、天气与灾害影响路段事故风险，事故可占用车道。警察处理现场、道路维护清理残骸，重伤触发医疗急救；消防救援见 13，普通交通事故不能预设有消防出动。[机制: cities2-kb Traffic §accidents; 本手册 13]
 - **道路维护/冬季**：Road Maintenance Depot 负责修路、除雪、清事故残骸；路况差或积雪降低车速并提高事故率；1.6 “隐藏雪景”不影响模拟；冰雹/龙卷风/灾害会干扰交通；开启桥/升降桥为船让行会中断交通。[机制: cities2-kb: Roads/Climate][研究: §6]
-- **观测口径**：可用 `traffic` 的 flowPercent/volume/bottleneck lanes、`vehicles` 的等待原因/queueHeads/deadlocks、`road_graph` 节点连接数/是否有 TrafficLights/Roundabout；**没有 v/c、HCM 延误、米制排队长度、配时秒数字段**，需要时标 `UNOBSERVABLE_MANUAL_CHECK`，人工面板能提供可信证据才采用；TIA 适用而无可信 v/c 数据时按 `DENY` 处理。[机制: CS2MCP 只读工具][研究: §8]
+- **观测口径**：可用 `traffic` 的 flowPercent/volume/bottleneck lanes、`vehicles` 的等待原因/queueHeads/deadlocks、`road_graph` 节点连接数/是否有 TrafficLights/Roundabout；**没有 v/c、HCM 延误、米制排队长度、配时秒数字段**，需要时标 `UNOBSERVABLE_MANUAL_CHECK`，人工面板能提供可信证据才采用；TIA 适用而无可信 v/c 数据、也没有完成路口通畅核实时按 `DENY` 处理。[机制: CS2MCP 只读工具][研究: §8]
 
 ## 2. 标准/论文转换后的概念与规则（全本阅读笔记已回填）
 
@@ -81,7 +81,7 @@
 | 禁转、单行或反转后某段变顺 | 查新方向、允许转向、服务车辆往返以及替代道路上的队首和流量。反转是道路资产方向变更，现场换道路方向后回读 `road_graph` 及实际通行。 | 只有相邻路口和应急/公交维持可达才算改善；若拥堵移到平行道路，先恢复或改绕行方案。 |
 | 显示路段流量变低且车少 | `traffic.flowPercent` 是通行顺畅程度，`volume` 按道路面板标尺统计；队首按阻塞关系聚合，`deadlocks` 为阻塞闭环。先查样本时段、车辆是否绕路或不再进入、相关路段是否同口径纳入。 | 指标少可能由于禁行、道路断开或客货转移，不能仅以这一条通过验收。 |
 
-同一方案以同一范围、同一日内时段复测队首和邻近路口。在同一路段有返回时对比 `traffic.worstRoads[].flowByPeriod`；掉榜视为该路段本次缺测，必要时补查道路面板。队首的 `vehiclesQueued` 为车辆数量且结果可截断。TIA 适用而无可信人工 v/c 证据时维持 `DENY`。[锁定源码: RequestHandlers.Traffic.cs、RequestHandlers.Vehicles.cs；本册 §1.4]
+路网红灯使全城体检不放行时，治堵单按摘要 `traffic_fix` 由市长逐单批准后仍可施工，完工重跑 full 体检确认红灯消除。同一方案以同一范围、同一日内时段复测队首和邻近路口。在同一路段有返回时对比 `traffic.worstRoads[].flowByPeriod`；掉榜视为该路段本次缺测，必要时补查道路面板。队首的 `vehiclesQueued` 为车辆数量且结果可截断。TIA 适用而无可信人工 v/c 证据、也没有完成路口通畅核实时维持 `DENY`。[锁定源码: RequestHandlers.Traffic.cs、RequestHandlers.Vehicles.cs；本册 §1.4]
 
 ### 2.4 同档复跑与单项控制对照
 

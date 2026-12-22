@@ -21,7 +21,8 @@ class BuildableGridUnitsTests(unittest.TestCase):
         result = fbz.find_buildable({"schema_version": 2, "terrain": terrain})
         candidate, = result["candidates"]
         self.assertEqual(result["grid"]["cell_m"], 224)
-        self.assertEqual(result["thresholds"]["min_side_cells"], 12)
+        # 默认最短边 320 m，224 m 采样下是 2 格
+        self.assertEqual((result["thresholds"]["min_side_m"], result["thresholds"]["min_side_cells"]), (320, 2))
         self.assertEqual((candidate["rows"], candidate["cols"]), (64, 64))
         self.assertEqual((candidate["x0_m"], candidate["x1_m"]), (-7168, 7168))
         self.assertEqual((candidate["z0_m"], candidate["z1_m"]), (-7168, 7168))
@@ -38,6 +39,33 @@ class BuildableGridUnitsTests(unittest.TestCase):
         self.assertIsNone(candidate["lots_6x6_est"])
         self.assertEqual(candidate["axis_aligned_48m_squares_upper_bound"], 4 * 3)
         self.assertEqual(fbz.find_buildable({"grid": grid}, min_side=6)["candidates"], [])
+
+    def test_missing_elevation_is_reported_and_never_treated_as_flat_ground(self):
+        for grid in ({}, {"cell_m": 32}, {"cell_m": 32, "elevation": [[None] * 7] * 5}, {"elevation": [[1.0], [1.0, 2.0]]}):
+            result = fbz.find_buildable({"grid": grid}, min_side=5)
+            self.assertEqual((result["ok"], result["status"], result["candidates"]), (False, "NO_DATA", []), grid)
+        # 桥返回的高程数组偏短：缺的 24 行不能当成 0 m 平地。
+        terrain = {"resolution": 64, "worldMin": -7168, "worldMax": 7168, "cellSize": 224,
+                   "heights": [0.0] * (64 * 40), "waterDepths": [0.0] * (64 * 64)}
+        result = fbz.find_buildable({"schema_version": 2, "terrain": terrain})
+        candidate, = result["candidates"]
+        self.assertEqual((candidate["rows"], candidate["cols"]), (39, 64))  # 第 40 行的坡度要用到缺测行
+        self.assertEqual(result["summary"]["rejected"]["no_elevation"], 64 * 25)
+        # 只缺一格：该格和差分用到它的四邻都不作候选。
+        grid = {"cell_m": 32, "elevation": [[10.0] * 7 for _ in range(7)]}
+        grid["elevation"][3][3] = float("nan")
+        self.assertEqual(fbz.find_buildable({"grid": grid}, min_side=2)["summary"]["rejected"]["no_elevation"], 5)
+
+    def test_missing_water_depth_is_never_treated_as_dry_land(self):
+        terrain = {"resolution": 64, "worldMin": -7168, "worldMax": 7168, "cellSize": 224, "heights": [10.0] * (64 * 64)}
+        result = fbz.find_buildable({"schema_version": 2, "terrain": terrain})
+        self.assertEqual((result["ok"], result["status"], result["candidates"]), (False, "NO_DATA", []))
+        # 缺后 24 行、第一行缺两格：缺测格不作候选，其余照常。
+        depths = [None, None] + [0.0] * (64 * 40 - 2)
+        result = fbz.find_buildable({"schema_version": 2, "terrain": {**terrain, "waterDepths": depths}})
+        candidate, = result["candidates"]
+        self.assertEqual((candidate["rows"], candidate["cols"]), (39, 64))
+        self.assertEqual(result["summary"]["rejected"]["no_water_depth"], 64 * 24 + 2)
 
     def test_source_scale_can_be_derived_from_bounds_and_matching_resolution(self):
         terrain = {
@@ -56,7 +84,7 @@ class BuildableGridUnitsTests(unittest.TestCase):
         source_samples = [10.0] * (16 * 16)
         inputs = (
             {"grid": {"elevation": [[10.0] * 12 for _ in range(12)]}},
-            {"schema_version": 2, "terrain": {"resolution": 16, "heights": source_samples}},
+            {"schema_version": 2, "terrain": {"resolution": 16, "heights": source_samples, "waterDepths": [0.0] * (16 * 16)}},
         )
         for data in inputs:
             with self.subTest(source_aligned="schema_version" in data):

@@ -145,7 +145,7 @@
 | 指标 ID | 领域 | 源码缺口/说明 | 体检脚本 | status 与人工面板提示 |
 |---|---|---|---|---|
 | `game_economy_mode_unlock_all` | 基础 | 当前 /state 仅返回 gameMode/isLoading/cityLoaded/cityName/simulation；无 unlimited_money/economy_mode/unlock_all 字段 | detect_game_mode | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『选项/难度』或资金栏是否显示无限金钱（∞）与全解锁状态，并以 --confirm 写入画像。 |
-| `traffic_v_c_queue_lanes_speed` | 交通 | cs2_traffic/cs2_vehicles/cs2_road_graph 无 v/c、排队米数、车道数、限速字段 | audit_road_hierarchy,audit_multimodal_transit | `UNOBSERVABLE_MANUAL_CHECK` — 核查游戏内是否有同一路口、时段和口径的实际流量及通行能力证据；缺任一则 v/c 保持待核。对排队、车道数和限速按面板或现场实际证据记录，不能由 flowPercent 换算。 |
+| `traffic_v_c_queue_lanes_speed` | 交通 | cs2_traffic/cs2_vehicles/cs2_road_graph 无 v/c、排队米数、车道数、限速字段 | audit_road_hierarchy,audit_multimodal_transit | `UNOBSERVABLE_MANUAL_CHECK` — 游戏里没有通行能力和 v/c，禁止用 flowPercent、volume 或瓶颈标记代算。路口是否通畅，用 junction_review.py 取样并生成核对单，由市长核实；排队、车道数和限速按面板或现场证据记录。 |
 | `zoning_landuse_polygons` | 用地 | cs2_zoning 只返回 byZone 格数；无地块/用途多边形 Geometry | audit_road_hierarchy,audit_multimodal_transit | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『分区/区划地图』与『区域面板』确认用地多边形与建筑实际占用；MCP 只给格子统计。 |
 | `pollution_source_inventory` | 生态 | 无污染源实体列表/类型/半径字段；仅 gridmap 数值栅格 | find_buildable_zone,audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内污染/空气/噪声信息视图，确认污染源类型、位置与缓冲区；MCP gridmap 只给污染数值栅格。 |
 | `downwind_weather_temperature` | 生态 | /state 与各接口无风向、温度、季节字段 | find_buildable_zone,audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内『天气/空气污染信息视图』的主导风向箭头与温度/季节。 |
@@ -198,6 +198,21 @@
 - 覆盖完整且确认没有对象可查时（零居民、零分区、没有供排水设施等），对应盲区输出 `NOT_APPLICABLE`；字段缺失、为空或只有局部覆盖时不适用。
 - `import_dependence_exact_share` 的读数与外部连接面板同一算法，是需求减产量的推导值，不是逐笔进口统计，体检标 `DERIVED_BY_GAME_FORMULA`。
 - 没有面板可比的输入（冬季用电倍率等）在登记文件的 `no_panel` 和体检的 `derived_inputs` 单列。
+
+### 2.5 候选桥的规划与施工能力（待实机）
+
+隔离候选 `0.9.0-searoc.3` 在 §2.4 之上增加下列能力，锁定的生产工具注册不变，`cs2_city_facts`、`cs2_outside_connections`、`cs2_terraform` 不进常驻客户端名单，Claude 钩子拒绝它们是预期行为。
+
+| 能力 | 入口 | 口径与限制 |
+|---|---|---|
+| 外部连接清单 | `GET /city/outside-connections`、`cs2_outside_connections` | 公路、铁路、航空、航运、电力、供水；`.2` 及更早版本路网图的 `outsideConnection` 恒为 false，不能证明没有外部连接 |
+| 局部精细地形 | `/city/terrain` 的 `x0,z0,x1,z1` | 正方形、边长 ≥64 m、不出 ±7168 m；2048 m 窗口配 256 格即 8 m |
+| 路口车流 | `/city/traffic?junctions=true` | 显示指数是游戏着色公式，不是 v/c；没有车时为 100，要同时看交通量 |
+| 设施能力 | `cs2_prefab_info` 的 `service` | 面板最大值，风、光、水和燃料会使实际出力更低；带 `Raw` 的字段只能同类比较 |
+| 预制立交 | `cs2_find_prefabs category=interchange`、`cs2_place_building` | `netEnds` 是未旋转的路端坐标，施工接续以回执 `newNetEnds` 为准 |
+| 真预演 | `/build/preview/*` 共 10 个操作，工具传 `dryRun=true` | 由游戏生成预览并校验后丢弃，须暂停；划区没有游戏校验，拆除几乎没有；缺口见回执 `coverage.notChecked`。成片路网、分区、站点、线路没有真预演 |
+| 拒绝静默拆楼 | 建造类端点 | 会拆掉现有对象时返回 409 `would_demolish`，市长批准后才可带 `allowDemolish=true` |
+| 自带道路标记 | 路网图 `roads[].native` | 地图自带且之后没被升级、替换或反向 |
 
 ## 3. 盲区输出契约与字段对齐规则
 

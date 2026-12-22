@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "note": "合成示例：坐标、预制件名与读数均为演示值，不能用于真实存档。正式方案的 prefabs 须填 cs2_prefab_info 的响应。本例两期都没有高密分区，所以新增人口可以写到几千；要加高密住宅，每期最多盖 2 个街坊，新增人口不超过届时人口的 15%（零人口时 1200 人），按这个幅度多分几期，每期单独取 TIA 准入回执。超出时 validate 会提示 TIA_WILL_DENY。",
+  "save_id": "sample-plan-save",
+  "run_id": "sample-plan-run",
+  "synthetic": true,
+  "revision": 1,
+  "proposal_id": "plan-a",
+  "title": "新港方案A：滨水留白、向东生长",
+  "base_snapshot_sha256": null,
+  "phases": [
+    {"no": 1, "name": "起步区与生命线", "population_add_max": 3000, "growth_window_hours": 72},
+    {"no": 2, "name": "东片区与公交", "population_add_max": 4000, "growth_window_hours": 120}
+  ],
+  "nodes": [
+    {"id": "N1", "x": -600, "z": 0, "elev": 0, "gateway": "Road"},
+    {"id": "N2", "x": 0, "z": 0, "elev": 0, "gateway": null},
+    {"id": "N3", "x": 480, "z": 0, "elev": 0, "gateway": null},
+    {"id": "N4", "x": 2000, "z": 300, "elev": 0, "gateway": null},
+    {"id": "N5", "x": 160, "z": 0, "elev": 0, "gateway": null},
+    {"id": "N6", "x": 160, "z": -470, "elev": 0, "gateway": null},
+    {"id": "N7", "x": 900, "z": -470, "elev": 0, "gateway": null},
+    {"id": "N8", "x": 480, "z": 320, "elev": 0, "gateway": null},
+    {"id": "N9", "x": 700, "z": 320, "elev": 0, "gateway": null}
+  ],
+  "links": [
+    {"id": "L1", "phase": 1, "net": "road", "prefab": "Large Road", "from": "N1", "to": "N2", "class": "arterial", "z_layer": "0m"},
+    {"id": "L2", "phase": 1, "net": "road", "prefab": "Large Road", "from": "N3", "to": "N4", "control": [1200, -100], "class": "arterial", "z_layer": "0m"},
+    {"id": "L3", "phase": 1, "net": "road", "prefab": "Small Road", "from": "N5", "to": "N6", "class": "local", "z_layer": "0m"},
+    {"id": "L4", "phase": 1, "net": "road", "prefab": "Small Road", "from": "N3", "to": "N7", "class": "local", "z_layer": "0m"},
+    {"id": "L5", "phase": 2, "net": "road", "prefab": "Medium Road", "from": "N8", "to": "N9", "class": "collector", "z_layer": "0m"}
+  ],
+  "grids": [
+    {"id": "G1", "phase": 1, "origin": [0, 0], "angle_deg": 0, "xs": [0, 160, 320, 480], "zs": [0, 160, 320, 480],
+     "major": "Large Road", "minor": "Small Road", "major_x": [], "major_z": [0], "water": "skip"},
+    {"id": "G2", "phase": 2, "origin": [700, 320], "angle_deg": 20, "xs": [0, 160, 320], "zs": [0, 160, 320],
+     "major": "Medium Road", "minor": "Small Road", "major_x": [0], "major_z": [], "water": "skip"}
+  ],
+  "facilities": [
+    {"id": "F1", "phase": 1, "service": "electricity", "prefab": "WindTurbine01", "place": "roadside", "link": "L4", "side": "left", "t": 0.4},
+    {"id": "F2", "phase": 1, "service": "water", "prefab": "WaterPumpingStation01", "place": "shoreline", "x": 176, "z": -500},
+    {"id": "F3", "phase": 1, "service": "sewage", "prefab": "SewageOutlet01", "place": "shoreline", "x": 920, "z": -500},
+    {"id": "F4", "phase": 1, "service": "education", "prefab": "ElementarySchool01", "place": "roadside", "link": "G1/z1/1", "side": "left", "t": 0.5},
+    {"id": "F5", "phase": 2, "service": "bus_depot", "prefab": "BusDepot01", "place": "roadside", "link": "L5", "side": "left", "t": 0.4},
+    {"id": "F6", "phase": 2, "service": "bus", "place": "stop", "link": "G1/z2/1", "side": "right", "t": 0.5},
+    {"id": "F7", "phase": 2, "service": "bus", "place": "stop", "link": "G2/z1/0", "side": "right", "t": 0.5}
+  ],
+  "transit": [
+    {"id": "T1", "phase": 2, "type": "bus", "name": "东片区环线", "stops": ["F6", "F7"], "depot": "F5"}
+  ],
+  "districts": [
+    {"id": "D1", "phase": 2, "polygon": [[560, 300], [1040, 380], [920, 780], [560, 680]],
+     "policies": [{"name": "Speed Bumps", "active": true}]}
+  ],
+  "zones": [
+    {"id": "Z1", "phase": 1, "zone": "Residential Low", "rect": [0, 0, 480, 480], "density": "low"},
+    {"id": "Z2", "phase": 2, "zone": "Commercial Low", "rect": [712, 400, 840, 496], "density": "low"},
+    {"id": "Z3", "phase": 2, "zone": "Residential Medium", "rect": [712, 520, 880, 640], "density": "medium"}
+  ],
+  "reserves": [
+    {"id": "R1", "kind": "waterfront", "polygon": [[220, -460], [700, -460], [700, -340], [220, -340]], "z_layer": "0m"}
+  ],
+  "prefabs": {
+    "Large Road": {"name": "Large Road", "locked": false, "network": {"width": 32, "maxSlope": 0.12}},
+    "Medium Road": {"name": "Medium Road", "locked": false, "network": {"width": 24, "maxSlope": 0.15}},
+    "Small Road": {"name": "Small Road", "locked": false, "network": {"width": 16, "maxSlope": 0.2}},
+    "WindTurbine01": {"name": "WindTurbine01", "locked": false, "building": {"lotMeters": {"width": 40, "depth": 40}},
+      "placement": {"flags": "OnGround"}, "service": {"electricityMw": 15}},
+    "WaterPumpingStation01": {"name": "WaterPumpingStation01", "locked": false, "building": {"lotMeters": {"width": 32, "depth": 40}},
+      "placement": {"flags": "Shoreline", "offset": {"x": 0, "y": 0, "z": -4}}, "service": {"waterCapacity": 75000}},
+    "SewageOutlet01": {"name": "SewageOutlet01", "locked": false, "building": {"lotMeters": {"width": 24, "depth": 32}},
+      "placement": {"flags": "Shoreline", "offset": {"x": 0, "y": 0, "z": -4}}, "service": {"sewageCapacity": 75000}},
+    "ElementarySchool01": {"name": "ElementarySchool01", "locked": false, "building": {"lotMeters": {"width": 48, "depth": 40}},
+      "placement": {"flags": "RoadSide"}, "service": {"studentCapacity": 1000, "educationLevel": 1, "maxWorkers": 25}},
+    "BusDepot01": {"name": "BusDepot01", "locked": true, "building": {"lotMeters": {"width": 48, "depth": 40}},
+      "placement": {"flags": "RoadSide"}, "service": {"maxWorkers": 30}}
+  }
+}

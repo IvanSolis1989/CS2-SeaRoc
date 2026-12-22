@@ -48,9 +48,9 @@ CAMERA_VIEW_TOOLS = {"cs2_get_camera", "cs2_set_camera", "cs2_screenshot"}
 # panel hints (中文，直接给市长/主控的人工查看提示)
 _H_MODE = "请人工查看游戏内『选项/难度』或资金栏是否显示无限金钱（∞）与全解锁状态，并以 --confirm 写入画像。"
 _H_TRAFFIC = (
-    "请用游戏内道路信息面板和交通信息视图辅助现场核对，另行确认排队长度、车道数与限速。"
-    "核查游戏内是否有同一路口、同一时段、同口径且可核实的实际流量与通行能力，齐备时方可计算 v/c。"
-    "缺少任一项时保留人工复核，禁止用 flowPercent、volume 或瓶颈标记代算。"
+    "游戏里没有通行能力和 v/c，禁止用 flowPercent、volume 或瓶颈标记代算。"
+    "路口是否通畅，用 junction_review.py 取样并生成核对单，由市长对照游戏内交通信息视图逐项核实。"
+    "排队长度、车道数与限速用游戏内道路信息面板现场确认。"
 )
 _H_ZONE = "请人工查看游戏内『分区/区划地图』与『区域面板』确认用地多边形与建筑实际占用；MCP 只给格子统计。"
 _H_POLLUTION = "请人工查看游戏内污染/空气/噪声信息视图，确认污染源类型、位置与缓冲区；MCP gridmap 只给污染数值栅格。"
@@ -356,6 +356,9 @@ SOURCE_TOP_KEYS = (
     "notifications", "traffic", "vehicles", "road_graph", "transit_stops", "transit_lines",
     "districts", "production", "resources", "map_tiles", "tiles_info", "objects", "popups",
     "camera", "loan", "fees", "specialized_areas", "tool_status", "zones", "prefabs", "zone_types",
+    "resource_maps",
+    # 只有候选桥的 cs2_outside_connections 端点会返回；候选工具不进读写工具名单。
+    "outside_connections",
     CITY_FACTS_BLOCK,
 )
 
@@ -526,15 +529,24 @@ def road_geometry_observed(data: Any) -> bool:
     return bool(isinstance(roads, list) and roads and all(road_curve_points(r) for r in roads))
 
 
-def _grid_nested(flat: list[float], size: int) -> list[list[float]]:
+def _queue_meters(snapshot: dict[str, Any]) -> dict[str, float]:
+    """候选桥读到的路段排队米数。是单帧快照，等一次红灯也会排满，只能作提示；清单截断时不用。"""
+    rows = (city_facts.sections(snapshot).get("traffic") or {}).get("queues")
+    if not isinstance(rows, dict) or rows.get("truncated") is not False:
+        return {}
+    return {f"road:{row['road']['index']}:{row['road']['version']}": row["queueMeters"] for row in rows["items"]}
+
+
+def _grid_nested(flat: list[float], size: int, fill: float | None = 0.0) -> list[list[float | None]]:
+    """一维数组转成 size×size 栅格；数组偏短的格子填 fill。"""
     if not isinstance(flat, list) or size <= 0:
         return []
     out = []
     for r in range(size):
         row = flat[r * size:(r + 1) * size]
         if len(row) < size:
-            row = row + [0.0] * (size - len(row))
-        out.append([float(x) for x in row])
+            row = row + [fill] * (size - len(row))
+        out.append([None if x is None else float(x) for x in row])
     return out
 
 
@@ -1060,12 +1072,12 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
     grid_view: dict[str, Any] = {}
     if isinstance(terrain, dict) and terrain.get("heights"):
         res = int(terrain.get("resolution") or int(math.sqrt(len(terrain["heights"]))))
-        elev = _grid_nested(terrain.get("heights") or [], res)
-        wd = _grid_nested(terrain.get("waterDepths") or [0.0] * (res * res), res)
+        elev = _grid_nested(terrain.get("heights") or [], res, fill=None)  # 缺测不能当作 0 m
+        wd = _grid_nested(terrain.get("waterDepths") or [], res, fill=None)  # 缺测不能当作没有水
         cell = float(terrain.get("cellSize") or 8.0)
         wmin = float(terrain.get("worldMin") or 0.0)
         wmax = float(terrain.get("worldMax") or (wmin + res * cell))
-        water_mask = [[1 if (wd[r][c] > 0.05) else 0 for c in range(res)] for r in range(res)]
+        water_mask = [[None if depth is None else int(depth > 0.05) for depth in row] for row in wd]
         terrain_view = {"x0": wmin, "z0": wmin, "cell_m": cell, "elevation": elev, "water": water_mask}
         grid_view = {"cell_m": cell, "x0": wmin, "z0": wmin, "elevation": elev, "water_depth": wd}
         gm = s.get("gridmaps") or {}
@@ -1160,6 +1172,7 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
                 "part_of_building": r.get("partOfBuilding") is True,
                 "ramp": ("ramp" in prefab.lower() or "匝道" in prefab),
                 "opening": ("ramp" in prefab.lower() or "匝道" in prefab),
+                **({"native": r["native"]} if isinstance(r.get("native"), bool) else {}),  # 旧桥不返回，按未知处理
                 **_curve_fields(r),
             }
             edge.update(_z_fields(r))
@@ -1183,10 +1196,16 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
     traffic = s.get("traffic") if isinstance(s.get("traffic"), dict) else {}
     # map traffic flow onto edge ids (worstRoads road refs / road_graph flowPercent)
     traffic_edges = []
+    queues = _queue_meters(s)
     for e in edges_out:
+        row = {}
         if isinstance(e.get("flowPercent"), (int, float)):
-            traffic_edges.append({"id": e["id"], "flow_percent": e["flowPercent"], "volume": e.get("volume"),
-                                  "congestion_proxy": round(max(0.0, 100.0 - float(e["flowPercent"])) / 100.0, 3)})
+            row = {"flow_percent": e["flowPercent"], "volume": e.get("volume"),
+                   "congestion_proxy": round(max(0.0, 100.0 - float(e["flowPercent"])) / 100.0, 3)}
+        if e["id"] in queues:
+            row.update(queue_m=queues[e["id"]], queue_single_frame=True)
+        if row:
+            traffic_edges.append({"id": e["id"], **row})
 
     # gridmaps summary (direct observational evidence)
     gm_summary = _gridmap_summary(s)

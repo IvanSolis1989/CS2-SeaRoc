@@ -8,7 +8,8 @@
   4. 快速路/主干路开口过密（highway_openings/corridor）
   5. [图论] 短路段排队溢出高危（<80 m 或排队长度超过路段存储）
   6. [图论] 单点故障：割边（Bridge）与割点（Articulation）导致片区断联
-  7. [图论] 过境捷径：外部出入口之间的最短路穿越市中心且短于外环绕行
+  7. [图论] 过境捷径：外部出入口之间的最短路穿越市中心且短于外环绕行（没有分区也没给 city_center_m 时不适用）
+地图自带道路（native=true）的结构问题最高记 high；短路段只有实测排队达到段长才记 critical。
 
 输入（文件或 stdin）：
 {
@@ -387,7 +388,7 @@ def build_graph(data: dict) -> dict:
             "speed_limit": e.get("speed_limit", e.get("speed")), "length_m": length,
             "points": pts, "external": bool(e.get("external")), "ramp": bool(e.get("ramp")),
             "opening": bool(e.get("opening")), "right_in_right_out": bool(e.get("right_in_right_out")),
-            "signalized": e.get("signalized"), "oneway": bool(e.get("oneway")),
+            "signalized": e.get("signalized"), "oneway": bool(e.get("oneway")), "native": e.get("native") is True,
             "start": st_raw, "end": en_raw,
             "geometry_fidelity": e.get("geometry_fidelity"),
             "road_centerline_geometry": e.get("road_centerline_geometry"),
@@ -648,6 +649,10 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
     def add(code: str, severity: str, entities: dict, detail: str, fix: str) -> None:
         issues.append({"code": code, "severity": severity, "entities": entities, "detail": detail, "fix": fix})
 
+    def structural(*involved: int) -> str:
+        """路网结构问题的严重度：涉及的路段全是地图自带时，不是玩家造成的，不拦施工。"""
+        return "high" if all(edges[k]["native"] for k in involved) else "critical"
+
     edges_by_node: dict[str, list[int]] = inc
 
     # 1) arterial spacing
@@ -678,11 +683,11 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
         if e["class"] == "local":
             for node in (e["u"], e["v"]):
                 incs = edges_by_node.get(node, [])
-                has_exp = any(edges[k]["class"] == "expressway" for k in incs if k != e["idx"])
+                expressways = [k for k in incs if k != e["idx"] and edges[k]["class"] == "expressway"]
                 has_art = any(edges[k]["class"] == "arterial" for k in incs if k != e["idx"])
-                if has_exp:
+                if expressways:
                     local_exp += 1
-                    add("LOCAL_DIRECTLY_CONNECTS_EXPRESSWAY", "critical",
+                    add("LOCAL_DIRECTLY_CONNECTS_EXPRESSWAY", structural(e["idx"], *expressways),
                         {"edge_id": e["id"], "node": node, "class": CLASS_CN["local"]},
                         "支路直接接入快速路节点", "取消该接口；支路只接次干路，快速路仅通过立交匝道接主干路/辅路")
                 elif has_art:
@@ -772,12 +777,12 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
         if (short and (attaches_major or high_vc)) or (queue_over and attaches_major) or (high_vc and length < short_link_max_m * 1.5):
             spill_risks += 1
             queue_full = queue_m is not None and queue_m >= length
-            critical = queue_full or length < short_link_max_m * 0.5
-            sev = "critical" if critical else ("high" if short or high_vc else "medium")
+            single_frame = t.get("queue_single_frame") is True
+            sev = "critical" if queue_full and not single_frame else ("high" if short or high_vc or queue_full else "medium")
             entities = {
                 "edge_id": e["id"], "length_m": r1(length), "storage_cells": r2(length / 8.0),
                 "queue_m": None if queue_m is None else r1(queue_m),
-                "queue_status": sc.UNOBSERVABLE if queue_m is None else "OBSERVED",
+                "queue_status": sc.UNOBSERVABLE if queue_m is None else "SINGLE_FRAME" if single_frame else "OBSERVED",
                 "estimated_queue_m": None,
                 "v_c": None if vc is None else r2(vc), "class": e["class"],
             }
@@ -877,7 +882,7 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
         z_iso = [zid for zid, zn in zone_nodes.items() if zn in isolated]
         if len(isolated) >= min_isolated_nodes or z_iso:
             bridge_risks += 1
-            sev = "critical" if use_gateways and z_iso else "high"
+            sev = structural(ei) if use_gateways and z_iso else "high"
             add("SINGLE_POINT_OF_FAILURE_BRIDGE", sev,
                 {"edge_id": e["id"], "class": e["class"], "length_m": r1(e["length_m"]), "from": u, "to": v,
                  "isolated_nodes": len(isolated), "isolated_zones": z_iso[:6], "isolation_basis": basis},
@@ -931,13 +936,8 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
                 if n in coords and n not in gateways:
                     gateways.append(n)
     center = point(data.get("city_center_m") or data.get("center_m") or data.get("city_center"))
-    if not center:
-        if zone_info:
-            center = (sum(c[0] for _, c in zone_info) / len(zone_info), sum(c[1] for _, c in zone_info) / len(zone_info))
-        elif coords:
-            xs = [p[0] for p in coords.values()]
-            zs = [p[1] for p in coords.values()]
-            center = ((min(xs) + max(xs)) / 2, (min(zs) + max(zs)) / 2)
+    if not center and zone_info:
+        center = (sum(c[0] for _, c in zone_info) / len(zone_info), sum(c[1] for _, c in zone_info) / len(zone_info))
     center_nodes = {n for n, p in coords.items() if center and math.hypot(p[0] - center[0], p[1] - center[1]) <= center_radius_m}
     shortcut_routes = 0
     if len(gateways) >= 2 and center_nodes:
@@ -952,7 +952,9 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
                     continue
                 path_nodes, path_eids = _reconstruct(prev, a, b)
                 touched = [n for n in path_nodes if n in center_nodes]
-                if not touched:
+                # 全程走快速路穿过中心范围，没有占用城市街道。
+                if not any(edges[k]["class"] != "expressway" and not center_nodes.isdisjoint((edges[k]["u"], edges[k]["v"]))
+                           for k in path_eids):
                     continue
                 dist_bypass, _ = _dijkstra(g, a, banned=center_nodes)
                 bypass = dist_bypass.get(b)
@@ -960,7 +962,7 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
                 saving_pct = None if bypass is None or bypass <= 0 else (bypass - full) / bypass * 100.0
                 if bypass is None or saving_pct >= min_saving_pct:
                     shortcut_routes += 1
-                    add("THROUGH_TRAFFIC_SHORTCUT", "high" if bypass is not None else "critical",
+                    add("THROUGH_TRAFFIC_SHORTCUT", "high",
                         {"gateways": [a, b], "path_length_m": r1(full),
                          "bypass_length_m": None if bypass is None else r1(bypass),
                          "saving_pct": None if saving_pct is None else r1(saving_pct),

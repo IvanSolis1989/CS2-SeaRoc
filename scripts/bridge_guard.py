@@ -4,7 +4,9 @@
 This module is the single sanctioned HTTP path for cooperative project roles:
 
 - Read-only GET: explicit whitelist for authorized read-only roles
-  (``snapshot-analyst`` and ``carto-visual-inspector``).
+  (``snapshot-analyst`` and ``carto-visual-inspector``). ``builder-ops`` may read the
+  same whitelist only while it holds the work-order lock and presents its token, so a
+  running work order can check what the game actually built.
 - Mutating POST: only ``builder-ops`` with a valid active
   ``logs/work-order.lock`` (owner/token/save_id/run_id/wo_id/synthetic/revision)
   and a matching lock token; restricted to the known mutating bridge paths.
@@ -81,6 +83,8 @@ READ_ONLY_GET_PATHS = frozenset({
     "/city/loan",
     "/city/fees",
     "/city/objects",
+    # Only the candidate bridge serves this read-only route; others answer 404.
+    "/city/outside-connections",
     "/city/traffic",
     "/city/vehicles",
     "/city/production",
@@ -110,8 +114,25 @@ READ_ONLY_GET_PATHS = frozenset({
     "/build/tools/status",
 })
 
+# Game-validated previews of the build routes. They build nothing but occupy the game's build
+# tools, so they need the work-order lock too. Listed one by one: a build route without a real
+# preview (/build/grid, /build/district/reshape ...) would build for real behind such a prefix.
+# Zoning previews are not zoning, so _zones() only looks at the build routes themselves.
+PREVIEW_POST_PATHS = frozenset({
+    "/build/preview/demolish",
+    "/build/preview/net/replace",
+    "/build/preview/place",
+    "/build/preview/place/roadside",
+    "/build/preview/place/shoreline",
+    "/build/preview/road",
+    "/build/preview/road/connect",
+    "/build/preview/road/replace",
+    "/build/preview/upgrade",
+    "/build/preview/zone",
+})
+
 # Known mutating POST routes (must match IsMutatingPath / RequestHandlers.cs).
-MUTATING_POST_PATHS = frozenset({
+MUTATING_POST_PATHS = PREVIEW_POST_PATHS | frozenset({
     "/build/demolish",
     "/build/district",
     "/build/district/delete",
@@ -371,7 +392,8 @@ def _validate_request_target(path: Any) -> str:
         raise BridgePathError("BRIDGE_PATH_INVALID", "path must not contain whitespace or control characters")
     if "\\" in path or "#" in path:
         raise BridgePathError("BRIDGE_PATH_INVALID", "path must not contain backslashes or fragments")
-    if re.search(r"%(?:0d|0a|00|2f|5c)", path, re.I):
+    # An encoded slash can only disguise the route; in the query it is ordinary data such as a line name.
+    if re.search(r"%(?:0d|0a|00)", path, re.I) or re.search(r"%(?:2f|5c)", path.partition("?")[0], re.I):
         raise BridgePathError("BRIDGE_PATH_INVALID", "encoded control/slash characters are not allowed in path")
     try:
         parts = urllib.parse.urlsplit(path)
@@ -394,11 +416,11 @@ def validate_work_order_lock(
     *,
     lock_path: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
-    """Validate the active work-order lock for builder-ops POST requests."""
+    """Validate the active work-order lock for builder-ops requests."""
     if not isinstance(lock_token, str) or not lock_token.strip():
         raise BridgeLockError(
             "BRIDGE_LOCK_TOKEN_REQUIRED",
-            "builder-ops POST requires a token matching the active logs/work-order.lock",
+            "builder-ops requires a token matching the active logs/work-order.lock",
         )
     path = DEFAULT_LOCK_PATH if lock_path is None else Path(lock_path)
     try:
@@ -480,10 +502,13 @@ def authorize_request(
     lock_summary: dict[str, Any] | None = None
     if method == "GET":
         if role not in READ_ONLY_ROLES:
-            raise BridgeAuthError(
-                "BRIDGE_ROLE_DENIED",
-                "GET is allowed only to authorized read-only roles: " + ", ".join(sorted(READ_ONLY_ROLES)),
-            )
+            if lock_token is None:
+                raise BridgeAuthError(
+                    "BRIDGE_ROLE_DENIED",
+                    "GET is allowed only to authorized read-only roles: " + ", ".join(sorted(READ_ONLY_ROLES))
+                    + f"; {WRITER_ROLE} must present its work-order lock token",
+                )
+            lock_summary = validate_work_order_lock(lock_token, lock_path=lock_path)
         if route not in READ_ONLY_GET_PATHS:
             if route in MUTATING_POST_PATHS:
                 raise BridgeMethodError(
@@ -491,7 +516,7 @@ def authorize_request(
                     f"mutating path {route!r} requires POST by builder-ops under work-order lock",
                 )
             raise BridgePathError("BRIDGE_PATH_DENIED", f"path {route!r} is not in the read-only GET whitelist")
-        authorization = "read_only_get"
+        authorization = "builder_locked_get" if lock_summary else "read_only_get"
     else:  # POST
         if role != WRITER_ROLE:
             raise BridgeAuthError(
@@ -593,8 +618,13 @@ def guarded_request(
     transport: Callable[..., Any] | None = None,
     environ: Mapping[str, str] | None = None,
     terraform_candidate: bool = False,
+    return_http_error: bool = False,
 ) -> dict[str, Any]:
     """Authorize and optionally execute a bridge request via the given transport.
+
+    By default an HTTP error status raises ``BRIDGE_HTTP_ERROR`` without the body.
+    ``return_http_error=True`` returns its status and body instead, so the caller can
+    see why the bridge refused.
 
     Tests must pass a fake ``transport`` (or use ``authorize_request``) so no
     real machine request is made. The default transport is urllib restricted to
@@ -630,7 +660,7 @@ def guarded_request(
         headers["X-CS2MCP-Token"] = bridge_token.strip()
     request = dict(method=method, url=auth["url"], headers=headers, body=data, timeout=float(timeout))
     if transport is None:
-        response = _urllib_transport(**request, preserve_http_error=terraform_candidate)
+        response = _urllib_transport(**request, preserve_http_error=terraform_candidate or return_http_error)
     else:
         response = transport(**request)
     result: dict[str, Any] = {"executed": True, "authorization": auth}
@@ -742,6 +772,7 @@ __all__ = [
     "DEFAULT_LOCK_PATH",
     "EXPECTED_PORT",
     "MUTATING_POST_PATHS",
+    "PREVIEW_POST_PATHS",
     "READ_ONLY_GET_PATHS",
     "READ_ONLY_ROLES",
     "TERRAFORM_CANDIDATE_PATH",

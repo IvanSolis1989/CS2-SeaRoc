@@ -35,10 +35,11 @@ class FakeBridge:
     facts 给出 /city/facts 的应答时模拟候选桥，路网图同时认识 curves；为 None 时模拟旧桥。
     """
 
-    def __init__(self, buildings=1800, roads=1300, stops=700, facts=None):
+    def __init__(self, buildings=1800, roads=1300, stops=700, facts=None, planning=False):
         base = json.loads(FIXTURE.read_text(encoding="utf-8"))
         self.blocks, self.facts, self.frame, self.calls = base, facts, 5000, []
         self.advance_frames, self.hidden_buildings, self.fail = 0, 0, {}
+        self.planning = planning  # False 模拟旧桥：三个总规输入块一律 404
         # 建筑集中在一小片市中心，外加零散的远郊，逼出多级细分。
         self.buildings = [
             {"entity": ref(10_000 + i), "prefab": "EU_ResidentialLow01_L1_2x2",
@@ -119,6 +120,18 @@ class FakeBridge:
             return {"layer": q["layer"], "textureSize": 16, **WORLD, "cellSize": 896.0, "unit": "x", "values": [0] * 256}
         if path == "/city/statistics":
             return {"type": q["type"], "parameter": 0, "current": 3, "values": [3], "frames": [1]}
+        if path in ("/city/tiles/list", "/city/resources", "/city/outside-connections"):
+            if path == "/city/resources" and q["resource"] == "ore":
+                return self.blocks["resources"]
+            if not self.planning:
+                raise cap.CaptureError(f"{path}: bridge returned HTTP 404")
+            if path == "/city/resources":
+                return {**self.blocks["resources"], "resource": q["resource"]}
+            if path == "/city/tiles/list":
+                tile = {"entity": ref(1), "owned": True, "bounds": {"minX": 0, "minZ": 0, "maxX": 623, "maxZ": 623}}
+                return {"totalMatches": 1, "returned": 1, "tiles": [tile]}
+            gate = {"entity": ref(2), "types": ["Road"], "position": {"x": -7168.0, "y": 0, "z": 0.0}, "node": None}
+            return {"count": 1, "items": [gate]}
         if path == "/city/facts":
             if not self.facts:
                 raise cap.CaptureError("/city/facts: bridge returned HTTP 404")
@@ -126,7 +139,7 @@ class FakeBridge:
         block = {"/city/overview": "city_overview", "/city/budget": "budget", "/city/demand": "demand",
                  "/city/services": "services", "/city/labor": "labor", "/city/zoning": "zoning",
                  "/city/notifications": "notifications", "/city/vehicles": "vehicles",
-                 "/city/production": "production", "/city/resources": "resources", "/transit/lines": "transit_lines",
+                 "/city/production": "production", "/transit/lines": "transit_lines",
                  "/city/taxes": "taxes", "/city/policies": "policies", "/city/service-budgets": "service_budgets",
                  "/districts": "districts", "/city/tiles": "tiles_info", "/city/loan": "loan", "/city/fees": "fees",
                  "/ui/popups": "popups"}[path]
@@ -160,6 +173,23 @@ class CaptureSnapshotTests(unittest.TestCase):
         self.assertEqual(result["sample_or_full"], "full")
         self.assertTrue(result["pipeline_ok"])
         self.assertNotIn("COVERAGE_NOT_FULL", result["build_blockers"])
+
+    def test_planning_blocks_are_optional_and_kept_when_the_bridge_has_them(self):
+        old, receipt = run(FakeBridge(buildings=20, roads=20, stops=5))
+        self.assertEqual(receipt["status"], "CAPTURED_FULL")
+        for name in ("map_tiles", "resource_maps", "outside_connections"):
+            self.assertNotIn(name, old)
+            self.assertTrue(any(note.startswith(f"{name}:") for note in receipt["notes"]), name)
+        new, receipt = run(FakeBridge(buildings=20, roads=20, stops=5, facts=FACTS, planning=True))
+        self.assertEqual((receipt["status"], receipt["notes"]), ("CAPTURED_FULL", []))
+        self.assertEqual(sorted(new["resource_maps"]), ["fertility", "fish", "forest", "oil"])
+        self.assertEqual(new["outside_connections"]["items"][0]["types"], ["Road"])
+        self.assertTrue(schema.validate(new, scope="full")["full_city_coverage"])
+        for name, broken in (("map_tiles", {"totalMatches": 1, "returned": 1, "tiles": [{"owned": True}]}),
+                             ("resource_maps", {"oil": {"resolution": 2, "values": [0]}}),
+                             ("outside_connections", {"count": 2, "items": []})):
+            errors = schema.validate({**new, name: broken}, scope="full")["errors"]
+            self.assertTrue(any(name in str(e) for e in errors), (name, errors))
 
     def test_running_simulation_is_never_declared_complete(self):
         bridge = FakeBridge(buildings=20, roads=20, stops=5)

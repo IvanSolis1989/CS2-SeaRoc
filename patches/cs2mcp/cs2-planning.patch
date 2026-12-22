@@ -1,0 +1,3331 @@
+diff --git a/CS2MCP.Bridge/BridgeAreaToolSystem.cs b/CS2MCP.Bridge/BridgeAreaToolSystem.cs
+index 1725d62c74aa25c499d7c7577c87623e1aeea8fa..d170a0850268776cb62c2d455e2c64581545ceec 100644
+--- a/CS2MCP.Bridge/BridgeAreaToolSystem.cs
++++ b/CS2MCP.Bridge/BridgeAreaToolSystem.cs
+@@ -44,6 +44,7 @@ namespace CS2MCP
+         private ToolBaseSystem m_PreviousTool;
+         private ToolOutputBarrier m_ToolOutputBarrier;
+         private bool m_Applied;
++        private BridgePreview m_Preview;
+ 
+         private EntityQuery m_IconQuery;
+ 
+@@ -56,6 +57,7 @@ namespace CS2MCP
+         {
+             base.OnCreate();
+             m_ToolOutputBarrier = World.GetOrCreateSystemManaged<ToolOutputBarrier>();
++            m_Preview = new BridgePreview(World);
+             m_IconQuery = EntityManager.CreateEntityQuery(
+                 ComponentType.ReadOnly<Game.Notifications.Icon>(),
+                 ComponentType.ReadOnly<Owner>(),
+@@ -117,8 +119,17 @@ namespace CS2MCP
+                     case Stage.Apply:
+                         if (GetAllowApply())
+                         {
+-                            applyMode = ApplyMode.Apply;
+-                            m_Applied = true;
++                            BridgeResponse refusal = m_Preview.CheckBeforeApply(m_PendingRequest);
++                            if (refusal != null)
++                            {
++                                applyMode = ApplyMode.Clear;
++                                CompletePending(refusal);
++                            }
++                            else
++                            {
++                                applyMode = ApplyMode.Apply;
++                                m_Applied = true;
++                            }
+                         }
+                         else
+                         {
+@@ -136,11 +147,11 @@ namespace CS2MCP
+                         applyMode = ApplyMode.None;
+                         if (m_Applied && m_PlaceMode)
+                         {
+-                            CompletePending(BuildPlacementResponse());
++                            CompletePending(m_Preview.WithFindings(BuildPlacementResponse()));
+                         }
+                         else if (m_Applied)
+                         {
+-                            CompletePending(BridgeResponse.Json(new
++                            CompletePending(m_Preview.WithFindings(BridgeResponse.Json(new
+                             {
+                                 reshaped = true,
+                                 area = new { index = m_PendingArea.Index, version = m_PendingArea.Version },
+@@ -148,7 +159,7 @@ namespace CS2MCP
+                                 prefab = m_PendingPrefab != null ? m_PendingPrefab.name : null,
+                                 nodes = m_PendingNodes.Length,
+                                 note = "applied through the area tool pipeline; check /build/specialized-area/list for the new surface area",
+-                            }));
++                            })));
+                         }
+                         Deactivate();
+                         break;
+diff --git a/CS2MCP.Bridge/BridgeGridBuilderSystem.cs b/CS2MCP.Bridge/BridgeGridBuilderSystem.cs
+index c8168fa4032f6dc11ae3405ad6c3a289d0bad30b..b3bd94a275960f0ad9b4bb41b09b78bef0146abb 100644
+--- a/CS2MCP.Bridge/BridgeGridBuilderSystem.cs
++++ b/CS2MCP.Bridge/BridgeGridBuilderSystem.cs
+@@ -48,6 +48,7 @@ namespace CS2MCP
+         public float GapSeconds = 0.2f;
+         public bool CancelRequested;
+         public bool Force;
++        public bool AllowDemolish;
+         public int NextPiece;
+         public int ZonePassesDone;
+         public float CreatedAt;
+@@ -399,6 +400,7 @@ namespace CS2MCP
+ 
+             var request = new BridgeRequest { Method = "POST", Path = "/build/road/connect" };
+             if (job.Force) request.Query["force"] = "true";
++            if (job.AllowDemolish) request.Query["allowDemolish"] = "true";
+             request.Query["prefab"] = piece.Prefab;
+             request.Query["x1"] = piece.X1.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+             request.Query["z1"] = piece.Z1.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+diff --git a/CS2MCP.Bridge/BridgePreview.cs b/CS2MCP.Bridge/BridgePreview.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..675248ef9b9255282f5c3ad43deb84ff8f3c02b3
+--- /dev/null
++++ b/CS2MCP.Bridge/BridgePreview.cs
+@@ -0,0 +1,413 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using Game.City;
++using Game.Common;
++using Game.Notifications;
++using Game.Prefabs;
++using Game.Simulation;
++using Game.Tools;
++using Unity.Collections;
++using Unity.Entities;
++using Unity.Mathematics;
++using Transform = Game.Objects.Transform;
++
++namespace CS2MCP
++{
++    /// <summary>
++    /// 读取游戏为当前操作生成的 Temp 实体和校验结果。两种用途：真预演读完即丢弃并核对城市没变；
++    /// 正式建造在应用前拦下会被静默拆掉的建筑，并把警告带进回执。本类从不应用任何改动。
++    /// </summary>
++    internal sealed class BridgePreview
++    {
++        private const int kMaxItems = 20;
++
++        private readonly World m_World;
++        private readonly EntityQuery m_Temps, m_Marked, m_Errors, m_Icons, m_Definitions;
++        private readonly (string name, EntityQuery query)[] m_Counts;
++        private readonly List<Entity> m_Touched = new List<Entity>();
++
++        private uint m_Frame;
++        private int? m_Money;
++        private int[] m_Before;
++        private int m_Clears;
++        private string m_Failure;
++        private PreviewVerdict.Facts m_Facts;
++        private Dictionary<string, object> m_Payload;
++        private List<object> m_ApplyWarnings;
++        private object m_ApplyDemolition;
++
++        private EntityManager EM => m_World.EntityManager;
++
++        /// <summary>当前操作是预演：工具只能走 Clear，不能走 Apply。</summary>
++        public bool Active { get; private set; }
++
++        public BridgePreview(World world)
++        {
++            m_World = world;
++            m_Temps = Query(new[] { RO<Temp>() }, RO<Deleted>());
++            m_Marked = EM.CreateEntityQuery(new EntityQueryDesc
++            {
++                Any = new[] { RO<Error>(), RO<Warning>(), RO<Override>() },
++                None = new[] { RO<Deleted>() },
++            });
++            m_Errors = EM.CreateEntityQuery(RO<Error>());
++            m_Icons = Query(new[] { RO<Icon>(), RO<Owner>(), RO<PrefabRef>() }, RO<Deleted>());
++            m_Definitions = EM.CreateEntityQuery(RO<CreationDefinition>());
++            m_Counts = new[]
++            {
++                ("buildings", Query(new[] { RO<Game.Buildings.Building>() }, RO<Temp>(), RO<Deleted>())),
++                ("netEdges", Query(new[] { RO<Game.Net.Edge>() }, RO<Temp>(), RO<Deleted>())),
++                ("netNodes", Query(new[] { RO<Game.Net.Node>() }, RO<Temp>(), RO<Deleted>())),
++                ("zoneBlocks", Query(new[] { RO<Game.Zones.Block>() }, RO<Temp>(), RO<Deleted>())),
++                ("areas", Query(new[] { RO<Game.Areas.Area>() }, RO<Temp>(), RO<Deleted>())),
++                ("overridden", Query(new[] { RO<Overridden>() }, RO<Temp>(), RO<Deleted>())),
++            };
++        }
++
++        private static ComponentType RO<T>() => ComponentType.ReadOnly<T>();
++
++        private EntityQuery Query(ComponentType[] all, params ComponentType[] none)
++            => EM.CreateEntityQuery(new EntityQueryDesc { All = all, None = none });
++
++        /// <summary>工具接到新操作时调用，清掉上一次的状态。</summary>
++        public void Start(BridgeRequest request)
++        {
++            Active = request.PreviewOperation != null;
++            m_Touched.Clear();
++            m_Before = null;
++            m_Clears = 0;
++            m_Failure = null;
++            m_Facts = default;
++            m_Payload = null;
++            m_ApplyWarnings = null;
++            m_ApplyDemolition = null;
++        }
++
++        /// <summary>记录预演前的基线，在写入定义之前调用。</summary>
++        public void Begin()
++        {
++            m_Frame = m_World.GetOrCreateSystemManaged<SimulationSystem>().frameIndex;
++            m_Money = Money(out _);
++            m_Before = Counts();
++        }
++
++        public void Fail(Exception e)
++        {
++            m_Failure = $"{e.GetType().Name}: {e.Message}";
++        }
++
++        private int[] Counts() => m_Counts.Select(c => c.query.CalculateEntityCount()).ToArray();
++
++        private int? Money(out bool unlimited)
++        {
++            Entity city = m_World.GetOrCreateSystemManaged<CitySystem>().City;
++            bool hasMoney = EM.HasComponent<PlayerMoney>(city);
++            PlayerMoney money = hasMoney ? EM.GetComponentData<PlayerMoney>(city) : default;
++            unlimited = money.m_Unlimited;
++            return PreviewVerdict.MoneyChecked(hasMoney, unlimited) ? money.money : (int?)null;
++        }
++
++        /// <summary>生成 Temp 的下一帧调用，读出错误、警告、造价和连带影响。</summary>
++        public void Inspect(bool allowApply)
++        {
++            var errors = new List<object>();
++            var warnings = new List<object>();
++            CollectIssues(errors, warnings);
++            if (!allowApply && errors.Count == 0)
++            {
++                errors.Add(new { type = m_Errors.IsEmptyIgnoreFilter ? "OriginalDeleted" : "Unknown", position = (object)null, entity = (object)null, previewPrefab = (string)null });
++            }
++
++            var created = new List<object>();
++            var deleted = new List<object>();
++            int cost = 0, modified = 0, deletedBuildings = 0, changedCells = 0, occupiedCells = 0;
++            using (NativeArray<Entity> entities = m_Temps.ToEntityArray(Allocator.Temp))
++            {
++                foreach (Entity entity in entities)
++                {
++                    Temp temp = EM.GetComponentData<Temp>(entity);
++                    if ((temp.m_Flags & TempFlags.Cancel) == 0) cost += temp.m_Cost;
++                    if (temp.m_Original != Entity.Null) m_Touched.Add(temp.m_Original);
++                    if (EM.HasBuffer<Game.Zones.Cell>(entity))
++                    {
++                        if (EM.HasBuffer<Game.Zones.Cell>(temp.m_Original))
++                        {
++                            CountCells(entity, temp.m_Original, ref changedCells, ref occupiedCells);
++                        }
++                        continue;
++                    }
++                    bool building = EM.HasComponent<Game.Buildings.Building>(entity);
++                    bool remove = (temp.m_Flags & TempFlags.Delete) != 0;
++                    if (!IsReported(entity, building, remove && (temp.m_Flags & TempFlags.Essential) != 0)) continue;
++                    if (remove)
++                    {
++                        deleted.Add(Describe(temp.m_Original));
++                        if (building) deletedBuildings++;
++                    }
++                    else if (temp.m_Original == Entity.Null) created.Add(new { prefab = PrefabName(entity), position = PositionOf(entity) });
++                    else modified++;
++                }
++            }
++
++            List<Entity> demolish = Demolished();
++            m_Touched.AddRange(demolish);
++            int hidden = 0;
++            using (NativeArray<Entity> marked = m_Marked.ToEntityArray(Allocator.Temp))
++            {
++                foreach (Entity entity in marked)
++                {
++                    if (EM.HasComponent<Temp>(entity) || !EM.HasComponent<Override>(entity)) continue;
++                    m_Touched.Add(entity);
++                    hidden++;
++                }
++            }
++
++            m_Facts = new PreviewVerdict.Facts
++            {
++                AllowApply = allowApply,
++                Errors = errors.Count,
++                Created = created.Count,
++                Modified = modified,
++                Deleted = deleted.Count,
++                DeletedBuildings = deletedBuildings,
++                WillDemolish = demolish.Count,
++                ChangedCells = changedCells,
++                OccupiedCells = occupiedCells,
++            };
++            int? available = Money(out bool unlimited);
++            m_Payload = new Dictionary<string, object>
++            {
++                ["errors"] = errors.Take(kMaxItems),
++                ["errorCount"] = errors.Count,
++                ["warnings"] = warnings.Take(kMaxItems),
++                ["warningCount"] = warnings.Count,
++                ["willDemolish"] = DescribeDemolition(demolish),
++                ["willHide"] = hidden,
++                ["cost"] = new { total = cost, unlimitedMoney = unlimited, available },
++                ["result"] = new { created = created.Take(kMaxItems), createdCount = created.Count, modified, deleted = deleted.Take(kMaxItems), deletedCount = deleted.Count },
++                ["zoning"] = new { changedCells, occupiedCells },
++            };
++        }
++
++        /// <summary>只列操作本身的对象：建筑附带的内部路段、区域和路边道具有 Owner，列出来只会淹没结果。</summary>
++        private bool IsReported(Entity entity, bool building, bool requestedDelete)
++        {
++            if (building || requestedDelete) return !EM.HasComponent<Game.Net.Node>(entity);
++            if (!EM.HasComponent<Game.Net.Edge>(entity) && !EM.HasComponent<Game.Areas.Area>(entity)
++                && !EM.HasComponent<Game.Objects.Object>(entity)) return false;
++            return !EM.HasComponent<Owner>(entity) || EM.GetComponentData<Owner>(entity).m_Owner == Entity.Null;
++        }
++
++        private void CollectIssues(List<object> errors, List<object> warnings)
++        {
++            using (NativeArray<Entity> icons = m_Icons.ToEntityArray(Allocator.Temp))
++            {
++                foreach (Entity icon in icons)
++                {
++                    Entity owner = EM.GetComponentData<Owner>(icon).m_Owner;
++                    Entity prefab = EM.GetComponentData<PrefabRef>(icon).m_Prefab;
++                    if (!EM.HasComponent<Temp>(owner) || !EM.HasComponent<ToolErrorData>(prefab)) continue;
++                    Icon data = EM.GetComponentData<Icon>(icon);
++                    Entity target = EM.HasComponent<Target>(icon) ? EM.GetComponentData<Target>(icon).m_Target : Entity.Null;
++                    (data.m_Priority >= IconPriority.Error ? errors : warnings)?.Add(new
++                    {
++                        type = EM.GetComponentData<ToolErrorData>(prefab).m_Error.ToString(),
++                        position = new { x = data.m_Location.x, y = data.m_Location.y, z = data.m_Location.z },
++                        entity = Describe(target),
++                        previewPrefab = PrefabName(owner),
++                    });
++                }
++            }
++        }
++
++        /// <summary>ToolApplySystem.ApplyEntitiesJob 会给所有带 Warning 的实体加 Deleted，现有对象就这样被拆掉。</summary>
++        private List<Entity> Demolished()
++        {
++            var list = new List<Entity>();
++            using (NativeArray<Entity> marked = m_Marked.ToEntityArray(Allocator.Temp))
++            {
++                foreach (Entity entity in marked)
++                {
++                    if (EM.HasComponent<Warning>(entity) && !EM.HasComponent<Temp>(entity)) list.Add(entity);
++                }
++            }
++            return list;
++        }
++
++        private object DescribeDemolition(List<Entity> entities) => new
++        {
++            count = entities.Count,
++            buildings = entities.Count(e => EM.HasComponent<Game.Buildings.Building>(e)),
++            items = entities.Take(kMaxItems).Select(Describe).ToList(),
++        };
++
++        /// <summary>
++        /// 正式建造在 GetAllowApply 通过后、设 ApplyMode.Apply 之前调用。返回非空时必须改走 Clear。
++        /// </summary>
++        public BridgeResponse CheckBeforeApply(BridgeRequest request, bool demolishTool = false)
++        {
++            m_ApplyDemolition = null;
++            m_ApplyWarnings = new List<object>();
++            CollectIssues(null, m_ApplyWarnings);
++            List<Entity> demolish = Demolished();
++            if (demolish.Count == 0) return null;
++            m_ApplyDemolition = DescribeDemolition(demolish);
++            bool allow = request != null && request.TryGetBool("allowDemolish", out bool value) && value;
++            if (!PreviewVerdict.RefuseDemolition(demolish.Count, demolishTool, allow)) return null;
++            return BridgeResponse.Json(new
++            {
++                error = "would_demolish",
++                applied = false,
++                willDemolish = m_ApplyDemolition,
++                note = "nothing was changed: the game would demolish these existing objects to make room; " +
++                       "pass allowDemolish=true only after that is approved",
++            }, 409);
++        }
++
++        /// <summary>把应用前读到的警告和连带拆除写进成功回执。</summary>
++        public BridgeResponse WithFindings(BridgeResponse receipt)
++        {
++            if (receipt.Status != 200) return receipt;
++            if (m_ApplyWarnings != null && m_ApplyWarnings.Count > 0)
++            {
++                receipt = receipt.With("warnings", m_ApplyWarnings.Take(kMaxItems)).With("warningCount", m_ApplyWarnings.Count);
++            }
++            return m_ApplyDemolition != null ? receipt.With("alsoDemolished", m_ApplyDemolition) : receipt;
++        }
++
++        private void CountCells(Entity preview, Entity original, ref int changed, ref int occupied)
++        {
++            DynamicBuffer<Game.Zones.Cell> after = EM.GetBuffer<Game.Zones.Cell>(preview, true);
++            DynamicBuffer<Game.Zones.Cell> before = EM.GetBuffer<Game.Zones.Cell>(original, true);
++            for (int i = 0; i < math.min(after.Length, before.Length); i++)
++            {
++                if ((after[i].m_State & Game.Zones.CellFlags.Selected) == 0
++                    || (before[i].m_State & Game.Zones.CellFlags.Overridden) != 0
++                    || before[i].m_Zone.Equals(after[i].m_Zone)) continue;
++                changed++;
++                if ((before[i].m_State & Game.Zones.CellFlags.Occupied) != 0) occupied++;
++            }
++        }
++
++        private (int temp, int marked, int definitions) Residue()
++            => (m_Temps.CalculateEntityCount(), m_Marked.CalculateEntityCount(), m_Definitions.CalculateEntityCount());
++
++        public object DescribeResidue()
++        {
++            var residue = Residue();
++            return new { residue.temp, errorMarkers = residue.marked, residue.definitions };
++        }
++
++        /// <summary>还有残留或被隐藏的现有对象，且没到次数上限时返回 true，工具应再 Clear 一帧。</summary>
++        public bool NeedsAnotherClear()
++        {
++            return PreviewVerdict.ClearAgain(++m_Clears, Residue() != (0, 0, 0),
++                m_Touched.Any(entity => EM.Exists(entity) && EM.HasComponent<Hidden>(entity)));
++        }
++
++        private Dictionary<string, object> Verify()
++        {
++            var residue = Residue();
++            var changed = new List<string>();
++            if (m_Before != null)
++            {
++                int[] after = Counts();
++                for (int i = 0; i < after.Length; i++)
++                {
++                    if (after[i] != m_Before[i]) changed.Add($"{m_Counts[i].name}: {m_Before[i]} -> {after[i]}");
++                }
++                int? money = Money(out _);
++                if (money != m_Money) changed.Add($"money: {m_Money} -> {money}");
++            }
++            List<Entity> touched = m_Touched.Distinct().ToList();
++            foreach (Entity entity in touched)
++            {
++                if (!EM.Exists(entity) || EM.HasComponent<Deleted>(entity) || EM.HasComponent<Hidden>(entity)) changed.Add($"entity {entity.Index}:{entity.Version}");
++            }
++            bool ticked = m_World.GetOrCreateSystemManaged<SimulationSystem>().frameIndex != m_Frame;
++            return new Dictionary<string, object>
++            {
++                ["status"] = PreviewVerdict.Unchanged(residue != (0, 0, 0), ticked, changed.Count > 0),
++                ["residue"] = DescribeResidue(),
++                ["changed"] = changed.Take(kMaxItems),
++                ["moneyChecked"] = m_Money.HasValue,
++                ["touchedChecked"] = touched.Count,
++            };
++        }
++
++        /// <summary>清理完成后调用：核对城市没变并给出完整回执。</summary>
++        public BridgeResponse Respond(BridgeRequest request)
++        {
++            Dictionary<string, object> unchanged = Verify();
++            m_Facts.Failed = m_Failure != null;
++            m_Facts.Unchanged = (string)unchanged["status"];
++            string verdict = PreviewVerdict.Decide(m_Facts);
++            var payload = new Dictionary<string, object>
++            {
++                ["preview"] = true,
++                ["applied"] = false,
++                ["ok"] = PreviewVerdict.IsOk(verdict),
++                ["verdict"] = verdict,
++                ["operation"] = request.PreviewOperation,
++            };
++            if (m_Failure != null) payload["error"] = "preview_failed: " + m_Failure;
++            else if (m_Facts.Unchanged != "PASS") payload["error"] = "preview_integrity_" + m_Facts.Unchanged.ToLowerInvariant();
++            if (m_Payload != null)
++            {
++                foreach (KeyValuePair<string, object> item in m_Payload) payload[item.Key] = item.Value;
++            }
++            payload["coverage"] = new
++            {
++                gameValidated = PreviewVerdict.GameValidated(request.PreviewOperation),
++                scope = "single_operation_against_current_city",
++                notChecked = PreviewVerdict.NotChecked(request.PreviewOperation),
++            };
++            payload["unchanged"] = unchanged;
++            payload["input"] = request.PreviewNotes;
++            return BridgeResponse.Json(payload, verdict == "failed" ? 500 : 200);
++        }
++
++        /// <summary>没能走到核对步骤的预演：没有写入，但也不能声称已核对。</summary>
++        public static BridgeResponse Unverified(BridgeRequest request, int status, string error)
++        {
++            return BridgeResponse.Json(new
++            {
++                preview = true,
++                applied = false,
++                ok = false,
++                verdict = status == 500 ? "failed" : "inconclusive",
++                operation = request?.PreviewOperation,
++                error,
++                unchanged = new { status = "NOT_VERIFIED" },
++                input = request?.PreviewNotes,
++            }, status);
++        }
++
++        private object Describe(Entity entity)
++        {
++            if (entity == Entity.Null || !EM.Exists(entity)) return null;
++            return new
++            {
++                index = entity.Index,
++                version = entity.Version,
++                prefab = PrefabName(entity),
++                position = PositionOf(entity),
++                building = EM.HasComponent<Game.Buildings.Building>(entity),
++            };
++        }
++
++        private string PrefabName(Entity entity)
++            => EM.HasComponent<PrefabRef>(entity)
++                && m_World.GetOrCreateSystemManaged<PrefabSystem>().TryGetPrefab(EM.GetComponentData<PrefabRef>(entity), out PrefabBase prefab) ? prefab.name : null;
++
++        private object PositionOf(Entity entity)
++        {
++            float3 p;
++            if (EM.HasComponent<Transform>(entity)) p = EM.GetComponentData<Transform>(entity).m_Position;
++            else if (EM.HasComponent<Game.Net.Curve>(entity)) p = Colossal.Mathematics.MathUtils.Position(EM.GetComponentData<Game.Net.Curve>(entity).m_Bezier, 0.5f);
++            else return null;
++            return new { p.x, p.y, p.z };
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/BridgeRequest.cs b/CS2MCP.Bridge/BridgeRequest.cs
+index 64620612799cead8fc01d89a088f5b2e5a30e0c4..3418a709ac83752fcb6ae4a76d49c16552f1dd49 100644
+--- a/CS2MCP.Bridge/BridgeRequest.cs
++++ b/CS2MCP.Bridge/BridgeRequest.cs
+@@ -4,6 +4,7 @@ using System.Globalization;
+ using System.Text;
+ using System.Threading.Tasks;
+ using Newtonsoft.Json;
++using Newtonsoft.Json.Linq;
+ 
+ namespace CS2MCP
+ {
+@@ -21,6 +22,10 @@ namespace CS2MCP
+         public string Host;
+         public string Origin;
+         public string Token;
++        /// <summary>只由 RequestHandlers.HandlePreview 设置：非空表示只生成并校验，绝不应用。</summary>
++        public string PreviewOperation;
++        /// <summary>处理函数算出的吸附端点、岸线位置等，原样放进预演回执的 input。</summary>
++        public object PreviewNotes;
+         internal long TerrainCityGeneration;
+         internal TerraformRequestLifetime TerraformLifetime;
+ 
+@@ -74,6 +79,14 @@ namespace CS2MCP
+             };
+         }
+ 
++        /// <summary>在 JSON 对象响应上补一个字段。</summary>
++        public BridgeResponse With(string key, object value)
++        {
++            JObject payload = JObject.Parse(Encoding.UTF8.GetString(Body));
++            payload[key] = JToken.FromObject(value);
++            return Json(payload, Status);
++        }
++
+         public static BridgeResponse Error(int status, string message)
+         {
+             return Json(new { error = message }, status);
+diff --git a/CS2MCP.Bridge/BridgeRoadToolSystem.cs b/CS2MCP.Bridge/BridgeRoadToolSystem.cs
+index 838b396cf3c011ebb202e0547b5861737b29a924..b7bb29d7e8c776ef3a65031784d4844b644b8259 100644
+--- a/CS2MCP.Bridge/BridgeRoadToolSystem.cs
++++ b/CS2MCP.Bridge/BridgeRoadToolSystem.cs
+@@ -44,6 +44,7 @@ namespace CS2MCP
+             Idle,
+             CreateDefinitions,
+             Apply,
++            PreviewVerify,
+             Finish,
+         }
+ 
+@@ -66,6 +67,8 @@ namespace CS2MCP
+         private BridgeRequest m_PendingRequest;
+         private ToolBaseSystem m_PreviousTool;
+         private bool m_Applied;
++        private BridgePreview m_Preview;
++        private EntityQuery m_DefinitionQuery;
+ 
+         private EntityQuery m_IconQuery;
+         private EntityQuery m_EdgeQuery;
+@@ -78,6 +81,8 @@ namespace CS2MCP
+         protected override void OnCreate()
+         {
+             base.OnCreate();
++            m_Preview = new BridgePreview(World);
++            m_DefinitionQuery = GetDefinitionQuery();
+             m_IconQuery = EntityManager.CreateEntityQuery(
+                 ComponentType.ReadOnly<Game.Notifications.Icon>(),
+                 ComponentType.ReadOnly<Owner>(),
+@@ -127,6 +132,7 @@ namespace CS2MCP
+             m_PendingInvert = invert;
+             m_PendingRequest = request;
+             m_Applied = false;
++            m_Preview.Start(request);
+             m_Mode = Mode.Replace;
+             m_Stage = Stage.CreateDefinitions;
+             m_PreviousTool = m_ToolSystem.activeTool;
+@@ -151,6 +157,7 @@ namespace CS2MCP
+             m_PendingInvert = false;
+             m_PendingRequest = request;
+             m_Applied = false;
++            m_Preview.Start(request);
+             m_Mode = Mode.Build;
+             m_Stage = Stage.CreateDefinitions;
+             m_PreviousTool = m_ToolSystem.activeTool;
+@@ -169,6 +176,10 @@ namespace CS2MCP
+                 {
+                     case Stage.CreateDefinitions:
+                         applyMode = ApplyMode.Clear;
++                        if (m_Preview.Active)
++                        {
++                            m_Preview.Begin();
++                        }
+                         if (m_Mode == Mode.Build)
+                         {
+                             CreateBuildDefinitions();
+@@ -181,10 +192,28 @@ namespace CS2MCP
+                         break;
+ 
+                     case Stage.Apply:
++                        if (m_Preview.Active)
++                        {
++                            // 先定下 Clear：就算读取时抛异常，这一帧也会丢弃预演。
++                            applyMode = ApplyMode.Clear;
++                            inputDeps = DestroyDefinitions(m_DefinitionQuery, m_ToolOutputBarrier, inputDeps);
++                            m_Preview.Inspect(GetAllowApply());
++                            m_Stage = Stage.PreviewVerify;
++                            break;
++                        }
+                         if (GetAllowApply())
+                         {
+-                            applyMode = ApplyMode.Apply;
+-                            m_Applied = true;
++                            BridgeResponse refusal = m_Preview.CheckBeforeApply(m_PendingRequest);
++                            if (refusal != null)
++                            {
++                                applyMode = ApplyMode.Clear;
++                                CompletePending(refusal);
++                            }
++                            else
++                            {
++                                applyMode = ApplyMode.Apply;
++                                m_Applied = true;
++                            }
+                         }
+                         else
+                         {
+@@ -198,11 +227,23 @@ namespace CS2MCP
+                         m_Stage = Stage.Finish;
+                         break;
+ 
++                    case Stage.PreviewVerify:
++                        if (m_Preview.NeedsAnotherClear())
++                        {
++                            applyMode = ApplyMode.Clear;
++                            inputDeps = DestroyDefinitions(m_DefinitionQuery, m_ToolOutputBarrier, inputDeps);
++                            break;
++                        }
++                        applyMode = ApplyMode.None;
++                        CompletePending(m_Preview.Respond(m_PendingRequest));
++                        Deactivate();
++                        break;
++
+                     case Stage.Finish:
+                         applyMode = ApplyMode.None;
+                         if (m_Applied)
+                         {
+-                            CompletePending(m_Mode == Mode.Build ? BuildConnectResponse() : BuildReplaceResponse());
++                            CompletePending(m_Preview.WithFindings(m_Mode == Mode.Build ? BuildConnectResponse() : BuildReplaceResponse()));
+                         }
+                         Deactivate();
+                         break;
+@@ -221,6 +262,19 @@ namespace CS2MCP
+             catch (Exception e)
+             {
+                 Mod.Log.Warn($"BridgeRoadToolSystem error in stage {m_Stage}: {e}");
++                if (m_Preview.Active)
++                {
++                    applyMode = ApplyMode.Clear;
++                    if (m_Stage != Stage.PreviewVerify)
++                    {
++                        m_Preview.Fail(e);
++                        m_Stage = Stage.PreviewVerify;
++                        return inputDeps;
++                    }
++                    CompletePending(BridgePreview.Unverified(m_PendingRequest, 500, $"preview_failed: {e.GetType().Name}: {e.Message}"));
++                    Deactivate();
++                    return inputDeps;
++                }
+                 string detail = $"{e.GetType().Name}: {e.Message}";
+                 CompletePending(BridgeResponse.Error(500, m_Applied
+                     ? $"the game applied the change, but finishing {OperationName} failed ({detail}); check cs2_list_roads"
+@@ -238,8 +292,10 @@ namespace CS2MCP
+             {
+                 // Another tool took over mid-operation; fail fast instead of
+                 // letting the HTTP call time out.
+-                CompletePending(BridgeResponse.Error(409,
+-                    OperationName + " interrupted because another tool became active; check cs2_list_roads before retrying"));
++                CompletePending(m_Preview.Active
++                    ? BridgePreview.Unverified(m_PendingRequest, 409,
++                        "preview_interrupted: another tool became active; nothing was built, check cs2_tool_status for residue")
++                    : BridgeResponse.Error(409, OperationName + " interrupted because another tool became active; check cs2_list_roads before retrying"));
+                 m_Stage = Stage.Idle;
+                 m_PendingEdges = null;
+                 m_PendingPrefab = null;
+diff --git a/CS2MCP.Bridge/BridgeToolSystem.cs b/CS2MCP.Bridge/BridgeToolSystem.cs
+index 1deda616da28a2478d7b6dbd18d6fbf3dacd73c4..fac6bebf8cd95c67bafc473c6fe61ca5b9f9bafe 100644
+--- a/CS2MCP.Bridge/BridgeToolSystem.cs
++++ b/CS2MCP.Bridge/BridgeToolSystem.cs
+@@ -8,6 +8,7 @@ using Game.Net;
+ using Game.Prefabs;
+ using Game.Simulation;
+ using Game.Tools;
++using Unity.Collections;
+ using Unity.Entities;
+ using Unity.Jobs;
+ using Unity.Mathematics;
+@@ -33,6 +34,7 @@ namespace CS2MCP
+             Idle,
+             CreateDefinitions,
+             Apply,
++            PreviewVerify,
+             Finish,
+         }
+ 
+@@ -63,6 +65,10 @@ namespace CS2MCP
+         private quaternion m_PendingRotation;
+         private BridgeRequest m_PendingRequest;
+         private ToolBaseSystem m_PreviousTool;
++        private BridgePreview m_Preview;
++        private EntityQuery m_DefinitionQuery;
++        private Entity[] m_StampNodes;
++        private BridgeResponse m_StampReceipt;
+         private Quad3 m_PendingZoneQuad;
+         private ZoningFlags m_PendingZoningFlags;
+         private ZoneBlockChanges[] m_PendingZoneCells;
+@@ -84,6 +90,13 @@ namespace CS2MCP
+         {
+             base.OnCreate();
+             m_CityConfigurationSystem = base.World.GetOrCreateSystemManaged<CityConfigurationSystem>();
++            m_Preview = new BridgePreview(World);
++            m_DefinitionQuery = GetDefinitionQuery();
++        }
++
++        internal object DescribeResidue()
++        {
++            return m_Preview.DescribeResidue();
+         }
+ 
+         public override PrefabBase GetPrefab()
+@@ -243,8 +256,12 @@ namespace CS2MCP
+         {
+             if (m_Stage != Stage.Idle && m_ToolSystem.activeTool != this)
+             {
+-                CompletePending(BridgeResponse.Error(409,
+-                    "build operation interrupted by another tool; inspect the target before retrying"));
++                CompletePending(m_Preview.Active
++                    ? BridgePreview.Unverified(m_PendingRequest, 409,
++                        "preview_interrupted: another tool became active; nothing was built, check cs2_tool_status for residue")
++                    : m_StampReceipt != null
++                        ? m_StampReceipt.With("newNetEndsError", "another tool took over right after the apply; read the open ends from cs2_road_graph")
++                        : BridgeResponse.Error(409, "build operation interrupted by another tool; inspect the target before retrying"));
+                 applyMode = ApplyMode.None;
+                 Deactivate();
+             }
+@@ -253,6 +270,7 @@ namespace CS2MCP
+ 
+         private void Activate()
+         {
++            m_Preview.Start(m_PendingRequest);
+             m_Stage = Stage.CreateDefinitions;
+             requireZones = m_PendingKind == OperationKind.Zone;
+             m_PreviousTool = m_ToolSystem.activeTool;
+@@ -268,6 +286,10 @@ namespace CS2MCP
+                 {
+                     case Stage.CreateDefinitions:
+                         applyMode = ApplyMode.Clear;
++                        if (m_Preview.Active)
++                        {
++                            m_Preview.Begin();
++                        }
+                         switch (m_PendingKind)
+                         {
+                             case OperationKind.Object:
+@@ -296,10 +318,38 @@ namespace CS2MCP
+                         break;
+ 
+                     case Stage.Apply:
++                        if (m_Preview.Active)
++                        {
++                            // 先定下 Clear：就算读取时抛异常，这一帧也会丢弃预演。
++                            applyMode = ApplyMode.Clear;
++                            inputDeps = DestroyDefinitions(m_DefinitionQuery, m_ToolOutputBarrier, inputDeps);
++                            m_Preview.Inspect(GetAllowApply());
++                            m_Stage = Stage.PreviewVerify;
++                            break;
++                        }
+                         if (GetAllowApply())
+                         {
+-                            applyMode = ApplyMode.Apply;
+-                            CompletePending(BuildSuccessResponse());
++                            BridgeResponse refusal = m_Preview.CheckBeforeApply(m_PendingRequest, m_PendingKind == OperationKind.Demolish);
++                            if (refusal != null)
++                            {
++                                applyMode = ApplyMode.Clear;
++                                CompletePending(refusal);
++                            }
++                            else
++                            {
++                                BridgeResponse receipt = m_Preview.WithFindings(BuildSuccessResponse());
++                                if (IsStamp)
++                                {
++                                    // 下一帧这些节点才成为正式节点，到时再读哪些端头还空着。
++                                    m_StampNodes = CreatedTempNodes();
++                                    m_StampReceipt = receipt;
++                                }
++                                else
++                                {
++                                    CompletePending(receipt);
++                                }
++                                applyMode = ApplyMode.Apply;
++                            }
+                         }
+                         else
+                         {
+@@ -311,8 +361,24 @@ namespace CS2MCP
+                         m_Stage = Stage.Finish;
+                         break;
+ 
++                    case Stage.PreviewVerify:
++                        if (m_Preview.NeedsAnotherClear())
++                        {
++                            applyMode = ApplyMode.Clear;
++                            inputDeps = DestroyDefinitions(m_DefinitionQuery, m_ToolOutputBarrier, inputDeps);
++                            break;
++                        }
++                        applyMode = ApplyMode.None;
++                        CompletePending(m_Preview.Respond(m_PendingRequest));
++                        Deactivate();
++                        break;
++
+                     case Stage.Finish:
+                         applyMode = ApplyMode.None;
++                        if (m_StampReceipt != null)
++                        {
++                            CompletePending(m_StampReceipt.With("newNetEnds", OpenNetEnds(m_StampNodes)));
++                        }
+                         Deactivate();
+                         break;
+ 
+@@ -324,8 +390,23 @@ namespace CS2MCP
+             catch (Exception e)
+             {
+                 Mod.Log.Warn($"BridgeToolSystem error in stage {m_Stage}: {e}");
+-                CompletePending(BridgeResponse.Error(500, $"placement failed: {e.GetType().Name}: {e.Message}"));
+-                applyMode = ApplyMode.None;
++                if (m_Preview.Active)
++                {
++                    applyMode = ApplyMode.Clear;
++                    if (m_Stage != Stage.PreviewVerify)
++                    {
++                        m_Preview.Fail(e);
++                        m_Stage = Stage.PreviewVerify;
++                        return inputDeps;
++                    }
++                    CompletePending(BridgePreview.Unverified(m_PendingRequest, 500, $"preview_failed: {e.GetType().Name}: {e.Message}"));
++                    Deactivate();
++                    return inputDeps;
++                }
++                CompletePending(m_Stage == Stage.Finish && m_StampReceipt != null
++                    ? m_StampReceipt.With("newNetEndsError", $"{e.GetType().Name}: {e.Message}; read the open ends from cs2_road_graph")
++                    : BridgeResponse.Error(500, $"placement failed: {e.GetType().Name}: {e.Message}"));
++                applyMode = ApplyMode.Clear;
+                 Deactivate();
+             }
+             return inputDeps;
+@@ -426,13 +507,65 @@ namespace CS2MCP
+             m_PendingPrefab = null;
+             m_PendingPrefabEntity = Entity.Null;
+             m_PendingZoneCells = null;
++            m_StampNodes = null;
++            m_StampReceipt = null;
+             if (m_ToolSystem.activeTool == this)
+             {
+-                m_ToolSystem.activeTool = m_PreviousTool != null ? m_PreviousTool : m_DefaultToolSystem;
++                m_ToolSystem.activeTool = m_PreviousTool != null && m_PreviousTool != this ? m_PreviousTool : m_DefaultToolSystem;
+             }
+             m_PreviousTool = null;
+         }
+ 
++        /// <summary>预制立交等 AssetStampPrefab：游戏只放下它的路网，不留下拥有这些路的对象。</summary>
++        private bool IsStamp => m_PendingKind == OperationKind.Object && EntityManager.HasComponent<AssetStampData>(m_PendingPrefabEntity);
++
++        private Entity[] CreatedTempNodes()
++        {
++            var nodes = new List<Entity>();
++            EntityQuery query = GetEntityQuery(ComponentType.ReadOnly<Game.Net.Node>(), ComponentType.ReadOnly<Temp>(), ComponentType.Exclude<Deleted>());
++            using (NativeArray<Entity> entities = query.ToEntityArray(Allocator.Temp))
++            {
++                foreach (Entity entity in entities)
++                {
++                    if (EntityManager.GetComponentData<Temp>(entity).m_Original == Entity.Null)
++                    {
++                        nodes.Add(entity);
++                    }
++                }
++            }
++            return nodes.ToArray();
++        }
++
++        /// <summary>新节点中只接着一段路的，就是可以用 cs2_connect_road 接续的路端。</summary>
++        private List<object> OpenNetEnds(Entity[] nodes)
++        {
++            var ends = new List<object>();
++            foreach (Entity node in nodes)
++            {
++                if (!EntityManager.Exists(node) || EntityManager.HasComponent<Temp>(node) || EntityManager.HasComponent<Deleted>(node)
++                    || !EntityManager.HasBuffer<ConnectedEdge>(node))
++                {
++                    continue;
++                }
++                DynamicBuffer<ConnectedEdge> edges = EntityManager.GetBuffer<ConnectedEdge>(node, isReadOnly: true);
++                if (edges.Length != 1)
++                {
++                    continue;
++                }
++                float3 position = EntityManager.GetComponentData<Node>(node).m_Position;
++                PrefabRef prefabRef = EntityManager.GetComponentData<PrefabRef>(edges[0].m_Edge);
++                ends.Add(new
++                {
++                    x = position.x,
++                    y = position.y,
++                    z = position.z,
++                    nodeOrEdge = new { index = node.Index, version = node.Version },
++                    prefab = m_PrefabSystem.TryGetPrefab(prefabRef, out PrefabBase prefab) ? prefab.name : null,
++                });
++            }
++            return ends;
++        }
++
+         /// <summary>
+         /// Creates a modify definition for the pending target, faithfully
+         /// mirroring BulldozeToolSystem.AddEntity (CreationDefinition with
+@@ -735,6 +868,7 @@ namespace CS2MCP
+             definitions.m_EditorMode = m_ToolSystem.actionMode.IsEditor();
+             definitions.m_LefthandTraffic = m_CityConfigurationSystem.leftHandTraffic;
+             definitions.m_ObjectPrefab = m_PendingPrefabEntity;
++            definitions.m_Stamping = IsStamp;
+             definitions.m_Theme = m_CityConfigurationSystem.defaultTheme;
+             definitions.m_RandomSeed = RandomSeed.Next();
+             definitions.m_AgeMask = AgeMask.Mature;
+diff --git a/CS2MCP.Bridge/BridgeTransitToolSystem.cs b/CS2MCP.Bridge/BridgeTransitToolSystem.cs
+index 5ab05cfc4baece8dd767bf48b1a94ff59130d7a0..e3ad6197827d6121dd2399859f9881e0a60611cb 100644
+--- a/CS2MCP.Bridge/BridgeTransitToolSystem.cs
++++ b/CS2MCP.Bridge/BridgeTransitToolSystem.cs
+@@ -60,6 +60,7 @@ namespace CS2MCP
+         private const double kPathfindTimeoutSeconds = 6.5;
+ 
+         private Stage m_Stage = Stage.Idle;
++        private BridgePreview m_Preview;
+         private OperationKind m_PendingKind;
+         private BridgeRequest m_PendingRequest;
+         private ToolBaseSystem m_PreviousTool;
+@@ -98,6 +99,7 @@ namespace CS2MCP
+             base.OnCreate();
+             m_CityConfigurationSystem = base.World.GetOrCreateSystemManaged<CityConfigurationSystem>();
+             m_NameSystem = base.World.GetOrCreateSystemManaged<NameSystem>();
++            m_Preview = new BridgePreview(World);
+             m_TempRouteQuery = EntityManager.CreateEntityQuery(new EntityQueryDesc
+             {
+                 All = new[]
+@@ -224,7 +226,7 @@ namespace CS2MCP
+                         {
+                             if (m_PendingKind == OperationKind.Stop)
+                             {
+-                                CompletePending(BuildStopResponse());
++                                CompletePending(m_Preview.WithFindings(BuildStopResponse()));
+                             }
+                             else
+                             {
+@@ -325,9 +327,18 @@ namespace CS2MCP
+             Entity tempStop = FindTempStop();
+             if (tempStop != Entity.Null && GetAllowApply())
+             {
+-                m_ResultEntity = tempStop;
+-                m_Applied = true;
+-                applyMode = ApplyMode.Apply;
++                BridgeResponse refusal = m_Preview.CheckBeforeApply(m_PendingRequest);
++                if (refusal != null)
++                {
++                    applyMode = ApplyMode.Clear;
++                    CompletePending(refusal);
++                }
++                else
++                {
++                    m_ResultEntity = tempStop;
++                    m_Applied = true;
++                    applyMode = ApplyMode.Apply;
++                }
+             }
+             else
+             {
+diff --git a/CS2MCP.Bridge/CreateDefinitions.cs b/CS2MCP.Bridge/CreateDefinitions.cs
+index d6aa61d50ccd7e9a42ffe4f996a27252d4c14cc1..fdedec4625ea88a5b217ff34e04909c01bea9977 100644
+--- a/CS2MCP.Bridge/CreateDefinitions.cs
++++ b/CS2MCP.Bridge/CreateDefinitions.cs
+@@ -44,6 +44,8 @@ namespace CS2MCP
+         [ReadOnly]
+         public bool m_LefthandTraffic;
+         [ReadOnly]
++        public bool m_Stamping;
++        [ReadOnly]
+         public Entity m_ObjectPrefab;
+         [ReadOnly]
+         public Entity m_Theme;
+@@ -410,7 +412,8 @@ namespace CS2MCP
+         {
+             OwnerDefinition ownerDefinition2 = ownerDefinition;
+             Unity.Mathematics.Random random = m_RandomSeed.GetRandom(randomIndex);
+-            if (!m_PrefabAssetStampData.HasComponent(objectPrefab) || (ownerDefinition.m_Prefab == Entity.Null))
++            bool isStamp = m_PrefabAssetStampData.HasComponent(objectPrefab);
++            if (!isStamp || (!m_Stamping && ownerDefinition.m_Prefab == Entity.Null))
+             {
+                 Entity e = m_CommandBuffer.CreateEntity();
+                 CreationDefinition component = default(CreationDefinition);
+@@ -596,7 +599,7 @@ namespace CS2MCP
+             }
+ 
+             UpdateSubObjects(transform, transform, mainInverseTransform, objectPrefab, original, relocate, rebuild, topLevel, upgrade, ownerDefinition2, ref random, ref selectedSpawnables);
+-            UpdateSubNets(transform, transform, mainInverseTransform, objectPrefab, original, lotEntity, relocate, topLevel, ownerDefinition2, clearAreas, ref random);
++            UpdateSubNets(transform, transform, mainInverseTransform, objectPrefab, original, lotEntity, relocate, topLevel, ownerDefinition2, clearAreas, ref random, isStamp && m_Stamping);
+             UpdateSubAreas(transform, objectPrefab, original, relocate, rebuild, topLevel, ownerDefinition2, clearAreas, ref random, ref selectedSpawnables);
+             if (selectedSpawnables.IsCreated)
+             {
+@@ -821,7 +824,7 @@ namespace CS2MCP
+             }
+         }
+ 
+-        private void CreateSubNet(Entity netPrefab, Entity lanePrefab, Bezier4x3 curve, int2 nodeIndex, int2 parentMesh, CompositionFlags upgrades, NativeList<float4> nodePositions, Game.Objects.Transform parentTransform, OwnerDefinition ownerDefinition, NativeList<ClearAreaData> clearAreas, BuildingUtils.LotInfo lotInfo, bool hasLot, ref Unity.Mathematics.Random random)
++        private void CreateSubNet(Entity netPrefab, Entity lanePrefab, Bezier4x3 curve, int2 nodeIndex, int2 parentMesh, CompositionFlags upgrades, NativeList<float4> nodePositions, Game.Objects.Transform parentTransform, OwnerDefinition ownerDefinition, NativeList<ClearAreaData> clearAreas, BuildingUtils.LotInfo lotInfo, bool hasLot, ref Unity.Mathematics.Random random, bool isStamping = false)
+         {
+             m_PrefabNetGeometryData.TryGetComponent(netPrefab, out var componentData);
+             CreationDefinition component = default(CreationDefinition);
+@@ -881,6 +884,11 @@ namespace CS2MCP
+                 return;
+             }
+ 
++            if (isStamping)
++            {
++                component.m_Flags |= CreationFlags.Stamping;
++            }
++
+             Entity e = m_CommandBuffer.CreateEntity();
+             m_CommandBuffer.AddComponent(e, component);
+             m_CommandBuffer.AddComponent(e, default(Updated));
+@@ -971,7 +979,7 @@ namespace CS2MCP
+             return false;
+         }
+ 
+-        private void UpdateSubNets(Game.Objects.Transform transform, Game.Objects.Transform mainTransform, Game.Objects.Transform mainInverseTransform, Entity prefab, Entity original, Entity lotEntity, bool relocate, bool topLevel, OwnerDefinition ownerDefinition, NativeList<ClearAreaData> clearAreas, ref Unity.Mathematics.Random random)
++        private void UpdateSubNets(Game.Objects.Transform transform, Game.Objects.Transform mainTransform, Game.Objects.Transform mainInverseTransform, Entity prefab, Entity original, Entity lotEntity, bool relocate, bool topLevel, OwnerDefinition ownerDefinition, NativeList<ClearAreaData> clearAreas, ref Unity.Mathematics.Random random, bool isStamping = false)
+         {
+             bool flag = original == Entity.Null || (relocate && m_EditorMode);
+             if (flag && topLevel && m_PrefabSubNets.HasBuffer(prefab))
+@@ -1014,7 +1022,7 @@ namespace CS2MCP
+                 for (int k = 0; k < subNets.Length; k++)
+                 {
+                     Game.Prefabs.SubNet subNet2 = NetUtils.GetSubNet(subNets, k, m_LefthandTraffic, ref m_PrefabNetGeometryData);
+-                    CreateSubNet(subNet2.m_Prefab, Entity.Null, subNet2.m_Curve, subNet2.m_NodeIndex, subNet2.m_ParentMesh, subNet2.m_Upgrades, nodePositions, transform, ownerDefinition, clearAreas, lotInfo, ownerLot, ref random);
++                    CreateSubNet(subNet2.m_Prefab, Entity.Null, subNet2.m_Curve, subNet2.m_NodeIndex, subNet2.m_ParentMesh, subNet2.m_Upgrades, nodePositions, transform, ownerDefinition, clearAreas, lotInfo, ownerLot, ref random, isStamping);
+                 }
+ 
+                 nodePositions.Dispose();
+diff --git a/CS2MCP.Bridge/Mod.cs b/CS2MCP.Bridge/Mod.cs
+index 5bdbe7c254bcbd72f23a8c4555c31f36676a0ff6..af2638c7c8a230ed56ead06dd137a049956e4d5f 100644
+--- a/CS2MCP.Bridge/Mod.cs
++++ b/CS2MCP.Bridge/Mod.cs
+@@ -7,7 +7,7 @@ namespace CS2MCP
+     public sealed class Mod : IMod
+     {
+         public const string Name = "CS2MCP";
+-        public const string Version = "0.9.0-searoc.2";
++        public const string Version = "0.9.0-searoc.3";
+ 
+         public static readonly ILog Log = LogManager.GetLogger(Name).SetShowsErrorsInUI(false);
+ 
+diff --git a/CS2MCP.Bridge/PreviewVerdict.cs b/CS2MCP.Bridge/PreviewVerdict.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4103eec6ec122071b5fb61f6c2ee7ecc051138f4
+--- /dev/null
++++ b/CS2MCP.Bridge/PreviewVerdict.cs
+@@ -0,0 +1,98 @@
++namespace CS2MCP
++{
++    /// <summary>
++    /// 真预演与拆楼拦截的判定规则。只用基本类型，离线回归脚本直接编译本文件。
++    /// </summary>
++    public static class PreviewVerdict
++    {
++        public struct Facts
++        {
++            public bool Failed;
++            public string Unchanged;
++            public bool AllowApply;
++            public int Errors;
++            public int Created;
++            public int Modified;
++            public int Deleted;
++            public int DeletedBuildings;
++            public int WillDemolish;
++            public int ChangedCells;
++            public int OccupiedCells;
++        }
++
++        /// <summary>残留最严重；模拟走过帧时，数量变化可能来自模拟，不能算作预演造成。</summary>
++        public static string Unchanged(bool residue, bool simulationTicked, bool changed)
++        {
++            return residue ? "RESIDUE" : simulationTicked ? "INCONCLUSIVE" : changed ? "CHANGED" : "PASS";
++        }
++
++        public const int MaxClears = 3;
++
++        /// <summary>
++        /// 子物体上的车道比子物体晚一帧撤掉 Hidden，所以残留归零后仍有隐藏对象时也要再等。
++        /// clears 是包括本次在内的核对次数。
++        /// </summary>
++        public static bool ClearAgain(int clears, bool residue, bool stillHidden)
++        {
++            return clears <= MaxClears && (residue || stillHidden);
++        }
++
++        /// <summary>写路由的 dryRun 写错时不能当成没传，否则调用方以为在预演，实际已经动工。</summary>
++        public static bool ValidDryRun(bool given, string raw)
++        {
++            return !given || bool.TryParse(raw, out _);
++        }
++
++        /// <summary>无限资金时余额是常数，相等不能证明没有扣款。</summary>
++        public static bool MoneyChecked(bool hasMoney, bool unlimited)
++        {
++            return hasMoney && !unlimited;
++        }
++
++        public static string Decide(Facts facts)
++        {
++            if (facts.Failed || facts.Unchanged == "RESIDUE" || facts.Unchanged == "CHANGED") return "failed";
++            if (facts.Unchanged != "PASS") return "inconclusive";
++            if (!facts.AllowApply || facts.Errors > 0) return "blocked";
++            if (facts.Created + facts.Modified + facts.Deleted + facts.ChangedCells == 0) return "nothing_generated";
++            if (facts.WillDemolish > 0 || facts.DeletedBuildings > 0 || facts.OccupiedCells > 0) return "needs_approval";
++            return "pass";
++        }
++
++        public static bool IsOk(string verdict)
++        {
++            return verdict == "pass" || verdict == "needs_approval";
++        }
++
++        /// <summary>正式建造：会拆掉现有对象时，除拆除工具外都要调用方明确同意。</summary>
++        public static bool RefuseDemolition(int willDemolish, bool demolishTool, bool allowDemolish)
++        {
++            return willDemolish > 0 && !demolishTool && !allowDemolish;
++        }
++
++        /// <summary>游戏对划区没有校验，只能给出格子差异。</summary>
++        public static bool GameValidated(string operation)
++        {
++            return operation != "zone_area";
++        }
++
++        public static string[] NotChecked(string operation)
++        {
++            const string later = "后续通行、v/c、噪声、污染、维护费";
++            const string batch = "同批其他未建对象之间的冲突";
++            switch (operation)
++            {
++                case "place_building":
++                case "place_roadside":
++                case "place_shoreline":
++                    return new[] { later, batch, "水电是否够用", "树木等随机外观可能与正式放置不同" };
++                case "demolish":
++                    return new[] { later, batch, "游戏几乎不校验拆除", "拆路后哪些建筑断路" };
++                case "zone_area":
++                    return new[] { later, batch, "游戏不校验划区，这里只有格子差异", "建筑是否转为待拆" };
++                default:
++                    return new[] { later, batch, "端点是否按意图接入路网，施工后仍要回读" };
++            }
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/RequestHandlers.Build.cs b/CS2MCP.Bridge/RequestHandlers.Build.cs
+index e11a786a36d74c9a801d2f8d29aada357a8e2ffb..d3655aafcc177d2d5327685f219585be3bce1979 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Build.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Build.cs
+@@ -25,6 +25,8 @@ namespace CS2MCP
+         private bool m_PlacedRoadQueryCreated;
+         private EntityQuery m_NetPrefabQuery;
+         private bool m_NetPrefabQueryCreated;
++        private EntityQuery m_InterchangePrefabQuery;
++        private bool m_InterchangePrefabQueryCreated;
+         private EntityQuery m_TreePrefabQuery;
+         private bool m_TreePrefabQueryCreated;
+ 
+@@ -43,6 +45,21 @@ namespace CS2MCP
+             }
+         }
+ 
++        private EntityQuery InterchangePrefabQuery
++        {
++            get
++            {
++                if (!m_InterchangePrefabQueryCreated)
++                {
++                    m_InterchangePrefabQuery = EntityManager.CreateEntityQuery(
++                        ComponentType.ReadOnly<PrefabData>(),
++                        ComponentType.ReadOnly<AssetStampData>());
++                    m_InterchangePrefabQueryCreated = true;
++                }
++                return m_InterchangePrefabQuery;
++            }
++        }
++
+         private EntityQuery TreePrefabQuery
+         {
+             get
+@@ -224,8 +241,11 @@ namespace CS2MCP
+                 case "tree":
+                     query = TreePrefabQuery;
+                     break;
++                case "interchange":
++                    query = InterchangePrefabQuery;
++                    break;
+                 default:
+-                    return BridgeResponse.Error(400, "category must be 'building', 'road', 'net' (all networks incl. pipes/power/tracks/paths) or 'tree'");
++                    return BridgeResponse.Error(400, "category must be 'building', 'road', 'net' (all networks incl. pipes/power/tracks/paths), 'tree' or 'interchange' (prebuilt interchanges and intersections)");
+             }
+ 
+             request.Query.TryGetValue("query", out string search);
+@@ -290,9 +310,10 @@ namespace CS2MCP
+             request.TryGetFloat("rotation", out float rotationDegrees);
+ 
+             if (!TryFindPrefabByName(BuildingPrefabQuery, prefabName, out Entity prefabEntity, out PrefabBase prefab)
+-                && !TryFindPrefabByName(TreePrefabQuery, prefabName, out prefabEntity, out prefab))
++                && !TryFindPrefabByName(TreePrefabQuery, prefabName, out prefabEntity, out prefab)
++                && !TryFindPrefabByName(InterchangePrefabQuery, prefabName, out prefabEntity, out prefab))
+             {
+-                return BridgeResponse.Error(404, $"unknown building/tree prefab '{prefabName}'; search via /prefabs?category=building|tree&query=...");
++                return BridgeResponse.Error(404, $"unknown building/tree/interchange prefab '{prefabName}'; search via /prefabs?category=building|tree|interchange&query=...");
+             }
+             if (IsLocked(prefabEntity) && !IsForced(request))
+             {
+@@ -311,6 +332,7 @@ namespace CS2MCP
+                 position.y = TerrainUtils.SampleHeight(ref heightData, position);
+             }
+             quaternion rotation = quaternion.RotateY(math.radians(rotationDegrees));
++            request.PreviewNotes = new { prefab = prefab.name, position = new { x = position.x, y = position.y, z = position.z }, rotationDegrees };
+ 
+             BridgeToolSystem tool = World.GetOrCreateSystemManaged<BridgeToolSystem>();
+             if (!tool.TryQueuePlacement(prefabEntity, prefab, position, rotation, request))
+diff --git a/CS2MCP.Bridge/RequestHandlers.Facts.cs b/CS2MCP.Bridge/RequestHandlers.Facts.cs
+index 018ba8df648e33ac29b207f565f176092ff40863..b7e2748e8602c3f89575ac53d2969d390b50a270 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Facts.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Facts.cs
+@@ -158,16 +158,24 @@ namespace CS2MCP
+             return new { x = FactNumber(position.x, 1), y = FactNumber(position.y, 1), z = FactNumber(position.z, 1) };
+         }
+ 
++        /// <summary>The city already exists while the loading screen is up, but its data is not filled yet.</summary>
++        private static bool IsSaveLoading(out BridgeResponse error)
++        {
++            error = Game.SceneFlow.GameManager.instance.isGameLoading
++                ? BridgeResponse.Error(409, "the save is still loading; read again once the city is on screen")
++                : null;
++            return error != null;
++        }
++
+         private BridgeResponse GetCityFacts(BridgeRequest request)
+         {
+             if (!TryGetCity(out Entity city, out BridgeResponse error))
+             {
+                 return error;
+             }
+-            // The city already exists while the loading screen is up, but its counters are not filled yet.
+-            if (Game.SceneFlow.GameManager.instance.isGameLoading)
++            if (IsSaveLoading(out error))
+             {
+-                return BridgeResponse.Error(409, "the save is still loading; read again once the city is on screen");
++                return error;
+             }
+ 
+             List<FactSection> selected = FactSections;
+diff --git a/CS2MCP.Bridge/RequestHandlers.Grid.cs b/CS2MCP.Bridge/RequestHandlers.Grid.cs
+index 9480b48c4b0a3965bfa8a4181e244664ba1a0d5f..29943d08cc31e356d920094e594ff2aeec11af48 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Grid.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Grid.cs
+@@ -293,6 +293,7 @@ namespace CS2MCP
+                 Zones = zoneRects,
+                 Exclusions = exclusions,
+                 Force = IsForced(request),
++                AllowDemolish = request.TryGetBool("allowDemolish", out bool allowDemolish) && allowDemolish,
+                 Snap = snap,
+                 GapSeconds = gapSeconds,
+             };
+diff --git a/CS2MCP.Bridge/RequestHandlers.NetReplace.cs b/CS2MCP.Bridge/RequestHandlers.NetReplace.cs
+index d4ed270186f6b509fb193df5fd3c6c7e18046a1e..9c7e8be93e0a174bbbefb48ee19a7f2f6040b1c5 100644
+--- a/CS2MCP.Bridge/RequestHandlers.NetReplace.cs
++++ b/CS2MCP.Bridge/RequestHandlers.NetReplace.cs
+@@ -149,6 +149,7 @@ namespace CS2MCP
+                 return BridgeResponse.Json(new
+                 {
+                     dryRun = true,
++                    gameValidated = false,
+                     prefab = prefab.name,
+                     family = targetFamily,
+                     wouldReplace = plan.Count,
+@@ -162,6 +163,7 @@ namespace CS2MCP
+             }
+             BridgeRoadToolSystem tool = World.GetOrCreateSystemManaged<BridgeRoadToolSystem>();
+             bool invert = request.TryGetBool("invert", out bool rawInvert) && rawInvert;
++            request.PreviewNotes = new { prefab = prefab.name, family = targetFamily, invert, nets = plan };
+             if (!tool.TryQueueReplace(edges.ToArray(), prefabEntity, prefab, invert, request))
+             {
+                 return BridgeResponse.Error(409, "another road operation is in progress, retry shortly");
+diff --git a/CS2MCP.Bridge/RequestHandlers.OutsideConnections.cs b/CS2MCP.Bridge/RequestHandlers.OutsideConnections.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..eb9c76bdca4239b4281f6d5fffce6f6a5e6dbb55
+--- /dev/null
++++ b/CS2MCP.Bridge/RequestHandlers.OutsideConnections.cs
+@@ -0,0 +1,92 @@
++using System.Collections.Generic;
++using Game.Common;
++using Game.Prefabs;
++using Game.Tools;
++using Unity.Collections;
++using Unity.Entities;
++
++namespace CS2MCP
++{
++    /// <summary>
++    /// Outside connections: where roads, rails, ship and air routes, power lines and
++    /// pipes leave the map. The game keeps two components of the same name:
++    /// Game.Objects.OutsideConnection on the connection objects listed here, and
++    /// Game.Net.OutsideConnection on the network node (and lanes) such an object
++    /// belongs to. Air and ship connections have no node. Read-only.
++    /// </summary>
++    public sealed partial class RequestHandlers
++    {
++        private static readonly OutsideConnectionTransferType[] kOutsideTransferTypes =
++        {
++            OutsideConnectionTransferType.Road, OutsideConnectionTransferType.Train,
++            OutsideConnectionTransferType.Air, OutsideConnectionTransferType.Ship,
++        };
++
++        private BridgeResponse ListOutsideConnections()
++        {
++            if (!TryGetCity(out _, out BridgeResponse error) || IsSaveLoading(out error))
++            {
++                return error;
++            }
++            var items = new List<object>();
++            EntityQuery query = FactQuery("outsideConnections",
++                new[]
++                {
++                    ComponentType.ReadOnly<Game.Objects.OutsideConnection>(),
++                    ComponentType.ReadOnly<Game.Objects.Transform>(),
++                    ComponentType.ReadOnly<PrefabRef>(),
++                },
++                new[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() });
++            using (NativeArray<Entity> connections = query.ToEntityArray(Allocator.Temp))
++            {
++                foreach (Entity connection in connections)
++                {
++                    Entity owner = EntityManager.HasComponent<Owner>(connection)
++                        ? EntityManager.GetComponentData<Owner>(connection).m_Owner
++                        : Entity.Null;
++                    items.Add(new
++                    {
++                        entity = FactEntity(connection),
++                        prefab = PrefabNameOf(connection),
++                        types = OutsideConnectionTypes(connection),
++                        position = FactPosition(connection),
++                        node = EntityManager.HasComponent<Game.Net.Node>(owner) ? FactEntity(owner) : null,
++                    });
++                }
++            }
++            return BridgeResponse.Json(new
++            {
++                count = items.Count,
++                items,
++                note = "where networks and routes leave the map; node = the network node to build from (cs2_road_graph junction id), " +
++                       "null for connections without one, such as air and ship routes",
++            });
++        }
++
++        private List<string> OutsideConnectionTypes(Entity connection)
++        {
++            var types = new List<string>();
++            Entity prefab = EntityManager.GetComponentData<PrefabRef>(connection).m_Prefab;
++            if (EntityManager.HasComponent<OutsideConnectionData>(prefab))
++            {
++                OutsideConnectionTransferType transfers = EntityManager.GetComponentData<OutsideConnectionData>(prefab).m_Type;
++                foreach (OutsideConnectionTransferType type in kOutsideTransferTypes)
++                {
++                    if ((transfers & type) != 0)
++                    {
++                        types.Add(type.ToString());
++                    }
++                }
++            }
++            if (EntityManager.HasComponent<Game.Objects.ElectricityOutsideConnection>(connection))
++            {
++                types.Add("ElectricityLine");
++            }
++            if (EntityManager.HasComponent<Game.Objects.WaterPipeOutsideConnection>(connection))
++            {
++                types.Add("WaterPipe");
++            }
++            return types;
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/RequestHandlers.Perception.cs b/CS2MCP.Bridge/RequestHandlers.Perception.cs
+index 2687a7c92a83d5168705b8b024dfb12ac5179cd3..08b885f9cbbb2c287694e582a7bc66b8f77fa2e2 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Perception.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Perception.cs
+@@ -1,5 +1,6 @@
+ using System;
+ using System.Collections.Generic;
++using Colossal.Mathematics;
+ using Game;
+ using Game.Notifications;
+ using Game.Prefabs;
+@@ -130,6 +131,13 @@ namespace CS2MCP
+             int resolution = request.TryGetInt("resolution", out int rawResolution)
+                 ? math.clamp(rawResolution, 16, 256)
+                 : 64;
++            if (!TryGetTerrainWindow(request, out Bounds2? window, out error))
++            {
++                return error;
++            }
++            float2 origin = window?.min ?? new float2(-kWorldHalfSize, -kWorldHalfSize);
++            // At 8 m cells a 0.1 m step already shifts the slope by more than a percentage point.
++            int heightDigits = window.HasValue ? 2 : 1;
+ 
+             TerrainSystem terrain = World.GetOrCreateSystemManaged<TerrainSystem>();
+             TerrainHeightData heightData = terrain.GetHeightData();
+@@ -137,22 +145,35 @@ namespace CS2MCP
+             WaterSurfaceData<SurfaceWater> surfaceData = water.GetSurfaceData(out JobHandle waterDeps);
+             waterDeps.Complete();
+ 
+-            float step = kWorldHalfSize * 2f / resolution;
++            float step = (window.HasValue ? window.Value.max.x - window.Value.min.x : kWorldHalfSize * 2f) / resolution;
+             var heights = new List<float>(resolution * resolution);
+             var waterDepths = new List<float>(resolution * resolution);
+             for (int row = 0; row < resolution; row++)
+             {
+-                float worldZ = -kWorldHalfSize + (row + 0.5f) * step;
++                float worldZ = origin.y + (row + 0.5f) * step;
+                 for (int col = 0; col < resolution; col++)
+                 {
+-                    float worldX = -kWorldHalfSize + (col + 0.5f) * step;
++                    float worldX = origin.x + (col + 0.5f) * step;
+                     var samplePosition = new float3(worldX, 0f, worldZ);
+-                    heights.Add((float)Math.Round(TerrainUtils.SampleHeight(ref heightData, samplePosition), 1));
++                    heights.Add((float)Math.Round(TerrainUtils.SampleHeight(ref heightData, samplePosition), heightDigits));
+                     float depth = WaterUtils.SampleDepth(ref surfaceData, samplePosition);
+                     waterDepths.Add(depth > 0.05f ? (float)Math.Round(depth, 1) : 0f);
+                 }
+             }
+ 
++            if (window.HasValue)
++            {
++                Bounds2 bounds = window.Value;
++                return BridgeResponse.Json(new
++                {
++                    window = new { x0 = bounds.min.x, z0 = bounds.min.y, x1 = bounds.max.x, z1 = bounds.max.y },
++                    resolution,
++                    cellSize = step,
++                    note = "row-major: index = row*resolution + col; world x = x0+(col+0.5)*cellSize, world z = z0+(row+0.5)*cellSize; heights in meters; waterDepths > 0 marks rivers/lakes/sea",
++                    heights,
++                    waterDepths,
++                });
++            }
+             return BridgeResponse.Json(new
+             {
+                 resolution,
+@@ -165,6 +186,46 @@ namespace CS2MCP
+             });
+         }
+ 
++        /// <summary>Optional ?x0&z0&x1&z1 square; window stays null when none of the four is given.</summary>
++        private static bool TryGetTerrainWindow(BridgeRequest request, out Bounds2? window, out BridgeResponse error)
++        {
++            window = null;
++            error = null;
++            bool requested = false;
++            foreach (string key in new[] { "x0", "z0", "x1", "z1" })
++            {
++                requested |= request.Query.ContainsKey(key);
++            }
++            if (!requested)
++            {
++                return true;
++            }
++            if (!(request.TryGetFloat("x0", out float x0) & request.TryGetFloat("z0", out float z0)
++                & request.TryGetFloat("x1", out float x1) & request.TryGetFloat("z1", out float z1)))
++            {
++                error = BridgeResponse.Error(400, "a window needs all of x0, z0, x1 and z1 as numbers");
++                return false;
++            }
++            // Written so that NaN fails too.
++            if (!(x1 - x0 >= 64f && z1 - z0 >= 64f && math.abs((x1 - x0) - (z1 - z0)) <= 1f))
++            {
++                error = BridgeResponse.Error(400, "the window must be a square of at least 64 m with x0 < x1 and z0 < z1");
++                return false;
++            }
++            // Past the edge the samplers repeat the border cells instead of failing.
++            if (x0 < -kWorldHalfSize || z0 < -kWorldHalfSize || x1 > kWorldHalfSize || z1 > kWorldHalfSize)
++            {
++                error = BridgeResponse.Error(400, $"the window must lie inside the map (-{kWorldHalfSize} to {kWorldHalfSize})");
++                return false;
++            }
++            if (IsSaveLoading(out error))
++            {
++                return false;
++            }
++            window = new Bounds2(new float2(x0, z0), new float2(x1, z1));
++            return true;
++        }
++
+         private BridgeResponse GetGridMap(BridgeRequest request)
+         {
+             if (!TryGetCity(out _, out BridgeResponse error))
+diff --git a/CS2MCP.Bridge/RequestHandlers.Placement.cs b/CS2MCP.Bridge/RequestHandlers.Placement.cs
+index e87ab4a824498dfda25decb88813538eb3fdff8c..d607d0f91cb5ac7dcdd952bedd32c70f7ac87202 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Placement.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Placement.cs
+@@ -1,9 +1,11 @@
+ using System.Collections.Generic;
++using Colossal.Entities;
+ using Game.Net;
+ using Game.Objects;
+ using Game.Prefabs;
+ using Game.Simulation;
+ using Game.Tools;
++using Game.UI.InGame;
+ using Unity.Entities;
+ using Unity.Jobs;
+ using Unity.Mathematics;
+@@ -28,9 +30,10 @@ namespace CS2MCP
+                 return BridgeResponse.Error(400, "provide ?name=<prefab name>");
+             }
+             if (!TryFindPrefabByName(BuildingPrefabQuery, name, out Entity prefabEntity, out PrefabBase prefab)
+-                && !TryFindPrefabByName(NetPrefabQuery, name, out prefabEntity, out prefab))
++                && !TryFindPrefabByName(NetPrefabQuery, name, out prefabEntity, out prefab)
++                && !TryFindPrefabByName(InterchangePrefabQuery, name, out prefabEntity, out prefab))
+             {
+-                return BridgeResponse.Error(404, $"no building or network prefab named '{name}'");
++                return BridgeResponse.Error(404, $"no building, network or interchange prefab named '{name}'");
+             }
+             object building = null;
+             if (EntityManager.HasComponent<BuildingData>(prefabEntity))
+@@ -98,7 +101,7 @@ namespace CS2MCP
+                     segmentLength,
+                 };
+             }
+-            return BridgeResponse.Json(new
++            var info = BridgeResponse.Json(new
+             {
+                 name = prefab.name,
+                 type = prefab.GetType().Name,
+@@ -107,9 +110,122 @@ namespace CS2MCP
+                 geometry,
+                 placement,
+                 network,
++                service = ServiceInfo(prefabEntity),
+                 note = "lot = the building's footprint in 8 m cells (x = width along its front, depth = z); " +
+-                       "placement flags tell where it can go (Shoreline = on the water's edge, use cs2_place_shoreline).",
++                       "placement flags tell where it can go (Shoreline = on the water's edge, use cs2_place_shoreline). " +
++                       "service lists only what the prefab has, in the build panel's units: electricityMw (the most it can reach; " +
++                       "wind, solar, water and fuel can hold it lower), transformerMw, batteryMwh; waterCapacity and sewageCapacity " +
++                       "in m3/month; purification in percent; garbageCapacity in kg (left out when the storage is the landfill " +
++                       "area), garbageProcessing in kg/month; coverageRange in meters along roads; upkeep in money/month at the " +
++                       "current service budget, without fuel and materials. Raw = the game's own number, no unit shown to players. " +
++                       "netEnds (interchanges only) = the open road ends in meters from the center, before rotation; placed at " +
++                       "(X, Z) with rotation r an end is at X + x*cos(r) + z*sin(r), Z - x*sin(r) + z*cos(r).",
+             });
++            return EntityManager.HasComponent<AssetStampData>(prefabEntity) ? info.With("netEnds", StampNetEnds(prefabEntity)) : info;
++        }
++
++        /// <summary>
++        /// 预制立交可接续的路端。只属于一段路的节点，游戏加载预制件时就标成 m_Snapping
++        /// （ObjectInitializeSystem.InitializeSubNetsJob），放置时节点就落在曲线端点上。
++        /// </summary>
++        private List<object> StampNetEnds(Entity prefabEntity)
++        {
++            var ends = new List<object>();
++            if (!EntityManager.HasBuffer<Game.Prefabs.SubNet>(prefabEntity)) return ends;
++            foreach (Game.Prefabs.SubNet net in EntityManager.GetBuffer<Game.Prefabs.SubNet>(prefabEntity, isReadOnly: true))
++            {
++                // 首尾同号的是单个节点，不是路端。
++                if (net.m_NodeIndex.x == net.m_NodeIndex.y) continue;
++                if (net.m_Snapping.x) ends.Add(new { x = net.m_Curve.a.x, z = net.m_Curve.a.z });
++                if (net.m_Snapping.y) ends.Add(new { x = net.m_Curve.d.x, z = net.m_Curve.d.z });
++            }
++            return ends;
++        }
++
++
++        /// <summary>
++        /// Capacity and running figures of a service building, read from the same prefab components and with the same
++        /// conversions as the build panel (PrefabUISystem). Null when the prefab has none of them.
++        /// </summary>
++        private Dictionary<string, object> ServiceInfo(Entity prefab)
++        {
++            var service = new Dictionary<string, object>();
++            var powerOutput = new PrefabUISystem.PowerProductionBinder();
++            if (powerOutput.Matches(EntityManager, prefab))
++            {
++                powerOutput.GetValue(EntityManager, prefab, out _, out int maxOutput, out _);
++                service["electricityMw"] = FactNumber(maxOutput / (double)kPowerUnitsPerMegawatt);
++            }
++            var transformer = new PrefabUISystem.TransformerCapacityBinder();
++            if (transformer.Matches(EntityManager, prefab))
++            {
++                service["transformerMw"] = FactNumber(transformer.GetValue(EntityManager, prefab) / (double)kPowerUnitsPerMegawatt);
++            }
++            if (EntityManager.TryGetComponent(prefab, out BatteryData battery))
++            {
++                service["batteryMwh"] = FactNumber(battery.m_Capacity / (double)kPowerUnitsPerMegawatt);
++            }
++            if (EntityManager.TryGetComponent(prefab, out SewageOutletData sewage))
++            {
++                service["sewageCapacity"] = sewage.m_Capacity;
++                service["purification"] = (int)math.round(100f * sewage.m_Purification);
++            }
++            if (EntityManager.TryGetComponent(prefab, out WaterPumpingStationData pump))
++            {
++                service["waterCapacity"] = pump.m_Capacity;
++                service["purification"] = (int)math.round(100f * pump.m_Purification);
++            }
++            if (EntityManager.TryGetComponent(prefab, out SchoolData school))
++            {
++                service["studentCapacity"] = school.m_StudentCapacity;
++                service["educationLevel"] = (int)school.m_EducationLevel;
++            }
++            if (EntityManager.TryGetComponent(prefab, out HospitalData hospital))
++            {
++                service["patientCapacity"] = hospital.m_PatientCapacity;
++                service["ambulances"] = hospital.m_AmbulanceCapacity;
++            }
++            if (EntityManager.TryGetComponent(prefab, out GarbageFacilityData garbage))
++            {
++                if (garbage.m_GarbageCapacity > 0)
++                {
++                    service["garbageCapacity"] = garbage.m_GarbageCapacity;
++                }
++                service["garbageProcessing"] = garbage.m_ProcessingSpeed;
++                service["garbageTrucks"] = garbage.m_VehicleCapacity;
++            }
++            if (EntityManager.TryGetComponent(prefab, out CoverageData coverage))
++            {
++                service["coverageService"] = coverage.m_Service.ToString();
++                service["coverageRange"] = FactNumber(coverage.m_Range);
++                service["coverageCapacityRaw"] = FactNumber(coverage.m_Capacity);
++            }
++            if (EntityManager.TryGetComponent(prefab, out WorkplaceData workplace))
++            {
++                service["maxWorkers"] = workplace.m_MaxWorkers;
++            }
++            if (EntityManager.TryGetComponent(prefab, out PollutionData pollution))
++            {
++                service["groundPollutionRaw"] = FactNumber(pollution.m_GroundPollution);
++                service["airPollutionRaw"] = FactNumber(pollution.m_AirPollution);
++                service["noisePollutionRaw"] = FactNumber(pollution.m_NoisePollution);
++            }
++            if (EntityManager.HasBuffer<ServiceUpkeepData>(prefab))
++            {
++                EntityQuery budgets = FactQuery("prefab.serviceBudget", new[] { ComponentType.ReadOnly<ServiceBudgetData>() });
++                Entity budget = budgets.IsEmptyIgnoreFilter ? Entity.Null : budgets.GetSingletonEntity();
++                DynamicBuffer<ServiceUpkeepData> costs = EntityManager.GetBuffer<ServiceUpkeepData>(prefab, isReadOnly: true);
++                int upkeep = 0;
++                for (int i = 0; i < costs.Length; i++)
++                {
++                    if (costs[i].m_Upkeep.m_Resource == Game.Economy.Resource.Money)
++                    {
++                        upkeep += CityServiceUpkeepSystem.CalculateUpkeep(costs[i].m_Upkeep.m_Amount, prefab, budget, EntityManager);
++                    }
++                }
++                service["upkeep"] = upkeep;
++            }
++            return service.Count > 0 ? service : null;
+         }
+ 
+         /// <summary>
+@@ -184,6 +300,7 @@ namespace CS2MCP
+                 return BridgeResponse.Json(new
+                 {
+                     dryRun = true,
++                    gameValidated = false,
+                     prefab = prefab.name,
+                     position = new { x = position.x, y = position.y, z = position.z },
+                     rotationDegrees,
+@@ -195,6 +312,7 @@ namespace CS2MCP
+             {
+                 return error;
+             }
++            request.PreviewNotes = new { prefab = prefab.name, position = new { x = position.x, y = position.y, z = position.z }, rotationDegrees };
+             BridgeToolSystem tool = World.GetOrCreateSystemManaged<BridgeToolSystem>();
+             if (!tool.TryQueuePlacement(prefabEntity, prefab, position, rotation, request))
+             {
+@@ -389,12 +507,13 @@ namespace CS2MCP
+             };
+             if (dryRun)
+             {
+-                return BridgeResponse.Json(new { dryRun = true, prefab = prefab.name, computed });
++                return BridgeResponse.Json(new { dryRun = true, gameValidated = false, prefab = prefab.name, computed });
+             }
+             if (TransitToolsBusy(out error))
+             {
+                 return error;
+             }
++            request.PreviewNotes = new { prefab = prefab.name, computed };
+             BridgeToolSystem tool = World.GetOrCreateSystemManaged<BridgeToolSystem>();
+             if (!tool.TryQueuePlacement(prefabEntity, prefab, position, rotation, request))
+             {
+diff --git a/CS2MCP.Bridge/RequestHandlers.Preview.cs b/CS2MCP.Bridge/RequestHandlers.Preview.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d9052c0df4da9150d6af570671cee4650696c1df
+--- /dev/null
++++ b/CS2MCP.Bridge/RequestHandlers.Preview.cs
+@@ -0,0 +1,69 @@
++using System;
++using System.Collections.Generic;
++using Game.SceneFlow;
++using Game.Simulation;
++
++namespace CS2MCP
++{
++    /// <summary>
++    /// /build/preview/*：让游戏生成并校验一次操作，读结果后丢弃。用独立路由而不是给原路由加参数，
++    /// 是因为旧 DLL 会忽略不认识的参数并真建，而不认识的路由只会回 404。
++    /// </summary>
++    public sealed partial class RequestHandlers
++    {
++        private const string kPreviewPrefix = "/build/preview/";
++
++        // 只能收“把同一个 request 交给支持预演的工具”的处理函数；另建代理 request 的（划片重画、批量路网）会丢掉预演标记而真建。
++        private static readonly Dictionary<string, string> kPreviewOperations = new Dictionary<string, string>(StringComparer.Ordinal)
++        {
++            ["/build/place"] = "place_building",
++            ["/build/place/roadside"] = "place_roadside",
++            ["/build/place/shoreline"] = "place_shoreline",
++            ["/build/road"] = "build_road",
++            ["/build/road/connect"] = "connect_road",
++            ["/build/road/replace"] = "replace_road",
++            ["/build/net/replace"] = "replace_net",
++            ["/build/upgrade"] = "upgrade_road",
++            ["/build/demolish"] = "demolish",
++            ["/build/zone"] = "zone_area",
++        };
++
++        // 自己处理 dryRun 的旧路由，只计算位置或计划，不经游戏校验。
++        private static readonly HashSet<string> kPlanOnlyDryRunRoutes = new HashSet<string>(StringComparer.Ordinal)
++        {
++            "/build/place/roadside", "/build/place/shoreline", "/build/road/connect", "/build/net/replace",
++            "/build/specialized-area", "/build/grid",
++        };
++
++        private BridgeResponse HandlePreview(BridgeRequest request)
++        {
++            string route = "/build/" + request.Path.Substring(kPreviewPrefix.Length);
++            if (!kPreviewOperations.TryGetValue(route, out string operation))
++            {
++                return BridgeResponse.Error(404, $"no game-validated preview for {route}; nothing was built");
++            }
++            if (!TryGetCity(out _, out BridgeResponse error)) return error;
++            if (GameManager.instance.isGameLoading) return BridgeResponse.Error(409, "the game is loading; nothing was built");
++            if (World.GetOrCreateSystemManaged<SimulationSystem>().selectedSpeed > 0f)
++            {
++                return BridgeResponse.Error(409, "preview_requires_pause: pause the simulation first; nothing was built");
++            }
++            if (TransitToolsBusy(out error)) return error;
++            if (World.GetOrCreateSystemManaged<BridgeGridBuilderSystem>().HasPendingWork)
++            {
++                return BridgeResponse.Error(409, "a grid job is running; nothing was built");
++            }
++            request.Query.Remove("dryRun");
++            request.PreviewOperation = operation;
++            request.Path = route;
++            return Handle(request);
++        }
++
++        /// <summary>不支持 dryRun 的写路由过去会忽略它并真做，这里直接拒绝。</summary>
++        private static bool RefusesDryRun(BridgeRequest request)
++        {
++            return HttpBridgeServer.IsMutatingPath(request.Path) && !kPlanOnlyDryRunRoutes.Contains(request.Path)
++                && request.TryGetBool("dryRun", out bool dryRun) && dryRun;
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/RequestHandlers.Roads.cs b/CS2MCP.Bridge/RequestHandlers.Roads.cs
+index fa57b88c7372ac39c0fc4ac73176eea7f656e1e9..73ebcd084984987ec624234c24220bfe4198dac0 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Roads.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Roads.cs
+@@ -98,14 +98,17 @@ namespace CS2MCP
+             bezier.a = start.Position;
+             bezier.d = end.Position;
+ 
++            var startPoint = new { x = start.Position.x, y = start.Position.y, z = start.Position.z };
++            var endPoint = new { x = end.Position.x, y = end.Position.y, z = end.Position.z };
+             if (request.TryGetBool("dryRun", out bool dryRun) && dryRun)
+             {
+                 return BridgeResponse.Json(new
+                 {
+                     dryRun = true,
++                    gameValidated = false,
+                     prefab = prefab.name,
+-                    start = new { x = start.Position.x, y = start.Position.y, z = start.Position.z },
+-                    end = new { x = end.Position.x, y = end.Position.y, z = end.Position.z },
++                    start = startPoint,
++                    end = endPoint,
+                     length,
+                     note = "snapping preview only; nothing was built; game collision validation runs when applied",
+                 });
+@@ -114,6 +117,15 @@ namespace CS2MCP
+             {
+                 return error;
+             }
++            request.PreviewNotes = new
++            {
++                prefab = prefab.name,
++                start = startPoint,
++                end = endPoint,
++                startSnappedTo = DescribeSnap(start),
++                endSnappedTo = DescribeSnap(end),
++                length,
++            };
+             BridgeRoadToolSystem tool = World.GetOrCreateSystemManaged<BridgeRoadToolSystem>();
+             if (!tool.TryQueueBuild(prefabEntity, prefab, start, end, bezier, request))
+             {
+@@ -123,6 +135,17 @@ namespace CS2MCP
+             return null;
+         }
+ 
++        private object DescribeSnap(BridgeRoadToolSystem.BuildEnd end)
++        {
++            if (end.Entity == Entity.Null) return null;
++            return new
++            {
++                kind = EntityManager.HasComponent<Edge>(end.Entity) ? "segment (split)" : "junction",
++                index = end.Entity.Index,
++                version = end.Entity.Version,
++            };
++        }
++
+         /// <summary>
+         /// Snap like the road tool: the nearest junction of a compatible network
+         /// within the snap distance, else the nearest compatible segment (split
+diff --git a/CS2MCP.Bridge/RequestHandlers.SpecializedArea.cs b/CS2MCP.Bridge/RequestHandlers.SpecializedArea.cs
+index 36d40ffb7171fbbe53f34e640d376ebffe11d54e..90b6042f29e9c06fbc45b4522a075e1d838bf23d 100644
+--- a/CS2MCP.Bridge/RequestHandlers.SpecializedArea.cs
++++ b/CS2MCP.Bridge/RequestHandlers.SpecializedArea.cs
+@@ -294,6 +294,11 @@ namespace CS2MCP
+             }
+             if (request.Query.ContainsKey("points"))
+             {
++                // 重画没有预演；dryRun 只在放置时计算位置，不能让它在这里被忽略而真改。
++                if (request.TryGetBool("dryRun", out bool reshapeDryRun) && reshapeDryRun)
++                {
++                    return BridgeResponse.Error(400, "redrawing an area (points=) has no dryRun; nothing was changed");
++                }
+                 return ReshapeSpecializedArea(request);
+             }
+             if (request.Query.ContainsKey("area") || request.Query.ContainsKey("building"))
+@@ -400,6 +405,7 @@ namespace CS2MCP
+                 return BridgeResponse.Json(new
+                 {
+                     dryRun = true,
++                    gameValidated = false,
+                     prefab = placeholder.Name,
+                     attachedBuilding = attachmentName,
+                     position = new { x = position.x, y = position.y, z = position.z },
+diff --git a/CS2MCP.Bridge/RequestHandlers.ToolStatus.cs b/CS2MCP.Bridge/RequestHandlers.ToolStatus.cs
+index 61660c5be254a836ccb96e0a252615697fd1a8c9..8c2bab4ffb028f920132c7f99d558b5c7e8f2409 100644
+--- a/CS2MCP.Bridge/RequestHandlers.ToolStatus.cs
++++ b/CS2MCP.Bridge/RequestHandlers.ToolStatus.cs
+@@ -19,6 +19,10 @@ namespace CS2MCP
+                 tools = watchdog.Describe(),
+                 watchdogReactivations = watchdog.Reactivations,
+                 lastReactivated = watchdog.LastReactivated,
++                residue = World.GetOrCreateSystemManaged<BridgeToolSystem>().DescribeResidue(),
++                residueNote = "counts of preview entities left in the world. errorMarkers must be 0 while no tool is working: a leftover " +
++                              "Warning marker gets that object demolished by the next apply. temp and definitions may be nonzero when a " +
++                              "game tool is active (the default tool keeps them for the hovered or selected object).",
+             });
+         }
+     }
+diff --git a/CS2MCP.Bridge/RequestHandlers.Traffic.cs b/CS2MCP.Bridge/RequestHandlers.Traffic.cs
+index ed78c7b15acade9bc40827df5451303289f99093..869ae5136c1c22c868007c0a4aa56ab1617a6db3 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Traffic.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Traffic.cs
+@@ -3,6 +3,7 @@ using Colossal.Mathematics;
+ using Game.Common;
+ using Game.Net;
+ using Game.Tools;
++using Newtonsoft.Json.Linq;
+ using Unity.Collections;
+ using Unity.Entities;
+ using Unity.Mathematics;
+@@ -35,8 +36,18 @@ namespace CS2MCP
+             public float3 PositionSum;
+         }
+ 
++        private struct TrafficJunction
++        {
++            public Entity Node;
++            public float3 Position;
++            public int RoadsConnected;
++            public float Distance;
++        }
++
+         // Road.m_TrafficFlowDistance0 + 1 to the road info panel's volume scale (16 * 4 / 24).
+         private const float kTrafficVolumeScale = 2.666667f;
++        // From this Bottleneck.m_Timer on, TrafficBottleneckSystem shows the traffic jam icon.
++        private const byte kJamIconTimer = 20;
+ 
+         private EntityQuery m_CityTrafficQuery;
+         private bool m_CityTrafficQueryCreated;
+@@ -136,6 +147,19 @@ namespace CS2MCP
+             float2 center = new float2(x, z);
+             int limit = request.TryGetInt("limit", out int rawLimit) ? math.clamp(rawLimit, 1, 200) : 25;
+             float minVolume = request.TryGetFloat("minVolume", out float rawMinVolume) ? math.max(rawMinVolume, 0f) : 1f;
++            bool wantJunctions = request.TryGetBool("junctions", out bool rawJunctions) && rawJunctions;
++            int junctionLimit = request.TryGetInt("junctionLimit", out int rawJunctionLimit) ? math.clamp(rawJunctionLimit, 1, 1000) : 200;
++            if (wantJunctions)
++            {
++                if (!hasCenter)
++                {
++                    return BridgeResponse.Error(400, "junctions=true needs ?x=&z= (and optionally radius, junctionLimit)");
++                }
++                if (IsSaveLoading(out error))
++                {
++                    return error;
++                }
++            }
+ 
+             // City-wide averages, computed like TrafficFlowSystem.RefreshCityTrafficAverages.
+             float4 flowSum = float4.zero;
+@@ -221,19 +245,24 @@ namespace CS2MCP
+ 
+             // Bottleneck lanes, grouped by the road edge or intersection that owns them.
+             var groups = new Dictionary<Entity, BottleneckGroup>();
++            var jamIconOwners = new HashSet<Entity>();
+             int bottleneckLanes = 0;
+             using (NativeArray<Entity> lanes = BottleneckLaneQuery.ToEntityArray(Allocator.Temp))
+             {
+                 foreach (Entity lane in lanes)
+                 {
+                     Bottleneck bottleneck = EntityManager.GetComponentData<Bottleneck>(lane);
++                    Entity owner = EntityManager.GetComponentData<Owner>(lane).m_Owner;
++                    if (bottleneck.m_Timer >= kJamIconTimer)
++                    {
++                        jamIconOwners.Add(owner);
++                    }
+                     Bezier4x3 laneCurve = EntityManager.GetComponentData<Curve>(lane).m_Bezier;
+                     float3 position = MathUtils.Position(laneCurve, bottleneck.m_Position / 255f);
+                     if (hasCenter && math.distance(position.xz, center) > radius)
+                     {
+                         continue;
+                     }
+-                    Entity owner = EntityManager.GetComponentData<Owner>(lane).m_Owner;
+                     if (!groups.TryGetValue(owner, out BottleneckGroup group))
+                     {
+                         group = new BottleneckGroup();
+@@ -265,7 +294,7 @@ namespace CS2MCP
+                 });
+             }
+ 
+-            return BridgeResponse.Json(new
++            var report = new
+             {
+                 cityTrafficFlowPercent = (int)math.round(math.csum(flowSum) / divisor),
+                 cityTrafficVolume = (int)math.round(math.csum(volumeSum) / divisor),
+@@ -280,7 +309,163 @@ namespace CS2MCP
+                        "and road panel show it; flowByPeriod = the four daily periods; volume uses the road panel's scale; " +
+                        "bottlenecks = lanes the game flags as traffic bottlenecks (the red car icons), grouped by road or " +
+                        "intersection. Values update 32 times per in-game day, so let the simulation run between checks.",
+-            });
++            };
++            if (!wantJunctions)
++            {
++                return BridgeResponse.Json(report);
++            }
++            JObject withJunctions = JObject.FromObject(report);
++            withJunctions["junctions"] = JObject.FromObject(JunctionTraffic(center, radius, junctionLimit, jamIconOwners));
++            withJunctions["junctionsNote"] =
++                "junctions = nodes where three or more roads meet, nearest first. displayIndex = the 0-100 value behind the " +
++                "traffic info view's road color (half the four-period average plus half the worst period); it is not a " +
++                "volume/capacity ratio and says nothing about spare capacity. approaches = each road's end at the junction, " +
++                "both directions together; inbound* = only the lanes driving toward the junction. Without any traffic the " +
++                "game reads 100, so check volume. jamIcon = the traffic jam icon is showing.";
++            return BridgeResponse.Json(withJunctions);
++        }
++
++        /// <summary>Same formula as the TrafficFlow branch of NetColorSystem.GetNetStatusColors, times 100.</summary>
++        private static float TrafficDisplayIndex(float4 flowSpeed)
++        {
++            return (math.csum(flowSpeed) * 0.125f + math.cmin(flowSpeed) * 0.5f) * 100f;
++        }
++
++        private static double?[] TrafficFlowPercents(float4 flowSpeed)
++        {
++            float4 percent = flowSpeed * 100f;
++            return new[] { FactNumber(percent.x, 1), FactNumber(percent.y, 1), FactNumber(percent.z, 1), FactNumber(percent.w, 1) };
++        }
++
++        private FactList JunctionTraffic(float2 center, float radius, int limit, HashSet<Entity> jamIconOwners)
++        {
++            var matches = new List<TrafficJunction>();
++            EntityQuery query = FactQuery("traffic.junctions",
++                new[] { ComponentType.ReadOnly<Node>(), ComponentType.ReadOnly<Road>(), ComponentType.ReadOnly<ConnectedEdge>() },
++                new[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() });
++            using (NativeArray<Entity> nodes = query.ToEntityArray(Allocator.Temp))
++            {
++                foreach (Entity node in nodes)
++                {
++                    float3 position = EntityManager.GetComponentData<Node>(node).m_Position;
++                    float distance = math.distance(position.xz, center);
++                    if (distance > radius)
++                    {
++                        continue;
++                    }
++                    // Counted like roadsConnected in RoadGraph, so both endpoints name the same junctions.
++                    int roadsConnected = 0;
++                    DynamicBuffer<ConnectedEdge> connected = EntityManager.GetBuffer<ConnectedEdge>(node, isReadOnly: true);
++                    for (int i = 0; i < connected.Length; i++)
++                    {
++                        if (EntityManager.HasComponent<Road>(connected[i].m_Edge))
++                        {
++                            roadsConnected++;
++                        }
++                    }
++                    if (roadsConnected >= 3)
++                    {
++                        matches.Add(new TrafficJunction { Node = node, Position = position, RoadsConnected = roadsConnected, Distance = distance });
++                    }
++                }
++            }
++            matches.Sort((a, b) => a.Distance != b.Distance ? a.Distance.CompareTo(b.Distance) : a.Node.Index.CompareTo(b.Node.Index));
++
++            var junctions = new FactList(limit);
++            foreach (TrafficJunction junction in matches)
++            {
++                junctions.Add(() => DescribeJunctionTraffic(junction, jamIconOwners));
++            }
++            return junctions;
++        }
++
++        private object DescribeJunctionTraffic(TrafficJunction junction, HashSet<Entity> jamIconOwners)
++        {
++            Entity node = junction.Node;
++            Road nodeRoad = EntityManager.GetComponentData<Road>(node);
++            float4 nodeFlow = NetUtils.GetTrafficFlowSpeed(nodeRoad);
++            var approaches = new List<object>();
++            DynamicBuffer<ConnectedEdge> connected = EntityManager.GetBuffer<ConnectedEdge>(node, isReadOnly: true);
++            for (int i = 0; i < connected.Length; i++)
++            {
++                Entity edge = connected[i].m_Edge;
++                if (!EntityManager.HasComponent<Road>(edge))
++                {
++                    continue;
++                }
++                Edge ends = EntityManager.GetComponentData<Edge>(edge);
++                bool nodeIsEnd = ends.m_End == node;
++                if (!nodeIsEnd && ends.m_Start != node)
++                {
++                    // Only passes by: the node joins this road somewhere along its length.
++                    continue;
++                }
++                approaches.Add(DescribeApproachTraffic(edge, nodeIsEnd, jamIconOwners.Contains(edge)));
++            }
++            return new
++            {
++                node = FactEntity(node),
++                position = new
++                {
++                    x = FactNumber(junction.Position.x, 1),
++                    y = FactNumber(junction.Position.y, 1),
++                    z = FactNumber(junction.Position.z, 1),
++                },
++                roadsConnected = junction.RoadsConnected,
++                trafficLights = EntityManager.HasComponent<TrafficLights>(node),
++                roundabout = EntityManager.HasComponent<Roundabout>(node),
++                flowByPeriod = TrafficFlowPercents(nodeFlow),
++                displayIndex = FactNumber(TrafficDisplayIndex(nodeFlow), 1),
++                volume = FactNumber(math.csum((nodeRoad.m_TrafficFlowDistance0 + nodeRoad.m_TrafficFlowDistance1) * kTrafficVolumeScale) * 0.25f, 1),
++                jamIcon = jamIconOwners.Contains(node),
++                approaches,
++            };
++        }
++
++        private object DescribeApproachTraffic(Entity edge, bool nodeIsEnd, bool jamIcon)
++        {
++            Road road = EntityManager.GetComponentData<Road>(edge);
++            float4 distance = nodeIsEnd ? road.m_TrafficFlowDistance1 : road.m_TrafficFlowDistance0;
++            float4 flow = NetUtils.GetTrafficFlowSpeed(nodeIsEnd ? road.m_TrafficFlowDuration1 : road.m_TrafficFlowDuration0, distance);
++
++            // Lanes whose driving direction ends at this junction. Sum first, then divide: averaging lane
++            // percentages would weigh an empty lane like a full one.
++            int inboundLanes = 0;
++            float4 inboundDuration = float4.zero;
++            float4 inboundDistance = float4.zero;
++            if (EntityManager.HasBuffer<SubLane>(edge))
++            {
++                DynamicBuffer<SubLane> lanes = EntityManager.GetBuffer<SubLane>(edge, isReadOnly: true);
++                for (int i = 0; i < lanes.Length; i++)
++                {
++                    Entity lane = lanes[i].m_SubLane;
++                    if (!EntityManager.HasComponent<LaneFlow>(lane) || !EntityManager.HasComponent<EdgeLane>(lane)
++                        || EntityManager.GetComponentData<EdgeLane>(lane).m_EdgeDelta.y != (nodeIsEnd ? 1f : 0f))
++                    {
++                        continue;
++                    }
++                    LaneFlow laneFlow = EntityManager.GetComponentData<LaneFlow>(lane);
++                    inboundLanes++;
++                    inboundDuration += laneFlow.m_Duration;
++                    inboundDistance += laneFlow.m_Distance;
++                }
++            }
++            float4 inboundFlow = NetUtils.GetTrafficFlowSpeed(inboundDuration, inboundDistance);
++            return new
++            {
++                road = FactEntity(edge),
++                prefab = PrefabNameOf(edge),
++                nodeIsEnd,
++                length = FactNumber(EntityManager.GetComponentData<Curve>(edge).m_Length, 1),
++                flowByPeriod = TrafficFlowPercents(flow),
++                displayIndex = FactNumber(TrafficDisplayIndex(flow), 1),
++                // The road's volume is the mean of its two ends, so one end counts double (as the volume view colors it).
++                volume = FactNumber(math.csum(distance * kTrafficVolumeScale * 2f) * 0.25f, 1),
++                inboundLanes,
++                inboundFlowByPeriod = inboundLanes > 0 ? TrafficFlowPercents(inboundFlow) : null,
++                inboundIndex = inboundLanes > 0 ? FactNumber(TrafficDisplayIndex(inboundFlow), 1) : null,
++                jamIcon,
++            };
+         }
+     }
+ }
+diff --git a/CS2MCP.Bridge/RequestHandlers.Vehicles.cs b/CS2MCP.Bridge/RequestHandlers.Vehicles.cs
+index dac2de8e97dda43fcf34f9b19bd3d3e5c46d8494..ea52f045b32c278f92d69998bd275920c132b664 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Vehicles.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Vehicles.cs
+@@ -437,6 +437,7 @@ namespace CS2MCP
+                         end = new { x = curve.m_Bezier.d.x, y = curve.m_Bezier.d.y, z = curve.m_Bezier.d.z },
+                         length = math.round(curve.m_Length),
+                         partOfBuilding = EntityManager.HasComponent<Owner>(edge),
++                        native = EntityManager.HasComponent<Native>(edge),
+                         flowPercent = flow,
+                         volume,
+                     });
+@@ -482,7 +483,7 @@ namespace CS2MCP
+                     partOfBuilding = EntityManager.HasComponent<Owner>(node),
+                     trafficLights = EntityManager.HasComponent<TrafficLights>(node),
+                     roundabout = EntityManager.HasComponent<Roundabout>(node),
+-                    outsideConnection = EntityManager.HasComponent<Game.Objects.OutsideConnection>(node),
++                    outsideConnection = EntityManager.HasComponent<Game.Net.OutsideConnection>(node),
+                 });
+             }
+ 
+@@ -495,7 +496,8 @@ namespace CS2MCP
+                 ["note"] = "roads = road segments (every network with nets=all) whose midpoint is in the area " +
+                            "(startNode/endNode are junction ids; one-way roads run from start to end); junctions = their " +
+                            "end nodes with how many segments meet there and whether they have traffic lights. " +
+-                           "partOfBuilding = owned by a building or asset (e.g. a station's own tracks). flowPercent/volume " +
++                           "partOfBuilding = owned by a building or asset (e.g. a station's own tracks). native = came with the map: the " +
++                           "game marks these when a new city starts, and drops the mark once the segment is upgraded or replaced. flowPercent/volume " +
+                            "as in cs2_traffic (roads only).",
+             };
+             if (curveItems != null)
+diff --git a/CS2MCP.Bridge/RequestHandlers.cs b/CS2MCP.Bridge/RequestHandlers.cs
+index 03fa287a058505cfc7b4876be7d8c8186340caed..1827ee1326089a02f9b1b09522dc02ccba64f199 100644
+--- a/CS2MCP.Bridge/RequestHandlers.cs
++++ b/CS2MCP.Bridge/RequestHandlers.cs
+@@ -52,6 +52,22 @@ namespace CS2MCP
+             if (TerraformActive && HttpBridgeServer.IsMutatingPath(request.Path))
+                 return BridgeResponse.Error(409, "a terrain operation owns the bridge write slot");
+ 
++            if (HttpBridgeServer.IsMutatingPath(request.Path)
++                && !PreviewVerdict.ValidDryRun(request.Query.TryGetValue("dryRun", out string rawDryRun), rawDryRun))
++            {
++                return BridgeResponse.Error(400, "dryRun must be true or false; nothing was changed");
++            }
++
++            if (request.Path.StartsWith(kPreviewPrefix, StringComparison.Ordinal))
++            {
++                return HandlePreview(request);
++            }
++            if (RefusesDryRun(request))
++            {
++                return BridgeResponse.Error(400, $"{request.Path} does not support dryRun; nothing was changed. " +
++                    "Game-validated previews are under /build/preview/");
++            }
++
+             switch (request.Path)
+             {
+                 case "/state":
+@@ -190,6 +206,8 @@ namespace CS2MCP
+                     return VehicleCensus(request);
+                 case "/city/road-graph":
+                     return RoadGraph(request);
++                case "/city/outside-connections":
++                    return ListOutsideConnections();
+                 case "/build/road/replace":
+                     return ReplaceRoad(request);
+                 case "/build/net/replace":
+diff --git a/README.CHS.md b/README.CHS.md
+index d5903436a12e9fb24286ed59594362e3aa8919d6..68a46c22f3615db9865f5f234d77a1919519f666 100644
+--- a/README.CHS.md
++++ b/README.CHS.md
+@@ -125,14 +125,14 @@ claude mcp add cs2 -- node <仓库路径>\mcp-server\dist\index.js
+ 
+ | 工具 | 说明 |
+ |---|---|
+-| `cs2_find_prefabs` | 按名称搜索建筑/道路/网络/树木预设 |
+-| `cs2_place_building` | 放置建筑/树木（地形高度自动采样、旋转可调、原生校验） |
++| `cs2_find_prefabs` | 按名称搜索建筑/道路/网络/树木/预制立交预设 |
++| `cs2_place_building` | 放置建筑/树木/预制立交（地形高度自动采样、旋转可调、原生校验）；立交回执带 `newNetEnds` |
+ | `cs2_build_road` | 任意网络段：直线 / `cx,cz` 曲线 / `e1,e2` 高程（高架桥、匝道） |
+ | `cs2_upgrade_road` | 道路升级：草地/树/宽人行道/隔音屏/停车位/路灯/中央绿化 |
+ | `cs2_set_junction_control` | 把路口设为红绿灯、无灯、全向停车或游戏默认（即路口工具的节点升级） |
+ | `cs2_replace_road` | 原地更换已有路段的道路类型（道路工具的替换模式）：拓宽高速、改为单行道 |
+ | `cs2_connect_road` | 修建两端吸附到已有路口或切分已有路段的道路/轨道（同道路工具的吸附），可抬高或下沉 |
+-| `cs2_prefab_info` | 建筑的占地、尺寸、放置规则与造价，或网络的宽度与层级 |
++| `cs2_prefab_info` | 建筑的占地、尺寸、放置规则与造价，网络的宽度与层级，或预制立交的尺寸与可接续路端 |
+ | `cs2_place_shoreline` | 在水岸放置港口、水泵等临水建筑，按游戏放置工具的方式吸附 |
+ | `cs2_place_roadside` | 把车站、车库或服务建筑紧贴路段放置并朝向道路 |
+ | `cs2_buildings_near` | 某点周围的建筑（类型、占地、朝向），用于找空位或确定要清理的对象 |
+@@ -152,10 +152,13 @@ claude mcp add cs2 -- node <仓库路径>\mcp-server\dist\index.js
+ 网格自动划区通过游戏的临时区块和应用流程完成，保留已占用格子与排除圈。
+ 状态中的 `cellsSubmitted` 表示提交的格子修改数，不代表建筑已经生长。
+ 切换城市后，旧网格任务会失败；建路结果不明确时不会自动重试，应先查看现场。
+-`cs2_connect_road dryRun=true` 仅预览吸附结果，不实际建路。
++`cs2_place_building`、`cs2_place_roadside`、`cs2_place_shoreline`、`cs2_build_road`、`cs2_connect_road`、`cs2_replace_road`、
++`cs2_replace_net`、`cs2_upgrade_road`、`cs2_demolish`、`cs2_zone_area` 传 `dryRun=true` 时，由暂停中的游戏生成并校验，读完结果即丢弃
++（`/build/preview/...`）。按 `verdict` 处理，不要只看 `ok`。`cs2_build_grid dryRun=true` 只算计划。
++会拆掉现有建筑的建造默认以 `would_demolish` 拒绝，传 `allowDemolish=true` 才继续。
+ 
+ 回归检查：在 `mcp-server` 目录执行 `npm test`；在仓库根目录执行
+-`pwsh -File tests/bridge-regressions.ps1` 检查网格规划，无需启动游戏。
++`pwsh -File tests/bridge-regressions.ps1` 检查网格规划和预演判定，无需启动游戏。
+ 
+ **财政与政策**
+ 
+diff --git a/README.md b/README.md
+index 8775bdc21216b82db10467b90a12630444b14ffb..875fd0f16e41e8b64260cdf61701addaef944181 100644
+--- a/README.md
++++ b/README.md
+@@ -127,8 +127,8 @@ Start the game, load a save, then ask Claude: "How are my city's finances?", "Zo
+ 
+ | Tool | Description |
+ |---|---|
+-| `cs2_find_prefabs` | Search building/road/network/tree prefabs by name |
+-| `cs2_place_building` | Place buildings/trees (terrain-sampled height, rotation, native validation) |
++| `cs2_find_prefabs` | Search building/road/network/tree/prebuilt interchange prefabs by name |
++| `cs2_place_building` | Place buildings/trees/prebuilt interchanges (terrain-sampled height, rotation, native validation); interchanges return `newNetEnds` |
+ | `cs2_build_road` | Any network segment: straight / curved via `cx,cz` / elevated via `e1,e2` (bridges, ramps) |
+ | `cs2_upgrade_road` | Road upgrades: grass/trees/wide sidewalk/sound barrier/parking/lighting/median |
+ | `cs2_set_junction_control` | Set a junction to traffic lights, no lights, an all-way stop or the game default (the intersection tools' node upgrades) |
+@@ -137,7 +137,7 @@ Start the game, load a save, then ask Claude: "How are my city's finances?", "Zo
+ | `cs2_connect_road` | Build a road or track whose ends snap to existing junctions or split existing segments (like the road tool's snapping), optionally raised or lowered |
+ | `cs2_build_grid` / `cs2_grid_status` / `cs2_cancel_grid` | Build a whole street grid (major/medium/minor lines, exclusion circles, skip existing roads, water bridging, optional zoning that spares occupied cells) as one background job; poll its progress, cancel it. `dryRun` previews the plan |
+ | `cs2_tool_status` | Active build tool, pending stages and watchdog recovery counts |
+-| `cs2_prefab_info` | Footprint, size, placement rules and cost of a building, or width and layers of a network |
++| `cs2_prefab_info` | Footprint, size, placement rules and cost of a building, width and layers of a network, or size and open road ends of a prebuilt interchange |
+ | `cs2_place_shoreline` | Place a harbor, pump or other shoreline building on the water's edge, snapped like the game's placement tool |
+ | `cs2_place_roadside` | Place a station, depot or service building flush against a road segment, facing it |
+ | `cs2_specialized_area` | List specialized-industry placeholders and existing extractor areas, or place an agriculture/forestry/ore/oil/fish placeholder building against a road (with the extractor building the game picks for it, plus its extractor area), and draw or redraw its extractor area as a polygon like the game's area tool (shape, overlap and distance from the building checked by the game) |
+@@ -155,10 +155,13 @@ Grid zoning uses the game's temporary-block/apply flow and preserves occupied an
+ excluded cells. Status reports `cellsSubmitted` as the number of requested cell edits,
+ not a confirmed growth count. Grid jobs fail when a different city is loaded. A road
+ operation whose result is unknown is not retried automatically; inspect it before retrying.
+-`cs2_connect_road dryRun=true` previews snapping without building.
++`dryRun=true` on `cs2_place_building`, `cs2_place_roadside`, `cs2_place_shoreline`, `cs2_build_road`, `cs2_connect_road`,
++`cs2_replace_road`, `cs2_replace_net`, `cs2_upgrade_road`, `cs2_demolish` and `cs2_zone_area` lets the paused game generate and
++validate the operation, then discards it (`/build/preview/...`). Read `verdict`, not only `ok`. `cs2_build_grid dryRun=true` only plans.
++Builds that would demolish existing buildings are refused with `would_demolish` unless `allowDemolish=true`.
+ 
+ Regression checks: `cd mcp-server && npm test`; from the repository root,
+-`pwsh -File tests/bridge-regressions.ps1` checks grid planning without starting the game.
++`pwsh -File tests/bridge-regressions.ps1` checks grid planning and preview verdicts without starting the game.
+ 
+ **Finance & policy**
+ 
+diff --git a/mcp-server/src/index.ts b/mcp-server/src/index.ts
+index 917e5036a236b5e7a842d592b0802b798a2b9920..50c88e23a7171eb85c5cca72da8d81f57074e011 100644
+--- a/mcp-server/src/index.ts
++++ b/mcp-server/src/index.ts
+@@ -16,7 +16,15 @@ import { terraformInputSchema, terraformViaGuard } from "./terraform-guard.js";
+ const BRIDGE_URL = (process.env.CS2_BRIDGE_URL ?? "http://127.0.0.1:8642").replace(/\/+$/, "");
+ const BRIDGE_TOKEN = process.env.CS2MCP_TOKEN?.trim() ?? "";
+ 
+-class BridgeError extends Error {}
++class BridgeError extends Error {
++  constructor(
++    message: string,
++    readonly status?: number,
++    readonly payload?: unknown,
++  ) {
++    super(message);
++  }
++}
+ 
+ /** Routes that change game state; must match IsMutatingPath in CS2MCP.Bridge/HttpBridgeServer.cs. */
+ function isMutatingPath(path: string): boolean {
+@@ -56,7 +64,7 @@ async function bridgeJson(path: string, timeoutMs = 12_000): Promise<unknown> {
+   }
+   if (!res.ok) {
+     const message = (payload as { error?: string })?.error ?? `bridge returned HTTP ${res.status}`;
+-    throw new BridgeError(String(message));
++    throw new BridgeError(String(message), res.status, payload);
+   }
+   return payload;
+ }
+@@ -66,10 +74,63 @@ function jsonResult(payload: unknown) {
+ }
+ 
+ function errorResult(err: unknown) {
++  // 失败回执若带有错误文本以外的内容（拆楼清单、预演核对结果），必须原样交给调用方。
++  const payload = err instanceof BridgeError ? err.payload : undefined;
++  if (payload && typeof payload === "object" && Object.keys(payload).some((key) => key !== "error" && key !== "raw")) {
++    return { ...jsonResult(payload), isError: true };
++  }
+   const message = err instanceof Error ? err.message : String(err);
+   return { content: [{ type: "text" as const, text: message }], isError: true };
+ }
+ 
++const previewDryRun = {
++  dryRun: z.boolean().optional().describe(
++    "true = the game generates and validates this, then discards it; nothing is built. Returns verdict (pass, " +
++      "needs_approval, blocked, nothing_generated, inconclusive, failed), errors, warnings, cost and willDemolish. " +
++      "Obey the verdict, not only ok. The game must be paused",
++  ),
++};
++const allowDemolishInput = {
++  allowDemolish: z.boolean().optional().describe(
++    "By default a build that would demolish existing buildings is refused (would_demolish, with the list). " +
++      "true lets the game demolish them",
++  ),
++};
++const refusedDryRun = {
++  dryRun: z.boolean().optional().describe("No preview exists for this tool: true is refused and nothing is done"),
++};
++
++function refuseDryRun(tool: string) {
++  return errorResult(new Error(`${tool} 没有真预演，已拒绝 dryRun=true，什么都没做`));
++}
++
++/**
++ * 真建造，或只走 /build/preview/ 的真预演。预演失败绝不回退到原路由：旧桥会忽略 dryRun 参数并真建。
++ */
++async function buildOrPreview(
++  route: `/build/${string}`,
++  params: URLSearchParams,
++  { dryRun, allowDemolish }: { dryRun?: boolean; allowDemolish?: boolean },
++  timeoutMs = 15_000,
++): Promise<unknown> {
++  if (!dryRun) {
++    if (allowDemolish) params.set("allowDemolish", "true");
++    return bridgeJson(`${route}?${bridgeQueryString(params)}`, timeoutMs);
++  }
++  try {
++    return await bridgeJson(`/build/preview/${route.slice("/build/".length)}?${bridgeQueryString(params)}`, timeoutMs);
++  } catch (err) {
++    if (!(err instanceof BridgeError) || err.status !== 404) throw err;
++    // 新桥的处理函数也会用 404 表示找不到预制体或实体，与“没有这条路由”分开说。
++    const reason = (err.payload as { error?: string } | undefined)?.error;
++    throw new BridgeError(
++      !reason || /^(unknown endpoint|no game-validated preview)/.test(reason)
++        ? "当前桥没有真预演，什么都没建（需要更新游戏内的 CS2MCP Mod）"
++        : `${reason}（预演请求，什么都没建）`,
++    );
++  }
++}
++
+ const server = new McpServer({ name: "cs2-mcp", version: "0.8.0" });
+ 
+ server.registerTool(
+@@ -194,12 +255,22 @@ server.registerTool(
+         .max(3840)
+         .optional()
+         .describe("Downscale the image to this width in pixels (default 1280, keeps aspect ratio)"),
++      clean: z.boolean().optional().describe("Hide the game's UI for this capture"),
++      view: z
++        .string()
++        .min(1)
++        .optional()
++        .describe(
++          "Info view to show for this capture (hides the UI too), e.g. traffic, zoning or terrain; normal = no info view",
++        ),
+     },
+   },
+-  async ({ width }) => {
+-    const w = width ?? 1280;
++  async ({ width, clean, view }) => {
++    const params = new URLSearchParams({ width: String(width ?? 1280) });
++    if (clean !== undefined) params.set("clean", String(clean));
++    if (view !== undefined) params.set("view", view);
+     try {
+-      const res = await bridgeFetch(`/screenshot?width=${w}`, 30_000);
++      const res = await bridgeFetch(`/screenshot?${bridgeQueryString(params)}`, 30_000);
+       if (!res.ok) {
+         const text = await res.text();
+         let message = `bridge returned HTTP ${res.status}`;
+@@ -455,14 +526,17 @@ server.registerTool(
+   {
+     title: "Search placeable prefabs",
+     description:
+-      "Search the game's building or road prefabs by name substring. Returns exact prefab names " +
++      "Search the game's building, road, network, tree or prebuilt interchange prefabs by name substring. Returns exact prefab names " +
+       "needed by cs2_place_building, plus their type and locked state. Example queries: 'school', " +
+       "'FireHouse', 'WindTurbine', 'Highway'.",
+     inputSchema: {
+       category: z
+-        .enum(["building", "road", "net", "tree"])
++        .enum(["building", "road", "net", "tree", "interchange"])
+         .optional()
+-        .describe("Prefab category (default building); 'net' = all networks incl. train tracks, pipes, power lines, pedestrian paths"),
++        .describe(
++          "Prefab category (default building); 'net' = all networks incl. train tracks, pipes, power lines, pedestrian paths; " +
++            "'interchange' = prebuilt interchanges and intersections, placed with cs2_place_building",
++        ),
+       query: z.string().optional().describe("Case-insensitive name substring filter"),
+       limit: z.number().int().min(1).max(200).optional().describe("Max results (default 50)"),
+     },
+@@ -489,21 +563,25 @@ server.registerTool(
+       "-7000 to +7000 on each axis, use cs2_list_buildings to see coordinates of existing buildings for " +
+       "reference). Height is sampled from the terrain automatically. The game validates the placement " +
+       "(collisions, terrain, water) and the call fails with an explanation if blocked. Costs city money " +
+-      "like a normal player action. Verify the result with cs2_screenshot or cs2_list_buildings.",
++      "like a normal player action. Verify the result with cs2_screenshot or cs2_list_buildings. Also places prebuilt " +
++      "interchanges (cs2_find_prefabs category interchange): the receipt's newNetEnds lists the open road ends to continue " +
++      "with cs2_connect_road. Check warnings in the receipt (e.g. NoRoadAccess).",
+     inputSchema: {
+       prefab: z.string().describe("Exact prefab name from cs2_find_prefabs"),
+       x: z.number().describe("World X coordinate (meters)"),
+       z: z.number().describe("World Z coordinate (meters)"),
+       rotation: z.number().optional().describe("Rotation around Y axis in degrees (default 0)"),
+       force: z.boolean().optional().describe("Place even if the prefab is milestone-locked"),
++      ...previewDryRun,
++      ...allowDemolishInput,
+     },
+   },
+-  async ({ prefab, x, z, rotation, force }) => {
++  async ({ prefab, x, z, rotation, force, dryRun, allowDemolish }) => {
+     const params = new URLSearchParams({ prefab, x: String(x), z: String(z) });
+     if (rotation !== undefined) params.set("rotation", String(rotation));
+     if (force) params.set("force", "true");
+     try {
+-      return jsonResult(await bridgeJson(`/build/place?${bridgeQueryString(params)}`, 15_000));
++      return jsonResult(await buildOrPreview("/build/place", params, { dryRun, allowDemolish }));
+     } catch (err) {
+       return errorResult(err);
+     }
+@@ -517,7 +595,7 @@ server.registerTool(
+     description:
+       "Build any network segment between two world coordinates (terrain-following): roads, train tracks, " +
+       "pedestrian paths, power lines, pipes - any prefab from cs2_find_prefabs category 'road' or 'net'. " +
+-      "Straight by default; pass cx/cz for a curved segment through that control point. Length 8-1500m. " +
++      "Straight by default; pass cx/cz for a curved segment. Length 8-1500m. " +
+       "Endpoints on existing nodes connect to them. Costs city money; fails with an explanation if blocked.",
+     inputSchema: {
+       prefab: z.string().describe("Exact prefab name from cs2_find_prefabs (category road or net)"),
+@@ -525,14 +603,16 @@ server.registerTool(
+       z1: z.number().describe("Start Z (meters)"),
+       x2: z.number().describe("End X (meters)"),
+       z2: z.number().describe("End Z (meters)"),
+-      cx: z.number().optional().describe("Curve control point X (with cz: builds a curve through it)"),
+-      cz: z.number().optional().describe("Curve control point Z"),
++      cx: z.number().optional().describe("Quadratic Bezier control point X (with cz). The curve bends toward this point but does not pass through it"),
++      cz: z.number().optional().describe("Quadratic Bezier control point Z"),
+       e1: z.number().optional().describe("Elevation at start in meters (bridges/elevated; negative = tunnel-ish)"),
+       e2: z.number().optional().describe("Elevation at end in meters"),
+       force: z.boolean().optional().describe("Build even if the prefab is milestone-locked"),
++      ...previewDryRun,
++      ...allowDemolishInput,
+     },
+   },
+-  async ({ prefab, x1, z1, x2, z2, cx, cz, e1, e2, force }) => {
++  async ({ prefab, x1, z1, x2, z2, cx, cz, e1, e2, force, dryRun, allowDemolish }) => {
+     const params = new URLSearchParams({
+       prefab,
+       x1: String(x1),
+@@ -546,7 +626,7 @@ server.registerTool(
+     if (e2 !== undefined) params.set("e2", String(e2));
+     if (force) params.set("force", "true");
+     try {
+-      return jsonResult(await bridgeJson(`/build/road?${bridgeQueryString(params)}`, 15_000));
++      return jsonResult(await buildOrPreview("/build/road", params, { dryRun, allowDemolish }));
+     } catch (err) {
+       return errorResult(err);
+     }
+@@ -625,9 +705,10 @@ server.registerTool(
+       z2: z.number().optional().describe("Rectangle opposite corner Z"),
+       overwrite: z.boolean().optional().describe("Replace existing zoning (default true); false paints only unzoned cells"),
+       force: z.boolean().optional().describe("Zone even if the zone type is milestone-locked"),
++      ...previewDryRun,
+     },
+   },
+-  async ({ zone, x, z: zCoord, radius, x1, z1, x2, z2, overwrite, force }) => {
++  async ({ zone, x, z: zCoord, radius, x1, z1, x2, z2, overwrite, force, dryRun }) => {
+     const corners = [x1, z1, x2, z2];
+     const rectangle = corners.some((value) => value !== undefined);
+     if (rectangle ? corners.some((value) => value === undefined) : x === undefined || zCoord === undefined) {
+@@ -644,7 +725,7 @@ server.registerTool(
+     if (radius !== undefined) params.set("radius", String(radius));
+     if (force) params.set("force", "true");
+     try {
+-      return jsonResult(await bridgeJson(`/build/zone?${bridgeQueryString(params)}`));
++      return jsonResult(await buildOrPreview("/build/zone", params, { dryRun }, 12_000));
+     } catch (err) {
+       return errorResult(err);
+     }
+@@ -665,13 +746,15 @@ server.registerTool(
+       version: z.number().int().describe("Road segment entity version"),
+       upgrades: z.string().describe("Comma-separated upgrade names, e.g. 'grass,lighting'"),
+       side: z.enum(["both", "left", "right"]).optional().describe("Which side for side upgrades (default both)"),
++      ...previewDryRun,
++      ...allowDemolishInput,
+     },
+   },
+-  async ({ index, version, upgrades, side }) => {
++  async ({ index, version, upgrades, side, dryRun, allowDemolish }) => {
+     const params = new URLSearchParams({ index: String(index), version: String(version), upgrades });
+     if (side) params.set("side", side);
+     try {
+-      return jsonResult(await bridgeJson(`/build/upgrade?${bridgeQueryString(params)}`, 15_000));
++      return jsonResult(await buildOrPreview("/build/upgrade", params, { dryRun, allowDemolish }));
+     } catch (err) {
+       return errorResult(err);
+     }
+@@ -718,11 +801,13 @@ server.registerTool(
+     inputSchema: {
+       index: z.number().int().describe("Entity index from cs2_list_buildings"),
+       version: z.number().int().describe("Entity version from cs2_list_buildings"),
++      ...previewDryRun,
+     },
+   },
+-  async ({ index, version }) => {
++  async ({ index, version, dryRun }) => {
++    const params = new URLSearchParams({ index: String(index), version: String(version) });
+     try {
+-      return jsonResult(await bridgeJson(`/build/demolish?index=${index}&version=${version}`));
++      return jsonResult(await buildOrPreview("/build/demolish", params, { dryRun }, 12_000));
+     } catch (err) {
+       return errorResult(err);
+     }
+@@ -774,15 +859,23 @@ server.registerTool(
+   {
+     title: "Get terrain & water map",
+     description:
+-      "Sampled heightmap and water-depth grid of the whole map (14336x14336m). Returns row-major arrays; " +
++      "Sampled heightmap and water-depth grid of the whole map (14336x14336m), or of one square window for finer " +
++      "detail (a 2048 m window at resolution 256 has 8 m cells). Returns row-major arrays; " +
+       "waterDepths > 0 marks rivers/lakes/sea. Use to understand geography before planning construction.",
+     inputSchema: {
+       resolution: z.number().int().min(16).max(256).optional().describe("Grid resolution per axis (default 64)"),
++      x0: z.number().optional().describe("Window west edge; give all of x0, z0, x1, z1 (a square of at least 64 m) or none"),
++      z0: z.number().optional().describe("Window south edge"),
++      x1: z.number().optional().describe("Window east edge"),
++      z1: z.number().optional().describe("Window north edge"),
+     },
+   },
+-  async ({ resolution }) => {
++  async ({ resolution, x0, z0, x1, z1 }) => {
+     const params = new URLSearchParams();
+     if (resolution) params.set("resolution", String(resolution));
++    for (const [key, value] of Object.entries({ x0, z0, x1, z1 })) {
++      if (value !== undefined) params.set(key, String(value));
++    }
+     try {
+       return jsonResult(await bridgeJson(`/city/terrain?${bridgeQueryString(params)}`, 30_000));
+     } catch (err) {
+@@ -1051,9 +1144,11 @@ server.registerTool(
+     inputSchema: {
+       nodes: z.string().describe("Polygon corners 'x1,z1;x2,z2;x3,z3;...' (counter-clockwise)"),
+       prefab: z.string().optional().describe("District prefab name (default: the standard district)"),
++      ...refusedDryRun,
+     },
+   },
+-  async ({ nodes, prefab }) => {
++  async ({ nodes, prefab, dryRun }) => {
++    if (dryRun) return refuseDryRun("cs2_create_district");
+     const params = new URLSearchParams({ nodes });
+     if (prefab) params.set("prefab", prefab);
+     try {
+@@ -1190,14 +1285,18 @@ server.registerTool(
+       radius: z.number().min(4).max(200).optional().describe("Road search radius in meters (default 40)"),
+       prefab: z.string().optional().describe("Exact stop prefab name (see cs2_list_transit_stops prefabs=true)"),
+       force: z.boolean().optional().describe("Place even if the stop prefab is milestone-locked"),
++      ...refusedDryRun,
++      ...allowDemolishInput,
+     },
+   },
+-  async ({ type, x, z: zCoord, road, radius, prefab, force }) => {
++  async ({ type, x, z: zCoord, road, radius, prefab, force, dryRun, allowDemolish }) => {
++    if (dryRun) return refuseDryRun("cs2_place_transit_stop");
+     const params = new URLSearchParams({ type, x: String(x), z: String(zCoord) });
+     if (road) params.set("road", `${road.index}:${road.version}`);
+     if (radius !== undefined) params.set("radius", String(radius));
+     if (prefab) params.set("prefab", prefab);
+     if (force) params.set("force", "true");
++    if (allowDemolish) params.set("allowDemolish", "true");
+     try {
+       return jsonResult(await bridgeJson(`/transit/stops/place?${bridgeQueryString(params)}`, 15_000));
+     } catch (err) {
+@@ -1227,9 +1326,11 @@ server.registerTool(
+         .describe("Line color as #RRGGBB (default: the game's color for this line type)"),
+       snapRadius: z.number().min(5).max(300).optional().describe("Max distance for {x, z} stops to snap (default 60m)"),
+       force: z.boolean().optional().describe("Create even if this line type is milestone-locked"),
++      ...refusedDryRun,
+     },
+   },
+-  async ({ type, stops, name, color, snapRadius, force }) => {
++  async ({ type, stops, name, color, snapRadius, force, dryRun }) => {
++    if (dryRun) return refuseDryRun("cs2_create_transit_line");
+     const params = new URLSearchParams({ type, stops: joinEntityOrPoints(stops) });
+     if (name) params.set("name", name);
+     if (color) params.set("color", color.startsWith("#") ? color : `#${color}`);
+@@ -1260,9 +1361,11 @@ server.registerTool(
+       name: z.string().max(64).optional().describe("Custom route name"),
+       color: z.string().regex(/^#?[0-9a-fA-F]{6}$/).optional().describe("Route color as #RRGGBB"),
+       force: z.boolean().optional().describe("Create even if this route type is milestone-locked"),
++      ...refusedDryRun,
+     },
+   },
+-  async ({ type, cargo, stops, name, color, force }) => {
++  async ({ type, cargo, stops, name, color, force, dryRun }) => {
++    if (dryRun) return refuseDryRun("cs2_create_route");
+     const params = new URLSearchParams({
+       type,
+       cargo: String(cargo),
+@@ -1364,14 +1467,21 @@ server.registerTool(
+         .object({ index: z.number().int(), version: z.number().int() })
+         .optional()
+         .describe("Specialized-industry building whose extractor area to redraw"),
+-      dryRun: z.boolean().optional().describe("Only compute the placement position and rotation"),
++      dryRun: z.boolean().optional().describe(
++        "New placement only: compute the position and rotation, without game validation. Refused together with points (redrawing has no preview)",
++      ),
++      ...allowDemolishInput,
+       force: z.boolean().optional().describe("Place even if milestone-locked"),
+     },
+   },
+-  async ({ list, type, variant, road, side, t, points, area, building, dryRun, force }) => {
++  async ({ list, type, variant, road, side, t, points, area, building, dryRun, allowDemolish, force }) => {
++    if (dryRun && points) {
++      return errorResult(new Error("cs2_specialized_area 重画区域（points）没有预演，已拒绝 dryRun=true，什么都没做"));
++    }
+     const pointsParam = points ? points.map((p) => `${p.x},${p.z}`).join(";") : undefined;
+     const reshape = async (target: URLSearchParams) => {
+       target.set("points", pointsParam!);
++      if (allowDemolish) target.set("allowDemolish", "true");
+       return bridgeJson(`/build/specialized-area?${bridgeQueryString(target)}`, 15_000);
+     };
+     try {
+@@ -1391,6 +1501,7 @@ server.registerTool(
+       if (variant) params.set("variant", variant);
+       if (t !== undefined) params.set("t", String(t));
+       if (dryRun) params.set("dryRun", "true");
++      if (allowDemolish) params.set("allowDemolish", "true");
+       if (force) params.set("force", "true");
+       const placed = (await bridgeJson(`/build/specialized-area?${bridgeQueryString(params)}`, 15_000)) as {
+         position?: { x: number; z: number };
+@@ -1412,8 +1523,14 @@ server.registerTool(
+           (a) => a.owner?.position && Math.hypot(a.owner.position.x - at.x, a.owner.position.z - at.z) < 8,
+         );
+         if (match) {
+-          const reshaped = await reshape(new URLSearchParams({ area: `${match.entity.index}:${match.entity.version}` }));
+-          return jsonResult({ placed, reshaped });
++          try {
++            const reshaped = await reshape(new URLSearchParams({ area: `${match.entity.index}:${match.entity.version}` }));
++            return jsonResult({ placed, reshaped });
++          } catch (err) {
++            // 建筑已经放下，不能让重画的“什么都没改”盖掉这个事实。
++            const reshapeError = err instanceof BridgeError && err.payload ? err.payload : String(err);
++            return { ...jsonResult({ placed, reshaped: null, reshapeError }), isError: true };
++          }
+         }
+       }
+       return jsonResult({
+@@ -1467,9 +1584,11 @@ server.registerTool(
+     inputSchema: {
+       index: z.number().int().describe("Line entity index"),
+       version: z.number().int().describe("Line entity version"),
++      ...refusedDryRun,
+     },
+   },
+-  async ({ index, version }) => {
++  async ({ index, version, dryRun }) => {
++    if (dryRun) return refuseDryRun("cs2_delete_transit_line");
+     try {
+       return jsonResult(await bridgeJson(`/transit/lines/delete?index=${index}&version=${version}`));
+     } catch (err) {
+@@ -1522,9 +1641,11 @@ server.registerTool(
+       "charges the treasury. Irreversible; returns the actual cost charged.",
+     inputSchema: {
+       tiles: z.array(entityOrPoint).min(1).max(50).describe("Tiles to buy: {index, version} or {x, z} inside the tile"),
++      ...refusedDryRun,
+     },
+   },
+-  async ({ tiles }) => {
++  async ({ tiles, dryRun }) => {
++    if (dryRun) return refuseDryRun("cs2_buy_map_tiles");
+     const params = new URLSearchParams({ tiles: joinEntityOrPoints(tiles) });
+     try {
+       return jsonResult(await bridgeJson(`/city/tiles/buy?${bridgeQueryString(params)}`));
+@@ -1542,7 +1663,10 @@ server.registerTool(
+       "Traffic diagnostics with the game's own numbers: the city-wide traffic flow (as the traffic info view " +
+       "shows it), the roads with the lowest flow (0-100% per road like the road info panel, with volume and the " +
+       "four daily periods) and every lane the game flags as a traffic bottleneck, grouped by road or intersection. " +
+-      "Filter spatially with x/z/radius. Use before and after road or transit changes to measure their effect; " +
++      "Filter spatially with x/z/radius. junctions=true (needs x and z) adds every junction of three or more roads in " +
++      "the area, nearest first: the 0-100 index behind the traffic info view's colors for the junction and for each " +
++      "road's end there, the same for only the lanes driving in, and whether the traffic jam icon shows. That index is " +
++      "not a volume/capacity ratio. Use before and after road or transit changes to measure their effect; " +
+       "values update 32 times per in-game day, so let the simulation run between checks.",
+     inputSchema: {
+       x: z.number().optional().describe("Center X for spatial filter"),
+@@ -1550,15 +1674,19 @@ server.registerTool(
+       radius: z.number().optional().describe("Radius in meters for spatial filter (default 1000)"),
+       limit: z.number().int().min(1).max(200).optional().describe("How many worst roads to list (default 25)"),
+       minVolume: z.number().min(0).optional().describe("Ignore roads with less volume than this when ranking (default 1)"),
++      junctions: z.boolean().optional().describe("Also report each junction in the area; requires x and z"),
++      junctionLimit: z.number().int().min(1).max(1000).optional().describe("How many junctions to list (default 200)"),
+     },
+   },
+-  async ({ x, z: zCoord, radius, limit, minVolume }) => {
++  async ({ x, z: zCoord, radius, limit, minVolume, junctions, junctionLimit }) => {
+     const params = new URLSearchParams();
+     if (x !== undefined) params.set("x", String(x));
+     if (zCoord !== undefined) params.set("z", String(zCoord));
+     if (radius !== undefined) params.set("radius", String(radius));
+     if (limit) params.set("limit", String(limit));
+     if (minVolume !== undefined) params.set("minVolume", String(minVolume));
++    if (junctions) params.set("junctions", "true");
++    if (junctionLimit !== undefined) params.set("junctionLimit", String(junctionLimit));
+     try {
+       return jsonResult(await bridgeJson(`/city/traffic?${bridgeQueryString(params)}`));
+     } catch (err) {
+@@ -1606,7 +1734,8 @@ server.registerTool(
+     description:
+       "Road segments in an area with their junction ids (so you can see what connects to what), direction " +
+       "(one-way roads run start to end), flow and volume, plus each junction's position, number of roads and " +
+-      "whether it has traffic lights or is a roundabout. Use it to plan road changes before cs2_replace_road, " +
++      "whether it has traffic lights or is a roundabout. native marks segments that came with the map and were not " +
++      "upgraded or replaced since. Use it to plan road changes before cs2_replace_road, " +
+       "cs2_build_road or cs2_demolish.",
+     inputSchema: {
+       x: z.number().describe("Center X"),
+@@ -1642,6 +1771,27 @@ server.registerTool(
+   },
+ );
+ 
++server.registerTool(
++  "cs2_outside_connections",
++  {
++    title: "List outside connections",
++    description:
++      "Every place where the map connects to the outside: highways and roads, railways, ship and air routes, power " +
++      "lines and water pipes, with type, position and the network node to build from (a cs2_road_graph junction id; " +
++      "null when there is none, e.g. air and ship routes). Use it to decide where a new city's main roads, tracks " +
++      "and power lines start. Read-only.",
++    inputSchema: {},
++    annotations: { readOnlyHint: true },
++  },
++  async () => {
++    try {
++      return jsonResult(await bridgeJson("/city/outside-connections"));
++    } catch (err) {
++      return errorResult(err);
++    }
++  },
++);
++
+ server.registerTool(
+   "cs2_connect_road",
+   {
+@@ -1650,8 +1800,9 @@ server.registerTool(
+       "Build a road, track or other network segment whose ends join the existing network, like drawing with the " +
+       "road tool's snapping: each end snaps to the nearest junction of a compatible network within `snap` meters, " +
+       "otherwise splits the nearest compatible segment at that point (a track never joins a road). Ends with " +
+-      "nothing in range start freely on the terrain. Straight, or curved through cx/cz (needed where tracks must " +
+-      "leave a junction smoothly). Use for new road links and ramps, and for track spurs to station tracks (find " +
++      "nothing in range start freely on the terrain. Straight, or curved with cx/cz (needed where tracks must " +
++      "leave a junction smoothly): cx/cz is the control point of a quadratic Bezier, so the curve leaves and arrives " +
++      "pointing at it but does not pass through it. Use for new road links and ramps, and for track spurs to station tracks (find " +
+       "those with cs2_road_graph allNets). Validated by the game; costs money like a player build.",
+     inputSchema: {
+       prefab: z.string().describe("Exact network prefab name (cs2_find_prefabs category road or net)"),
+@@ -1659,16 +1810,17 @@ server.registerTool(
+       z1: z.number().describe("Start Z"),
+       x2: z.number().describe("End X"),
+       z2: z.number().describe("End Z"),
+-      cx: z.number().optional().describe("Curve control point X (with cz)"),
+-      cz: z.number().optional().describe("Curve control point Z"),
++      cx: z.number().optional().describe("Quadratic Bezier control point X (with cz); the curve does not pass through it"),
++      cz: z.number().optional().describe("Quadratic Bezier control point Z"),
+       snap: z.number().min(0).max(50).optional().describe("Snap distance in meters (default 8; 0 = never snap)"),
+-      dryRun: z.boolean().optional().describe("Preview snapped endpoints without building (collision validation runs when applied)"),
++      ...previewDryRun,
++      ...allowDemolishInput,
+       e1: z.number().optional().describe("Elevation of a free (unsnapped) start in meters: >0 bridge/flyover, <0 tunnel"),
+       e2: z.number().optional().describe("Elevation of a free (unsnapped) end in meters"),
+       force: z.boolean().optional().describe("Build even if the prefab is milestone-locked"),
+     },
+   },
+-  async ({ prefab, x1, z1, x2, z2, cx, cz, snap, dryRun, e1, e2, force }) => {
++  async ({ prefab, x1, z1, x2, z2, cx, cz, snap, dryRun, allowDemolish, e1, e2, force }) => {
+     const params = new URLSearchParams({
+       prefab,
+       x1: String(x1),
+@@ -1679,12 +1831,11 @@ server.registerTool(
+     if (cx !== undefined) params.set("cx", String(cx));
+     if (cz !== undefined) params.set("cz", String(cz));
+     if (snap !== undefined) params.set("snap", String(snap));
+-    if (dryRun) params.set("dryRun", "true");
+     if (e1 !== undefined) params.set("e1", String(e1));
+     if (e2 !== undefined) params.set("e2", String(e2));
+     if (force) params.set("force", "true");
+     try {
+-      return jsonResult(await bridgeJson(`/build/road/connect?${bridgeQueryString(params)}`, 15_000));
++      return jsonResult(await buildOrPreview("/build/road/connect", params, { dryRun, allowDemolish }));
+     } catch (err) {
+       return errorResult(err);
+     }
+@@ -1697,7 +1848,11 @@ server.registerTool(
+     title: "Prefab dimensions and placement rules",
+     description:
+       "Footprint (lot in 8 m cells and meters), size, placement flags (e.g. Shoreline, RoadSide), placement " +
+-      "offset and cost of a building prefab, or the width and layers of a network prefab. Use before placing " +
++      "offset and cost of a building prefab, or the width and layers of a network prefab. Prebuilt interchanges " +
++      "(cs2_find_prefabs category interchange) return geometry.size and netEnds, the open road ends {x, z} in meters " +
++      "from the center before rotation. For service buildings, " +
++      "service gives what the build panel shows: power (MW), water and sewage (m3/month), students, patients, garbage, " +
++      "coverage range, workers, pollution and upkeep; only what the building has. Use before placing " +
+       "large buildings such as harbors, stations and cargo terminals.",
+     inputSchema: {
+       name: z.string().describe("Exact prefab name (cs2_find_prefabs)"),
+@@ -1750,25 +1905,25 @@ server.registerTool(
+       "Place a road-side building (station, depot, service building...) flush against a road segment, facing it: " +
+       "at curve position t (0-1) along the segment, on its left or right side as seen driving from the segment's " +
+       "start to its end. Position and rotation come from the road's geometry and the building's lot, so the front " +
+-      "touches the road edge. The game validates the placement; dryRun=true only reports it.",
++      "touches the road edge. The game validates the placement; dryRun=true previews it without building.",
+     inputSchema: {
+       prefab: z.string().describe("Exact building prefab name"),
+       road: z.object({ index: z.number().int(), version: z.number().int() }).describe("Road segment (cs2_road_graph)"),
+       side: z.enum(["left", "right"]).describe("Side of the road, as seen from the segment's start"),
+       t: z.number().min(0).max(1).optional().describe("Position along the segment (default 0.5)"),
+       gap: z.number().min(0).max(50).optional().describe("Extra distance from the road edge in meters (default 0)"),
+-      dryRun: z.boolean().optional().describe("Only compute the position and rotation"),
++      ...previewDryRun,
++      ...allowDemolishInput,
+       force: z.boolean().optional().describe("Place even if the prefab is milestone-locked"),
+     },
+   },
+-  async ({ prefab, road, side, t, gap, dryRun, force }) => {
++  async ({ prefab, road, side, t, gap, dryRun, allowDemolish, force }) => {
+     const params = new URLSearchParams({ prefab, road: `${road.index}:${road.version}`, side });
+     if (t !== undefined) params.set("t", String(t));
+     if (gap !== undefined) params.set("gap", String(gap));
+-    if (dryRun) params.set("dryRun", "true");
+     if (force) params.set("force", "true");
+     try {
+-      return jsonResult(await bridgeJson(`/build/place/roadside?${bridgeQueryString(params)}`, 15_000));
++      return jsonResult(await buildOrPreview("/build/place/roadside", params, { dryRun, allowDemolish }));
+     } catch (err) {
+       return errorResult(err);
+     }
+@@ -1782,23 +1937,23 @@ server.registerTool(
+     description:
+       "Place a building that must stand on the water's edge (cargo/passenger harbors, water pumps, outlets...) at " +
+       "the shoreline nearest a point, positioned and turned to face the land exactly like the game's placement " +
+-      "tool snaps it (the game then validates it). dryRun=true only reports the computed position and rotation. " +
++      "tool snaps it (the game then validates it). dryRun=true previews it without building. " +
+       "Costs money like a player build.",
+     inputSchema: {
+       prefab: z.string().describe("Exact building prefab name"),
+       x: z.number().describe("X of a point on the water's edge"),
+       z: z.number().describe("Z of a point on the water's edge"),
+-      dryRun: z.boolean().optional().describe("Only compute the position and rotation"),
++      ...previewDryRun,
++      ...allowDemolishInput,
+       force: z.boolean().optional().describe("Place even if the prefab is milestone-locked"),
+     },
+   },
+-  async ({ prefab, x, z: zCoord, dryRun, force }) => {
++  async ({ prefab, x, z: zCoord, dryRun, allowDemolish, force }) => {
+     const params = new URLSearchParams({ prefab, x: String(x), z: String(zCoord) });
+-    if (dryRun) params.set("dryRun", "true");
+     if (force) params.set("force", "true");
+     try {
+       if (dryRun) {
+-        return jsonResult(await bridgeJson(`/build/place/shoreline?${bridgeQueryString(params)}`, 15_000));
++        return jsonResult(await buildOrPreview("/build/place/shoreline", params, { dryRun }));
+       }
+       // Compute the road-access hint first (the real placement completes asynchronously and cannot carry it).
+       const probe = new URLSearchParams(params);
+@@ -1809,7 +1964,7 @@ server.registerTool(
+       } catch {
+         /* the real call below reports the error */
+       }
+-      const placed = (await bridgeJson(`/build/place/shoreline?${bridgeQueryString(params)}`, 15_000)) as any;
++      const placed = (await buildOrPreview("/build/place/shoreline", params, { allowDemolish })) as any;
+       return jsonResult(roadAccess ? { ...placed, roadAccess } : placed);
+     } catch (err) {
+       return errorResult(err);
+@@ -1824,8 +1979,8 @@ server.registerTool(
+     description:
+       "Change the road type of existing segments in place, like the road tool's Replace mode: e.g. widen a " +
+       "highway (Highway Oneway - 2 lanes -> 3 lanes) or turn a street into a one-way one. The game regenerates " +
+-      "the segments, lanes and zone blocks and validates the result (a wider road can remove buildings it " +
+-      "overlaps). invert=true flips the drawing direction, which sets the direction of one-way roads. The game " +
++      "the segments, lanes and zone blocks and validates the result (a wider road that would remove " +
++      "buildings is refused unless allowDemolish=true). invert=true flips the drawing direction, which sets the direction of one-way roads. The game " +
+       "updates segments in place, so they normally keep their ids; the replaced segments are returned by position.",
+     inputSchema: {
+       roads: z
+@@ -1836,9 +1991,11 @@ server.registerTool(
+       prefab: z.string().describe("New road prefab name (cs2_find_prefabs category road)"),
+       invert: z.boolean().optional().describe("Flip the drawing direction (one-way roads then run the other way)"),
+       force: z.boolean().optional().describe("Use the prefab even if it is milestone-locked"),
++      ...previewDryRun,
++      ...allowDemolishInput,
+     },
+   },
+-  async ({ roads, prefab, invert, force }) => {
++  async ({ roads, prefab, invert, force, dryRun, allowDemolish }) => {
+     const params = new URLSearchParams({
+       roads: roads.map((r) => `${r.index}:${r.version}`).join(";"),
+       prefab,
+@@ -1846,7 +2003,7 @@ server.registerTool(
+     if (invert !== undefined) params.set("invert", String(invert));
+     if (force) params.set("force", "true");
+     try {
+-      return jsonResult(await bridgeJson(`/build/road/replace?${bridgeQueryString(params)}`, 15_000));
++      return jsonResult(await buildOrPreview("/build/road/replace", params, { dryRun, allowDemolish }));
+     } catch (err) {
+       return errorResult(err);
+     }
+@@ -1862,7 +2019,7 @@ server.registerTool(
+       "replace tool, keeping geometry and junctions. Works for roads AND tracks: e.g. 'Twoway Train Track' -> " +
+       "'Double Train Track', or subway tracks. The target must be the same family as every segment (road to road, " +
+       "train to train, subway to subway); if any segment is invalid nothing is changed and per-segment errors are " +
+-      "returned. Max 30 segments per call. dryRun=true validates and lists the planned replacements only.",
++      "returned. Max 30 segments per call. dryRun=true previews the replacement without applying it.",
+     inputSchema: {
+       nets: z
+         .array(z.object({ index: z.number().int(), version: z.number().int() }))
+@@ -1870,21 +2027,21 @@ server.registerTool(
+         .max(30)
+         .describe("Net segments to replace (from cs2_list_roads, cs2_road_graph or cs2_traffic)"),
+       prefab: z.string().describe("New net prefab name (cs2_find_prefabs category net)"),
+-      dryRun: z.boolean().optional().describe("Validate only; list what would be replaced"),
++      ...previewDryRun,
++      ...allowDemolishInput,
+       invert: z.boolean().optional().describe("Flip the drawing direction"),
+       force: z.boolean().optional().describe("Use the prefab even if it is milestone-locked"),
+     },
+   },
+-  async ({ nets, prefab, dryRun, invert, force }) => {
++  async ({ nets, prefab, dryRun, allowDemolish, invert, force }) => {
+     const params = new URLSearchParams({
+       nets: nets.map((r) => `${r.index}:${r.version}`).join(";"),
+       prefab,
+     });
+-    if (dryRun) params.set("dryRun", "true");
+     if (invert !== undefined) params.set("invert", String(invert));
+     if (force) params.set("force", "true");
+     try {
+-      return jsonResult(await bridgeJson(`/build/net/replace?${bridgeQueryString(params)}`, 15_000));
++      return jsonResult(await buildOrPreview("/build/net/replace", params, { dryRun, allowDemolish }));
+     } catch (err) {
+       return errorResult(err);
+     }
+@@ -1956,9 +2113,11 @@ server.registerTool(
+       index: z.number().int().describe("Junction (node) entity index"),
+       version: z.number().int().describe("Junction (node) entity version"),
+       mode: z.enum(["lights", "nolights", "stop", "default"]).describe("Control to apply"),
++      ...refusedDryRun,
+     },
+   },
+-  async ({ index, version, mode }) => {
++  async ({ index, version, mode, dryRun }) => {
++    if (dryRun) return refuseDryRun("cs2_set_junction_control");
+     const params = new URLSearchParams({ index: String(index), version: String(version), mode });
+     try {
+       return jsonResult(await bridgeJson(`/build/junction?${bridgeQueryString(params)}`, 15_000));
+@@ -2145,7 +2304,8 @@ server.registerTool(
+         z.string(),
+         z.array(z.object({ x0: z.number(), z0: z.number(), x1: z.number(), z1: z.number(), zone: z.string() })),
+       ]).optional().describe("Zoning applied after the roads: a zone name for the whole area, or rects [{x0,z0,x1,z1,zone}]"),
+-      dryRun: z.boolean().optional().describe("Return the planned pieces and zoning without building"),
++      dryRun: z.boolean().optional().describe("Return the planned pieces and zoning without building; plan only, not validated by the game"),
++      ...allowDemolishInput,
+       force: z.boolean().optional().describe("Allow milestone-locked prefabs/zones"),
+     },
+   },
+@@ -2163,6 +2323,7 @@ server.registerTool(
+     if (a.skipExisting !== undefined) params.set("skipExisting", String(a.skipExisting));
+     if (a.zone !== undefined) params.set("zone", typeof a.zone === "string" ? a.zone : JSON.stringify(a.zone));
+     if (a.dryRun) params.set("dryRun", "true");
++    if (a.allowDemolish) params.set("allowDemolish", "true");
+     if (a.force) params.set("force", "true");
+     try {
+       return jsonResult(await bridgeJson(`/build/grid?${bridgeQueryString(params)}`, 30_000));
+@@ -2248,9 +2409,11 @@ server.registerTool(
+     inputSchema: {
+       district: z.string().describe("District 'index:version' from cs2_list_districts"),
+       points: z.array(z.object({ x: z.number(), z: z.number() })).min(3).max(64).describe("New polygon corners"),
++      ...refusedDryRun,
+     },
+   },
+-  async ({ district, points }) => {
++  async ({ district, points, dryRun }) => {
++    if (dryRun) return refuseDryRun("cs2_reshape_district");
+     const params = new URLSearchParams({ district, points: points.map((p) => `${p.x},${p.z}`).join(";") });
+     try {
+       return jsonResult(await bridgeJson(`/build/district/reshape?${bridgeQueryString(params)}`, 15_000));
+@@ -2284,9 +2447,10 @@ server.registerTool(
+   {
+     title: "Delete a district",
+     description: "Remove a district through the game's bulldoze pipeline. Buildings stay; only the district area and its policies go.",
+-    inputSchema: { district: z.string().describe("District 'index:version' from cs2_list_districts") },
++    inputSchema: { district: z.string().describe("District 'index:version' from cs2_list_districts"), ...refusedDryRun },
+   },
+-  async ({ district }) => {
++  async ({ district, dryRun }) => {
++    if (dryRun) return refuseDryRun("cs2_delete_district");
+     try {
+       return jsonResult(await bridgeJson(`/build/district/delete?${bridgeQueryString(new URLSearchParams({ district }))}`, 15_000));
+     } catch (err) {
+@@ -2298,7 +2462,7 @@ server.registerTool(
+ registerJsonTool(
+   "cs2_tool_status",
+   "Build tool status",
+-  "Stages of the headless build tools, the currently active tool and watchdog recovery counts.",
++  "Stages of the headless build tools, the currently active tool, watchdog recovery counts and leftover preview entities (residue).",
+   "/build/tools/status",
+ );
+ 
+diff --git a/mcp-server/test/bridge-tools.test.mjs b/mcp-server/test/bridge-tools.test.mjs
+index c604118c18fc03d27d417d52fce018ae01a1ded2..5faa2a2eb842539b84482d117eb68ccfa48b11ad 100644
+--- a/mcp-server/test/bridge-tools.test.mjs
++++ b/mcp-server/test/bridge-tools.test.mjs
+@@ -5,12 +5,13 @@ import { fileURLToPath } from "node:url";
+ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+ 
+-async function openBridge(t) {
++async function openBridge(t, reply = () => [200, { zoned: true }]) {
+   const requests = [];
+   const server = http.createServer((request, response) => {
+     requests.push({ method: request.method, url: new URL(request.url, "http://localhost") });
+-    response.writeHead(200, { "Content-Type": "application/json" });
+-    response.end(JSON.stringify({ zoned: true }));
++    const [status, body] = reply(requests.at(-1).url);
++    response.writeHead(status, { "Content-Type": "application/json" });
++    response.end(JSON.stringify(body));
+   });
+   await new Promise((resolve, reject) => {
+     server.once("error", reject);
+@@ -61,6 +62,35 @@ test("zoning tools validate and forward rectangle, square and overwrite options"
+   assert.ok(!zoning.inputSchema.required.includes("x"));
+ });
+ 
++test("planning reads forward their optional parameters and omit them by default", async (t) => {
++  const { client, requests } = await openBridge(t);
++  const query = async (name, args) => {
++    const result = await client.callTool({ name, arguments: args });
++    assert.ok(!result.isError, JSON.stringify(result));
++    assert.equal(requests.at(-1).method, "GET");
++    return requests.at(-1).url;
++  };
++  assert.equal((await query("cs2_outside_connections", {})).pathname, "/city/outside-connections");
++
++  assert.equal((await query("cs2_terrain", { resolution: 64 })).search, "?resolution=64");
++  // 0 is a real coordinate and must not be dropped.
++  let url = await query("cs2_terrain", { x0: -2048, z0: -2048, x1: 0, z1: 0, resolution: 256 });
++  assert.deepEqual(Object.fromEntries(url.searchParams), { resolution: "256", x0: "-2048", z0: "-2048", x1: "0", z1: "0" });
++
++  assert.equal((await query("cs2_traffic", { x: 0, z: 0 })).search, "?x=0&z=0");
++  url = await query("cs2_traffic", { x: 0, z: 0, radius: 400, junctions: true, junctionLimit: 1000 });
++  assert.equal(url.searchParams.get("junctions"), "true");
++  assert.equal(url.searchParams.get("junctionLimit"), "1000");
++  const sent = requests.length;
++  assert.equal((await client.callTool({ name: "cs2_traffic",
++    arguments: { x: 0, z: 0, junctions: true, junctionLimit: 1001 } })).isError, true);
++  assert.equal(requests.length, sent);
++
++  assert.equal((await query("cs2_screenshot", {})).search, "?width=1280");
++  url = await query("cs2_screenshot", { width: 640, clean: true, view: "Traffic Flow" });
++  assert.deepEqual(Object.fromEntries(url.searchParams), { width: "640", clean: "true", view: "Traffic Flow" });
++});
++
+ test("PR 4 tools preserve POST mutations, GET diagnostics, encoding and dry runs", async (t) => {
+   const { client, requests } = await openBridge(t);
+   const call = async (name, args) => {
+@@ -84,7 +114,7 @@ test("PR 4 tools preserve POST mutations, GET diagnostics, encoding and dry runs
+ 
+   request = await call("cs2_connect_road", { prefab: "Small Road", x1: 0, z1: 0, x2: 80, z2: 0, dryRun: true });
+   assert.equal(request.method, "POST");
+-  assert.equal(request.url.searchParams.get("dryRun"), "true");
++  assert.equal(request.url.pathname, "/build/preview/road/connect");
+ 
+   request = await call("cs2_build_grid", { x0: 0, z0: 0, x1: 80, z1: 80, dx: 40, dz: 40,
+     minor: "Small Road", force: true, dryRun: true });
+@@ -101,3 +131,119 @@ test("PR 4 tools preserve POST mutations, GET diagnostics, encoding and dry runs
+     assert.ok(tools.tools.some((tool) => tool.name === name), `Missing tool: ${name}`);
+   }
+ });
++
++const id = { index: 1, version: 2 };
++const line = { prefab: "Small Road", x1: 0, z1: 0, x2: 80, z2: 0 };
++const previewTools = [
++  ["cs2_place_building", { prefab: "School", x: 0, z: 0 }, "place"],
++  ["cs2_place_roadside", { prefab: "School", road: id, side: "left" }, "place/roadside"],
++  ["cs2_place_shoreline", { prefab: "Pump", x: 0, z: 0 }, "place/shoreline"],
++  ["cs2_build_road", line, "road"],
++  ["cs2_connect_road", line, "road/connect"],
++  ["cs2_replace_road", { roads: [id], prefab: "Wide Road" }, "road/replace"],
++  ["cs2_replace_net", { nets: [id], prefab: "Wide Road" }, "net/replace"],
++  ["cs2_upgrade_road", { ...id, upgrades: "grass" }, "upgrade"],
++  ["cs2_demolish", id, "demolish"],
++  ["cs2_zone_area", { zone: "None", x: 0, z: 0 }, "zone"],
++];
++
++test("dryRun only reaches the preview route, and builds only reach the build route", async (t) => {
++  const { client, requests } = await openBridge(t);
++  for (const [name, args, route] of previewTools) {
++    requests.length = 0;
++    const preview = await client.callTool({ name, arguments: { ...args, dryRun: true } });
++    assert.ok(!preview.isError, `${name}: ${JSON.stringify(preview)}`);
++    assert.deepEqual(requests.map((r) => [r.method, r.url.pathname]), [["POST", `/build/preview/${route}`]], name);
++
++    requests.length = 0;
++    await client.callTool({ name, arguments: args });
++    // The shoreline tool first asks for its road hint with the old calculation-only dryRun.
++    const builds = requests.filter((r) => r.url.searchParams.get("dryRun") !== "true");
++    assert.deepEqual(builds.map((r) => r.url.pathname), [`/build/${route}`], name);
++    assert.ok(!builds[0].url.searchParams.has("allowDemolish"), name);
++  }
++});
++
++test("a bridge without previews is reported and never falls back to building", async (t) => {
++  const { client, requests } = await openBridge(t, (url) => [404, { error: `unknown endpoint: ${url.pathname}` }]);
++  for (const [name, args] of previewTools) {
++    requests.length = 0;
++    const result = await client.callTool({ name, arguments: { ...args, dryRun: true } });
++    assert.equal(result.isError, true, name);
++    assert.match(result.content[0].text, /当前桥没有真预演，什么都没建/, name);
++    assert.equal(requests.length, 1, name);
++  }
++});
++
++test("a 404 for an unknown prefab is not mistaken for a missing preview", async (t) => {
++  const { client } = await openBridge(t, () => [404, { error: "unknown building prefab 'X'" }]);
++  const result = await client.callTool({ name: "cs2_place_building", arguments: { prefab: "X", x: 0, z: 0, dryRun: true } });
++  assert.equal(result.isError, true);
++  assert.match(result.content[0].text, /unknown building prefab 'X'/);
++  assert.doesNotMatch(result.content[0].text, /没有真预演/);
++});
++
++test("failed previews and refused demolitions keep the full receipt", async (t) => {
++  const failed = { preview: true, applied: false, ok: false, verdict: "failed", unchanged: { status: "RESIDUE" } };
++  const refused = { error: "would_demolish", willDemolish: { count: 1, buildings: 1, items: [{ index: 7, version: 1 }] } };
++  const { client } = await openBridge(t, (url) => url.pathname.startsWith("/build/preview/") ? [500, failed]
++    : url.searchParams.get("allowDemolish") === "true" ? [200, { built: true }] : [409, refused]);
++  const preview = await client.callTool({ name: "cs2_connect_road", arguments: { ...line, dryRun: true } });
++  assert.equal(preview.isError, true);
++  assert.deepEqual(JSON.parse(preview.content[0].text), failed);
++
++  const build = await client.callTool({ name: "cs2_connect_road", arguments: line });
++  assert.equal(build.isError, true);
++  assert.deepEqual(JSON.parse(build.content[0].text), refused);
++  const allowed = await client.callTool({ name: "cs2_connect_road", arguments: { ...line, allowDemolish: true } });
++  assert.ok(!allowed.isError);
++});
++
++test("tools without a preview refuse dryRun instead of acting", async (t) => {
++  const { client, requests } = await openBridge(t);
++  const points = [{ x: 0, z: 0 }, { x: 80, z: 0 }, { x: 80, z: 80 }];
++  for (const [name, args] of [
++    ["cs2_specialized_area", { area: id, points }],
++    ["cs2_specialized_area", { building: id, points }],
++    ["cs2_create_district", { nodes: "0,0;80,0;80,80" }],
++    ["cs2_reshape_district", { district: "1:2", points }],
++    ["cs2_delete_district", { district: "1:2" }],
++    ["cs2_place_transit_stop", { type: "bus", x: 0, z: 0 }],
++    ["cs2_create_transit_line", { type: "bus", stops: [id, { index: 3, version: 4 }] }],
++    ["cs2_create_route", { type: "train", cargo: true, stops: [id, { index: 3, version: 4 }] }],
++    ["cs2_delete_transit_line", id],
++    ["cs2_buy_map_tiles", { tiles: [id] }],
++    ["cs2_set_junction_control", { ...id, mode: "stop" }],
++  ]) {
++    const result = await client.callTool({ name, arguments: { ...args, dryRun: true } });
++    assert.equal(result.isError, true, name);
++    assert.match(result.content[0].text, /什么都没做/, name);
++  }
++  assert.equal(requests.length, 0);
++});
++
++test("a refused redraw still reports that the industry building was placed", async (t) => {
++  const refused = { error: "would_demolish", willDemolish: { count: 1 } };
++  const { client } = await openBridge(t, (url) => url.pathname.endsWith("/list")
++    ? [200, { existingAreas: [{ entity: id, owner: { position: { x: 10, z: 10 } } }] }]
++    : url.searchParams.has("points") ? [409, refused] : [200, { placed: true, position: { x: 10, z: 10 } }]);
++  const result = await client.callTool({ name: "cs2_specialized_area", arguments: {
++    type: "ore", road: id, side: "left", points: [{ x: 0, z: 0 }, { x: 80, z: 0 }, { x: 80, z: 80 }],
++  } });
++  const receipt = JSON.parse(result.content[0].text);
++  assert.equal(result.isError, true);
++  assert.equal(receipt.placed.placed, true);
++  assert.deepEqual(receipt.reshapeError, refused);
++});
++
++test("interchange prefabs are searchable and curve points are described as control points", async (t) => {
++  const { client, requests } = await openBridge(t);
++  await client.callTool({ name: "cs2_find_prefabs", arguments: { category: "interchange" } });
++  assert.equal(requests[0].url.searchParams.get("category"), "interchange");
++  const connect = (await client.listTools()).tools.find((tool) => tool.name === "cs2_connect_road");
++  assert.match(connect.inputSchema.properties.cx.description, /does not pass through/);
++  const info = (await client.listTools()).tools.find((tool) => tool.name === "cs2_prefab_info");
++  assert.match(info.description, /interchange.*netEnds/);
++  const graph = (await client.listTools()).tools.find((tool) => tool.name === "cs2_road_graph");
++  assert.match(graph.description, /native/);
++});
+diff --git a/mcp-server/test/terraform-tool.test.mjs b/mcp-server/test/terraform-tool.test.mjs
+index 6726f01e9a041b4d5513dfe47822f6e12c14250c..bbd9f97a095635712df5404361846bf25588dcad 100644
+--- a/mcp-server/test/terraform-tool.test.mjs
++++ b/mcp-server/test/terraform-tool.test.mjs
+@@ -46,7 +46,7 @@ test("terraform is a bounded write tool and dispatches only validated requests",
+   const { client, call, calls } = await openCandidate(t);
+   const { tools } = await client.listTools();
+   const tool = tools.find(({ name }) => name === "cs2_terraform");
+-  assert.equal(tools.length, 85);
++  assert.equal(tools.length, 86);
+   assert.equal(tool.annotations.readOnlyHint, false);
+   assert.equal(tool.annotations.destructiveHint, true);
+   assert.equal(tool.annotations.idempotentHint, false);
+diff --git a/tests/PreviewVerdictTests.cs b/tests/PreviewVerdictTests.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e8faa4b2efdf50b1a4f512fa04b001b9ee35acbc
+--- /dev/null
++++ b/tests/PreviewVerdictTests.cs
+@@ -0,0 +1,76 @@
++using System;
++
++namespace CS2MCP
++{
++    public static class PreviewVerdictTests
++    {
++        private static PreviewVerdict.Facts Clean()
++        {
++            return new PreviewVerdict.Facts { Unchanged = "PASS", AllowApply = true, Created = 1 };
++        }
++
++        public static int Run()
++        {
++            int checks = 0;
++            Action<string, PreviewVerdict.Facts, string> verdict = (expected, facts, message) =>
++            {
++                string actual = PreviewVerdict.Decide(facts);
++                if (actual != expected) throw new Exception(message + ": expected " + expected + ", got " + actual);
++                checks++;
++            };
++            Action<bool, string> check = (condition, message) =>
++            {
++                if (!condition) throw new Exception(message);
++                checks++;
++            };
++
++            var f = Clean(); verdict("pass", f, "clean new road");
++            f = Clean(); f.Failed = true; verdict("failed", f, "exception while reading");
++            f = Clean(); f.Unchanged = "RESIDUE"; verdict("failed", f, "residue fails even without errors");
++            f = Clean(); f.Unchanged = "CHANGED"; verdict("failed", f, "changed city fails");
++            f = Clean(); f.Unchanged = "INCONCLUSIVE"; f.Errors = 1; f.AllowApply = false; verdict("inconclusive", f, "simulation ticked wins over blocked");
++            f = Clean(); f.AllowApply = false; verdict("blocked", f, "game refuses without an icon");
++            f = Clean(); f.Errors = 1; f.WillDemolish = 1; verdict("blocked", f, "an error wins over approval");
++            f = Clean(); f.Created = 0; verdict("nothing_generated", f, "nothing generated is not a pass");
++            f = Clean(); f.WillDemolish = 1; verdict("needs_approval", f, "silent demolition needs approval");
++            f = Clean(); f.Created = 0; f.Deleted = 1; f.DeletedBuildings = 1; verdict("needs_approval", f, "deleting a building needs approval");
++            f = Clean(); f.Created = 0; f.ChangedCells = 4; verdict("pass", f, "zoning empty cells");
++            f.OccupiedCells = 1; verdict("needs_approval", f, "rezoning occupied cells needs approval");
++            f = default(PreviewVerdict.Facts); verdict("inconclusive", f, "missing facts never pass");
++
++            check(PreviewVerdict.IsOk("pass") && PreviewVerdict.IsOk("needs_approval"), "ok verdicts");
++            check(!PreviewVerdict.IsOk("blocked") && !PreviewVerdict.IsOk("nothing_generated")
++                && !PreviewVerdict.IsOk("inconclusive") && !PreviewVerdict.IsOk("failed"), "not ok verdicts");
++            check(PreviewVerdict.Unchanged(true, true, true) == "RESIDUE", "residue is reported first");
++            check(PreviewVerdict.Unchanged(false, true, true) == "INCONCLUSIVE", "a running simulation explains changes");
++            check(PreviewVerdict.Unchanged(false, false, true) == "CHANGED" && PreviewVerdict.Unchanged(false, false, false) == "PASS", "paused comparison");
++            check(!PreviewVerdict.MoneyChecked(true, true) && PreviewVerdict.MoneyChecked(true, false), "unlimited money proves nothing");
++
++            check(PreviewVerdict.RefuseDemolition(1, false, false), "a build that demolishes is refused by default");
++            check(!PreviewVerdict.RefuseDemolition(1, false, true), "explicit consent lets it through");
++            check(!PreviewVerdict.RefuseDemolition(1, true, false), "the demolish tool is exempt");
++            check(!PreviewVerdict.RefuseDemolition(0, false, false), "an ordinary build is not refused");
++
++            check(!PreviewVerdict.GameValidated("zone_area") && PreviewVerdict.GameValidated("connect_road"), "only zoning lacks game validation");
++            // 空闲帧里车道的隐藏标记晚一帧才撤掉，先等，不能当场判成城市被改动；到上限仍在才判。
++            check(PreviewVerdict.ClearAgain(1, false, true), "a leftover Hidden flag waits for the game to clear it");
++            check(PreviewVerdict.ClearAgain(1, true, false), "residue is cleared again");
++            check(!PreviewVerdict.ClearAgain(1, false, false), "a clean city is verified at once");
++            check(PreviewVerdict.ClearAgain(PreviewVerdict.MaxClears, false, true)
++                && !PreviewVerdict.ClearAgain(PreviewVerdict.MaxClears + 1, true, true), "waiting stops at the limit");
++
++            foreach (string bad in new[] { "1", "0", "yes", "", null })
++            {
++                check(!PreviewVerdict.ValidDryRun(true, bad), "dryRun='" + bad + "' is refused");
++            }
++            check(PreviewVerdict.ValidDryRun(true, "true") && PreviewVerdict.ValidDryRun(true, "False")
++                && PreviewVerdict.ValidDryRun(false, null), "true, false and no dryRun are accepted");
++
++            foreach (string operation in new[] { "place_building", "connect_road", "demolish", "zone_area" })
++            {
++                check(PreviewVerdict.NotChecked(operation).Length > 2, operation + " states what was not checked");
++            }
++            return checks;
++        }
++    }
++}
+diff --git a/tests/bridge-regressions.ps1 b/tests/bridge-regressions.ps1
+index 842397c004783296c8791c76bd5fcc335024f9ef..ba7b3b5655f25b9df9e0b772fad8a40a67b99dba 100644
+--- a/tests/bridge-regressions.ps1
++++ b/tests/bridge-regressions.ps1
+@@ -2,7 +2,11 @@ $ErrorActionPreference = 'Stop'
+ $taskRepo = Split-Path -Parent $PSScriptRoot
+ Add-Type -Path @(
+     (Join-Path $taskRepo 'CS2MCP.Bridge/GridPlanValidation.cs'),
+-    (Join-Path $PSScriptRoot 'GridPlanValidationTests.cs')
++    (Join-Path $PSScriptRoot 'GridPlanValidationTests.cs'),
++    (Join-Path $taskRepo 'CS2MCP.Bridge/PreviewVerdict.cs'),
++    (Join-Path $PSScriptRoot 'PreviewVerdictTests.cs')
+ )
+ $taskChecks = [CS2MCP.GridPlanValidationTests]::Run()
+ Write-Output "$taskChecks grid planning regression checks passed."
++$previewChecks = [CS2MCP.PreviewVerdictTests]::Run()
++Write-Output "$previewChecks preview verdict regression checks passed."

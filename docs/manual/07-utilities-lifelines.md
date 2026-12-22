@@ -98,7 +98,8 @@
 - **变电站负载（T4）**：逐座按 `load_mw/capacity_mw` 计算；`>85%` 黄灯（`SUBSTATION_PRESSURE` medium）、`>95%` 红灯（critical）；`capacity_mw=0` 而 `load_mw>0` 按 100% 计红灯；变电站应在负荷中心附近并预留扩容站址与高压进线走廊（仅预留空间概念，工程面积/走廊宽度见 §4）。[工具: audit_city_systems.py]
 - **备用与冬季峰值（T1/T4）**：实测冬季峰值下，冬季备用/发电裕度 `<0` → critical；备用 `<20%` → medium/high（`<10%` high）；估算值只作 advisory，不得报红/绿；无实测保持 `UNOBSERVABLE_MANUAL_CHECK`，人工查游戏电力/冬季取暖面板，按 §6 在工单附件留证后复核。[工具: audit_city_systems.py]
 - **光伏阴天与储能**：按工具压力情景 `非光装机 + 光伏×0.75` 计净装机；有实测冬季峰值才判 `SOLAR_CLOUDY_WINTER_SHORTFALL`；本地净装机不足时先建非光电源/储能/跨区购电互联，再谈新增高耗能分区；太阳能装机不等于可靠容量。[工具: audit_city_systems.py][机制: cities2-kb]
-- **候选桥电力读数（T1/T4，对过表后）**：冬季峰值取游戏的温度—用电曲线，可用出力取 `非光 + 光伏额定×0.75`，不随采集时刻变化。足额净购电且 `可用出力 + 净购电 ≥ 峰值×1.2` 时只提示外购依赖；凑不出两成余量时报 `ELECTRICITY_WINTER_IMPORT_UNPROVEN` high，盲区留给人工核外联线路容量。`非光 + 净购电` 盖不住冬夜峰值时盲区同样保留，人工核储能一夜的放电量。用电倍率没有面板可比，体检在 `derived_inputs` 单列；验证办法是同一城市换季各采一次，用电与倍率应同比变化。变电站 `>95%` 且游戏标出瓶颈为 critical，满载未标瓶颈为 high，升压外售不报；`substation_loads_hv_ring_40mw` 仍逐项人工核对。[工具: city_facts.py / audit_city_systems.py]
+- **补缺口次序（T1）**：先补水电污，再补学校、诊所、公园和公交；发电有余仍欠供时补变电站和线路，不建电厂；冬季缺电不列光伏。finite 财政红灯时只补水电污，现金不大于 0 时都不放。[工具: gap_fill.py]
+- **候选桥电力读数（T1/T4，对过表后；外购保障与变电站分级两处由市长 2026-12-22 裁定同意）**：冬季峰值取游戏的温度—用电曲线，可用出力取 `非光 + 光伏额定×0.75`，不随采集时刻变化。足额净购电且 `可用出力 + 净购电 ≥ 峰值×1.2` 时只提示外购依赖；凑不出两成余量时报 `ELECTRICITY_WINTER_IMPORT_UNPROVEN` high，盲区留给人工核外联线路容量。`非光 + 净购电` 盖不住冬夜峰值时盲区同样保留，人工核储能一夜的放电量。用电倍率没有面板可比，体检在 `derived_inputs` 单列；验证办法是同一城市换季各采一次，用电与倍率应同比变化。变电站 `>95%` 且游戏标出瓶颈为 critical，满载未标瓶颈为 high（以上为市长裁定）；升压外售的站满载且未标瓶颈时只提示 `SUBSTATION_EXPORT_FULL`；`substation_loads_hv_ring_40mw` 仍逐项人工核对。[工具: city_facts.py / audit_city_systems.py]
 - **扩容节奏**：负载 ≥80% 启动规划、≥85% 施工、≥95% 立即投运/限载；`power_reserve_pct ≤20%` 触发前馈（`forecast_trends.py DEFAULT_TH`）。[工具:T4]
 - **冗余与拓扑（标准概念 + 人工核验）**：多电源/多变电站/环网；重要用户（医院/水厂/消防/轨交/电信/数据中心）备用应独立（不同变电站或独立通道），避免同走廊双回线共因失效；关键生命线（水厂、污水厂、主变电站、电信/卫星站）每片区至少 2 条独立道路通道，先跑 `audit_road_hierarchy.py` 核割边/割点；CS2 电网无公开图 JSON，拓扑结论须人工面板/截图 + 空间锚点登记（`spatial_registry.json` 必须显式传 `--z-layer`，漏传默认 `0m` 无效）。[标准: GB/T 50293-2014 概念][工具: audit_road_hierarchy.py / spatial_registry.py][人工接管]
 - **污染/噪声边界（T4）**：电厂 `800 m=100 格`、变电站 `100 m=12.5 格`、风电 `300 m=37.5 格`（同时按 `POLLUTION_BUFFER` 与 `NOISE_BUFFER`）距住宅/学校/医院；缓冲带只允许绿地/道路/市政走廊/停车；重污染电厂/风电优先远离建成区；走廊保持开敞不密植高大乔木（概念）。[工具: audit_city_systems.py]
@@ -167,7 +168,7 @@
 
 | 联动对象 | 触发条件 | 先查工具/字段 | 否决/动作 |
 |---|---|---|---|
-| 05 用地住房 | 新片区总规、提高密度、TIA 准入、0 人口 bootstrap | `find_buildable_zone.py`、`audit_city_systems.py`（`tia_admission`）、`check_service_coverage.py` | TIA 硬门禁：单次高密住宅 ≤2 完整街坊、新增人口 ≤现有人口 10%–15%（10% 警戒、15% 上限）、0 人口 bootstrap ≤1200、周边 v/c ≤0.85 且**必须人工确认**（v/c 盲区标 `UNOBSERVABLE_MANUAL_CHECK`）；水电垃圾余量不足/冬季备用实测 <20%/变电站 >85%/水污垃圾 ≥85% 未扩容即否决，先水电后划区 |
+| 05 用地住房 | 新片区总规、提高密度、TIA 准入、0 人口 bootstrap | `find_buildable_zone.py`、`audit_city_systems.py`（`tia_admission`）、`check_service_coverage.py` | TIA 硬门禁：单次高密住宅 ≤2 完整街坊、新增人口 ≤现有人口 10%–15%（10% 警戒、15% 上限）、0 人口 bootstrap ≤1200、周边路口 v/c ≤0.85 或完成路口通畅核实，且**必须人工确认**（v/c 盲区标 `UNOBSERVABLE_MANUAL_CHECK`）；水电垃圾余量不足/冬季备用实测 <20%/变电站 >85%/水污垃圾 ≥85% 未扩容即否决，先水电后划区 |
 | 09 生态韧性 | 污染源、取水口 500 m、垃圾积压、缓冲越线、高级工业污染治理政策、风向/污染层 | `audit_city_systems.py`、`find_buildable_zone.py`、`cs2_gridmap` | `WATER_INTAKE_CONTAMINATION_RISK`、`GARBAGE_OVERFLOW_SECONDARY_POLLUTION` 或污染缓冲越线未清零即否决；高级工业污染治理先经本册核垃圾余量（政策增加垃圾）；风向/污染源 blind 人工核验 |
 | 10 城市设计与政策 | 高级工业污染治理政策、税费/禁行组合、卫星上行站/数据中心/地标项目、高压走廊视觉 | `audit_city_systems.py`、`forecast_trends.py`、`run_audit.py --profile full` | 政策/冷却（调税/票价 2 月、新轨交/立交 3 月、小学/大学 6 月）内仅 T1 红线（停电/缺水/垃圾溢流）可 `T1_REDLINE_OVERRIDE`；卫星站/数据中心必须电力冗余前置并进 10 地标审批清单；走廊保持开敞不密植高大乔木 |
 | 11 工业资源 | 新增大耗能工业/重工业/工业园区、工业废物处理 | `audit_city_systems.py`、`gridmaps` 污染、`source_contract.py` | 工业/重工业按 50/100 格缓冲、避开取水口 500 m 与水系上游；工业废物处理场降低工业地面污染需垃圾/电力支撑；高耗能工业先核 40 MW/变电站余量 |

@@ -86,11 +86,11 @@ class SourceProjectionScopeTest(unittest.TestCase):
         self.assertEqual(view["lines"], lines)
         self.assertEqual(view["supply_chain"]["imports"], imports)
 
-    def test_traffic_hint_requires_verifiable_capacity(self):
+    def test_traffic_hint_sends_people_to_the_junction_review_sheet(self):
         metric = sc.observability_for(["traffic_v_c_queue_lanes_speed"])[0]
         self.assertEqual(metric["status"], sc.UNOBSERVABLE)
-        self.assertIn("同口径", metric["manual_check_hint"])
-        self.assertIn("通行能力", metric["manual_check_hint"])
+        self.assertIn("游戏里没有通行能力和 v/c", metric["manual_check_hint"])
+        self.assertIn("junction_review.py", metric["manual_check_hint"])
 
 
 if __name__ == "__main__":

@@ -3,9 +3,9 @@
 
 用法:
   --file logs/spatial-registry.json init | list | layers
-  add-anchor NAME X Z [NOTE] [--z-layer +20m|+10m|0m|-10m|-20m|-30m]
-  add-corridor NAME X0 Z0 X1 Z1 [PURPOSE] [--z-layer ...]
-  add-district ID X0 Z0 X1 Z1 [ROLE] [--z-layer ...]
+  add-anchor NAME X Z [NOTE] --z-layer +20m|+10m|0m|-10m|-20m|-30m
+  add-corridor NAME X0 Z0 X1 Z1 [PURPOSE] --z-layer ...
+  add-district ID X0 Z0 X1 Z1 [ROLE] --z-layer ...
   check X Z [--z-layer ...]
 
 身份契约（写操作）：
@@ -21,7 +21,7 @@ Z 轴红线（docs/manual/01、02、03）：
   -10m        : 地下连廊 / 车行环道
   -20m        : 常规地铁
   -30m        : 快轨与货运隧道
-其他脚本/主控以语义锚点沟通；find_buildable_zone.py 自动读取 reserved_corridors 剔除禁建区。"""
+其他脚本/主控以语义锚点沟通；find_buildable_zone.py 只剔除输入里显式给出的走廊，不读本文件。"""
 from __future__ import annotations
 import argparse, json, sys
 from pathlib import Path
@@ -189,6 +189,11 @@ def main(argv=None):
         dump_json({"ok": False, "error": f"unknown z_layer '{args.z_layer}'; allowed {sorted(Z_LAYERS)}"}, args.out)
         return 2
     write_ops = {"add-anchor", "add-corridor", "add-district"}
+    if args.cmd in write_ops and zl is None:
+        dump_json({"ok": False, "code": "Z_LAYER_REQUIRED",
+                   "error": "Z_LAYER_REQUIRED: 登记须显式给出 --z-layer，地面要素填 0m；"
+                            f"可选 {sorted(Z_LAYERS)}"}, args.out)
+        return 2
     if args.cmd in ("layers", "list", "check") and getattr(args, "revision", None) is not None:
         req_rev = clean_id(getattr(args, "revision", None))
         cur_ident = identity_of(data)
@@ -242,14 +247,14 @@ def main(argv=None):
             dump_json({"ok": False, "error": str(exc), "code": str(exc).split(":", 1)[0]}, args.out)
             return 2
         if args.cmd == "add-anchor":
-            data.setdefault("anchors", {})[args.name] = {"x": r1(args.x), "z": r1(args.z), "note": args.note, "z_layer": zl or "0m"}
-            res = {"ok": True, "anchor": args.name, "x": r1(args.x), "z": r1(args.z), "z_layer": zl or "0m"}
+            data.setdefault("anchors", {})[args.name] = {"x": r1(args.x), "z": r1(args.z), "note": args.note, "z_layer": zl}
+            res = {"ok": True, "anchor": args.name, "x": r1(args.x), "z": r1(args.z), "z_layer": zl}
         elif args.cmd == "add-corridor":
-            data.setdefault("reserved_corridors", []).append({"name": args.name, "rect": [r1(args.x0), r1(args.z0), r1(args.x1), r1(args.z1)], "purpose": args.purpose, "z_layer": zl or "0m"})
-            res = {"ok": True, "corridor": args.name, "rect": [args.x0, args.z0, args.x1, args.z1], "z_layer": zl or "0m"}
+            data.setdefault("reserved_corridors", []).append({"name": args.name, "rect": [r1(args.x0), r1(args.z0), r1(args.x1), r1(args.z1)], "purpose": args.purpose, "z_layer": zl})
+            res = {"ok": True, "corridor": args.name, "rect": [args.x0, args.z0, args.x1, args.z1], "z_layer": zl}
         else:
-            data.setdefault("districts", []).append({"id": args.id, "rect": [r1(args.x0), r1(args.z0), r1(args.x1), r1(args.z1)], "role": args.role, "z_layer": zl or "0m"})
-            res = {"ok": True, "district": args.id, "z_layer": zl or "0m"}
+            data.setdefault("districts", []).append({"id": args.id, "rect": [r1(args.x0), r1(args.z0), r1(args.x1), r1(args.z1)], "role": args.role, "z_layer": zl})
+            res = {"ok": True, "district": args.id, "z_layer": zl}
         res["identity"] = ident_applied
         res["save_id"] = ident_applied["save_id"]
         res["run_id"] = ident_applied["run_id"]
@@ -261,10 +266,9 @@ def main(argv=None):
         pt = (args.x, args.z)
         xy_hits = [c for c in data.get("reserved_corridors", []) if in_rect(pt, c.get("rect", []))]
         if zl:
-            def _corr_layer(c):
-                return normalize_z_layer(c.get("z_layer")) or "0m"
-            hit_corr = [c for c in xy_hits if _corr_layer(c) == zl]
-            cross_corr = [c for c in xy_hits if _corr_layer(c) != zl]
+            # 没记下高度层的走廊不知道在哪一层，任何层都按相交处理。
+            hit_corr = [c for c in xy_hits if normalize_z_layer(c.get("z_layer")) in (None, zl)]
+            cross_corr = [c for c in xy_hits if c not in hit_corr]
             hits = [c["name"] for c in hit_corr]
             z_policy = "exact_layer_filter"
         else:

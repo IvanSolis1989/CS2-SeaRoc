@@ -1170,19 +1170,19 @@ class P1RegressionTests(unittest.TestCase):
                                                     "--save-id", SID, "--synthetic", "true",
                                                     "--z-layer", "+10m"]), 0)
             # 无身份写入必须失败
-            self.assertEqual(spatial_registry.main(["--file", reg, "add-anchor", "X", "8", "8"]), 2)
+            self.assertEqual(spatial_registry.main(["--file", reg, "add-anchor", "X", "8", "8", "--z-layer", "0m"]), 2)
             # 不同 save 必须 fail-closed（不 reset 不得写入）
-            self.assertEqual(spatial_registry.main(["--file", reg, "add-anchor", "B", "8", "8",
+            self.assertEqual(spatial_registry.main(["--file", reg, "add-anchor", "B", "8", "8", "--z-layer", "0m",
                                                     "--save-id", "other-save", "--synthetic",
                                                     "true"]), 2)
             data = json.loads(Path(reg).read_text(encoding="utf-8"))
             self.assertEqual(list(data["anchors"]), ["A"])
             self.assertEqual(data["identity"]["save_id"], SID)
             # synthetic 不一致同样 fail-closed
-            self.assertEqual(spatial_registry.main(["--file", reg, "add-anchor", "B", "8", "8",
+            self.assertEqual(spatial_registry.main(["--file", reg, "add-anchor", "B", "8", "8", "--z-layer", "0m",
                                                     "--save-id", SID, "--confirm-live", "true"]), 2)
             # 显式 --reset 才可切换身份
-            self.assertEqual(spatial_registry.main(["--file", reg, "add-anchor", "B", "8", "8",
+            self.assertEqual(spatial_registry.main(["--file", reg, "add-anchor", "B", "8", "8", "--z-layer", "0m",
                                                     "--save-id", "other-save", "--synthetic",
                                                     "true", "--reset"]), 0)
             data = json.loads(Path(reg).read_text(encoding="utf-8"))
@@ -1798,20 +1798,20 @@ class Round2ReviewerBypassTests(unittest.TestCase):
         self.assertEqual(rc, 0, "显式 --accept-revision 必须放行")
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = spatial_registry.main(["--file", reg, "add-anchor", "A", "8", "8",
+            rc = spatial_registry.main(["--file", reg, "add-anchor", "A", "8", "8", "--z-layer", "0m",
                                         "--save-id", SID, "--synthetic", "true",
                                         "--revision", "2"])
         self.assertEqual(rc, 2, "写入遇到同 save 新 revision 默认拒绝")
         self.assertIn("REVISION_MISMATCH", buf.getvalue())
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = spatial_registry.main(["--file", reg, "add-anchor", "A", "8", "8",
+            rc = spatial_registry.main(["--file", reg, "add-anchor", "A", "8", "8", "--z-layer", "0m",
                                         "--save-id", SID, "--synthetic", "true",
                                         "--revision", "2", "--accept-revision"])
         self.assertEqual(rc, 0)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = spatial_registry.main(["--file", reg, "add-anchor", "B", "16", "16",
+            rc = spatial_registry.main(["--file", reg, "add-anchor", "B", "16", "16", "--z-layer", "0m",
                                         "--save-id", SID, "--synthetic", "true",
                                         "--revision", "3", "--reset"])
         self.assertEqual(rc, 0)

@@ -487,6 +487,15 @@ def _check_source(data: dict) -> tuple[list[str], list[str], list[str]]:
             for f in ("heights", "waterDepths"):
                 if isinstance(terrain.get(f), list) and len(terrain[f]) != res * res:
                     errors.append(f"terrain.{f} length must be resolution^2={res*res}")
+        for f in ("heights", "waterDepths"):
+            values = terrain.get(f)
+            if not isinstance(values, list):
+                if f in terrain:
+                    errors.append(f"terrain.{f} must be array")
+                continue
+            missing = next((i for i, v in enumerate(values) if not _is_finite_num(v)), None)
+            if missing is not None:
+                errors.append(f"terrain.{f}[{missing}] must be a finite number (got {values[missing]!r})")
     gm = obj("gridmaps")
     if gm is not None:
         if not gm:
@@ -566,6 +575,32 @@ def _check_source(data: dict) -> tuple[list[str], list[str], list[str]]:
         if isinstance(facts, dict) and facts.get("frameIndex") != state_frame:
             errors.append(f"{sc.CITY_FACTS_BLOCK}.frameIndex={facts.get('frameIndex')!r} differs from "
                           f"state.simulation.frameIndex={state_frame!r}")
+    tiles_blk = obj("map_tiles", ("tiles",))
+    if tiles_blk is not None and isinstance(tiles_blk.get("tiles"), list):
+        for i, tile in enumerate(tiles_blk["tiles"]):
+            bounds = tile.get("bounds") if isinstance(tile, dict) else None
+            if (not isinstance(bounds, dict) or not isinstance(tile.get("owned"), bool)
+                    or not all(_is_finite_num(bounds.get(k)) for k in ("minX", "minZ", "maxX", "maxZ"))):
+                errors.append(f"map_tiles.tiles[{i}] requires boolean owned and numeric bounds")
+                break
+    maps = obj("resource_maps")
+    for kind, grid in (maps or {}).items():
+        res = grid.get("resolution") if isinstance(grid, dict) else None
+        values = grid.get("values") if isinstance(grid, dict) else None
+        if not _is_int(res) or res < 1 or not isinstance(values, list) or len(values) != res * res:
+            errors.append(f"resource_maps.{kind} requires resolution and resolution^2 values")
+    outside = obj("outside_connections", ("count", "items"))
+    if outside is not None:
+        items = outside.get("items")
+        if not isinstance(items, list) or outside.get("count") != len(items):
+            errors.append("outside_connections.items must be an array of length count")
+        else:
+            for i, item in enumerate(items):
+                pos = item.get("position") if isinstance(item, dict) else None
+                if (not isinstance(pos, dict) or not all(_is_finite_num(pos.get(k)) for k in ("x", "z"))
+                        or not isinstance(item.get("types"), list)):
+                    errors.append(f"outside_connections.items[{i}] requires types[] and position x/z")
+                    break
     # optional blocks warnings
     for key in ("taxes", "statistics", "gridmaps", "road_graph", "transit_stops", "transit_lines"):
         if key not in data:

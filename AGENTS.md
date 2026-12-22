@@ -10,7 +10,7 @@
 5. 拆建成区、改核心主干道/立交、动滨水天际线/绿地/留白、开新片区总规、水坝/海岸/地形平整，必须先暂停并请示人类市长批准（重大定位给 2 个备选方案）。不支持的复杂操作明确标 `[人工接管]`，禁止硬搓。
 6. 所有规划局子 Agent 必须返回 ≤20 行标准提案卡；`builder-ops` 验收回执 ≤15 行（`output_limit_lines: 15` 机器可读硬校验）；超限退回重写。
 7. **Single-Writer 原子工单锁（builder-ops 强制）**：任何 CS2 写操作前必须用 `scripts/work_order_lock.py` 以 `os.O_CREAT|os.O_EXCL` 获取 `logs/work-order.lock`，写入 `owner=builder-ops`、`token`、`save_id`、`run_id`、`wo_id`、`synthetic`、`revision`、`pid`、`timestamp`；施工身份不完整即拒绝获取（owner 只能 `builder-ops`，`save_id`/`run_id`/`wo_id` 非空，`synthetic` 必须显式 `true|false` 布尔值，`revision` 必须为正整数且缺失/非法拒绝）；只有持锁 token 可释放，执行体放入 `try/finally`（或 `WorkOrderLock` 上下文管理器），失败/异常也必须释放；锁已存在即拒绝开工，禁止抢占或并发；空闲/完工后不得遗留锁文件。
-8. [CS2-BRIDGE-GUARD] 非 builder-ops 不得直接 HTTP/socket/curl/Python/PowerShell/WebFetch 访问桥接；所有获授权 HTTP 只能经 `scripts/bridge_guard.py`：只读 GET 白名单仅限授权只读角色 snapshot-analyst/carto-visual-inspector，builder-ops 写 POST 必须持有效 `logs/work-order.lock`（owner/token/save_id/run_id/wo_id/synthetic/revision 完整且 token 匹配）并经 `bridge_guard.py` 限制在已知 mutating paths，禁止直接 socket/curl 或任意路径/方法；CS2 实时接口优先只经白名单 MCP 工具。桥接地址覆盖 127.0.0.1:8642、localhost:8642、[::1]:8642、127.1:8642 或 CS2_BRIDGE_URL。此为提示词+配置+hook+`scripts/bridge_guard.py` 务实防线与协作式执行边界，不声称能阻止恶意任意代码，残余 OS 层风险另报；不是 OS 防火墙。
+8. [CS2-BRIDGE-GUARD] 非 builder-ops 不得直接 HTTP/socket/curl/Python/PowerShell/WebFetch 访问桥接；所有获授权 HTTP 只能经 `scripts/bridge_guard.py`：只读 GET 白名单仅限授权只读角色 snapshot-analyst/carto-visual-inspector，builder-ops 写 POST 必须持有效 `logs/work-order.lock`（owner/token/save_id/run_id/wo_id/synthetic/revision 完整且 token 匹配）并经 `bridge_guard.py` 限制在已知 mutating paths，持同一锁时可 GET 只读白名单用于施工回读，无锁不得读，禁止直接 socket/curl 或任意路径/方法；CS2 实时接口优先只经白名单 MCP 工具。桥接地址覆盖 127.0.0.1:8642、localhost:8642、[::1]:8642、127.1:8642 或 CS2_BRIDGE_URL。此为提示词+配置+hook+`scripts/bridge_guard.py` 务实防线与协作式执行边界，不声称能阻止恶意任意代码，残余 OS 层风险另报；不是 OS 防火墙。
 
 ## 1. 角色与三层权责（19 席固定编制，单一真源 `docs/agents/*.md`）
 - 主 Session = 总规划师与总控：只做目标拆解、稀疏点名、T0–T5 仲裁、审批流转与向用户汇报；不亲手修路、不编译/不执行施工脚本、不读原始大图/原始 JSON。
@@ -45,7 +45,8 @@
 ## 2. 双速通道（System 1 / System 2）与自然语言意图路由
 - **System 1（快反射）准入（必须同时满足全部）**：① 不拆建成区、不动既有主干路/立交/跨河桥隧/滨水天际线/绿地/留白/水坝海岸/地形平整；② 不新增高密住宅（仅允许不增加高密住宅或高密户数的微调分区/低中密度微调）；③ 不新建/改线轨交、轻轨、地铁、铁路站点/骨干线；④ 不新建/改建/扩容立交、跨河桥隧、快速路或大型路口渠化；⑤ 不新增大学/大医院/大枢纽/放大型地标商业；⑥ 不新开片区总规。仅允许低风险微调（调税率/票价、增删政策、非高密小设施、短驳线加车/频次微调、既有低中密度微调）；主控确认模式 → 查冷却与教训本 → 授权 `builder-ops` 持锁原子工单直达执行 → 复测 KPI。
 - **System 2（慢深思）必走（任一命中）**：拆改建成区/既有主干路/立交/跨河桥隧/滨水/绿地/留白/水坝海岸/地形平整/新片区总规；新增任何高密住宅；新轨交线/轻轨/地铁/国铁或改线/新站；新建或改建立交/快速路/跨河桥隧/主干路；大学/大医院/大枢纽/放大型地标公建商业；TIA 未通过（见下条硬门禁）。主控按稀疏点名分两波会诊：第一波硬约束（路网/轨交/用地/市政/生态），第二波专项补强（经济/社会/形态/货运），重大项唤 `redteam-auditor` 压测；人类市长审批后施工。
-- **TIA 施工前硬门禁**：高密住宅、地标、枢纽或商业加密由对口规划局认定适用性、提供方案及受影响路口清单，由 `snapshot-analyst` 按 [TIA 准入](docs/tia-admission.md) 运行 `tia_admission` 并回传摘要。高密住宅需同时满足 ≤2 个完整街坊及新增人口上限（10% 警戒、15% 硬上限，0 人口按脚本 bootstrap 上限）。所有适用方案须有每个受影响路口经人工核实的 v/c，且均 ≤0.85。缺证或超限为 `DENY`。主控提交审批及 `builder-ops` 接单均核对同一工单、方案、存档身份和 revision 的回执；`NOT_APPLICABLE` 仅限明确不触发 TIA 的方案。体检盲区确认和搬家潮告警独立于 TIA 判定。
+- **TIA 施工前硬门禁**：高密住宅、地标、枢纽或商业加密由对口规划局认定适用性、提供方案及受影响路口清单，由 `snapshot-analyst` 按 [TIA 准入](docs/tia-admission.md) 运行 `tia_admission` 并回传摘要。高密住宅需同时满足 ≤2 个完整街坊及新增人口上限（10% 警戒、15% 硬上限，0 人口按脚本 bootstrap 上限）。所有适用方案的每个受影响路口须有人工核实的 v/c 且 ≤0.85；拿不到可信 v/c 时，改用市长签字的路口通畅核实，它只证明当前不堵，不表示余量，开通后必须复测。缺证或超限为 `DENY`。总规批准与 TIA 放行是两道门槛：批准后先修路，再凭同一工单、方案、存档身份和 revision 的回执放行高密分区等步骤；零散工单在审批和接单时核对回执。`NOT_APPLICABLE` 仅限明确不触发 TIA 的方案。体检盲区确认和搬家潮告警独立于 TIA 判定。
+- **补缺口工单**：体检有严重问题时 `build_allowed` 仍为 false。摘要 `gap_fill_allowed=true` 时，市长逐单批准后 `builder-ops` 可建 `gap_fill` 所列设施。治堵单同理：摘要 `traffic_fix_allowed=true` 时，市长逐单批准并点名修哪几处后可以在红灯下施工。两者只豁免城市健康红灯，不豁免审批、TIA、盲区确认和划区限制，不走 System 1。
 - 两速共同红线：T0 人类市长审批和 T1 存亡红线永远最高，不因“快反射”绕过。
 
 ### 自然语言意图 → 工作流映射（用户只需说人话）
@@ -100,12 +101,12 @@
 1. 锁定模式（finite/unlimited）。`snapshot-analyst` 采集并校验原生快照，登记同身份的真实时序及干预后运行 `run_audit.py` 全套体检。如果先跑诊断再得出指标，登记后重新生成并读回本轮 `audit_summary.json`。
 2. 稀疏唤醒对口规划局并行提 ≤20 行提案卡；主控按 T0–T5 仲裁；重大/跨册项唤 `redteam-auditor` 压测。
 3. 需人类审批项暂停并给 2 个备选方案。
-4. 批准后 `builder-ops` 原子工单施工（Single-Writer）：先核对批准记录、full 体检和适用的 TIA 回执，再用 `scripts/work_order_lock.py` 原子获取 `logs/work-order.lock` 并写身份（失败即停，`finally` 释放）→ 暂停锁（0 倍速）→ 5 槽滚动基准档 `pre_wo_slot_1`…`pre_wo_slot_5` → 对支持预演的步骤执行 dryRun 并记录实际检查范围 → **先路后楼两阶段**（Phase A 铺路验收并回读真实 `road_id`/路肩坐标 → Phase B 再挂建筑与划区）→ 超 2 次失败熔断 → 清弹窗 → 释放工单锁并确认空闲无锁文件 → 更新台账/注册表。需要预演且工具未提供的建设步骤标 `[人工接管]`。道路预演仅提供吸附端点等前置信息，落地后仍须回读和校验碰撞。
+4. 批准后 `builder-ops` 原子工单施工（Single-Writer）：先核对批准记录、full 体检和适用的 TIA 回执（总规在落高密分区等步骤前核对），再用 `scripts/work_order_lock.py` 原子获取 `logs/work-order.lock` 并写身份（失败即停，`finally` 释放）→ 暂停锁（0 倍速）→ 5 槽滚动基准档 `pre_wo_slot_1`…`pre_wo_slot_5` → 对支持预演的步骤执行 dryRun 并记录实际检查范围 → **先路后楼两阶段**（Phase A 铺路验收并回读真实 `road_id`/路肩坐标 → Phase B 再挂建筑与划区）→ 同一步满 2 次失败熔断 → 清弹窗 → 释放工单锁并确认空闲无锁文件 → 更新台账/注册表。需要预演且工具未提供的建设步骤标 `[人工接管]`。现用桥的道路预演只给吸附端点；候选桥有经游戏校验的真预演，实机通过后才能采信。落地后都须回读。全城总规的分期施工由 `scripts/plan_executor.py` 执行。
 5. 验收：`snapshot-analyst` 复测、`carto-visual-inspector` 更新审计图和驾驶舱。比较改造前后同口径 KPI，按下述冷却期和 T1 例外判断回滚；需恢复时核对对应滚动基准槽。
 - **What-If Rollback**：重大改线/税制切换前必存基准槽；不得在主档盲改。
 - **干预冷却期防震荡**：调税/票价 2 月、新轨交/立交 3 月、小学/大学 6 月；记录在 `timeseries.jsonl` 的 `interventions`，`forecast_trends.py` 在冷却期内标记 `IN_COOLDOWN`、`rollback_blocked=true`，禁止因短期阵痛误判回滚或反向反复微调；T1 存亡红线输出 `T1_REDLINE_OVERRIDE` 立即处置。
 - **前馈优先**：优先响应击穿倒计时（小学学位/发电余量/地价/垃圾/现金）。
-- **TIA 准入**：按 §2 和 [TIA 准入](docs/tia-admission.md) 核对适用类型。高密住宅的 10% 警戒、15% 上限和零人口上限属于施工前规则；搬家潮 max(1200,20%)／max(2400,35%) 是有本轮人口增量证据时的事后告警。适用方案逐路口核对同一时段、同口径的实际 v/c，缺证维持 DENY。
+- **TIA 准入**：按 §2 和 [TIA 准入](docs/tia-admission.md) 核对适用类型。高密住宅的 10% 警戒、15% 上限和零人口上限属于施工前规则；搬家潮 max(1200,20%)／max(2400,35%) 是有本轮人口增量证据时的事后告警。适用方案逐路口核对同一时段、同口径的实际 v/c 或路口通畅核实，缺证维持 DENY。
 
 ## 7. 工具、复核与交付纪律
 - **CS2 适配铁律（固化）**：`docs/manual/` 只写 CS2 真正模拟、能对应游戏面板/快照字段/`scripts/` 工具的机制、规则与概念；CS2 不模拟的现实工程/施工/设备/无字段指标（管道埋深、配筋、压实度、消防水压、dB(A) 直判、L/(人·d) 等）**不得写入手册**。标准/论文入册前必须先按 `docs/standards/COLLATION_RULES.md` 完成“原文→CS2 机制/字段→游戏内阈值或概念”的转换卡，登记到 `docs/standards/CS2_CONVERSION_MAP.md`；无法转换的条目标 `excluded_non_cs2` 或 `参考概念`，不得冒充游戏硬判据。全文先读完（阅读台账见 `docs/standards/READING_LEDGER.json`），提炼概念思想+规则数据后再改写对应分册。
