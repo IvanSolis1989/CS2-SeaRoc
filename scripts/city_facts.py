@@ -10,15 +10,21 @@
 用法：
   python scripts/city_facts.py table   --input logs/snapshot/raw_latest.json [--section education ...] [--out 清单.md]
   python scripts/city_facts.py confirm --input logs/snapshot/raw_latest.json --section education --section garbage \\
-      --checked-by 市长 --evidence <截图或填好的清单位置>
+      --checked-by 市长 --evidence <截图或填好的清单位置> [--explain "<不符的行名>=<理由>" ...]
+  python scripts/city_facts.py reconcile     --input <快照> [--section ...] [--out 清单.md] --evidence-out <对账.json>
+  python scripts/city_facts.py confirm-batch --input <快照> --check <对账.json> --checked-by 市长 [--section ...]
 
 table 列出每个面板上应看到的数字，由人逐项比对；confirm 把一致的分区登记到
 logs/city-facts-verification.json。登记后同版本快照的对应盲区输出 BRIDGE_OBSERVED，读数进入
 体检规则。游戏或桥一更新，登记自动失效，盲区恢复人工核对。
+
+reconcile 用快照里的 panel_readings（桥直接读到的界面绑定值）代替人逐项比对，只列出不符和取不到的
+行；它从不登记。confirm-batch 由核对人署名，登记全部对上的分区。体检和盲区解除都不读 panel_readings。
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -26,13 +32,15 @@ import re
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import REPO_ROOT, dump_json, load_json, now_iso  # noqa: E402
 
 BLOCK = "city_facts"
 SCHEMA_VERSION = 1
+PANEL_BLOCK = "panel_readings"
+PANEL_SCHEMA_VERSION = 1
 OBSERVED = "BRIDGE_OBSERVED"
 REGISTRY_PATH = REPO_ROOT / "logs" / "city-facts-verification.json"
 # 游戏界面的 Power 格式化函数：原始值 / 1e4 = MW。
@@ -79,22 +87,33 @@ def sections(snapshot: Any) -> dict[str, dict[str, Any]]:
 
 def validate_block(block: Any) -> list[str]:
     """快照契约检查；分区自身失败（ok=false）是允许的，只是不解除盲区。"""
+    return _validate(block, BLOCK, SCHEMA_VERSION, "sections", "data")
+
+
+def validate_panel_block(block: Any) -> list[str]:
+    errors = _validate(block, PANEL_BLOCK, PANEL_SCHEMA_VERSION, "views", "values")
+    if isinstance(block, dict) and not isinstance(block.get("resourceIds"), dict):
+        errors.append(f"{PANEL_BLOCK}.resourceIds must be object")
+    return errors
+
+
+def _validate(block: Any, label: str, version: int, group: str, payload: str) -> list[str]:
     if not isinstance(block, dict):
-        return [f"{BLOCK} must be object"]
+        return [f"{label} must be object"]
     errors = []
-    if block.get("schemaVersion") != SCHEMA_VERSION:
-        errors.append(f"{BLOCK}.schemaVersion must be {SCHEMA_VERSION} (got {block.get('schemaVersion')!r})")
+    if block.get("schemaVersion") != version:
+        errors.append(f"{label}.schemaVersion must be {version} (got {block.get('schemaVersion')!r})")
     for key in ("gameVersion", "bridgeVersion"):
         if not isinstance(block.get(key), str) or not block[key].strip():
-            errors.append(f"{BLOCK}.{key} must be non-empty string")
-    raw = block.get("sections")
+            errors.append(f"{label}.{key} must be non-empty string")
+    raw = block.get(group)
     if not isinstance(raw, dict):
-        return errors + [f"{BLOCK}.sections must be object"]
+        return errors + [f"{label}.{group} must be object"]
     for name, section in raw.items():
         if not isinstance(section, dict) or type(section.get("ok")) is not bool:
-            errors.append(f"{BLOCK}.sections.{name} must be object with boolean ok")
-        elif section["ok"] and not isinstance(section.get("data"), dict):
-            errors.append(f"{BLOCK}.sections.{name}.data must be object when ok")
+            errors.append(f"{label}.{group}.{name} must be object with boolean ok")
+        elif section["ok"] and not isinstance(section.get(payload), dict):
+            errors.append(f"{label}.{group}.{name}.{payload} must be object when ok")
     return errors
 
 
@@ -171,9 +190,23 @@ def _nonzero(value: Any) -> bool:
     return _num(value) and value != 0
 
 
+def _hollow(name: str, data: Any) -> list[str]:
+    return [p for p in _MUST_HAVE.get(name, ()) if not _nonzero(_at(data, p))]
+
+
+def _failed(snapshot: Any) -> dict[str, Any]:
+    raw = _at(snapshot, f"{BLOCK}.sections")
+    return {n: s.get("error") for n, s in (raw.items() if isinstance(raw, dict) else ())
+            if isinstance(s, dict) and s.get("ok") is False}
+
+
 def confirm(snapshot: dict[str, Any], names: list[str], *, checked_by: str, evidence: str,
-            path: Path | None = None) -> dict[str, Any]:
-    """登记市长比对一致的分区。checked_by 是核对人，evidence 是面板截图或记录的位置。"""
+            path: Path | None = None, explain: dict[str, str] | None = None,
+            method: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """登记市长比对一致的分区。checked_by 是核对人，evidence 是面板截图或记录的位置。
+
+    explain 是 {不符的行名: 仍然登记的理由}。method 只由 confirm_batch 传入，它已经重算过对账。
+    """
     if not checked_by.strip() or not evidence.strip():
         raise ValueError("登记必须写明核对人和证据位置")
     current, available = versions(snapshot), sections(snapshot)
@@ -187,10 +220,12 @@ def confirm(snapshot: dict[str, Any], names: list[str], *, checked_by: str, evid
     shown: dict[str, dict[str, str]] = {}
     for name in names:
         shown[name] = {f"{r['panel']}｜{r['label']}": r["reading"] for r in comparison_table(snapshot, [name], path)}
-        zero = [p for p in _MUST_HAVE.get(name, ()) if not _nonzero(_at(available[name], p))]
+        zero = _hollow(name, available[name])
         if zero or not shown[name]:
             raise ValueError(f"{name} 的 {'、'.join(zero) or '读数'} 为 0 或没有内容，对上也说明不了口径。"
                              f"换一座这方面有实际数据的城市再对表")
+    if method is None:
+        method = _manual_method(snapshot, names, explain or {})
     record = next((r for r in records if (r.get("game_version"), r.get("bridge_version")) == current), None)
     if record is None:
         record = {"game_version": current[0], "bridge_version": current[1], "sections": {}}
@@ -200,7 +235,7 @@ def confirm(snapshot: dict[str, Any], names: list[str], *, checked_by: str, evid
                                     "run_id": snapshot.get("run_id"), "frame": _at(snapshot, f"{BLOCK}.frameIndex"),
                                     "checked_by": checked_by.strip(), "evidence": evidence.strip(),
                                     "no_panel": sorted(p for p in _no_panel_paths() if p.split(".", 1)[0] == name),
-                                    "readings": shown[name]}
+                                    "readings": shown[name], **method[name]}
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
     try:
@@ -684,15 +719,14 @@ def _no_panel_paths() -> set[str]:
 
 def _table_rows() -> list[tuple[str, str, str, str, Callable[[Any], str]]]:
     """规则和盲区用到的每个字段都要有一行，否则人对过的是别的数字。"""
-    plain = lambda v: f"{v:,}" if isinstance(v, int) else str(v)  # noqa: E731
+    plain = lambda v: ("是" if v else "否") if isinstance(v, bool) else f"{v:,}" if isinstance(v, int) else str(v)  # noqa: E731
     mw = lambda v: f"{v / POWER_UNITS_PER_MW:,.2f} MW"  # noqa: E731
     tons = lambda v: f"{v / 1000:,.2f} t"  # noqa: E731
-    pct = lambda v: f"{v}%"  # noqa: E731
     derived = NO_PANEL
     icons = "数地图上的提示图标"
     return [
         ("settings", "选项或资金栏", "无限资金", "unlimitedMoney", plain),
-        ("settings", "选项", "全部解锁", "unlockAll", plain),
+        ("settings", "里程碑面板（是否开局就全部解锁）", "全部解锁", "unlockAll", plain),
         ("climate", "天气", "当前温度（°C）", "temperature", plain),
         ("climate", "天气", "季节", "season", plain),
         ("climate", "空气污染信息视图的风向箭头", "全图平均地表风吹向（0 北，90 东）", "averageSurfaceWind.towardDegrees", plain),
@@ -714,8 +748,8 @@ def _table_rows() -> list[tuple[str, str, str, str, Callable[[Any], str]]]:
         ("water", "水务信息视图", "用水量", "freshConsumption", plain),
         ("water", "水务信息视图", "排污能力（含已毁设施的旧值）", "sewageCapacity", plain),
         ("water", "水务信息视图", "污水量", "sewageConsumption", plain),
-        ("water", "供水能力减去已毁泵站", "在役泵站能力", "pumps.capacity", plain),
-        ("water", "排污能力减去已毁设施", "在役排污能力", "outlets.capacity", plain),
+        ("water", "水务信息视图的供水能力，减去已毁泵站面板上的能力", "在役泵站能力", "pumps.capacity", plain),
+        ("water", "水务信息视图的排污能力，减去已毁排污设施面板上的能力", "在役排污能力", "outlets.capacity", plain),
         ("water", "泵站面板的水质", "取水超标的泵站", "pumps.polluted", plain),
         ("water", icons, "缺水的楼", "buildingsWithoutWater", plain),
         ("water", icons, "脏水的楼", "buildingsWithDirtyWater", plain),
@@ -743,7 +777,8 @@ def _table_rows() -> list[tuple[str, str, str, str, Callable[[Any], str]]]:
         ("workplaces", "就业信息视图", "在岗", "filled", plain),
         ("happiness", "幸福度提示框", "平均幸福度", "averageHappiness", plain),
         ("leisure", "旅游信息视图", "吸引力", "attractiveness", plain),
-        ("parking", "道路信息视图（只有占用条，没有数字）", "停车占用", "usagePercent", pct),
+        ("parking", "道路信息视图", "停放车辆", "parkedCars", plain),
+        ("parking", "道路信息视图", "停车位", "capacity", plain),
         ("roadTypes", derived, "还没生成车道数据的路段", "unreadableSegments", plain),
     ]
 
@@ -766,60 +801,648 @@ def comparison_table(snapshot: Any, only: list[str] | None = None, path: Path | 
         value = _at(facts, f"{section}.{field}")
         if value is not None:
             add(section, panel, label, show(value))
+    for section, panel, label, reading, _ in _reading_rows(facts):
+        add(section, panel, label, reading)
+    return rows
+
+
+def _reading_rows(facts: dict[str, dict[str, Any]]) -> list[tuple[str, str, str, str, Any]]:
+    """随城市内容增减的行：分区、面板、名称、读数，以及这一行的原始数据。"""
+    out: list[tuple[str, str, str, str, Any]] = []
+
+    def add(section: str, panel: str, label: str, value: str, data: Any) -> None:
+        out.append((section, panel, label, value, data))
+
     loaded = [t for t in _rows(_at(facts, "electricity.transformers.items")) if _num(t.get("loadPercent"))]
     for row in sorted(loaded, key=lambda t: -t["loadPercent"])[:3]:
-        add("electricity", "选中该变电站", _place(row), f"负载 {row['loadPercent']}%")
+        add("electricity", "选中该变电站", _place(row), f"负载 {row['loadPercent']}%", row)
     for row in _rows(_at(facts, "water.pumps.items"))[:3]:
-        add("water", "选中该泵站", _place(row), f"水源 {row.get('source')} / 能力 {row.get('capacity')}")
+        add("water", "选中该泵站", _place(row), f"水源 {row.get('source')} / 能力 {row.get('capacity')}", row)
     for row in _rows(_at(facts, "education.levels")):
         add("education", "教育信息视图", str(row.get("level")),
-            f"在校 {row.get('students')} / 容量 {row.get('capacity')} / 预计就读需求 {row.get('eligible')}")
+            f"在校 {row.get('students')} / 容量 {row.get('capacity')} / 预计就读需求 {row.get('eligible')}", row)
     for sector, data in (_at(facts, "companies.bySector") or {}).items():
         add("companies", "企业信息视图（盈利条）；亏损占比没有面板", sector,
             f"{_at(data, 'companies')} 家 / 平均盈利 {_at(data, 'averageProfitabilityPercent')}% / "
-            f"亏损 {_at(data, 'unprofitablePercent')}%")
+            f"亏损 {_at(data, 'unprofitablePercent')}%", (sector, data))
     for row in _rows(_at(facts, "naturalResources.resources")):
         add("naturalResources", "自然资源信息视图（地下水看水务视图）；剩余比例没有面板", str(row.get("resource")),
             f"可用 {row.get('availableWholeMap', row.get('available'))} / 剩余 {row.get('remainingPercent')}% / "
-            f"受污染 {row.get('polluted', '—')}")
+            f"受污染 {row.get('polluted', '—')}", row)
     for row in _rows(_at(facts, "leisure.facilities"))[:5]:
-        add("leisure", "选中该建筑看访客", _place(row), f"{row.get('visitors')} / {row.get('capacity')}")
+        add("leisure", "选中该建筑看访客", _place(row), f"访客 {row.get('visitors')} / 容量 {row.get('capacity')}", row)
     for row in _rows(_at(facts, "transit.passengersByMode")):
         add("transit", "公共交通信息视图", str(row.get("mode")),
-            f"市民 {row.get('citizensPerMonth')} / 游客 {row.get('touristsPerMonth')} 人次/月")
-    for row in _rows(_at(facts, "happiness.factors"))[:10]:
-        add("happiness", "幸福度提示框", str(row.get("factor")), f"{row.get('value')}")
+            f"市民 {row.get('citizensPerMonth')} / 游客 {row.get('touristsPerMonth')} 人次/月", row)
+    for row in _rows(_at(facts, "happiness.factors")):
+        add("happiness", "幸福度提示框", str(row.get("factor")), f"{row.get('value')}", row)
     traded = _rows(_at(facts, "trade.resources"))
     for side, key in (("进口", "panelImportPercent"), ("出口", "panelExportPercent")):
         top = sorted((r for r in traded if _num(r.get(key)) and r[key] > 0), key=lambda r: -r[key])[:10]
         for row in top:
             extra = f"；占本城用量 {row.get('importSharePercent')}%（没有面板）" if side == "进口" else ""
-            add("trade", f"外部连接信息视图（{side}前十）", str(row.get("resource")), f"占{side} {row[key]}%{extra}")
+            add("trade", f"外部连接信息视图（{side}前十）", f"{side} {row.get('resource')}", f"占{side} {row[key]}%{extra}",
+                (side, row))
     for row in _rows(_at(facts, "pollutionSources.topSources"))[:5]:
         add("pollutionSources", "选中该建筑看污染", _place(row),
-            f"地面 {row.get('ground')} / 空气 {row.get('air')} / 噪声 {row.get('noise')}")
+            f"地面 {row.get('ground')} / 空气 {row.get('air')} / 噪声 {row.get('noise')}", row)
     for row in _rows(_at(facts, "roadTypes.types"))[:8]:
         add("roadTypes", "没有面板：看路边限速牌和车道标线（北美主题牌面 25/30/35/45/55/65/70 对应 30/40/50/60/80/100/120）",
             str(row.get("prefab")),
-            f"{row.get('carLanes')} 车道 / {row.get('speedLimitKmh')} km/h / 高速={row.get('isHighway')}")
+            f"{row.get('carLanes')} 车道 / {row.get('speedLimitKmh')} km/h / 高速={'是' if row.get('isHighway') else '否'}", row)
     for row in _rows(_at(facts, "serviceCoverage.services")):
         add("serviceCoverage", "没有合计数字：抽查几栋住宅门前道路在该服务视图里的颜色", str(row.get("service")),
-            f"{row.get('coveredBuildings')} / {row.get('residentialBuildings')} 栋住宅有覆盖")
-    return rows
+            f"{row.get('coveredBuildings')} / {row.get('residentialBuildings')} 栋住宅有覆盖", row)
+    return out
+
+
+# ---------------------------------------------------------------- 面板自动对账
+
+# 判定规则有变就加一，没用掉的对账文件随之作废；已有登记不受影响，因为 Facts 读数没有变。
+RECONCILE_RULES_VERSION = 2
+NOT_LIVE = "不是真机快照"
+
+REASONS = {
+    "NO_PANEL": "没有面板", "ICON_ONLY": "只有图标或箭头", "NEEDS_SELECTION": "要逐座选中建筑",
+    "SCOPE_DIFFERS": "面板合计含已毁设施", "BINDING_MISSING": "面板读数缺失或配不上", "VIEW_FAILED": "面板读取失败",
+    "FACT_MISSING": "桥没读到", "TOP10_CUT": "面板只列前十", "NO_RULE": "没有登记对账规则",
+}
+
+
+class _Check(NamedTuple):
+    """一个数字在界面上的来源。origin：S 两边读同一个缓存，只证明取对了项；R 各自重算；H 上游相同、公式各写一份。"""
+    view: str
+    binding: str
+    origin: str = "S"
+    tolerance: tuple[float, float] = (0, 0)  # 绝对值、相对 Facts 读数的比例，取大者
+    key: str | None = None
+
+
+# _table_rows() 每一行都要在这里登记检查规则或取不到的原因；漏登记的一律按取不到处理。
+_PANEL_CHECKS: dict[str, _Check | str] = {
+    "settings.unlimitedMoney": _Check("toolbar", "toolbarBottom.unlimitedMoney"),
+    "settings.unlockAll": _Check("milestone", "milestone.unlockAll"),
+    # 面板读上次更新的字段，Facts 按当前日期重采样后留一位小数。
+    "climate.temperature": _Check("climate", "climate.temperature", "R", (0.11, 0)),
+    "climate.season": _Check("climate", "climate.seasonName"),
+    "climate.averageSurfaceWind.towardDegrees": "ICON_ONLY",
+    "climate.electricityMultiplierNow": "NO_PANEL",
+    "climate.year.electricityMultiplierPeak": "NO_PANEL",
+    "population.births": _Check("population", "populationInfo.birthRate"),
+    "population.deaths": _Check("population", "populationInfo.deathRate"),
+    "population.movedIn": _Check("population", "populationInfo.movedIn"),
+    "population.movedAway": _Check("population", "populationInfo.movedAway"),
+    "electricity.production": _Check("electricity", "electricityInfo.electricityProduction"),
+    "electricity.consumption": _Check("electricity", "electricityInfo.electricityConsumption"),
+    "electricity.fulfilledConsumption": _Check("electricity", "electricityInfo.electricityTransmitted"),
+    "electricity.import": _Check("electricity", "electricityInfo.electricityImport"),
+    "electricity.export": _Check("electricity", "electricityInfo.electricityExport"),
+    "electricity.destroyedPlants.capacity": "NEEDS_SELECTION",
+    "electricity.producersByType.solar.nominalCapacity": "NEEDS_SELECTION",
+    "electricity.mixedSolarMax": "NEEDS_SELECTION",
+    "water.freshCapacity": _Check("water", "waterInfo.waterCapacity"),
+    "water.freshConsumption": _Check("water", "waterInfo.waterConsumption"),
+    "water.sewageCapacity": _Check("water", "waterInfo.sewageCapacity"),
+    "water.sewageConsumption": _Check("water", "waterInfo.sewageConsumption"),
+    "water.pumps.capacity": "SCOPE_DIFFERS",
+    "water.outlets.capacity": "SCOPE_DIFFERS",
+    "water.pumps.polluted": "NEEDS_SELECTION",
+    "water.buildingsWithoutWater": "ICON_ONLY",
+    "water.buildingsWithDirtyWater": "ICON_ONLY",
+    "water.buildingsWithSewageBackup": "ICON_ONLY",
+    # 面板把这几项转成 float 再累加，按单精度误差留余量。
+    "garbage.accumulationRate": _Check("garbage", "garbageInfo.productionRate", "S", (1, 1e-6)),
+    "garbage.processingRate": _Check("garbage", "garbageInfo.processingRate", "R", (1, 1e-4)),
+    "garbage.industrialOnlyProcessingRate": "NEEDS_SELECTION",
+    "garbage.landfill.stored": _Check("garbage", "garbageInfo.storedGarbage", "R", (1, 1e-4)),
+    "garbage.landfill.capacity": _Check("garbage", "garbageInfo.capacity", "R", (1, 1e-4)),
+    "garbage.uncollected.buildingsOverWarning": "ICON_ONLY",
+    "healthcare.sick": _Check("healthcare", "healthcareInfo.sickCount", "R"),
+    "healthcare.patients": _Check("healthcare", "healthcareInfo.patientCount", "R"),
+    "healthcare.patientCapacity": _Check("healthcare", "healthcareInfo.patientCapacity", "R"),
+    "healthcare.deathcare.cemeteryStored": _Check("healthcare", "healthcareInfo.cemeteryUse", "R"),
+    "healthcare.deathcare.waitingForTransport": "ICON_ONLY",
+    "safety.police.arrested": _Check("police", "policeInfo.arrestedCriminals", "R"),
+    "safety.police.jailCapacity": _Check("police", "policeInfo.jailCapacity", "R"),
+    "safety.fire.engines": "NEEDS_SELECTION",
+    "safety.shelters.capacity": _Check("disaster", "disasterInfo.shelterCapacity", "R"),
+    "housing.total.homes": "NO_PANEL",
+    "housing.total.households": "NO_PANEL",
+    "housing.highRent.buildingsWithWarning": "ICON_ONLY",
+    "housing.abandonedBuildings": "ICON_ONLY",
+    "workplaces.total": _Check("workplaces", "workplaces.workplaces", "R"),
+    "workplaces.filled": _Check("workplaces", "workplaces.employees", "R"),
+    "happiness.averageHappiness": _Check("cityInfo", "cityInfo.happiness"),
+    "leisure.attractiveness": _Check("tourism", "tourismInfo.attractiveness", key="current"),
+    "parking.parkedCars": _Check("roads", "roadsInfo.parkedCars", "R"),
+    "parking.capacity": _Check("roads", "roadsInfo.parkingCapacity", "R"),
+    "roadTypes.unreadableSegments": "NO_PANEL",
+}
+# 这些视图的数字只在 PerformUpdate 时更新；桥没有刷新过就是旧值或 0。
+_REFRESHED_VIEWS = {"population", "garbage", "healthcare", "police", "disaster", "workplaces", "education",
+                    "naturalResources", "outsideConnections", "tourism", "roads"}
+
+
+class _Panel:
+    """panel_readings 的查询入口：给出 (读数, 取不到的原因码, 桥报的说明)。"""
+
+    def __init__(self, block: dict[str, Any]) -> None:
+        self._views = block["views"]
+        self.resource_ids = block["resourceIds"]
+
+    def read(self, check: _Check) -> tuple[Any, str | None, str | None]:
+        view = self._views.get(check.view)
+        if not isinstance(view, dict):
+            return None, "VIEW_FAILED", f"没有 {check.view} 视图"
+        if view["ok"] is not True:
+            return None, "VIEW_FAILED", str(view.get("error"))
+        if check.view in _REFRESHED_VIEWS and view.get("refreshed") is not True:
+            return None, "VIEW_FAILED", f"{check.view} 视图没有刷新"
+        value = view["values"].get(check.binding)
+        if check.key and value is not None:
+            value = value.get(check.key) if isinstance(value, dict) else None
+        if value is None:
+            return None, "BINDING_MISSING", str((view.get("missing") or {}).get(check.binding) or f"{check.binding} 没有读数")
+        return value, None, None
+
+    def top_ten(self, side: str) -> tuple[list[tuple[str, str | None, Any]], Any, str | None, str | None]:
+        """外部连接视图一侧的前十：[(预制体名, 资源枚举名, 数量)]、合计、原因码、说明。"""
+        stem = f"outsideInfo.top{'Import' if side == '进口' else 'Export'}"
+        names, reason, detail = self.read(_Check("outsideConnections", f"{stem}Names"))
+        if not reason:
+            chart, reason, detail = self.read(_Check("outsideConnections", f"{stem}Data"))
+        if reason:
+            return [], None, reason, detail
+        values = _at(chart, "values")
+        if not isinstance(names, list) or not isinstance(values, list) or len(names) != len(values) \
+                or not all(_num(v) for v in values):
+            return [], None, "BINDING_MISSING", f"{stem} 的名称和数量对不上"
+        return [(str(n), self.resource_ids.get(str(n)), v) for n, v in zip(names, values)], _at(chart, "total"), None, None
+
+
+def _part(name: str, fact: Any, panel: Any = None, reason: str | None = None, detail: str | None = None, *,
+          binding: str | None = None, tolerance: tuple[float, float] = (0, 0)) -> dict[str, Any]:
+    """比一个数字。任何一边没有读数、或类型不同，都算取不到。"""
+    limit = None
+    if reason is None and fact is None:
+        reason = "FACT_MISSING"
+    if reason is None:
+        if _num(fact) and _num(panel):
+            limit = max(tolerance[0], tolerance[1] * abs(fact))
+            same = abs(fact - panel) <= limit
+        elif isinstance(fact, (bool, str)) and type(fact) is type(panel):
+            same = fact == panel
+        else:
+            reason, detail = "BINDING_MISSING", f"读数类型对不上：{fact!r} 与 {panel!r}"
+    return {"name": name, "fact": fact, "panel": panel, "binding": binding, "tolerance": limit,
+            "status": "unavailable" if reason else "match" if same else "mismatch", "reason": reason,
+            **({"detail": detail} if detail else {})}
+
+
+def _compare(name: str, fact: Any, check: _Check, panel: _Panel) -> dict[str, Any]:
+    return _part(name, fact, *panel.read(check), binding=check.binding, tolerance=check.tolerance)
+
+
+def _education_parts(row: dict[str, Any], facts: dict[str, Any], panel: _Panel) -> tuple[str, list[dict[str, Any]]]:
+    stem = f"educationInfo.{row.get('level')}"
+    return "R", [_compare("students", row.get("students"), _Check("education", f"{stem}StudentCount"), panel),
+                 _compare("capacity", row.get("capacity"), _Check("education", f"{stem}Capacity"), panel),
+                 _compare("eligible", row.get("eligible"),
+                          _Check("education", f"{stem}Eligible", tolerance=(2, 1e-3)), panel)]
+
+
+def _company_parts(row: tuple[str, Any], facts: dict[str, Any], panel: _Panel) -> tuple[str, list[dict[str, Any]]]:
+    sector, data = row
+    return "H", [_compare("averageProfitabilityRaw", _at(data, "averageProfitabilityRaw"),
+                          _Check("company", f"companyInfoview.{sector}Profitability", tolerance=(0.06, 0), key="current"), panel),
+                 *(_part(key, _at(data, key), reason="NO_PANEL") for key in ("companies", "unprofitablePercent"))]
+
+
+def _resource_parts(row: dict[str, Any], facts: dict[str, Any], panel: _Panel) -> tuple[str, list[dict[str, Any]]]:
+    name = str(row.get("resource"))
+    if name == "groundWater":
+        return "R", [_part(key, row.get(key), reason="NO_PANEL") for key in ("available", "remainingPercent", "polluted")]
+    # 面板的木材统计全图的树，其余只算已购地块。
+    key = "availableWholeMap" if name == "forest" else "available"
+    return "R" if name == "forest" else "H", [
+        _compare(key, row.get(key), _Check("naturalResources", f"naturalResourceInfo.available{name[:1].upper()}{name[1:]}",
+                                           tolerance=(1, 1e-3)), panel),
+        _part("remainingPercent", row.get("remainingPercent"), reason="NO_PANEL")]
+
+
+_TRANSIT = _Check("transport", "transportInfo.summaries", key="passengerSummaries")
+
+
+def _transit_parts(row: dict[str, Any], facts: dict[str, Any], panel: _Panel) -> tuple[str, list[dict[str, Any]]]:
+    shown, reason, detail = panel.read(_TRANSIT)
+    found = next((s for s in _rows(shown) if s.get("id") == row.get("mode")), None)
+    if not reason and found is None:
+        reason, detail = "BINDING_MISSING", f"面板没有名为 {row.get('mode')} 的公交方式"
+    return "S", [_part(key, row.get(key), _at(found, shown_key), reason, detail, binding=f"{_TRANSIT.binding}.{shown_key}")
+                 for key, shown_key in (("citizensPerMonth", "citizenCount"), ("touristsPerMonth", "touristCount"))]
+
+
+_FACTORS = _Check("cityInfo", "cityInfo.happinessFactors", tolerance=(0.51, 0))  # 面板取整，Facts 留两位小数
+
+
+def _factor_parts(row: dict[str, Any], facts: dict[str, Any], panel: _Panel) -> tuple[str, list[dict[str, Any]]]:
+    shown, reason, detail = panel.read(_FACTORS)
+    value, weight = row.get("value"), None
+    if not reason and not isinstance(shown, list):
+        reason = "BINDING_MISSING"
+    if not reason:
+        # 取整为 0 的项面板不显示，按 0 比。
+        weight = next((s.get("weight") for s in _rows(shown) if s.get("factor") == row.get("factor")), 0)
+        last = min((abs(s["weight"]) for s in _rows(shown) if _num(s.get("weight"))), default=0)
+        if weight == 0 and len(shown) >= 10 and _num(value) and _FACTORS.tolerance[0] < abs(value) <= last + _FACTORS.tolerance[0]:
+            weight, reason = None, "TOP10_CUT"
+    return "S", [_part("value", value, weight, reason, detail, binding=_FACTORS.binding, tolerance=_FACTORS.tolerance)]
+
+
+_TRADE_FIELDS = {"进口": ("monthlyImport", "panelTopImportTotal", "panelImportPercent"),
+                 "出口": ("monthlyExport", "panelTopExportTotal", "panelExportPercent")}
+
+
+def _trade_parts(row: tuple[str, dict[str, Any]], facts: dict[str, Any], panel: _Panel) -> tuple[str, list[dict[str, Any]]]:
+    side, data = row
+    amount_key, total_key, share_key = _TRADE_FIELDS[side]
+    top, total, reason, detail = panel.top_ten(side)
+    amount, lost, note = None, reason, detail
+    if not reason:
+        amount = next((v for _, resource, v in top if resource == data.get("resource")), None)
+        unmapped = [name for name, resource, v in top if resource is None and v]
+        if amount is None and unmapped:
+            lost, note = "BINDING_MISSING", f"resourceIds 没有 {'、'.join(unmapped)} 的映射"
+        elif amount is None and len(top) >= 10 and _num(data.get(amount_key)) and data[amount_key] <= min(v for _, _, v in top):
+            lost = "TOP10_CUT"
+        elif amount is None:
+            amount = 0
+    share = amount / total * 100 if _num(amount) and _num(total) and total > 0 else None
+    parts = [_part(amount_key, data.get(amount_key), amount, lost, note),
+             _part(total_key, _at(facts, f"trade.{total_key}"), total, reason, detail),
+             _part(share_key, data.get(share_key), share, lost, note, tolerance=(0.1, 0))]
+    if side == "进口":
+        parts.append(_part("importSharePercent", data.get("importSharePercent"), reason="NO_PANEL"))
+    return "H", parts
+
+
+# _reading_rows() 各分区的检查函数或取不到的原因；没登记的分区一律取不到。
+_ROW_CHECKS: dict[str, Callable[[Any, dict[str, Any], _Panel], tuple[str, list[dict[str, Any]]]] | str] = {
+    "education": _education_parts, "companies": _company_parts, "naturalResources": _resource_parts,
+    "transit": _transit_parts, "happiness": _factor_parts, "trade": _trade_parts,
+    "electricity": "NEEDS_SELECTION", "water": "NEEDS_SELECTION", "leisure": "NEEDS_SELECTION",
+    "pollutionSources": "NEEDS_SELECTION", "roadTypes": "NO_PANEL", "serviceCoverage": "NO_PANEL",
+}
+
+
+def _panel_only_rows(facts: dict[str, Any], panel: _Panel, listed: set[tuple[str, str]],
+                     ) -> list[tuple[str, str, str, str, Any]]:
+    """该有而 Facts 没给、或面板上有而清单没列的行。少了这些，漏读的项会因为没有行而放行。"""
+    out = []
+
+    def add(section: str, where: str, label: str, data: Any) -> None:
+        if section in facts and (section, label) not in listed:
+            out.append((section, where, label, "没读到", data))
+
+    for level in ("elementary", "highSchool", "college", "university"):
+        add("education", "教育信息视图", level, {"level": level})
+    for shown in _rows(panel.read(_TRANSIT)[0]):
+        if shown.get("citizenCount") or shown.get("touristCount"):
+            add("transit", "公共交通信息视图", str(shown.get("id")), {"mode": shown.get("id")})
+    # Facts 列出全部非零因素和有产销的资源，清单里没有就等于 0。
+    known = {r.get("factor"): r for r in _rows(_at(facts, "happiness.factors"))}
+    for shown in _rows(panel.read(_FACTORS)[0]):
+        name = shown.get("factor")
+        add("happiness", "幸福度提示框", str(name), known.get(name) or {"factor": name, "value": 0})
+    known = {r.get("resource"): r for r in _rows(_at(facts, "trade.resources"))}
+    for side, (amount_key, _, share_key) in _TRADE_FIELDS.items():
+        for name, resource, amount in panel.top_ten(side)[0]:
+            if amount:
+                add("trade", f"外部连接信息视图（{side}前十）", f"{side} {resource or name}",
+                    (side, known.get(resource) or {"resource": resource, amount_key: 0, share_key: 0}))
+    return out
+
+
+def _landfill_hint(garbage: dict[str, Any], part: dict[str, Any]) -> str | None:
+    """面板的 UpdateGarbageJob 在循环里不清零单座存量：每座填埋场记入时，带着同一数据块里排在它前面的运营中设施。"""
+    listed = garbage.get("facilities")
+    running = [r for r in _rows(listed) if (r.get("efficiencyPercent") or 0) > 0]
+    if part["status"] != "mismatch" or part["panel"] <= part["fact"] or len(running) < 2 or _truncated(listed):
+        return None
+    # 能显示的最大值：焚烧厂等全排在填埋场前面，填埋场按存量从大到小排。
+    stores = sorted((r.get("stored") or 0 for r in running if r.get("longTermStorage") is True), reverse=True)
+    others = sum(r.get("stored") or 0 for r in running if r.get("longTermStorage") is not True)
+    if not stores:
+        return None
+    # 效率按整数给，接近 0 的填埋场桥的合计里可能算、也可能没算。
+    whole = sum(r.get("stored") or 0 for r in _rows(listed) if r.get("longTermStorage") is True)
+    if not sum(stores) - part["tolerance"] <= part["fact"] <= whole + part["tolerance"]:
+        return (f"桥自己的合计与各填埋场存量之和（{sum(stores) / 1000:,.2f} t）对不上，请当作桥的读数错误核对，"
+                "不要按游戏面板的已知问题放过")
+    most = others * len(stores) + sum(value * (len(stores) - i) for i, value in enumerate(stores))
+    if part["panel"] > most + part["tolerance"]:
+        return f"差额超出游戏面板重复累加能解释的范围（按各设施存量最多显示 {most / 1000:,.2f} t），请当作读数错误核对"
+    return (f"游戏面板有已知问题：多座垃圾设施时，填埋已用会重复计算而偏大（本城最多显示 {most / 1000:,.2f} t）；"
+            "请逐座点开填埋场，把存量加起来核对")
+
+
+def _refuse_reason(snapshot: Any) -> str | None:
+    """两块读数不是同一版本、同一座城市、同一个暂停时刻时，逐行比没有意义。"""
+    facts, panel = ((snapshot.get(name) if isinstance(snapshot, dict) else None) for name in (BLOCK, PANEL_BLOCK))
+    if panel is None:
+        return f"快照里没有 {PANEL_BLOCK}：旧桥没有 /city/panels，或这次没读到"
+    errors = validate_block(facts) + validate_panel_block(panel)
+    if errors:
+        return "；".join(errors)
+    for key in ("gameVersion", "bridgeVersion", "cityName", "frameIndex", "framesSinceLoad"):
+        if facts.get(key) is None or facts.get(key) != panel.get(key):
+            return f"两块读数的 {key} 不同或缺失：{facts.get(key)!r} 与 {panel.get(key)!r}"
+    for block in (facts, panel):
+        if block.get("simulationPaused") is not True:
+            return "读数时没有暂停，请暂停后重新采集"
+        if block.get("stalenessWarning"):
+            return f"读档后模拟还没跑够：{block['stalenessWarning']}"
+    return None
+
+
+def reconcile(snapshot: Any, only: list[str] | None = None) -> dict[str, Any]:
+    """逐行比对桥的读数和界面绑定。只给结论，从不写登记；拒绝对账时抛 ValueError。"""
+    refused = _refuse_reason(snapshot)
+    if refused:
+        raise ValueError(f"不能对账：{refused}")
+    names = [n for n in snapshot[BLOCK]["sections"] if not only or n in only]
+    unknown = sorted(set(only or ()) - set(names))
+    if unknown:
+        raise ValueError(f"快照里没有这些分区：{'、'.join(unknown)}")
+    facts, panel, rows = sections(snapshot), _Panel(snapshot[PANEL_BLOCK]), []
+
+    def add(section: str, where: str, label: str, reading: str, origin: str | None, parts: list[dict[str, Any]],
+            hint: str | None = None) -> None:
+        # 取最差的一个数字；没有任何数字可比的行不能算一致。
+        worst = next((p for status in ("mismatch", "unavailable") for p in parts if p["status"] == status), None)
+        if not parts:
+            worst = {"status": "unavailable", "reason": "NO_RULE"}
+        rows.append({"section": section, "panel": where, "label": label, "reading": reading,
+                     "status": worst["status"] if worst else "match", "reason": worst["reason"] if worst else None,
+                     "origin": origin, "parts": parts, "hint": hint or (worst or {}).get("detail")})
+
+    for section, where, label, field, show in _table_rows():
+        if section not in names:
+            continue
+        value, check = _at(facts, f"{section}.{field}"), _PANEL_CHECKS.get(f"{section}.{field}", "NO_RULE")
+        part = (_compare(field, value, check, panel) if isinstance(check, _Check)
+                else _part(field, value, reason="FACT_MISSING" if value is None else check))
+        add(section, where, label, "没读到" if value is None else show(value), getattr(check, "origin", None), [part],
+            _landfill_hint(facts[section], part) if (section, field) == ("garbage", "landfill.stored") and section in facts else None)
+    listed = [r for r in _reading_rows(facts) if r[0] in names]
+    listed += [r for r in _panel_only_rows(facts, panel, {(r[0], r[2]) for r in listed}) if r[0] in names]
+    for section, where, label, reading, data in listed:
+        check = _ROW_CHECKS.get(section, "NO_RULE")
+        origin, parts = check(data, facts, panel) if callable(check) else (None, [_part(label, reading, reason=check)])
+        add(section, where, label, reading, origin, parts)
+
+    summary, failed = {}, _failed(snapshot)
+    fields = {f"{section}.{field}": label for section, _, label, field, _ in _table_rows()}
+    for name in names:
+        mine = [r for r in rows if r["section"] == name]
+        blockers = [f"{r['label']}：{'不符' if r['status'] == 'mismatch' else REASONS[r['reason']]}"
+                    for r in mine if r["status"] != "match"]
+        if name in failed:
+            blockers.append(f"桥读取失败：{failed[name]}")
+        else:
+            if not mine:
+                blockers.append("没有可对的行")
+            zero = _hollow(name, facts.get(name))
+            if name not in _MUST_HAVE and name != "settings" and not any(
+                    _nonzero(p["fact"]) for r in mine for p in r["parts"]):
+                zero = ["全部读数"]
+            if zero:
+                named = "、".join(fields.get(f"{name}.{p}", _FIELD_NAMES.get(p, p)) for p in zero)
+                blockers.append(f"{named} 为 0 或没有内容，对上也说明不了口径")
+        if snapshot.get("synthetic") is not False:
+            blockers.append(NOT_LIVE)
+        summary[name] = {**{s: sum(r["status"] == s for r in mine) for s in ("match", "mismatch", "unavailable")},
+                         "registrable": not blockers, "blockers": blockers}
+    canonical = json.dumps({key: snapshot[key] for key in (BLOCK, PANEL_BLOCK)}, ensure_ascii=False, sort_keys=True,
+                           separators=(",", ":"))
+    return {"schema_version": 1, "rules_version": RECONCILE_RULES_VERSION, "ok": True, "versions": list(versions(snapshot)),
+            "save_id": snapshot.get("save_id"), "run_id": snapshot.get("run_id"), "frame": snapshot[BLOCK]["frameIndex"],
+            "blocks_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(), "rows": rows, "sections": summary}
+
+
+def _same_source(report: dict[str, Any], section: str | None = None) -> int:
+    return sum(r["status"] == "match" and r["origin"] == "S" and section in (None, r["section"]) for r in report["rows"])
+
+
+def confirm_batch(snapshot: dict[str, Any], check: str | Path, names: list[str], *, checked_by: str,
+                  path: Path | None = None) -> dict[str, Any]:
+    """登记全部对上的分区。对账文件只证明核对人看过哪一次结果，能不能登记以现算的为准。"""
+    if not checked_by.strip():
+        raise ValueError("登记必须写明核对人")
+    try:
+        raw = Path(check).read_bytes()
+    except OSError as exc:
+        raise ValueError(f"读不到对账文件 {check}：{exc}") from exc
+    claimed = json.loads(raw)
+    if not isinstance(claimed, dict) or not isinstance(claimed.get("sections"), dict):
+        raise ValueError(f"{check} 不是 reconcile 产出的对账文件")
+    report = json.loads(json.dumps(reconcile(snapshot, list(claimed["sections"]))))
+    if claimed != report:
+        different = sorted(k for k in {*claimed, *report} if claimed.get(k) != report.get(k))
+        raise ValueError(f"对账文件与这份快照重算的结果不同（{'、'.join(different)}），请重新对账")
+    ready = [n for n, s in report["sections"].items() if s["registrable"]]
+    blocked = {n: _at(report["sections"].get(n), "blockers") or ["不在这次对账范围"] for n in names if n not in ready}
+    if blocked or not ready:
+        raise ValueError("没有登记任何分区：" + ("；".join(f"{n}（{'；'.join(why)}）" for n, why in blocked.items())
+                                         or "没有一个分区全部对上"))
+    names = names or ready
+    return confirm(snapshot, names, checked_by=checked_by, path=path,
+                   evidence=f"{check} sha256={hashlib.sha256(raw).hexdigest()}",
+                   method={n: {"method": "panel_reconcile", "rules_version": report["rules_version"],
+                               "same_source_rows": _same_source(report, n)} for n in names})
+
+
+def _manual_method(snapshot: dict[str, Any], names: list[str], explain: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """人工登记的附加记录：快照自己就能看出的不符，核对人要逐行写明为什么仍然登记。"""
+    out: dict[str, dict[str, Any]] = {name: {"method": "manual"} for name in names}
+    off: list[dict[str, Any]] = []
+    if PANEL_BLOCK in snapshot:
+        try:
+            off = [r for r in reconcile(snapshot, names)["rows"] if r["status"] == "mismatch"]
+        except ValueError as exc:
+            for record in out.values():
+                record["panel_check"] = str(exc)
+    given: dict[int, list[str]] = {}
+    unknown, shared = [], []
+    for key, reason in explain.items():
+        hits = [i for i, r in enumerate(off) if key.strip().replace("|", "｜") in _explain_names(r)]
+        if len(hits) != 1:
+            (shared if hits else unknown).append(key)
+        elif reason.strip():
+            given.setdefault(hits[0], []).append(reason.strip())
+    shown = [_shown(r["section"], r["label"]) for r in off]
+    missing = [f"--explain \"{name if shown.count(name) == 1 else _ZH_SECTIONS.get(r['section'], r['section']) + '｜' + name}"
+               "=<理由>\"" for i, (r, name) in enumerate(zip(off, shown)) if i not in given]
+    if missing or unknown or shared:
+        raise ValueError("；".join(text for text in (
+            missing and f"这些行与面板不符，每行都要写明理由，复制后填上理由：{' '.join(missing)}",
+            shared and f"这些写法对上了几个分区的行，请加“分区｜”前缀：{'、'.join(shared)}",
+            unknown and f"没有这些不符行，不必解释：{'、'.join(unknown)}") if text))
+    for i, row in enumerate(off):
+        out[row["section"]].setdefault("explanations", {})[row["label"]] = "；".join(dict.fromkeys(given[i]))
+    return out
+
+
+_PART_NAMES = {  # 一行含多个数字时，清单里对每个数字的称呼
+    "students": "在校", "capacity": "容量", "eligible": "预计就读", "averageProfitabilityRaw": "平均盈利",
+    "available": "可用", "availableWholeMap": "可用", "citizensPerMonth": "市民", "touristsPerMonth": "游客",
+    "monthlyImport": "进口量", "panelTopImportTotal": "前十合计", "panelImportPercent": "占进口",
+    "monthlyExport": "出口量", "panelTopExportTotal": "前十合计", "panelExportPercent": "占出口",
+}
+# 清单里的中文称呼。幸福度因素、货物、建筑、道路和服务的游戏译名没有核实，保留内部名。
+_ZH_SECTIONS = {
+    "settings": "设置", "climate": "气候", "population": "人口", "electricity": "电力", "water": "供水排污",
+    "garbage": "垃圾", "healthcare": "医疗殡葬", "safety": "治安消防", "housing": "住房", "workplaces": "就业",
+    "happiness": "幸福度", "leisure": "休闲旅游", "parking": "停车", "transit": "公共交通", "trade": "进出口贸易",
+    "education": "教育", "companies": "企业", "naturalResources": "自然资源", "pollutionSources": "污染源",
+    "roadTypes": "道路类型", "serviceCoverage": "服务覆盖",
+}
+_ZH_LABELS = {
+    "education": {"elementary": "小学", "highSchool": "高中", "college": "学院", "university": "大学"},
+    "companies": {"commercial": "商业", "industrial": "工业", "office": "办公"},
+    "transit": {"Bus": "公交车", "Train": "火车", "Taxi": "出租车", "Tram": "有轨电车", "Ship": "轮船",
+                "Airplane": "飞机", "Subway": "地铁", "Ferry": "渡轮"},
+    "naturalResources": {"fertility": "肥沃土地", "ore": "矿石", "oil": "石油", "fish": "鱼类", "forest": "森林",
+                         "groundWater": "地下水"},
+}
+# _MUST_HAVE 里没有单独清单行的字段。
+_FIELD_NAMES = {"levels": "各级学校人数", "factors": "幸福度因素", "resources": "资源列表", "facilities": "休闲设施",
+                "topSources": "污染源列表", "types": "道路类型", "services": "服务覆盖",
+                "bySector.commercial.companies": "商业企业数", "averageSurfaceWind.speed": "地表风速"}
+
+
+def _shown(section: str, label: str) -> str:
+    return _ZH_LABELS.get(section, {}).get(label, label)
+
+
+def _explain_names(row: dict[str, Any]) -> set[str]:
+    """--explain 认的写法：内部名或清单里的中文名，可带清单里的数字称呼和分区前缀。"""
+    section = row["section"]
+    labels = {row["label"], _shown(section, row["label"])}
+    if len(row["parts"]) > 1:
+        labels |= {f"{label}（{_PART_NAMES.get(p['name'], p['name'])}）" for label in labels for p in row["parts"]}
+    return labels | {f"{s}｜{label}" for s in (section, _ZH_SECTIONS.get(section, section)) for label in labels}
+
+
+def _blocked(report: dict[str, Any]) -> dict[str, list[str]]:
+    """逐行结果之外还拦着登记的原因；blockers 前面几条与不符、取不到的行一一对应。"""
+    out = {}
+    for name, summary in report["sections"].items():
+        why = [b for b in summary["blockers"][summary["mismatch"] + summary["unavailable"]:] if b != NOT_LIVE]
+        if why:
+            out[name] = why
+    return out
+
+
+def _checklist(report: dict[str, Any], snapshot: dict[str, Any]) -> str:
+    """交给市长的清单：只列还要人看的行，已对上的折成一句。"""
+    shows = {(section, label): show for section, _, label, _, show in _table_rows()}
+
+    def cells(row: dict[str, Any], part: dict[str, Any]) -> tuple[str, str, str]:
+        """桥的读数、面板读数、差，按屏幕上的单位写。"""
+        fact, panel = part["fact"], part["panel"]
+        show = shows.get((row["section"], row["label"]), str)
+        if not _num(fact):
+            return show(fact), show(panel), "—"
+        if part["name"] == "averageProfitabilityRaw":  # 内部刻度 0–255，屏幕上是盈利条
+            a, b, gap = (v * 100 / 255 for v in (fact, panel, panel - fact))
+            digits = 1 if f"{a:.1f}" != f"{b:.1f}" else 3
+            return f"{a:.{digits}f}%", f"{b:.{digits}f}%", f"{gap:.{digits}f} 个百分点"
+        gap = round(panel - fact, 4)
+        if show(fact) != show(panel):
+            return show(fact), show(panel), show(gap)
+        # 换算后看不出差别时给原始值。
+        return (*(str(round(v, 3) if isinstance(v, float) else v) for v in (fact, panel)), str(gap))
+
+    def title(name: str) -> str:
+        return f"{_ZH_SECTIONS.get(name, name)}（{name}）"
+
+    def table(head: tuple[str, ...], body: list[tuple[Any, ...]]) -> list[str]:
+        if not body:
+            return ["无。", ""]
+        return [f"| {' | '.join(head)} |", "|" + "---|" * len(head),
+                *(f"| {' | '.join(str(cell) for cell in line)} |" for line in body), ""]
+
+    groups = {status: [r for r in report["rows"] if r["status"] == status] for status in ("match", "mismatch", "unavailable")}
+    ready = [n for n, s in report["sections"].items() if s["registrable"]]
+    off = []
+    for row in groups["mismatch"]:
+        for part in (p for p in row["parts"] if p["status"] == "mismatch"):
+            label = _shown(row["section"], row["label"])
+            if len(row["parts"]) > 1:
+                label += f"（{_PART_NAMES[part['name']]}）"
+            hint = row["hint"] or ""
+            if part["name"] in ("monthlyImport", "monthlyExport", "panelTopImportTotal", "panelTopExportTotal"):
+                hint = "面板不显示数量，只看占比"
+            off.append((_ZH_SECTIONS.get(row["section"], row["section"]), row["panel"], label, *cells(row, part), hint, ""))
+    facts, failed, blocked = sections(snapshot), _failed(snapshot), _blocked(report)
+    # 读取失败或读数为 0 的分区，手工登记同样会被拒，不让人白抄它们取不到的行。
+    dead = {n for n in report["sections"] if n in failed or _hollow(n, facts.get(n))}
+    look = [(_ZH_SECTIONS.get(r["section"], r["section"]), r["panel"], _shown(r["section"], r["label"]), r["reading"],
+             REASONS[r["reason"]], "、".join(_PART_NAMES[p["name"]] for p in r["parts"] if p["status"] == "match"), "", "")
+            for r in groups["unavailable"] if r["section"] not in dead]
+    notes = ["这份不是真机快照，任何分区都不能登记。", ""] if snapshot.get("synthetic") is not False else []
+    if blocked:
+        notes += ["下面这些分区即使逐行对上也不能批量登记，换到有实际数据的城市或重新采集后再对：", "",
+                  *table(("分区", "原因"), [(title(n), "；".join(why).replace("|", "/").replace("\n", " ")
+                                          + ("（手工登记也会被拒，第 3 段不列它的行）" if n in dead else ""))
+                                         for n, why in blocked.items()])]
+    units = [(where, name, "没读到" if value is None else show(value), "", "") for where, name, value, show in (
+        ("电力信息视图", "发电", _at(facts, "electricity.production"), lambda v: f"{v / POWER_UNITS_PER_MW:,.2f} MW"),
+        ("垃圾信息视图", "每月产生量", _at(facts, "garbage.accumulationRate"), lambda v: f"{v / 1000:,.2f} t/月"),
+        ("水务信息视图", "用水量", _at(facts, "water.freshConsumption"), lambda v: f"{v:,} m³/月"))]
+    lines = ["## 1 可批量登记的分区", "", "、".join(title(n) for n in ready) or "无。", "",
+             f"已对上 {len(groups['match'])} 行，不再列出；其中 {_same_source(report)} 行两边读的是游戏同一个缓存，"
+             "只证明取对了项，不证明口径。", "", *notes,
+             "## 2 不符，请市长判断", "",
+             "按“在哪里看”打开游戏里对应的画面。在“市长判断”栏写屏幕上实际是哪个数（桥的、面板的，或另写看到的数）；"
+             "仍要登记这个分区时，把理由也写在这一栏。", "",
+             *table(("分区", "在哪里看", "项目", "桥的读数", "面板读数", "差（面板−桥）", "提示", "市长判断"), off),
+             "## 3 自动取不到，请人看", "",
+             "“面板读数”栏抄屏幕上看到的数（没有同样的数字就写看到的情况），“一致？”栏填 是 / 否 / 看不到。", "",
+             "- 原因是“没有面板”或“面板只列前十”的，游戏里不一定显示得出来，找不到就填“看不到”。",
+             "- “已对上的部分”里列出的数字不用再看。",
+             "- 项目里带 x、z 坐标的：游戏界面不显示坐标，请让助手把镜头移过去，再点选那座建筑。",
+             "- 仍是英文的名字（幸福度因素、货物、建筑、道路、服务等）是游戏内部名，没有自行翻译；"
+             "认不出时把游戏语言临时切成英文对照。", "",
+             *table(("分区", "在哪里看", "项目", "桥的读数", "原因", "已对上的部分", "面板读数", "一致？"), look),
+             "## 4 单位抽看", "",
+             "对账比的是原始值，屏幕上的单位请各看一眼：“面板读数”栏抄屏幕上的数和单位，“一致？”栏填 是 / 否。", "",
+             *table(("在哪里看", "项目", "桥的读数", "面板读数", "一致？"), units)]
+    return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="/city/facts 读数对表与登记")
     sub = ap.add_subparsers(dest="command", required=True)
-    for name, text in (("table", "列出要在游戏里比对的数字"), ("confirm", "登记已由人比对一致的分区")):
+    for name, text in (("table", "列出要在游戏里比对的数字"), ("confirm", "登记已由人比对一致的分区"),
+                       ("reconcile", "用桥读到的界面读数自动对账，只列要人看的行，不登记"),
+                       ("confirm-batch", "登记自动对账全部对上的分区")):
         p = sub.add_parser(name, help=text)
         p.add_argument("--input", "-i", required=True, help="capture_snapshot.py 产出的快照")
         p.add_argument("--section", action="append", default=[], help="分区名，可重复；confirm 必填，不支持通配")
-        if name == "table":
+        if name in ("table", "reconcile"):
             p.add_argument("--out", help="另存一份 Markdown 对表清单，交给市长逐项填写")
         else:
             p.add_argument("--checked-by", required=True, help="核对人")
+        if name == "reconcile":
+            p.add_argument("--evidence-out", required=True, help="对账结果 JSON 的保存位置，交给 confirm-batch")
+        elif name == "confirm-batch":
+            p.add_argument("--check", required=True, help="reconcile 对同一快照产出的对账 JSON")
+        elif name == "confirm":
             p.add_argument("--evidence", required=True, help="面板截图或填好的对表清单的位置")
+            p.add_argument("--explain", action="append", default=[], metavar="行名=理由",
+                           help="自动对账不符的行仍要登记时，逐行写明理由")
     args = ap.parse_args(argv)
     snapshot = load_json(args.input)
     stale = _at(snapshot, f"{BLOCK}.stalenessWarning")
@@ -829,8 +1452,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.command == "table":
         rows = comparison_table(snapshot, args.section)
-        failed = {n: s.get("error") for n, s in (_at(snapshot, f"{BLOCK}.sections") or {}).items()
-                  if isinstance(s, dict) and s.get("ok") is False}
+        failed = _failed(snapshot)
         if args.out and rows:
             lines = ["| 分区 | 在哪里看 | 项目 | 桥的读数 | 面板读数 | 一致？ |", "|---|---|---|---|---|---|"]
             lines += [f"| {r['section']} | {r['panel']} | {r['label']} | {r['reading']} |  |  |" for r in rows]
@@ -843,12 +1465,36 @@ def main(argv: list[str] | None = None) -> int:
                    if rows else "快照里没有可对表的读数：旧桥没有 /city/facts，或分区读取失败"})
         return 0 if rows else 1
     try:
-        record = confirm(snapshot, args.section, checked_by=args.checked_by, evidence=args.evidence)
+        if args.command == "reconcile":
+            return _reconcile_command(snapshot, args)
+        if args.command == "confirm-batch":
+            record = confirm_batch(snapshot, args.check, args.section, checked_by=args.checked_by)
+        else:
+            explain = dict(text.split("=", 1) if "=" in text else (text, "") for text in args.explain)
+            record = confirm(snapshot, args.section, checked_by=args.checked_by, evidence=args.evidence, explain=explain)
     except ValueError as exc:
         dump_json({"ok": False, "error": str(exc)})
         return 2
     dump_json({"ok": True, "file": str(REGISTRY_PATH), "record": record})
     return 0
+
+
+def _reconcile_command(snapshot: dict[str, Any], args: argparse.Namespace) -> int:
+    report = reconcile(snapshot, args.section)
+    for target, text in ((args.evidence_out, json.dumps(report, ensure_ascii=False, indent=1)),
+                         (args.out, _checklist(report, snapshot))):
+        if target:
+            Path(target).parent.mkdir(parents=True, exist_ok=True)
+            Path(target).write_text(text + "\n", encoding="utf-8")
+    off = [f"{r['section']}｜{r['label']}" for r in report["rows"] if r["status"] == "mismatch"]
+    ready = [n for n, s in report["sections"].items() if s["registrable"]]
+    dump_json({"ok": True, "evidence": args.evidence_out, "checklist": args.out, "versions": report["versions"],
+               "counts": {s: sum(r["status"] == s for r in report["rows"]) for s in ("match", "mismatch", "unavailable")},
+               "registrable": ready, "mismatches": off,
+               "blocked": _blocked(report), "failed_sections": _failed(snapshot),
+               "next": "市长看过清单后：python scripts/city_facts.py confirm-batch --input <同一快照> --check <对账.json> "
+                       "--checked-by <核对人>；其余分区按清单人工核对后用 confirm 登记（读取失败或读数为 0 的会被拒）"})
+    return 1 if off else 0
 
 
 if __name__ == "__main__":

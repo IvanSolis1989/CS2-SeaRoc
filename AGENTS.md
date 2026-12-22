@@ -102,7 +102,7 @@
 2. 稀疏唤醒对口规划局并行提 ≤20 行提案卡；主控按 T0–T5 仲裁；重大/跨册项唤 `redteam-auditor` 压测。
 3. 需人类审批项暂停并给 2 个备选方案。
 4. 批准后 `builder-ops` 原子工单施工（Single-Writer）：先核对批准记录、full 体检和适用的 TIA 回执（总规在落高密分区等步骤前核对），再用 `scripts/work_order_lock.py` 原子获取 `logs/work-order.lock` 并写身份（失败即停，`finally` 释放）→ 暂停锁（0 倍速）→ 5 槽滚动基准档 `pre_wo_slot_1`…`pre_wo_slot_5` → 对支持预演的步骤执行 dryRun 并记录实际检查范围 → **先路后楼两阶段**（Phase A 铺路验收并回读真实 `road_id`/路肩坐标 → Phase B 再挂建筑与划区）→ 同一步满 2 次失败熔断 → 清弹窗 → 释放工单锁并确认空闲无锁文件 → 更新台账/注册表。需要预演且工具未提供的建设步骤标 `[人工接管]`。现用桥的道路预演只给吸附端点；候选桥有经游戏校验的真预演，实机通过后才能采信。落地后都须回读。全城总规的分期施工由 `scripts/plan_executor.py` 执行。
-5. 验收：`snapshot-analyst` 复测、`carto-visual-inspector` 更新审计图和驾驶舱。比较改造前后同口径 KPI，按下述冷却期和 T1 例外判断回滚；需恢复时核对对应滚动基准槽。
+5. 验收：`snapshot-analyst` 复测、`carto-visual-inspector` 更新审计图和驾驶舱。比较改造前后同口径 KPI，按下述冷却期和 T1 例外判断回滚；需恢复时用对应的滚动基准槽。基准存档和读档只经 `scripts/rollback_slots.py`：结果未定时守卫和钩子拦住全部写操作，读档后 revision 只增不减，旧锁失效；现用桥读不了档，由市长在界面里恢复。
 - **What-If Rollback**：重大改线/税制切换前必存基准槽；不得在主档盲改。
 - **干预冷却期防震荡**：调税/票价 2 月、新轨交/立交 3 月、小学/大学 6 月；记录在 `timeseries.jsonl` 的 `interventions`，`forecast_trends.py` 在冷却期内标记 `IN_COOLDOWN`、`rollback_blocked=true`，禁止因短期阵痛误判回滚或反向反复微调；T1 存亡红线输出 `T1_REDLINE_OVERRIDE` 立即处置。
 - **前馈优先**：优先响应击穿倒计时（小学学位/发电余量/地价/垃圾/现金）。

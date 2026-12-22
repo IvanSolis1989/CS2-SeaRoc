@@ -510,21 +510,26 @@ def _check_source(data: dict) -> tuple[list[str], list[str], list[str]]:
             ts = payload.get("textureSize")
             if isinstance(ts, int) and ts > 0 and isinstance(payload.get("values"), list) and len(payload["values"]) != ts * ts:
                 errors.append(f"gridmaps.{layer}.values length must be textureSize^2={ts*ts}")
-    rg = obj("road_graph")
-    if rg is not None:
+    for graph in ("road_graph", sc.RAIL_GRAPH_BLOCK):
+        rg = obj(graph)
+        if rg is None:
+            continue
         if not isinstance(rg.get("roads"), list) or not isinstance(rg.get("junctions"), list):
-            errors.append("road_graph must contain roads[] and junctions[] arrays")
+            errors.append(f"{graph} must contain roads[] and junctions[] arrays")
         else:
             for i, r in enumerate(rg["roads"][:20]):
                 need = {"road", "prefab", "startNode", "endNode", "start", "end", "length"}
                 if not isinstance(r, dict) or not need <= set(r):
-                    errors.append(f"road_graph.roads[{i}] missing source fields {sorted(need)}")
+                    errors.append(f"{graph}.roads[{i}] missing source fields {sorted(need)}")
                     break
             for i, n in enumerate(rg["junctions"][:20]):
                 need = {"node", "position", "roadsConnected", "segmentsConnected", "trafficLights"}
                 if not isinstance(n, dict) or not need <= set(n):
-                    errors.append(f"road_graph.junctions[{i}] missing source fields {sorted(need)}")
+                    errors.append(f"{graph}.junctions[{i}] missing source fields {sorted(need)}")
                     break
+            # road_graph 的条数由覆盖率检查核对。
+            if graph != "road_graph" and rg.get("roadsMatched") != len(rg["roads"]):
+                errors.append(f"{graph}.roadsMatched={rg.get('roadsMatched')!r} != len({graph}.roads)={len(rg['roads'])}")
     for key, sub in (("transit_stops", "stops"), ("transit_lines", "lines"), ("districts", "districts"),
                      ("notifications", "notifications"), ("policies", "policies")):
         o = obj(key)
@@ -575,6 +580,15 @@ def _check_source(data: dict) -> tuple[list[str], list[str], list[str]]:
         if isinstance(facts, dict) and facts.get("frameIndex") != state_frame:
             errors.append(f"{sc.CITY_FACTS_BLOCK}.frameIndex={facts.get('frameIndex')!r} differs from "
                           f"state.simulation.frameIndex={state_frame!r}")
+    if sc.PANEL_READINGS_BLOCK in data:
+        panels, facts = data[sc.PANEL_READINGS_BLOCK], data.get(sc.CITY_FACTS_BLOCK)
+        errors.extend(city_facts.validate_panel_block(panels))
+        state_frame = ((data.get("state") or {}).get("simulation") or {}).get("frameIndex")
+        for key, where, expected in (("frameIndex", "state.simulation", state_frame),
+                                     *((k, sc.CITY_FACTS_BLOCK, facts.get(k))
+                                       for k in ("gameVersion", "bridgeVersion") if isinstance(facts, dict))):
+            if isinstance(panels, dict) and panels.get(key) != expected:
+                errors.append(f"{sc.PANEL_READINGS_BLOCK}.{key}={panels.get(key)!r} differs from {where}.{key}={expected!r}")
     tiles_blk = obj("map_tiles", ("tiles",))
     if tiles_blk is not None and isinstance(tiles_blk.get("tiles"), list):
         for i, tile in enumerate(tiles_blk["tiles"]):

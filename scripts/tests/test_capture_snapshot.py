@@ -27,15 +27,19 @@ def ref(index):
 
 
 FACTS = {"schemaVersion": 1, "gameVersion": "1.7.0f1", "bridgeVersion": "test", "frameIndex": 5000, "sections": {}}
+PANELS = {"schemaVersion": 1, "gameVersion": "1.7.0f1", "bridgeVersion": "test", "frameIndex": 5000,
+          "views": {"garbage": {"ok": True, "refreshed": True, "values": {"garbageInfo.capacity": 0.0}},
+                    "police": {"ok": False, "error": "InvalidOperationException: x"}}, "resourceIds": {}}
 
 
 class FakeBridge:
     """按锁定源码的参数截断规则应答：limit 与 radius 会被夹到端点上限。
 
     facts 给出 /city/facts 的应答时模拟候选桥，路网图同时认识 curves；为 None 时模拟旧桥。
+    panels 同理对应 /city/panels；tracks 是只在 nets=all 时出现的轨道条数。
     """
 
-    def __init__(self, buildings=1800, roads=1300, stops=700, facts=None, planning=False):
+    def __init__(self, buildings=1800, roads=1300, stops=700, facts=None, planning=False, panels=None, tracks=0):
         base = json.loads(FIXTURE.read_text(encoding="utf-8"))
         self.blocks, self.facts, self.frame, self.calls = base, facts, 5000, []
         self.advance_frames, self.hidden_buildings, self.fail = 0, 0, {}
@@ -51,6 +55,11 @@ class FakeBridge:
                                "start": {"x": p["x"], "y": 10.0, "z": p["z"]},
                                "end": {"x": p["x"] + 40.0, "y": 10.0, "z": p["z"]},
                                "length": 40, "partOfBuilding": False, "flowPercent": 90, "volume": 12})
+        self.panels = panels
+        self.tracks = [{"road": ref(70_000 + i), "prefab": "Double Train Track", "startNode": 9000 + i, "endNode": 9001 + i,
+                        "start": {"x": p["x"], "y": 10.0, "z": p["z"]}, "end": {"x": p["x"] + 40.0, "y": 10.0, "z": p["z"]},
+                        "length": 40, "partOfBuilding": False, "flowPercent": None, "volume": None}
+                       for i in range(tracks) for p in [self._spot(i, tracks, 700.0)]]
         self.stops = [{"entity": ref(90_000 + i), "type": "bus", "passenger": True, "cargo": False,
                        "position": self._spot(i, stops, 5000.0), "prefab": "Bus Stop", "lines": []}
                       for i in range(stops)]
@@ -101,7 +110,8 @@ class FakeBridge:
                     for r in hits[:min(limit, 500)]]
             return {"totalMatches": len(hits), "returned": len(page), "roads": page}
         if path == "/city/road-graph":
-            hits = self._near(self.roads, mid, q, 2000.0)
+            nets = self.roads + (self.tracks if q.get("nets") == "all" else [])
+            hits = self._near([n for n in nets if q.get("query", "") in n["prefab"]], mid, q, 2000.0)
             page = hits[:min(limit, 3000)]
             nodes = [{"node": ref(i), "position": {"x": 0, "y": 0, "z": 0}, "roadsConnected": 1,
                       "segmentsConnected": 1, "trafficLights": False} for r in page for i in (r["startNode"], r["endNode"])]
@@ -136,6 +146,10 @@ class FakeBridge:
             if not self.facts:
                 raise cap.CaptureError("/city/facts: bridge returned HTTP 404")
             return self.facts
+        if path == "/city/panels":
+            if not self.panels:
+                raise cap.CaptureError("/city/panels: bridge returned HTTP 404")
+            return self.panels
         block = {"/city/overview": "city_overview", "/city/budget": "budget", "/city/demand": "demand",
                  "/city/services": "services", "/city/labor": "labor", "/city/zoning": "zoning",
                  "/city/notifications": "notifications", "/city/vehicles": "vehicles",
@@ -180,7 +194,7 @@ class CaptureSnapshotTests(unittest.TestCase):
         for name in ("map_tiles", "resource_maps", "outside_connections"):
             self.assertNotIn(name, old)
             self.assertTrue(any(note.startswith(f"{name}:") for note in receipt["notes"]), name)
-        new, receipt = run(FakeBridge(buildings=20, roads=20, stops=5, facts=FACTS, planning=True))
+        new, receipt = run(FakeBridge(buildings=20, roads=20, stops=5, facts=FACTS, planning=True, panels=PANELS))
         self.assertEqual((receipt["status"], receipt["notes"]), ("CAPTURED_FULL", []))
         self.assertEqual(sorted(new["resource_maps"]), ["fertility", "fish", "forest", "oil"])
         self.assertEqual(new["outside_connections"]["items"][0]["types"], ["Road"])
@@ -267,6 +281,55 @@ class CaptureSnapshotTests(unittest.TestCase):
         self.assertTrue(receipt["city_facts"])
         self.assertTrue(all(len(r["controls"]) == 6 for r in new["road_graph"]["roads"]))
 
+    def test_panel_readings_are_optional_and_must_belong_to_the_same_capture(self):
+        old, receipt = run(FakeBridge(20, 20, 5, facts=FACTS))
+        self.assertEqual((receipt["status"], receipt["panel_readings"]), ("CAPTURED_FULL", False))
+        self.assertTrue(any(n.startswith("panel_readings:") for n in receipt["notes"]), receipt["notes"])
+        self.assertNotIn("panel_readings", old)
+        new, receipt = run(FakeBridge(20, 20, 5, facts=FACTS, panels=PANELS))
+        self.assertEqual((receipt["status"], receipt["panel_readings"]), ("CAPTURED_FULL", True))
+        self.assertEqual(new["panel_readings"], PANELS)
+        for change in ({"schemaVersion": 2}, {"frameIndex": 4999}, {"bridgeVersion": "other"}, {"gameVersion": "1.7.1f1"},
+                       {"views": []}, {"views": {"garbage": {"ok": True}}}, {"views": {"garbage": {"values": {}}}}):
+            errors = schema.validate({**new, "panel_readings": {**PANELS, **change}}, scope="full")["errors"]
+            self.assertTrue(any("panel_readings" in str(e) for e in errors), change)
+
+    def test_existing_tracks_are_captured_whole_and_stay_out_of_the_road_graph(self):
+        bridge = FakeBridge(20, 20, 5, facts=FACTS, tracks=3200)  # 超过单次 3000 条的上限，必须再细分
+        snapshot, receipt = run(bridge)
+        self.assertEqual(receipt["status"], "CAPTURED_FULL")
+        rail = snapshot["rail_graph"]
+        self.assertEqual((rail["roadsMatched"], len({r["road"]["index"] for r in rail["roads"]})), (3200, 3200))
+        self.assertTrue(all(r["prefab"] == "Double Train Track" and len(r["controls"]) == 6 for r in rail["roads"]))
+        self.assertEqual({r["prefab"] for r in snapshot["road_graph"]["roads"]}, {"Small Road"})
+        self.assertEqual(set(rail), set(snapshot["road_graph"]))
+        for broken in ({**rail, "roadsMatched": 1}, {**rail, "roads": [{"road": ref(1)}]}, {"roads": []}, []):
+            errors = schema.validate({**snapshot, "rail_graph": broken}, scope="full")["errors"]
+            self.assertTrue(any("rail_graph" in str(e) for e in errors), errors)
+
+    def test_a_failed_track_read_does_not_spoil_the_capture(self):
+        bridge = FakeBridge(20, 20, 5)
+        answer = bridge.fetch
+
+        def fetch(path, params, **kwargs):
+            if params.get("nets") == "all":
+                raise cap.CaptureError("bridge returned HTTP 500")
+            return answer(path, params, **kwargs)
+
+        bridge.fetch = fetch
+        snapshot, receipt = run(bridge)
+        self.assertEqual(receipt["status"], "CAPTURED_FULL")
+        self.assertNotIn("rail_graph", snapshot)
+        self.assertTrue(any(n.startswith("rail_graph:") for n in receipt["notes"]), receipt["notes"])
+
+    def test_audit_never_sees_the_panel_or_track_blocks(self):
+        snapshot, _ = run(FakeBridge(20, 20, 5, facts=FACTS, panels=PANELS, tracks=5))
+        view = run_audit.source_contract.normalize_snapshot(snapshot)
+        for name in ("panel_readings", "rail_graph"):
+            self.assertIn(name, snapshot)
+            self.assertNotIn(name, view)
+            self.assertNotIn(name, view["_source"])
+
 
 class CaptureCliTests(unittest.TestCase):
     ARGS = ["--save-id", "save-1", "--run-id", "run-1", "--revision", "1"]
@@ -279,7 +342,7 @@ class CaptureCliTests(unittest.TestCase):
         return code, json.loads(text.getvalue())
 
     def test_every_request_passes_the_read_only_guard_and_the_file_is_written(self):
-        bridge, methods = FakeBridge(buildings=900, roads=40, stops=5, facts=FACTS), set()
+        bridge, methods = FakeBridge(buildings=900, roads=40, stops=5, facts=FACTS, panels=PANELS), set()
 
         def transport(*, method, url, body, **_):
             methods.add((method, body))
@@ -295,6 +358,13 @@ class CaptureCliTests(unittest.TestCase):
         self.assertEqual(methods, {("GET", None)})
         self.assertEqual((saved["save_id"], saved["revision"], saved["synthetic"]), ("save-1", "1", False))
         self.assertEqual(len(saved["buildings"]["buildings"]), 900)
+        self.assertEqual(saved["panel_readings"], PANELS)
+
+    def test_panel_route_is_read_only(self):
+        for role in ("snapshot-analyst", "builder-ops"):
+            with self.assertRaises(bridge_guard.BridgeGuardError):
+                bridge_guard.guarded_request("POST", "/city/panels", role=role, environ={},
+                                             transport=lambda **_: self.fail("请求不该发出"))
 
     def test_offline_bridge_or_main_menu_writes_nothing(self):
         def unreachable(**_):

@@ -150,14 +150,16 @@ npm --prefix (Join-Path $cs2FactsCheckout 'mcp-server') test
 1. 退出游戏。备份 `Mods\CS2MCP\CS2MCP.dll`，再换成候选 `bin/Release/CS2MCP.dll`。三端的 MCP 注册不用改，采集脚本直接经守卫读取新端点。
 2. 载入存档副本，放开时间约 40 秒后暂停。
 3. 采集：`python scripts/capture_snapshot.py --save-id <save_id> --run-id <run_id> --revision <revision>`，回执应为 `CAPTURED_FULL` 且 `city_facts:true`。
-4. 对表：`python scripts/city_facts.py table --input logs/snapshot/raw_latest.json --out logs/snapshot/facts-table.md`，保持暂停，逐项填写面板读数。选一座已有居民、电厂、学校和商业的城市，空白地图上多数读数为 0，比不出对错。
-5. 一致的分区用 `python scripts/city_facts.py confirm --input logs/snapshot/raw_latest.json --section <分区> --checked-by <核对人> --evidence <清单或截图位置>` 登记。不一致的分区不登记，把面板数字和读数一并记下，用于修正口径。
+4. 对表，保持暂停。回执 `panel_readings:true` 时先自动对账：`python scripts/city_facts.py reconcile --input logs/snapshot/raw_latest.json --out logs/snapshot/facts-check.md --evidence-out logs/snapshot/facts-check.json`，再看清单里不符和取不到的行。没有这项读数时用 `python scripts/city_facts.py table --input logs/snapshot/raw_latest.json --out logs/snapshot/facts-table.md` 逐项填写面板读数。选一座已有居民、电厂、学校和商业的城市，空白地图上多数读数为 0，比不出对错。
+5. 整区一致的分区用 `python scripts/city_facts.py confirm-batch --input logs/snapshot/raw_latest.json --check logs/snapshot/facts-check.json --checked-by <核对人>` 一次登记。其余看完后用 `python scripts/city_facts.py confirm --input logs/snapshot/raw_latest.json --section <分区> --checked-by <核对人> --evidence <清单或截图位置>` 登记。不一致的把面板数字和读数一并记下，用于修正口径；看过后仍要登记，每个不符行加 `--explain "<行名>=<理由>"`。
 6. 登记时序并体检：`python scripts/record_metrics.py --input logs/snapshot/raw_latest.json`，再运行 `run_audit.py --profile full`。
 7. 恢复现用版本：退出游戏，换回备份的 DLL。登记按桥版本失效，盲区自动回到人工核对。
 
 ## 9. 规划与施工隔离候选
 
-在 §8 的候选之上叠加 [规划补丁](../patches/cs2mcp/cs2-planning.patch)，桥版本 `0.9.0-searoc.3`，能力见 [真值表 §2.5](capability-truth-matrix.md#25-候选桥的规划与施工能力待实机)。重建方法同 §8，再对规划补丁执行一次 `git apply --index`，`write-tree` 应等于上游锁 `cs2_planning.candidate_source_tree`。本机已重建在 `.local/upstreams/cs2mcp-planning`，产物为 `CS2MCP.Bridge/bin/Release/CS2MCP.dll`。
+在 §8 的候选之上依次叠加 [规划补丁](../patches/cs2mcp/cs2-planning.patch)、[读档回滚补丁](../patches/cs2mcp/cs2-save-rollback.patch) 和 [路网、公交与面板补丁](../patches/cs2mcp/cs2-network-transit-panels.patch)，桥版本 `0.9.0-searoc.5`，能力见 [真值表 §2.5](capability-truth-matrix.md#25-候选桥的规划与施工能力待实机)。重建方法同 §8，每叠一层执行一次 `git apply --index`，`write-tree` 应依次等于上游锁 `cs2_planning`、`cs2_save_rollback`、`cs2_network_transit_panels` 的 `candidate_source_tree`。本机已重建在 `.local/upstreams/cs2mcp-network`，产物为 `CS2MCP.Bridge/bin/Release/CS2MCP.dll`。
+
+叠加读档回滚补丁后，编译默认不再复制进游戏目录，只有明确加 `-p:DeployToGame=true` 才复制；之前各层仍会默认复制，必须带 `-p:SkipDeploy=true`。
 
 ### 实机验收
 
@@ -168,5 +170,19 @@ npm --prefix (Join-Path $cs2FactsCheckout 'mcp-server') test
 3. **预制立交**：预演并放一座，核对 `newNetEnds` 与 `netEnds` 换算的坐标，再接一条路。
 4. **小总规**：用 `docs/examples/city-plan.sample.json` 的格式写一期小方案，走完 `validate`、`approve`、`compile`、`run`、`verify`。
 5. **路口指数**：挑 10 个以上信号路口，记下显示指数和是否真堵，用来校准 50 和 25 两条线。
+6. **存基准和回滚**：
+   - 用 `rollback_slots.py save` 存一份，核对游戏存档列表里的槽名和时间。五个槽若都是旧档，第一次会要求批准，先把要留的几份在游戏里另存。
+   - 暂停中接一条路，再 `restore` 预览，`unsaved_edits` 应不为 0。加 `--execute` 后核对那条路没了、人口和日期回到存档时、游戏保持暂停，记下读档用了多久。
+   - 凭批准读回 `pre_restore_hold`，那条路应当回来。
+   - 弹出错误提示时再读一次档，关掉提示后游戏应仍然暂停。
+7. **成片路网**：
+   - 空地上预演并落地 3×3 网格，核对 9 个路口都接通；再试丁字接反向、弯路与直路相交两次、三段接到同一条现有路上、新十字正好落在现有路上。
+   - 在坡地重做一次网格，看共用路口有没有合上、路面是否正常。这是这项功能最大的未知。
+   - 让其中一段坡度过大，整批应当一段不建，只有那段报错。
+   - 记下 10、30、60、120 段时预演和落地各用多久，用来校准每批 60 段的上限。
+8. **公交预演**：放站、建线前各预演一次，记下线路预演用了多久。预演后地图上不应有残线残站。把两站之间的路断开，预演应指出是哪两站。线路预演中途切换一次工具，看有没有残留。
+9. **面板读数**：暂停、面板全关时采集一次，再打开电力、供水、垃圾、教育、交通面板，屏幕数字应与 `panel_readings` 相同。面板开着再采一次，数字不应翻倍，界面不闪。
+
+存档占用：每份约 285 MB，五个基准槽加一份保留档约 1.7 GB。`logs/rollback/abandoned/` 保留被放弃的登记表和时序，不自动清理。读回某个槽后，快速存档会写进那个槽，手动存档请另起名。
 
 报「当前桥没有真预演，什么都没建」说明游戏里仍是旧 DLL，不要改用原路由重试。预演中断后看 `cs2_tool_status` 的 `residue.errorMarkers`，工具空闲时不为 0 就停止施工：残留标记会让下一次建造拆掉那栋楼。

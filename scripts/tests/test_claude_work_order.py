@@ -98,6 +98,42 @@ class ClaudeWorkOrderTests(unittest.TestCase):
                                    ("/build/zone?zone=None&zone=EU", None)):
                     self.assertEqual(guard(path, body), expected[1], (scope, change, path))
 
+    def test_rollback_rules_apply_to_game_tools(self) -> None:
+        def hook(tool: str, **tool_input) -> str:
+            result = sync_agents.evaluate_claude_hook(
+                {"tool_name": f"mcp__cs2__{tool}", "agent_type": "builder-ops", "tool_input": tool_input}, lock_path=self.lock_path)
+            return result["hookSpecificOutput"]["permissionDecision"]
+
+        def ledger(pending=None, floor: int = 0) -> None:
+            path = work_order_lock.ledger_path(self.lock_path)
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(json.dumps({
+                "cities": {"offline-save|false": {"session_guid": "g", "revision_floor": floor}, "other|false": {"revision_floor": 99}},
+                "slots": {}, "pending": pending, "history": []}), encoding="utf-8")
+
+        with self.lock(synthetic=False):
+            for name, expected in (("pre_wo_slot_1", "deny"), ("PRE_WO_SLOT_1", "deny"), ("pre_restore_hold", "deny"),
+                                   ("pre_wo_slot_9", "allow"), ("我的城市", "allow"), (None, "allow")):
+                self.assertEqual(hook("cs2_save_game", **({"name": name} if name else {})), expected, name)
+            for change, expected in (({}, "allow"), ({"floor": 1}, "allow"), ({"floor": 2}, "deny"),
+                                     ({"pending": {"kind": "save", "slot": "pre_wo_slot_1"}}, "deny")):
+                ledger(**change)
+                self.assertEqual((hook("cs2_build_road"), hook("cs2_save_game"), hook("cs2_list_roads")),
+                                 (expected, expected, "allow"), change)
+
+        # 未定的操作不挡取锁，否则没法接续；旧号挡住；市长批准后的新号放行。
+        for change, revision, free in (({"pending": {"kind": "restore", "slot": "pre_wo_slot_1"}}, 1, True), ({"floor": 2}, 1, False), ({"floor": 2}, 2, True)):
+            ledger(**change)
+            lock = work_order_lock.WorkOrderLock(save_id="offline-save", run_id="r", wo_id="w", synthetic=False,
+                                                 revision=revision, lock_path=self.lock_path)
+            if free:
+                with lock:
+                    pass
+            else:
+                with self.assertRaises(work_order_lock.LockError):
+                    lock.acquire()
+            self.assertFalse(self.lock_path.exists())
+
     def test_malformed_lock_fails_closed_without_blocking_reads(self) -> None:
         with self.lock(synthetic=False) as lock:
             valid = lock.record.copy()

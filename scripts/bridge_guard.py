@@ -64,8 +64,9 @@ READ_ONLY_GET_PATHS = frozenset({
     "/game/themes",
     "/city/overview",
     "/city/demand",
-    # Only the candidate bridge serves this read-only route; others answer 404.
+    # Only the candidate bridge serves these read-only routes; others answer 404.
     "/city/facts",
+    "/city/panels",
     "/city/budget",
     "/city/services",
     "/city/labor",
@@ -118,15 +119,21 @@ READ_ONLY_GET_PATHS = frozenset({
 # tools, so they need the work-order lock too. Listed one by one: a build route without a real
 # preview (/build/grid, /build/district/reshape ...) would build for real behind such a prefix.
 # Zoning previews are not zoning, so _zones() only looks at the build routes themselves.
+# Transit previews keep the /build/preview/ prefix: an older bridge answers 404 instead of building.
 PREVIEW_POST_PATHS = frozenset({
     "/build/preview/demolish",
+    "/build/preview/district",
     "/build/preview/net/replace",
+    "/build/preview/network",
     "/build/preview/place",
     "/build/preview/place/roadside",
     "/build/preview/place/shoreline",
     "/build/preview/road",
     "/build/preview/road/connect",
     "/build/preview/road/replace",
+    "/build/preview/transit/lines/create",
+    "/build/preview/transit/routes/create",
+    "/build/preview/transit/stops/place",
     "/build/preview/upgrade",
     "/build/preview/zone",
 })
@@ -140,6 +147,7 @@ MUTATING_POST_PATHS = PREVIEW_POST_PATHS | frozenset({
     "/build/district/reshape",
     "/build/grid",
     "/build/grid/cancel",
+    "/build/network",
     "/build/junction",
     "/build/net/replace",
     "/build/place",
@@ -473,6 +481,26 @@ def _zones(route: str, target: str, body: Any) -> bool:
             or route == "/build/grid" and (bool(painted) or body not in (None, "", b"")))
 
 
+def _is_slot_save(target: str) -> bool:
+    """存档名是否为回滚脚本管理的槽位。桥不分查询键大小写；重复的键只要有一个命中就算。"""
+    query = urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query)
+    return any(key.lower() == "name" and work_order_lock.is_rollback_slot(value) for key, value in query)
+
+
+def _rollback_check(route: str, target: str, lock: dict[str, Any], rollback: bool) -> None:
+    """读档和槽位存档只能由 rollback_slots.py 发出；其余写请求在回滚没有收尾时一律不放行。"""
+    if route == "/game/new":
+        raise BridgePathError("BRIDGE_PATH_DENIED", "starting a new map is the mayor's decision; do it in the game's own menu")
+    managed = route == "/game/load" or route == "/game/save" and _is_slot_save(target)
+    if managed != rollback:
+        raise BridgePathError("BRIDGE_ROLLBACK_ONLY", (
+            "loading a save and writing pre_wo_slot_1..5 or pre_restore_hold go through scripts/rollback_slots.py"
+            if managed else f"path {route!r} is not a rollback request"))
+    blocked = None if rollback else work_order_lock.rollback_block(lock, work_order_lock.ledger_path(lock["lock_path"]))
+    if blocked:
+        raise BridgeLockError("BRIDGE_ROLLBACK_BLOCKED", blocked)
+
+
 def authorize_request(
     method: Any,
     path: Any,
@@ -485,8 +513,12 @@ def authorize_request(
     terraform_candidate: bool = False,
     audit_summary: str | os.PathLike[str] | None = None,
     body: Any = None,
+    rollback: bool = False,
 ) -> dict[str, Any]:
-    """Validate and authorize a bridge request without performing network I/O."""
+    """Validate and authorize a bridge request without performing network I/O.
+
+    ``rollback=True`` is only for scripts/rollback_slots.py; the CLI does not offer it.
+    """
     endpoint = parse_bridge_url(bridge_url, environ=environ)
     if not isinstance(method, str) or method not in ("GET", "POST"):
         raise BridgeMethodError("BRIDGE_METHOD_DENIED", f"method must be GET or POST, got {method!r}")
@@ -526,6 +558,7 @@ def authorize_request(
         if route not in MUTATING_POST_PATHS and not terraform_candidate:
             raise BridgePathError("BRIDGE_PATH_DENIED", f"path {route!r} is not in the known mutating POST whitelist")
         lock_summary = validate_work_order_lock(lock_token, lock_path=lock_path)
+        _rollback_check(route, path, lock_summary, rollback)
         blocked = work_order_lock.zoning_block(lock_summary, audit_summary) if _zones(route, path, body) else None
         if blocked:
             raise BridgeLockError("BRIDGE_BUILD_SCOPE", blocked)
@@ -619,6 +652,7 @@ def guarded_request(
     environ: Mapping[str, str] | None = None,
     terraform_candidate: bool = False,
     return_http_error: bool = False,
+    rollback: bool = False,
 ) -> dict[str, Any]:
     """Authorize and optionally execute a bridge request via the given transport.
 
@@ -640,7 +674,10 @@ def guarded_request(
         environ=environ,
         terraform_candidate=terraform_candidate,
         body=body,
+        rollback=rollback,
     )
+    if transport is None and auth["route"] in ("/game/save", "/game/load") and auth["lock"]["synthetic"]:
+        raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "a synthetic work order must not save or load the real game")
     if method == "GET":
         if body is not None:
             raise BridgeRequestError("BRIDGE_BODY_NOT_ALLOWED", "GET request must not include a body")

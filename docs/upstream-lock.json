@@ -142,6 +142,78 @@
         "isolated_mcp_tools": 86
       },
       "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
+    },
+    "cs2_save_rollback": {
+      "origin": "本项目自写，无源码捐赠者；行为按下列游戏程序集核对",
+      "license": "Apache-2.0",
+      "candidate_base": {
+        "component": "cs2_mcp",
+        "role": "叠加在规划候选之上的隔离宿主",
+        "path": ".local/upstreams/cs2mcp-rollback",
+        "commit": "d035511273b912bf505aece3f31355f8d370f22d",
+        "applies_after": "patches/cs2mcp/cs2-planning.patch",
+        "base_source_tree": "5faee6693821b79d5d97cd6c11e854fc4833db10"
+      },
+      "patch": "patches/cs2mcp/cs2-save-rollback.patch",
+      "patch_sha256": "dc4326f1427a812d542f850e4173ff010337e86bf6a2956b57536371f98b578d",
+      "candidate_source_tree": "f094dc5957502a0959f9752f475190626dd0c1b1",
+      "bridge_version": "0.9.0-searoc.4",
+      "scope": "存读档完成状态与核对条件、存档清单、未保存写操作计数、读档后保持暂停、默认不部署到游戏目录",
+      "offline_validation": {
+        "installed_steam_build_id": "26983845",
+        "game_dll_sha256": "7e90cbafeccca140f70e91fd7f57c5c4bda5c1a7797187eb01bc05f6593b2760",
+        "build": "Release, SkipDeploy=true",
+        "candidate_dll_sha256": "9b26c5ccdfadf22e723c947c600ed1f75bdb358878c8238d3cf63dc4e1fa2de9",
+        "candidate_dll_note": "哈希随编译目录变化；换目录重建时以 candidate_source_tree 为准",
+        "preserved_mcp_tools": 83,
+        "isolated_mcp_tools": 87
+      },
+      "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
+    },
+    "cs2_network_transit_panels": {
+      "donors": [
+        {
+          "repository": "https://github.com/nachocheesedog/cs2-mcp.git",
+          "role": "成片路网拓扑与请求处理的部分源码捐赠者",
+          "commit": "20bb131ba863e3e349b59d6dbdaec6a98aebb27f",
+          "license": "MIT",
+          "license_evidence": "https://github.com/nachocheesedog/cs2-mcp/blob/20bb131ba863e3e349b59d6dbdaec6a98aebb27f/LICENSE",
+          "candidate_license_path": "LICENSE.nachocheesedog",
+          "candidate_license_sha256": "2b52dadd04783784cb99cf6e70f003345b464b6253da423487f3c6c7aaa4da6b"
+        },
+        {
+          "repository": "https://github.com/Evity/cities-skylines-2-mcp.git",
+          "role": "信息面板绑定读取的部分源码捐赠者",
+          "commit": "2db5514ece52bdaee3e66a318c5acf9a8b607f38",
+          "license": "Apache-2.0",
+          "license_evidence": "https://github.com/Evity/cities-skylines-2-mcp/blob/2db5514ece52bdaee3e66a318c5acf9a8b607f38/LICENSE",
+          "candidate_license_path": "LICENSE.evity",
+          "candidate_license_sha256": "c8d22e2b42a7cd23c462b295547664355f85be7d4241cb280fe4624f8c220463"
+        }
+      ],
+      "candidate_base": {
+        "component": "cs2_mcp",
+        "role": "叠加在读档回滚候选之上的隔离宿主",
+        "path": ".local/upstreams/cs2mcp-network",
+        "commit": "d035511273b912bf505aece3f31355f8d370f22d",
+        "applies_after": "patches/cs2mcp/cs2-save-rollback.patch",
+        "base_source_tree": "f094dc5957502a0959f9752f475190626dd0c1b1"
+      },
+      "patch": "patches/cs2mcp/cs2-network-transit-panels.patch",
+      "patch_sha256": "fd91fd6758ef3f11da4a9492da946cae13d9ab805e397c833ad0f599948fd623",
+      "candidate_source_tree": "ad6d6675ff6d86378c7f123033506877fc63349a",
+      "bridge_version": "0.9.0-searoc.5",
+      "scope": "成片路网的预演与施工、公交站与线路及新建分区的真预演、只读的信息面板读数",
+      "offline_validation": {
+        "installed_steam_build_id": "26983845",
+        "game_dll_sha256": "7e90cbafeccca140f70e91fd7f57c5c4bda5c1a7797187eb01bc05f6593b2760",
+        "build": "Release, SkipDeploy=true",
+        "candidate_dll_sha256": "ad261419563f18d2546b94bc92c72e22603fd5f59e35d6ec54ab6251fe22743a",
+        "candidate_dll_note": "哈希随编译目录变化；换目录重建时以 candidate_source_tree 为准",
+        "preserved_mcp_tools": 83,
+        "isolated_mcp_tools": 88
+      },
+      "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
     }
   },
   "upstream_observation": {

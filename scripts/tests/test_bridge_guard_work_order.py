@@ -16,7 +16,8 @@ from work_order_lock import WorkOrderLock  # noqa: E402
 
 # 第一批真预演对应的原路由，照接口约定抄录，不从被测代码取。
 PREVIEWED = ("/build/place", "/build/place/roadside", "/build/place/shoreline", "/build/road", "/build/road/connect",
-             "/build/road/replace", "/build/net/replace", "/build/upgrade", "/build/demolish", "/build/zone")
+             "/build/road/replace", "/build/net/replace", "/build/upgrade", "/build/demolish", "/build/zone", "/build/network",
+             "/build/district", "/transit/stops/place", "/transit/lines/create", "/transit/routes/create")
 
 
 class WorkOrderGuardTests(unittest.TestCase):
@@ -39,8 +40,8 @@ class WorkOrderGuardTests(unittest.TestCase):
             self.authorize(*args, **kwargs)
         self.assertEqual(caught.exception.code, code)
 
-    def test_only_the_ten_previews_are_listed_and_need_the_lock(self):
-        previews = {"/build/preview/" + route.removeprefix("/build/") for route in PREVIEWED}
+    def test_only_the_listed_previews_exist_and_need_the_lock(self):
+        previews = {"/build/preview/" + route.removeprefix("/build/").removeprefix("/") for route in PREVIEWED}
         self.assertEqual({p for p in bg.MUTATING_POST_PATHS if p.startswith("/build/preview")}, previews)
         with self.lock() as lock:
             for path in previews:
@@ -61,6 +62,51 @@ class WorkOrderGuardTests(unittest.TestCase):
             audit = {"save_id": "s", "revision": 2, "synthetic": False, "build_allowed": True, "build_scope": "NORMAL"}
             self.summary.write_text(json.dumps(audit), encoding="utf-8")
             self.assertTrue(self.authorize("POST", "/build/zone?zone=EU", lock.token)["allowed"])
+
+    def ledger(self, pending=None, floor: int = 0) -> None:
+        path = self.lock_path.parent / "rollback" / "ledger.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"cities": {"s|false": {"session_guid": "g", "revision_floor": floor}}, "slots": {},
+                                    "pending": pending, "history": []}), encoding="utf-8")
+
+    def test_loading_and_baseline_slots_belong_to_the_rollback_script(self):
+        managed = ["/game/load?slot=pre_wo_slot_1", "/game/load?saveId=x", *(f"/game/save?{query}" for query in (
+            "name=pre_wo_slot_1", "name=pre_wo_slot_5", "name=pre_restore_hold", "Name=pre_wo_slot_1", "name=PRE_WO_Slot_1",
+            "name=pre_wo_slot_1.", "name=pre_wo_slot_1+", "name=x%2Fpre_wo_slot_1", "name=mine&name=pre_wo_slot_2"))]
+        ordinary = ["/game/save", "/game/save?name=mine", "/game/save?name=pre_wo_slot_6", "/build/road?x=1"]
+        with self.lock() as lock:
+            for path in managed:
+                with self.subTest(path):
+                    self.denied("BRIDGE_ROLLBACK_ONLY", "POST", path, lock.token)
+                    self.assertTrue(self.authorize("POST", path, lock.token, rollback=True)["allowed"])
+                    self.denied("BRIDGE_ROLE_DENIED", "POST", path, lock.token, role="snapshot-analyst", rollback=True)
+            for path in ordinary:
+                with self.subTest(path):
+                    self.assertTrue(self.authorize("POST", path, lock.token)["allowed"])
+                    self.denied("BRIDGE_ROLLBACK_ONLY", "POST", path, lock.token, rollback=True)
+            for rollback in (False, True):
+                self.denied("BRIDGE_PATH_DENIED", "POST", "/game/new?mapId=1", lock.token, rollback=rollback)
+        for path in managed[0], "/game/new?mapId=1":
+            with self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):  # 命令行没有这个参数
+                bg.main(["--role", "builder-ops", "--method", "POST", "--path", path, "--rollback"])
+
+    def test_writes_stop_while_a_rollback_is_unsettled_or_the_lock_is_from_an_abandoned_timeline(self):
+        writes = ("/build/road?x=1", "/build/preview/road?x=1", "/game/save?name=mine", "/sim/run?hours=1")
+        with self.lock() as lock:
+            for name, ledger, allowed in (("没有台账", None, True), ("没有未定的操作", {}, True), ("号正好够", {"floor": 2}, True),
+                                          ("号太旧", {"floor": 3}, False),
+                                          ("未定的操作缺字段", {"pending": {}}, False),
+                                          ("读档未定", {"pending": {"kind": "restore", "slot": "pre_wo_slot_1"}}, False)):
+                if ledger is not None:
+                    self.ledger(**ledger)
+                for path in writes:
+                    with self.subTest(name, path=path):
+                        if allowed:
+                            self.assertTrue(self.authorize("POST", path, lock.token)["allowed"])
+                        else:
+                            self.denied("BRIDGE_ROLLBACK_BLOCKED", "POST", path, lock.token)
+                self.assertTrue(self.authorize("GET", "/state", lock.token)["allowed"])
+            self.denied("BRIDGE_ROLLBACK_BLOCKED", "POST", bg.TERRAFORM_CANDIDATE_PATH, lock.token, terraform_candidate=True)
 
     def test_encoded_slash_is_data_in_the_query_but_never_in_the_path(self):
         with self.lock() as lock:

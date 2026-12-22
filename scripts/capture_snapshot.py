@@ -167,7 +167,7 @@ class Collector:
                      **({"item_source": sweep_path} if sweep_path else {})}
         return block
 
-    def road_graph(self) -> dict[str, Any]:
+    def road_graph(self, **extra: Any) -> dict[str, Any]:
         junctions: dict[tuple[int, int], dict[str, Any]] = {}
         note: dict[str, Any] = {}
 
@@ -182,7 +182,7 @@ class Collector:
 
         # curves 只有候选桥认识；旧桥忽略它，道路几何照旧按端点处理。
         roads = self.sweep("/city/road-graph", "roads", "roadsMatched", limit=3000, max_radius=2000.0,
-                           on_page=keep, entity_field="road", curves="true")
+                           on_page=keep, entity_field="road", curves="true", **extra)
         return {"area": None, "roadsMatched": len(roads), "roads": list(roads.values()),
                 "junctions": list(junctions.values()), **note}
 
@@ -269,8 +269,12 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
                                    for kind in RESOURCE_MAP_TYPES}, required=False)
     take("statistics", lambda: {kind: collector.get("/city/statistics", type=kind, samples=32)
                                 for kind in STATISTIC_TYPES}, required=False)
+    # 路网图只收有交通量的道路；轨道单独取一份，总规用它查平交和净空。
+    take(sc.RAIL_GRAPH_BLOCK, lambda: collector.road_graph(nets="all", query="Track"), required=False)
     # 只有带城市事实分区的候选桥才有这个端点；旧桥返回 404，盲区照旧等人工确认。
     take(sc.CITY_FACTS_BLOCK, lambda: collector.get("/city/facts", lists="true", limit=5000), required=False)
+    # 界面面板的读数，供 city_facts.py reconcile 对账；旧桥返回 404，照旧人工对表。
+    take(sc.PANEL_READINGS_BLOCK, lambda: collector.get("/city/panels"), required=False)
 
     stale = [name for name, block in snapshot.items() if isinstance(block, dict) and block.get("stalenessWarning")]
     if stale:
@@ -305,10 +309,11 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
             "buildings": len((snapshot.get("buildings") or {}).get("buildings") or []),
             "roads": len((snapshot.get("roads") or {}).get("roads") or []),
             "road_graph": len((snapshot.get("road_graph") or {}).get("roads") or []),
+            "rail_graph": len((snapshot.get(sc.RAIL_GRAPH_BLOCK) or {}).get("roads") or []),
             "transit_stops": len((snapshot.get("transit_stops") or {}).get("stops") or []),
             "transit_lines": len((snapshot.get("transit_lines") or {}).get("lines") or []),
         },
-        "city_facts": sc.CITY_FACTS_BLOCK in snapshot,
+        "city_facts": sc.CITY_FACTS_BLOCK in snapshot, "panel_readings": sc.PANEL_READINGS_BLOCK in snapshot,
         "calls": collector.calls, "seconds": round(time.monotonic() - started, 1),
         "problems": blockers[:8], "problems_total": len(blockers), "notes": notes[:8],
     }

@@ -201,7 +201,7 @@
 
 ### 2.5 候选桥的规划与施工能力（待实机）
 
-隔离候选 `0.9.0-searoc.3` 在 §2.4 之上增加下列能力，锁定的生产工具注册不变，`cs2_city_facts`、`cs2_outside_connections`、`cs2_terraform` 不进常驻客户端名单，Claude 钩子拒绝它们是预期行为。
+隔离候选 `0.9.0-searoc.5` 在 §2.4 之上增加下列能力，锁定的生产工具注册不变，`cs2_build_network`、`cs2_city_facts`、`cs2_outside_connections`、`cs2_list_saves`、`cs2_terraform` 不进常驻客户端名单，Claude 钩子拒绝它们是预期行为。
 
 | 能力 | 入口 | 口径与限制 |
 |---|---|---|
@@ -210,9 +210,15 @@
 | 路口车流 | `/city/traffic?junctions=true` | 显示指数是游戏着色公式，不是 v/c；没有车时为 100，要同时看交通量 |
 | 设施能力 | `cs2_prefab_info` 的 `service` | 面板最大值，风、光、水和燃料会使实际出力更低；带 `Raw` 的字段只能同类比较 |
 | 预制立交 | `cs2_find_prefabs category=interchange`、`cs2_place_building` | `netEnds` 是未旋转的路端坐标，施工接续以回执 `newNetEnds` 为准 |
-| 真预演 | `/build/preview/*` 共 10 个操作，工具传 `dryRun=true` | 由游戏生成预览并校验后丢弃，须暂停；划区没有游戏校验，拆除几乎没有；缺口见回执 `coverage.notChecked`。成片路网、分区、站点、线路没有真预演 |
+| 成片路网 | `POST /build/network`、`cs2_build_network` | 一批最多 120 段，全建或全不建；同批的共用端点、T 接和十字由桥先算好；报错、待拆建筑和没接上的端点都指到具体段 |
+| 真预演 | `/build/preview/*` 共 15 个操作，工具传 `dryRun=true` | 由游戏生成预览并校验后丢弃，须暂停；划区没有游戏校验，拆除几乎没有；缺口见回执 `coverage.notChecked`。线路预演只证明各站之间走得通；重画、改名、删除分区和分区政策没有真预演 |
+| 面板读数 | `GET /city/panels`，快照可选块 `panel_readings` | 游戏信息面板自己的数字，只用来和 `/city/facts` 对账，体检和盲区解除都不读它；不提供 MCP 工具 |
+| 现有轨道 | 快照可选块 `rail_graph` | 名字含 Track 的现有路网，只给总规几何检查用；改了名的模组轨道会漏掉 |
 | 拒绝静默拆楼 | 建造类端点 | 会拆掉现有对象时返回 409 `would_demolish`，市长批准后才可带 `allowDemolish=true` |
 | 自带道路标记 | 路网图 `roads[].native` | 地图自带且之后没被升级、替换或反向 |
+| 存档清单 | `GET /game/saves`、`cs2_list_saves` | 本地与云端存档的名字、时间、城市血统号和城市选项；`lastModified` 是文件时间 |
+| 存读档状态 | `/state.session`、`/ping.loadGeneration` | `loadGeneration` 每次加载加一；`lastSave`、`lastLoad` 是桥自己发起的那次；`editsSinceCheckpoint` 只数桥受理的写操作，看不到玩家手工改动 |
+| 读档 | `POST /game/load`，仅经 `scripts/rollback_slots.py` | 只读五个基准槽和 `pre_restore_hold`，必须带期望的存档时间与血统号，城市已打开时另带帧数和写操作数，不符返回 409。不提供 MCP 工具，`/game/new` 被守卫拒绝 |
 
 ## 3. 盲区输出契约与字段对齐规则
 

@@ -24,6 +24,7 @@ logs/metrics/archive/
 logs/city-facts-verification.json
 logs/plans/
 logs/work-orders/
+logs/rollback/
 
 # ---- Python / Node / build caches ----
 __pycache__/

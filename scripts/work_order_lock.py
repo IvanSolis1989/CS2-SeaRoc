@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -34,6 +35,8 @@ REQUIRED_FIELDS = ("owner", "token", "save_id", "run_id", "wo_id", "synthetic", 
 FORMAL_OWNER = "builder-ops"
 LOCK_FIELDS = ("owner", "token", "save_id", "run_id", "wo_id", "synthetic", "revision", "pid", "timestamp")
 PUBLIC_FIELDS = ("owner", "save_id", "run_id", "wo_id", "synthetic", "revision", "pid", "timestamp")
+BASELINE_SLOTS = tuple(f"pre_wo_slot_{n}" for n in range(1, 6))
+HOLD_SLOT = "pre_restore_hold"
 
 
 class LockError(RuntimeError):
@@ -116,6 +119,61 @@ def read_lock(lock_path: str | os.PathLike[str] | None = None) -> dict[str, Any]
     return data
 
 
+def is_rollback_slot(name: Any) -> bool:
+    """存档名是否由 rollback_slots.py 管理。Windows 不分大小写，也会去掉末尾的点和空格，写法不同仍是同一个文件。"""
+    return re.split(r"[\\/]", str(name))[-1].strip(" .").casefold() in (*BASELINE_SLOTS, HOLD_SLOT)
+
+
+def ledger_path(lock_path: str | os.PathLike[str] | None = None) -> Path:
+    """回滚台账总在锁文件旁边的 rollback/ 里，换了锁路径（测试）台账也跟着换。"""
+    return _resolve_lock_path(lock_path).parent / "rollback" / "ledger.json"
+
+
+def city_key(save_id: str, synthetic: bool) -> str:
+    return f"{save_id}|{str(synthetic).lower()}"
+
+
+def read_ledger(path: str | os.PathLike[str]) -> dict[str, Any] | None:
+    """读回滚台账；还没有台账时返回 None，读不出或结构不对时抛 LockError。"""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise LockError(f"cannot read rollback ledger {path}: {exc}") from exc
+    try:
+        floors = [city["revision_floor"] for city in data["cities"].values()]
+        sound = (all(type(floor) is int and floor >= 0 for floor in floors)
+                 and all(isinstance(slot, dict) for slot in data["slots"].values())
+                 and isinstance(data["history"], list) and (data["pending"] is None or (
+                     data["pending"]["kind"] in ("save", "restore") and isinstance(data["pending"]["slot"], str))))
+    except (KeyError, TypeError, AttributeError):
+        sound = False
+    if not sound:
+        raise LockError(f"corrupt rollback ledger {path}: check it by hand before any further work")
+    return data
+
+
+def _below_floor(ledger: dict[str, Any] | None, save_id: str, synthetic: bool, revision: int) -> str | None:
+    floor = ((ledger or {}).get("cities", {}).get(city_key(save_id, synthetic)) or {}).get("revision_floor", 0)
+    if revision >= floor:
+        return None
+    return (f"revision {revision} belongs to a timeline that was rolled back; release this lock and "
+            f"acquire a new one with revision {floor} or higher")
+
+
+def rollback_block(lock: dict[str, Any], path: str | os.PathLike[str] | None = None) -> str | None:
+    """回滚没有收尾，或这把锁属于已放弃的时间线时，返回不能写游戏的原因。"""
+    try:
+        ledger = read_ledger(path or ledger_path())
+    except LockError as exc:
+        return str(exc)
+    if ledger and ledger["pending"]:
+        return (f"a rollback {ledger['pending']['kind']} of {ledger['pending']['slot']} has no confirmed result; "
+                "run scripts/rollback_slots.py wait (do not send it again), or have the mayor approve resolve")
+    return _below_floor(ledger, lock["save_id"], lock["synthetic"], lock["revision"])
+
+
 def zoning_block(lock: dict[str, Any], summary_path: str | os.PathLike[str] | None = None) -> str | None:
     """Why this work order may not zone, or None.
 
@@ -176,6 +234,10 @@ def acquire(
     if not isinstance(final_token, str) or not final_token.strip():
         raise ValueError("token must be a non-empty string")
     path = _resolve_lock_path(lock_path)
+    # 未定的回滚不挡取锁：wait 也要持锁才能读游戏。
+    stale = _below_floor(read_ledger(ledger_path(path)), save_id, synthetic, revision)
+    if stale:
+        raise LockError(stale)
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {
         "owner": owner,

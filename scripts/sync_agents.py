@@ -552,6 +552,12 @@ def evaluate_claude_hook(
             return _hook_decision("deny", f"Invalid CS2 work-order lock: {exc}")
         if lock is None or lock["synthetic"]:
             return _hook_decision("deny", "builder-ops requires a formal work-order lock with synthetic=false")
+        blocked = work_order_lock.rollback_block(lock, work_order_lock.ledger_path(lock_path))
+        if blocked:
+            return _hook_decision("deny", blocked)
+        if raw_tool == "cs2_save_game" and work_order_lock.is_rollback_slot(tool_input.get("name")):
+            return _hook_decision("deny", "pre_wo_slot_1..5 and pre_restore_hold are written only by "
+                                          "scripts/rollback_slots.py save; use another name for a manual save")
         zone = tool_input.get("zone")
         zones = (raw_tool == "cs2_specialized_area" or raw_tool == "cs2_zone_area" and zone != "None"
                  or raw_tool == "cs2_build_grid" and zone not in (None, "", "None"))

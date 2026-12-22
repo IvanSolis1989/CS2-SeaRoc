@@ -13,18 +13,23 @@
 现场已有的步骤回读后直接记 ok，不会重复建造。方案改过后不再需要的旧成果列在工单的 orphaned，verify 查它们是否还在。
 编制后续分期时，前面各期的道路须已在快照里。
 
+连续的道路步骤会一次预演、一次建成（/build/network，全有或全无），每步仍各记各的状态。体检有严重问题、桥没有这个接口、
+步骤带 demolish_approval，或加了 --no-batch 时逐段修。整批被拦时一段都不建，reason.by_step 写明是哪几步。
+整批预演里有端点没接到该接的路时不停工，这一批自动改走逐段；逐段仍接不上才报 NOT_JOINED。
+
 每步先走真预演，verdict 为 pass 才发正式请求。市长批准拆除时，在工单的该步骤里加
   "demolish_approval": {"approved_by": "市长", "evidence": "……", "items": 预演 willDemolish.items 原样照抄}
 正式发送前再预演一次，要拆的对象不在清单内、清单被截断、改动已有建筑的分区格子，或体检只许补缺口时，都会停下。
 
---baseline 须是本城、在本次 compile 之后保存的存档。
+--baseline 须是本城、在本次 compile 之后保存的存档。新桥（/state 有 session）还要求它由 rollback_slots.py save
+存下，并在回滚台账里登记为本工单、本 revision；旧桥也用 rollback_slots.py save 存，但不登记，仍只看城名和时间。
 
---without-preview 写市长批准免预演的依据。桥没有某类预演时才会用到：旧桥，以及公交站点与线路、分区、分区政策。
+--without-preview 写市长批准免预演的依据。桥没有某类预演时才会用到：旧桥，以及分区政策。
 
 用法
   plan_executor.py compile --plan P --phase N --snapshot S [--approval A]
   plan_executor.py run --wo W --lock-token T --baseline pre_wo_slot_1 [--max-ops 40] [--max-seconds 90]
-                       [--without-preview "依据"] [--tia-receipt R] [--gap-fill-approval G]
+                       [--without-preview "依据"] [--tia-receipt R] [--gap-fill-approval G] [--no-batch]
   plan_executor.py verify --wo W (--role snapshot-analyst | --lock-token T) [--snapshot 施工前快照]
   plan_executor.py status --wo W
 """
@@ -53,6 +58,9 @@ from gap_fill import LIFELINES, PREFABS  # noqa: E402
 
 MAX_ATTEMPTS = 2
 TIMEOUT_S = 15.0  # 桥自己最多等主线程 10 秒，留余量好收到它的 503
+BATCH_TIMEOUT_S = 35.0  # 成片路网桥最多等 30 秒
+BATCH_ID_MAX = 80  # 成片路网接口的段编号上限；更长的步骤逐段修
+BATCH_MAX, BATCH_SPAN_M = 60, 2000.0  # 一批的段数和包围盒对角线，工程初值，待实机校准；比桥的上限小，失败时牵连的步骤少些
 FRAMES_PER_HOUR = 262144 / 24  # RequestHandlers.Meta.cs 的 kFramesPerHour
 TOOL_WAIT_TRIES, TOOL_WAIT_S = 10, 0.5
 SIM_POLL_S = 1.0
@@ -65,6 +73,7 @@ BUILDING_NEAR_M = 16.0  # 最小地块 2 格；同名建筑比这还近，只能
 STOP_TOLERANCE_M = 8.0
 CORNER_TOLERANCE_M = 4.0
 EDGE_HALF_M = 150.0  # 桥按路段中点筛选，查询范围要多留半段路
+MEET_REACH_M = 50.0  # 两条路该相接处附近这么远以内有共用路口就算接上；小夹角相交时，路口会落在几何交点之外十几米
 
 BASELINE_SLOT = re.compile(r"pre_wo_slot_[1-5]")
 LIFELINE_WORK = {"road", "path", "power", "pipe", *city_plan.UTILITY_SERVICES}
@@ -106,11 +115,11 @@ def _plan_steps(plan: dict[str, Any], phase: int) -> list[dict[str, Any]]:
     """本期步骤，加上放行判断要用的工程类别。run 会重算一遍，核对工单没有偏离批准的方案。"""
     work = {link["id"]: link["net"] for link in plan.get("links", [])}
     work.update({grid["id"]: "road" for grid in plan.get("grids", [])})
-    hosts = defaultdict(list)
+    hosts, roads = defaultdict(list), city_plan._roads_by_id(plan)
     for f in plan.get("facilities", []):
         work[f["id"]] = "road" if f["place"] == "interchange" else f["service"]
         if f["phase"] == phase and f["place"] in ("roadside", "stop"):
-            hosts[f["link"]].append(_token(f.get("prefab"), f["service"]))
+            hosts[city_plan.road_beside(roads, f)[0]].append(_token(f.get("prefab"), f["service"]))
     kinds = {f["id"]: _token(f.get("prefab"), f["service"]) for f in plan.get("facilities", [])}
     for line in plan.get("transit", []):
         hosts[line["id"]] = [kinds[ref] for ref in line["stops"]]  # 线路靠它停的站牌判断是不是在补缺口
@@ -156,6 +165,7 @@ def compile_order(plan_path: str | Path, approval_path: str | Path | None, phase
         "save_id": who["save_id"], "run_id": who["run_id"], "synthetic": who["synthetic"], "revision": int(revision),
         "city_name": (snapshot.get("state") or {}).get("cityName"), "compiled_at": now_iso(), "last_stop": None,
         "steps": [{**step, "state": "pending", "attempts": 0, "result": {}} for step in steps], "orphaned": [],
+        "joints": city_plan.road_joints(plan, snapshot, phase),  # verify 到现场逐处核对该接的接了、不该接的没接
         # 前面分期的设施：相邻的同名设施不能互相冒充。
         "neighbours": [s for group in before.values() for s in group if s["expect"]["kind"] == "building" and _was_sent(s)],
         "foundation": next(({**s, "result": {}} for s in reversed(earlier) if _is_road(s)), None),
@@ -205,15 +215,25 @@ def _add_joins(plan: dict[str, Any], phase: int, earlier: list[dict[str, Any]], 
     def layer(step: dict[str, Any]) -> tuple[str, str]:
         return step["work"], "" if step["work"] == "road" else step["expect"]["prefab"]
 
-    laid: dict[tuple[str, str], _Lines] = defaultdict(_Lines)
+    # 键是两端抬升；现有道路为 None，它与方案是否同层由 validate 按实际高度查过。
+    laid: dict[tuple[str, str], Any] = defaultdict(city_plan._Nearby)
+
+    def lay(step: dict[str, Any]) -> None:
+        laid[layer(step)].add((step["params"].get("e1", 0), step["params"].get("e2", 0)), city_plan._polyline(_path(step)))
+
+    def meets(step: dict[str, Any], end: tuple[float, float], elev: float) -> bool:
+        """已修好的同类路里，有没有与这一端同层、又在吸附距离内的。"""
+        return any(ends is None or abs(ends[0] + (ends[1] - ends[0]) * at - elev) < city_plan.LEVEL_GAP_M
+                   for ends, _, at in laid[layer(step)].within(end, step["params"].get("snap", city_plan.SNAP_M)))
+
     for step in earlier:
         if step["expect"]["kind"] == "net":
-            laid[layer(step)].add(city_plan._polyline(_path(step)))
+            lay(step)
     ours = _Lines(city_plan._polyline(_path(step)) for step in filter(_is_road, [*earlier, *steps]))
     for road in city_plan._existing_roads(snapshot) or []:
         line = city_plan._road_points(road)
         if ours.gap(_middle(line)) == math.inf:  # 续办时本方案自己的路也在快照里，不能拿来证明自己接上了
-            laid["road", ""].add(line)
+            laid["road", ""].add(None, line)
     approaches: dict[str, list[Any]] = defaultdict(list)
     for step in steps:
         if step["expect"]["kind"] != "net":
@@ -224,12 +244,17 @@ def _add_joins(plan: dict[str, Any], phase: int, earlier: list[dict[str, Any]], 
             near = [hub for hub, spots, reach in hubs if step["work"] == "road" and min(dist(end, at) for at in spots) < reach]
             for hub in near:
                 approaches[hub].append([step["op_id"], *end])
-            if near or laid[layer(step)].gap(end) < step["params"].get("snap", city_plan.SNAP_M):
+            if near or meets(step, end, step["params"].get(f"e{i + 1}", 0)):
                 step["joins"].append(i)
-        laid[layer(step)].add(city_plan._polyline(path))
+        lay(step)
     for step in steps:
         if step["expect"]["kind"] == "interchange":
             step["approaches"] = approaches[step["op_id"]]
+            # 立交放下以后就是一组普通道路；记住它范围内原有的路，核对时才分得清。
+            at, size = tuple(step["expect"]["at"]), plan["prefabs"][step["expect"]["prefab"]]["geometry"]["size"]
+            lines = [city_plan._road_points(road) for road in city_plan._existing_roads(snapshot) or []]
+            step["under"] = [[list(p) for p in line] for line in lines
+                             if city_plan._nearest(line, at)[0] <= math.hypot(size["x"], size["z"]) / 2 + city_plan.SNAP_M]
 
 
 def _compile_warnings(plan: dict[str, Any], phase: int, order: dict[str, Any],
@@ -264,6 +289,7 @@ def _carry_over(old: dict[str, Any], new: dict[str, Any], everything: list[dict[
     if started and new["revision"] <= old["revision"]:
         raise Halt("REVISION_NOT_ADVANCED", f"工单已在 revision {old['revision']} 开工，须加一、重新采集后再编制")
     left = {step["op_id"]: step for step in old["steps"]}
+    sent, same = set(), {step["op_id"] for step in everything} - set(left)  # same：没变的路段，含前面分期的
     for step in new["steps"]:
         prior = left.get(step["op_id"])
         if prior is None or any(prior.get(key) != step.get(key) for key in ("route", "params", "expect")):
@@ -272,11 +298,19 @@ def _carry_over(old: dict[str, Any], new: dict[str, Any], everything: list[dict[
         if prior.get("demolish_approval"):
             step["demolish_approval"] = prior["demolish_approval"]
         step["was_sent"] = _was_sent(prior)
+        same.add(step["op_id"])
+        if step["was_sent"]:
+            sent.add(step["op_id"])
         if prior["state"] in ("sent", "unknown") or (
                 prior["state"] == "ok" and step["expect"]["kind"] in ("interchange", "sim")):
-            step.update({key: prior[key] for key in ("state", "attempts", "result")}, recheck=True)
+            step.update({key: prior[key] for key in ("state", "attempts", "result", "under") if key in prior}, recheck=True)
         else:
             step["result"] = {key: prior["result"][key] for key in HINTS if key in prior["result"]}
+    # 接错以后现场高度会变，重算就看不出来了：两条路都没改、本路已修的，沿用原来的要求。
+    for kind, spots in new["joints"].items():
+        spots += [spot for spot in old.get("joints", {}).get(kind, []) if spot["op"] in sent and (spot["other"] is None or spot["other"] in same)
+                  and not any((spot["op"], spot["other"]) == (s["op"], s["other"]) and dist(tuple(spot["at"]), tuple(s["at"])) < city_plan.SNAP_M
+                              for s in spots)]
     gone = [{**step, "op_id": f"{step['op_id']}@r{old['revision']}"} for step in left.values() if _was_sent(step)]
     new["orphaned"] = [step for step in [*old.get("orphaned", []), *gone]
                        if step["expect"]["kind"] not in ("sim", "checkpoint") and not _still_planned(step, everything)]
@@ -490,8 +524,46 @@ def _same_object(a: Any, b: Any) -> bool:
 
 
 def _preview_path(step: dict[str, Any]) -> str | None:
-    path = "/build/preview/" + step["route"].removeprefix("/build/")
+    path = "/build/preview/" + step["route"].removeprefix("/build/").removeprefix("/")
     return path if path in bridge_guard.PREVIEW_POST_PATHS else None
+
+
+def _no_preview(status: int, body: Any) -> bool:
+    """桥没有这条预演路由。预制件找不到之类的 404 不算。"""
+    return status == 404 and isinstance(body, dict) and str(body.get("error")).startswith(
+        ("unknown endpoint", "no game-validated preview"))
+
+
+# ------------------------------------------------------------------ 成片路网
+
+def _segment(step: dict[str, Any]) -> dict[str, Any]:
+    """/build/road/connect 的参数换成 /build/network 的一段。"""
+    p = step["params"]
+    ends = [{"x": p[f"x{i}"], "z": p[f"z{i}"], **({"elev": p[f"e{i}"]} if f"e{i}" in p else {})} for i in (1, 2)]
+    return {"id": step["op_id"], "prefab": p["prefab"], "start": ends[0], "end": ends[1],
+            **({"controls": [{"x": p["cx"], "z": p["cz"]}]} if "cx" in p else {}), **({"snap": p["snap"]} if "snap" in p else {})}
+
+
+def _pieces(body: Any, batch: list[dict[str, Any]]) -> dict[str, dict[str, Any]] | None:
+    """回执里每一步自己的那段；和发出的不是一一对应时返回 None。"""
+    try:
+        found = [(piece["id"], piece) for piece in body["segments"]]
+        return dict(found) if sorted(op for op, _ in found) == sorted(step["op_id"] for step in batch) else None
+    except (TypeError, KeyError):
+        return None
+
+
+def _piece_ends(piece: dict[str, Any]) -> list[dict[str, Any]]:
+    return [piece.get(end) or {} for end in ("start", "end")]
+
+
+def _joined(end: dict[str, Any], targets: list[str], batch: set[str]) -> bool:
+    """端点是否接到了该接的对象。同批的路互相接上时 joined 也为真，却可能整组都没接到现有路，所以还要看接的是谁。"""
+    snapped = end.get("snappedTo") or {}
+    if not end.get("joined"):
+        return False
+    return snapped.get("kind") in ("junction", "segment (split)") or (
+        snapped.get("kind") == "batch" and batch.issuperset(targets) and not set(targets).isdisjoint(snapped.get("ids") or []))
 
 
 # ------------------------------------------------------------------ 读写桥
@@ -500,10 +572,11 @@ class _Bridge:
     def __init__(self, role: str, token: str | None, transport: Callable[..., Any] | None) -> None:
         self.role, self.token, self.transport = role, token, transport
 
-    def call(self, method: str, path: str, params: dict[str, Any]) -> tuple[int, Any]:
+    def call(self, method: str, path: str, params: dict[str, Any], *, body: Any = None,
+             timeout: float = TIMEOUT_S) -> tuple[int, Any]:
         query = urlencode({k: str(v).lower() if isinstance(v, bool) else v for k, v in params.items()})
         reply = bridge_guard.guarded_request(
-            method, f"{path}?{query}" if query else path, role=self.role, lock_token=self.token, timeout=TIMEOUT_S,
+            method, f"{path}?{query}" if query else path, role=self.role, lock_token=self.token, body=body, timeout=timeout,
             transport=self.transport, return_http_error=True)
         body = reply.get("body")
         try:
@@ -560,6 +633,12 @@ class _Lines:
     def gap(self, p: city_plan.Point) -> float:
         return min((city_plan._nearest(self.lines[i], p)[0] for i, _ in self.index.at(p)), default=math.inf)
 
+    def runs_along(self, line: list[city_plan.Point]) -> bool:
+        """某条路的中点是否落在这些线上，而且走向一致。"""
+        u, p = city_plan._heading(line, 0.5), city_plan._along(line, 0.5)
+        return any(gap <= MID_TOLERANCE_M and abs(u[0] * v[0] + u[1] * v[1]) >= city_plan.PARALLEL_COS for i, gap, at in self.index.close(p)
+                   for v in [city_plan._heading(self.lines[i], at)])
+
     def cover(self, path: city_plan.Path3, ends: float, middle: float) -> bool:
         """这些线合起来是否沿整条路都在容差内；容差从两端的 ends 线性收到中点的 middle。"""
         # 至少分四段取点：只看两端的话，左右相邻的路就能冒充中间没建的一段。
@@ -578,7 +657,9 @@ class _Site:
         self.bridge = bridge
         self.buildings = [s for s in [*order["neighbours"], *order["steps"]] if s["expect"]["kind"] == "building"]
         self.loose: dict[str, list[list[float]]] = {}  # 已建成的路段里，应当接上却没有接上的端点
-        self.seen: dict[int, dict[str, Any]] = {}  # 回读时见过的道路，verify 用来找多出来的路
+        self.seen: dict[int, dict[str, Any]] = {}  # 回读时见过的道路，verify 用来找多出来的路和孤立的路
+        self.nodes: dict[int, dict[str, Any]] = {}  # 回读时见过的路口
+        self.blind: list[str] = []  # 周边路段超过桥单次返回上限、接合没法核对的步骤
 
     def find(self, step: dict[str, Any]) -> str | None:
         return getattr(self, f"_{step['expect']['kind']}")(step, step["expect"])
@@ -596,14 +677,25 @@ class _Site:
         graph["complete"] = graph["roadsMatched"] <= len(roads)
         return graph
 
+    def note(self, graph: dict[str, Any]) -> None:
+        """记下回读见到的道路和路口。"""
+        self.seen.update({r["road"]["index"]: r for r in graph["roads"] if r.get("flowPercent") is not None})
+        self.nodes.update({j["node"]["index"]: j for j in graph["junctions"] if "node" in j})
+
     def _net(self, step: dict[str, Any], expect: dict[str, Any]) -> str:
         path, snap = _path(step, step["result"].get("ends")), step["params"].get("snap", city_plan.SNAP_M)
         line = city_plan._polyline(path)
         graph = self.graph(line)
         if graph["complete"]:
             if step["work"] == "road":
-                self.seen.update({r["road"]["index"]: r for r in graph["roads"] if r.get("flowPercent") is not None})
+                self.note(graph)
         else:
+            if step["work"] == "road":
+                parts = [self.graph([p]) for p, _ in city_plan._samples(line, EDGE_HALF_M)]
+                for part in parts:
+                    self.note(part)
+                if not all(part["complete"] for part in parts):
+                    self.blind.append(step["op_id"])
             graph = self.graph(line, query=expect["prefab"])
             if not graph["complete"]:
                 raise Halt("READBACK_INCOMPLETE", f"{step['op_id']} 周边路段超过桥单次返回上限，无法核对")
@@ -650,7 +742,9 @@ class _Site:
         response = (step["result"].get("response") or {}).get("body")
         ends = response.get("newNetEnds") if isinstance(response, dict) else None
         if ends:
-            nodes = [_xz(j["position"]) for j in self.graph([tuple(expect["at"]), *map(_xz, ends)])["junctions"]]
+            graph = self.graph([tuple(expect["at"]), *map(_xz, ends)])
+            self.note(graph)
+            nodes = [_xz(j["position"]) for j in graph["junctions"]]
             there = [any(dist(_xz(end), n) <= MID_TOLERANCE_M for n in nodes) for end in ends]
             return "built" if all(there) else "deviated" if any(there) else "missing"  # 还剩一部分就不能当作没建过
         before = step["result"].get("nets_before")
@@ -699,12 +793,13 @@ class _Site:
 
 class _Run:
     def __init__(self, path: Path, order: dict[str, Any], bridge: _Bridge, ready: _Ready, *, max_ops: int,
-                 max_seconds: float, without_preview: str | None, receipt: Any, gap_approval: Any) -> None:
+                 max_seconds: float, without_preview: str | None, receipt: Any, gap_approval: Any, no_batch: bool) -> None:
         self.path, self.order, self.bridge = path, order, bridge
         self.summary, self.frame, self.plan = ready.summary, ready.frame, ready.plan
         self.site = _Site(bridge, order)
         self.max_ops, self.deadline = max_ops, time.monotonic() + max_seconds
         self.without_preview, self.receipt, self.gap_approval = without_preview, receipt, gap_approval
+        self.no_batch = no_batch or not ready.registered  # 成片接口比 /state 的 session 晚出，没有 session 就不必去试
         self.sent = 0
         self.at: str | None = None
 
@@ -759,20 +854,24 @@ class _Run:
             raise Halt("SAVE_ROLLED_BACK", f"上次完成的 {lost} 现场已不存在，可能读回了旧档；"
                                            "请先用 verify 核对，再 revision 加一、重新采集并 compile")
         for step in self.order["steps"]:
-            if step["state"] == "ok":
-                continue
-            self.at = step["op_id"]
-            self.check_hubs()
-            if self.spent():
-                raise Halt("LIMIT_REACHED", "本次额度已用完，再次运行会从这一步继续")
-            kind = step["expect"]["kind"]
-            if kind == "checkpoint":
-                self.checkpoint(step)
-            elif kind == "sim":
-                self.allow(step)
-                self.grow(step)
-            else:
-                self.build(step)
+            while step["state"] != "ok":  # 整批没建成要重试，或改走逐段时，才会转第二圈
+                self.at = step["op_id"]
+                self.check_hubs()
+                if self.spent():
+                    raise Halt("LIMIT_REACHED", "本次额度已用完，再次运行会从这一步继续")
+                kind = step["expect"]["kind"]
+                if kind == "checkpoint":
+                    self.checkpoint(step)
+                elif kind == "sim":
+                    self.allow(step)
+                    self.grow(step)
+                elif step["state"] in ("sent", "unknown") and "batch" in step["result"]:
+                    self.settle_batch([s for s in self.order["steps"] if s["state"] in ("sent", "unknown")
+                                       and s["result"].get("batch") == step["result"]["batch"]], confirmed=False)
+                elif len(batch := self.batch_from(step)) > 1:
+                    self.build_batch(batch)
+                elif step["state"] != "ok":
+                    self.build(step)
         self.at = None
 
     def done(self, step: dict[str, Any]) -> None:
@@ -852,20 +951,21 @@ class _Run:
             except bridge_guard.BridgeTransportError as exc:
                 raise Halt("PREVIEW_FAILED", {"path": path, "error": str(exc)}) from exc
             info = body if isinstance(body, dict) else {}
-            if status != 404 or not str(info.get("error")).startswith("unknown endpoint"):
+            if not _no_preview(status, body):
                 verdict = info.get("verdict") if status == 200 else None
                 step["result"]["preview"] = {"verdict": verdict, **{
-                    key: info.get(key) for key in ("warnings", "willDemolish", "cost") if info.get(key)}}
+                    key: info.get(key) for key in ("warnings", "willDemolish", "cost", "line", "stop") if info.get(key)}}
                 approved = verdict == "needs_approval" and _demolition_approved(step, info)
                 if approved and self.summary.get("build_allowed") is not True and not _is_traffic_fix(
                         self.summary, step, self.gap_approval):
                     raise Halt("GAP_FILL_ONLY", "体检有严重问题，补缺口不含拆改；体检恢复后再按批准的清单拆除")
                 if verdict == "pass" or approved:
                     self.check_snap(step, info.get("input"))
+                    self.check_transit(step, info)
                     return approved
                 codes = {"needs_approval": "NEEDS_APPROVAL", "blocked": "PREVIEW_BLOCKED"}
                 raise Halt(codes.get(verdict, "PREVIEW_FAILED"), {"path": path, "status": status, "body": body})
-        if path and self.summary.get("build_allowed") is not True:
+        if path and step["route"].startswith("/build/") and self.summary.get("build_allowed") is not True:
             raise Halt("PREVIEW_UNAVAILABLE", "体检有严重问题时，补缺口和治堵都须先预演；当前桥没有真预演，可能直接拆掉现有建筑，须换桥或人工接管")
         if not self.without_preview:
             raise Halt("PREVIEW_UNAVAILABLE", f"当前桥没有 {step['route']} 的真预演。市长批准免预演后，用 --without-preview 写明依据")
@@ -882,6 +982,37 @@ class _Run:
         if loose:
             raise Halt("NOT_JOINED", {"ends": loose, "message": "这些端点应当接上已有的路或立交，预演显示附近没有可接的端点或路段；"
                                                                 "没有施工，须改方案或先接通"})
+
+    def check_transit(self, step: dict[str, Any], info: dict[str, Any]) -> None:
+        """站牌和线路预演通过后，再看桥认出的位置、站点和车辆段是不是方案要的。"""
+        expect = step["expect"]
+        try:
+            if expect["kind"] == "transit_stop":
+                spot = _xz(info["stop"]["position"])
+            elif expect["kind"] == "transit_line":
+                depots = info["line"]["depotsOfThisType"]
+                found = [(stop["stop"]["index"], stop["stop"]["version"]) for stop in info["input"]["stops"]]
+                if type(depots) is not int or len(found) != len(expect["stops"]):
+                    raise ValueError("车辆段数量不是整数，或站数和方案不同")
+            else:
+                return
+        except (TypeError, KeyError, ValueError) as exc:
+            raise Halt("PREVIEW_FAILED", {"message": "预演回执缺少站牌或线路的核对内容，不能当作通过", "error": repr(exc), "body": info}) from exc
+        if expect["kind"] == "transit_stop":
+            if dist(spot, tuple(expect["at"])) > STOP_TOLERANCE_M:
+                raise Halt("STOP_OFF_TARGET", {"planned": expect["at"], "snapped": list(spot), "message": (
+                    f"桥把站牌挪到了离方案位置超过 {STOP_TOLERANCE_M:.0f} m 的地方，建了也对不上方案。没有施工，须改方案里的位置")})
+            return
+        places = defaultdict(list)
+        for entity, at in zip(found, expect["stops"]):
+            if at not in places[entity]:
+                places[entity].append(at)
+        merged = [spots for spots in places.values() if len(spots) > 1]
+        if merged:
+            raise Halt("STOPS_COLLAPSED", {"stops": merged, "message": "方案里的不同站点被认成了现场同一个站。没有施工，须核对这些站是否都已建成、离得是否太近"})
+        depot = next(line for line in self.plan["transit"] if line["id"] == step["source"]).get("depot")
+        if depot and not depots:
+            raise Halt("LINE_NO_DEPOT", f"方案给这条线指定了车辆段 {depot}，现场却没有同类型车辆段，建了也不发车；先查 {depot} 是否建成")
 
     @staticmethod
     def keep_ends(step: dict[str, Any], *ends: Any) -> None:
@@ -900,6 +1031,7 @@ class _Run:
         elif step["expect"]["kind"] == "building" and "others" not in result:
             result["others"] = self.site.spots(step["expect"])  # 发出后多出来的那座才是这一步的
         result.pop("response", None)
+        result.pop("batch", None)
         result.update(sent_revision=self.order["revision"], sent_at=now_iso())
         step.update(state="sent", attempts=step["attempts"] + 1)
         self.save()
@@ -922,10 +1054,166 @@ class _Run:
         self.sent += 1
         return self.settle(step, confirmed)
 
-    def not_sent(self, step: dict[str, Any]) -> None:
-        del step["result"]["sent_revision"], step["result"]["sent_at"]
-        step.update(state="pending", attempts=step["attempts"] - 1)
+    def not_sent(self, *steps: dict[str, Any]) -> None:
+        for step in steps:
+            for key in ("sent_revision", "sent_at", "batch"):
+                step["result"].pop(key, None)
+            step.update(state="pending", attempts=step["attempts"] - 1)
         self.save()
+
+    def batch_from(self, first: dict[str, Any]) -> list[dict[str, Any]]:
+        """从 first 起按顺序收可以一次建成的道路。
+
+        排在后面、现场已有的只跳过，轮到它时再记完成：它要接的路可能就在这一批里，现在去看会误报没接上；
+        提前记完成还会让 rolled_back 拿它当最后一项，看不出前面的路已随旧档退回。
+        """
+        if self.no_batch or self.summary.get("build_allowed") is not True:
+            return []
+        batch: list[dict[str, Any]] = []
+        points: list[city_plan.Point] = []
+        for step in self.order["steps"][self.order["steps"].index(first):]:
+            if step["state"] == "ok":
+                continue
+            if (step["route"] != "/build/road/connect" or step["work"] != "road" or step["state"] != "pending"
+                    or step["attempts"] >= MAX_ATTEMPTS or step.get("demolish_approval") or len(batch) >= BATCH_MAX
+                    or "one_by_one" in step["result"]
+                    or len(step["op_id"]) > BATCH_ID_MAX or batch and self.spent()):
+                break
+            around = points + [p for p in _path(step) if p]
+            x0, z0, x1, z1 = city_plan._bbox(around)
+            if math.hypot(x1 - x0, z1 - z0) > BATCH_SPAN_M:
+                break
+            try:
+                found = self.site.find(step)
+                if found == "missing":
+                    self.allow(step)
+            except Halt:
+                if step is first:
+                    raise
+                break  # 前面的先建，轮到它排第一时会原样报出
+            if found == "built":
+                if step is first:
+                    self.done(step)
+                    break
+                continue
+            if found != "missing":
+                break
+            batch.append(step)
+            points = around
+        return batch
+
+    def build_batch(self, batch: list[dict[str, Any]]) -> None:
+        """整批一次预演、一次发送，各步一起落盘。桥没有成片接口，或合批接不上时一段都不建，由 go 改走逐段。"""
+        if not self.preview_batch(batch):
+            return
+        first = batch[0]
+        name = f"{self.order['wo_id']}@r{self.order['revision']}/{first['op_id']}/{first['attempts'] + 1}"
+        for step in batch:
+            step["result"].pop("response", None)
+            step["result"].update(batch={"id": name, "size": len(batch)}, sent_revision=self.order["revision"], sent_at=now_iso())
+            step.update(state="sent", attempts=step["attempts"] + 1)
+        self.save()
+        confirmed, pieces = False, None
+        try:
+            status, body = self.bridge.call("POST", "/build/network", {}, body={"segments": list(map(_segment, batch))},
+                                            timeout=BATCH_TIMEOUT_S)
+        except bridge_guard.BridgeTransportError as exc:
+            shared, whole = {"error": exc.code}, {"detail": str(exc)}
+        except bridge_guard.BridgeGuardError:
+            self.not_sent(*batch)
+            raise
+        else:
+            if status == 409 and isinstance(body, dict) and body.get("error") == "would_demolish":
+                self.not_sent(*batch)
+                raise Halt("NEEDS_APPROVAL", {"status": status, "body": body})
+            confirmed = 200 <= status < 300
+            pieces = _pieces(body, batch) if confirmed else None
+            shared = {"status": status}
+            whole = {"overall": {k: v for k, v in body.items() if k != "segments"}} if pieces else {"body": body}
+        for step in batch:
+            piece = (pieces or {}).get(step["op_id"])
+            step["result"]["response"] = {**shared, **({"body": piece} if piece else {"batch": name}), **(whole if step is first else {})}
+            if piece:
+                self.keep_ends(step, *(end.get("position") for end in _piece_ends(piece)))
+        self.sent += 1
+        self.settle_batch(batch, confirmed)
+
+    def preview_batch(self, batch: list[dict[str, Any]]) -> bool:
+        """通过返回 True；桥没有成片接口，或有端点没接到该接的对象，返回 False；其余停工，一段不建。"""
+        path = "/build/preview/network"
+        try:
+            status, body = self.bridge.call("POST", path, {}, body={"segments": list(map(_segment, batch))}, timeout=BATCH_TIMEOUT_S)
+        except bridge_guard.BridgeTransportError as exc:
+            raise Halt("PREVIEW_FAILED", {"path": path, "error": str(exc)}) from exc
+        if _no_preview(status, body):
+            self.no_batch = True
+            return False
+        pieces = _pieces(body, batch) if status == 200 else None
+        verdict = body.get("verdict") if pieces else None
+        if verdict not in ("pass", "needs_approval", "blocked"):
+            raise Halt("PREVIEW_FAILED", {"path": path, "status": status, "body": body, "message": "这一批没有施工；可用 --no-batch 逐段修"})
+        whole = {k: v for k, v in body.items() if k not in ("segments", "input", "coverage")}
+        if verdict == "needs_approval":
+            raise Halt("NEEDS_APPROVAL", {**whole, "path": path, "by_step": {
+                op: {"count": piece.get("willDemolishCount", len(piece["willDemolish"])), "items": piece["willDemolish"]}
+                for op, piece in pieces.items() if piece.get("willDemolish")},
+                "message": "一段都没有建。市长按步批准后，把 items 写进对应步骤的 demolish_approval，这些步骤会单独修，其余仍成片修"})
+        if verdict == "blocked":
+            raise Halt("PREVIEW_BLOCKED", {**whole, "path": path, "by_step": {
+                op: found for op, piece in pieces.items() if (found := [*(piece.get("errors") or []), *(piece.get("problems") or [])])},
+                "message": "一段都没有建。改方案复批，或用 --no-batch 逐段修，先建没问题的部分"})
+        loose, ops = {}, {step["op_id"] for step in batch}
+        for step in batch:
+            planned, ends = _path(step), _piece_ends(pieces[step["op_id"]])
+            apart = [list(planned[2 * i]) for i in step.get("joins", []) if not _joined(ends[i], step["joins_to"][i], ops)]
+            if apart:
+                loose[step["op_id"]] = apart
+        if loose:
+            # 成片接口按高度挑可接的路，逐段接口不看高度，常能接上。记进工单，续办时不再为这一批重试合批。
+            for step in batch:
+                step["result"]["one_by_one"] = loose
+            self.save()
+            return False
+        for step in batch:
+            self.keep_ends(step, *(end.get("position") for end in _piece_ends(pieces[step["op_id"]])))
+            step["result"]["preview"] = {"verdict": verdict, **({key: body[key] for key in ("warnings", "cost") if body.get(key)}
+                                                                if step is batch[0] else {})}
+        return True
+
+    def settle_batch(self, batch: list[dict[str, Any]], confirmed: bool) -> None:
+        """逐步回读判定，全部步骤一次落盘。整批都没建就退回待办，由 go 重新收批。"""
+        found, why = None, "桥工具一直没有空闲"
+        try:
+            if self.tools_idle():
+                found = [self.site.find(step) for step in batch]
+        except Halt as halt:
+            why = {"code": halt.code, "reason": halt.reason}
+        response = batch[0]["result"].get("response")
+        if found is None:
+            for step in batch:
+                step["state"] = "unknown"
+            self.save()
+            raise Halt("STEP_UNKNOWN", {"why": why, "steps": len(batch), "response": response})
+        if not confirmed and set(found) == {"missing"}:
+            for step in batch:
+                step["state"] = "pending"
+            self.save()
+            return
+        wrong, loose = {}, {}
+        for step, seen in zip(batch, found):
+            op = step["op_id"]
+            if seen != "built":
+                wrong[op] = seen
+            elif self.site.loose.get(op):
+                loose[op] = self.site.loose[op]
+            step["state"] = "failed" if op in wrong or op in loose else "ok"
+        self.save()
+        if wrong:
+            raise Halt("READBACK_MISMATCH", {"by_step": wrong, "unjoined": loose, "response": response, "message": (
+                "成片路网本应全有或全无，现场却只有一部分或一段都没有，可能被别的操作动过；没建成的步骤已停下")})
+        if loose:
+            raise Halt("NOT_JOINED", {"by_step": loose, "response": response,
+                                      "message": "路已建成，但这些端点没有和相邻的路或立交接上；人工接通后再续办"})
 
     def tools_idle(self) -> bool:
         """空闲时返回 True。请求按先后处理，所以能读到状态就说明之前的写请求已经离开队列。"""
@@ -963,7 +1251,7 @@ class _Run:
         """推进模拟。到时、额度用完或被游戏卡住都先暂停再退出；目标帧落盘，续办只补剩下的时间。"""
         result = step["result"]
         while True:
-            sim = _game_state(self.bridge, self.order)
+            sim = _game_state(self.bridge, self.order)["simulation"]
             if "target_frame" not in result:
                 result.update(start_frame=sim["frameIndex"], sent_revision=self.order["revision"], sent_at=now_iso(),
                               target_frame=sim["frameIndex"] + int(step["params"]["hours"] * FRAMES_PER_HOUR))
@@ -1003,20 +1291,21 @@ def _game_state(bridge: _Bridge, order: dict[str, Any]) -> dict[str, Any]:
         raise Halt("CITY_NOT_READY", state)
     if order["city_name"] and state.get("cityName") != order["city_name"]:
         raise Halt("CITY_MISMATCH", f"工单属于 {order['city_name']}，游戏里是 {state.get('cityName')}")
-    return state["simulation"]
+    return state
 
 
 class _Ready(NamedTuple):
     summary: dict[str, Any]  # 体检摘要
     frame: int
     plan: dict[str, Any]
+    registered: bool  # 基准档已在回滚台账登记，可以用脚本读回
 
 
 def _check_baseline(order: dict[str, Any], baseline: str, saves: list[dict[str, Any]]) -> None:
     """同名旧档或别的城市的档不能当回滚基准。"""
     named = [save for save in saves if save.get("name") == baseline]
     if not named:
-        raise Halt("BASELINE_NOT_FOUND", f"存档列表里没有 {baseline}，不能确认基准档已保存")
+        raise Halt("BASELINE_NOT_FOUND", f"存档列表里没有 {baseline}；请暂停游戏，用 rollback_slots.py save 存基准档，再以它给出的槽名运行")
     for save in named:
         # C# 的 "o" 格式有 7 位小数。
         text = re.sub(r"(\.\d{6})\d+", r"\1", str(save.get("lastModified")))
@@ -1027,7 +1316,23 @@ def _check_baseline(order: dict[str, Any], baseline: str, saves: list[dict[str, 
         if fresh and order["city_name"] in (None, save.get("cityName")):
             return
     raise Halt("BASELINE_STALE", {"required": {"cityName": order["city_name"], "saved_after": order["compiled_at"]}, "found": named,
-                                  "message": f"{baseline} 不是本城在本次 compile 之后存的档；请先暂停游戏并重新保存"})
+                                  "message": f"{baseline} 不是本城在本次 compile 之后存的档；请暂停游戏，用 rollback_slots.py save 重新存，再以它给出的槽名运行"})
+
+
+def _check_registered(order: dict[str, Any], baseline: str, saves: list[dict[str, Any]], lock_path: str,
+                      session: dict[str, Any]) -> None:
+    """只看城名和时间会放过同名的另一座城市、别的工单的基准，也看不出这个槽后来被快速存档盖过。"""
+    try:
+        ledger = work_order_lock.read_ledger(work_order_lock.ledger_path(lock_path)) or {"slots": {}}
+    except work_order_lock.LockError as exc:
+        raise Halt("BASELINE_NOT_REGISTERED", str(exc)) from exc
+    slot = ledger["slots"].get(baseline, {})
+    if slot.get("session_guid") != session.get("sessionGuid") or any(
+            slot.get(key) != order[key] for key in ("save_id", "synthetic", "wo_id", "revision")) or not any(
+            save.get("name") == baseline and save.get("local") is True and save.get("lastModified") == slot.get("saved_at")
+            for save in saves):
+        raise Halt("BASELINE_NOT_REGISTERED", f"{baseline} 没有登记为本工单 revision {order['revision']} 的基准，登记的不是游戏里这座城市，或登记后存档又变过；"
+                                              "请暂停游戏，用 rollback_slots.py save --lock-token … 存基准档，再以它给出的槽名运行")
 
 
 def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str) -> _Ready:
@@ -1049,16 +1354,20 @@ def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str) -> _Ready:
     if not BASELINE_SLOT.fullmatch(baseline):
         raise Halt("BASELINE_INVALID", "基准档须为 pre_wo_slot_1 至 pre_wo_slot_5")
 
-    sim = _game_state(bridge, order)
+    state = _game_state(bridge, order)
+    sim = state["simulation"]
     growing = next((s for s in order["steps"] if s["state"] != "ok"), {}).get("route") == "/sim/run"
     if sim["paused"] is not True and not growing:
         raise Halt("GAME_NOT_PAUSED", "须先暂停游戏再施工")
-    _check_baseline(order, baseline, bridge.read("/game/saves")["saves"])
-    return _Ready(summary, sim["frameIndex"], plan)
+    saves = bridge.read("/game/saves")["saves"]
+    _check_baseline(order, baseline, saves)
+    if state.get("session"):
+        _check_registered(order, baseline, saves, lock["lock_path"], state["session"])
+    return _Ready(summary, sim["frameIndex"], plan, bool(state.get("session")))
 
 
 def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 40, max_seconds: float = 90.0,
-        without_preview: str | None = None, tia_receipt: Any = None, gap_fill_approval: Any = None,
+        without_preview: str | None = None, tia_receipt: Any = None, gap_fill_approval: Any = None, no_batch: bool = False,
         transport: Callable[..., Any] | None = None) -> dict[str, Any]:
     path = Path(wo_path)
     order = load_json(str(path))
@@ -1070,11 +1379,14 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
         ready = _preflight(order, bridge, baseline)
         job = _Run(path, order, bridge, ready, max_ops=max_ops, max_seconds=max_seconds,
                    without_preview=without_preview if _text(without_preview) else None, receipt=tia_receipt,
-                   gap_approval=gap_fill_approval)
+                   gap_approval=gap_fill_approval, no_batch=no_batch)
         job.go()
         stop = {"code": "PHASE_DONE", "reason": "本期步骤全部完成"}
     except Halt as halt:
         stop = {"code": halt.code, "reason": halt.reason}
+        if halt.code in ("STEP_FAILED", "READBACK_MISMATCH", "RETRY_LIMIT") and ready.registered:
+            stop["rollback"] = (f"现场不能补救时，可回到本工单的基准档：rollback_slots.py restore --slot {baseline} --lock-token …，"
+                                "先看它列出会丢弃什么，再加 --execute。执行器不会自己读档；读回后按它给的新 revision 重新采集并 compile")
     except bridge_guard.BridgeGuardError as exc:
         stop = {"code": exc.code, "reason": str(exc)}
     if job:
@@ -1105,7 +1417,9 @@ def verify(order: dict[str, Any], *, role: str, lock_token: str | None = None, b
            transport: Callable[..., Any] | None = None) -> dict[str, Any]:
     """逐项比对现场与工单，只读，不改工单。给了施工前快照才判断多出来的路。
 
-    unjoined 是建成了却没有接上的路端，orphaned 是方案改过后仍留在现场的旧成果，两者都不算完成。
+    unjoined 是建成了却没有接上的路端，unmet 是方案里两条路该相接、现场却没有共用路口的地方，crossed 是方案里上下分层、现场
+    却接成路口的地方，islands 是只互相接通、没接到本期以外任何道路的路段，unchecked 是周边路段太多、接合没核对成的步骤，
+    orphaned 是方案改过后仍留在现场的旧成果。有一项不空都不算完成。
     """
     site = _Site(_Bridge(role, lock_token, transport), order)
     found: dict[str, list[str]] = {"built": [], "missing": [], "deviated": [], "unverifiable": []}
@@ -1118,33 +1432,100 @@ def verify(order: dict[str, Any], *, role: str, lock_token: str | None = None, b
         if verdict == "missing" and step["state"] == "ok":
             lost.append(step["op_id"])
     unjoined = {op: ends for op, ends in site.loose.items() if ends}
+    joints = _wrong_joints(site, order, set(found["built"]))
     left = [step["op_id"] for step in order["orphaned"] if site.find(step) in ("built", None)]
     out = {"wo_id": order["wo_id"],
-           "complete": not (found["missing"] or found["deviated"] or found["unverifiable"] or unjoined or left),
-           **found, "unjoined": unjoined, "orphaned": left, "recorded_ok_but_missing": lost, "extra": None}
+           "complete": not (found["missing"] or found["deviated"] or found["unverifiable"] or unjoined or any(joints.values()) or left),
+           **found, "unjoined": unjoined, **joints, "orphaned": left, "recorded_ok_but_missing": lost, "extra": None}
     if baseline is not None:
         out["extra"] = _extra_roads(order, site, baseline)
         out["complete"] = out["complete"] and not out["extra"]
     return out
 
 
-def _extra_roads(order: dict[str, Any], site: _Site, baseline: dict[str, Any]) -> list[dict[str, Any]]:
-    """施工范围内既不在工单里、施工前也没有的道路。"""
-    known = _road_lines((baseline.get("road_graph") or {}).get("roads") or [])
+def _wrong_joints(site: _Site, order: dict[str, Any], built: set[str]) -> dict[str, list[Any]]:
+    """按路网节点逐处核对接合，各项含义见 verify。
+
+    逐个端点核对只看得出附近有路口，看不出接的是谁；上下层认错时，几条新路会自成一片，或与越过的路接到一起。
+    """
+    steps = [step for step in order["steps"] if step["op_id"] in built and _is_road(step)]
+    lines = _Lines(city_plan._polyline(_path(step, step["result"].get("ends"))) for step in steps)
+    hubs = _hubs(order)
+    groups, own = city_plan._Groups(), {}  # own：本期修出来的现场路段 → 它属于哪几步，立交自带的为空
+    meeting: dict[int, list[tuple[set[str], str]]] = defaultdict(list)  # 路口 → 接在上面的各路段
+    for index, road in site.seen.items():
+        points = city_plan._road_points(road)
+        near = [{i for i, gap, _ in lines.index.close(city_plan._along(points, at)) if gap <= MID_TOLERANCE_M
+                 and steps[i]["expect"]["prefab"].casefold() == str(road.get("prefab")).casefold()} for at in (0.25, 0.5, 0.75)]
+        ops = {steps[i]["op_id"] for i in near[1]} if all(near) else set()
+        if ops or any(dist(_middle(points), at) <= reach and not under.runs_along(points) for at, reach, under in hubs):
+            own[index] = ops
+            groups.join(road["startNode"], road["endNode"])
+        for end in ("startNode", "endNode"):
+            meeting[road[end]].append((ops, str(road.get("prefab"))))
+    # 路口上接的路比本期的多，就是接到了别的路；回读里没有这个路口时不下结论。
+    ends: dict[int, int] = defaultdict(int)
+    for index in own:
+        for end in ("startNode", "endNode"):
+            ends[site.seen[index][end]] += 1
+    out = {groups.find(node) for node, count in ends.items()
+           if node not in site.nodes or site.nodes[node]["roadsConnected"] > count or site.nodes[node].get("outsideConnection")}
+    islands = sorted({op for index, ops in own.items() if groups.find(site.seen[index]["startNode"]) not in out for op in ops})
+
+    ours = {step["op_id"] for step in steps}
+
+    def share(spot: dict[str, Any], reach: float, group: Callable[[int], Any], strict: bool) -> bool:
+        """这一处附近有没有两条路共用的路口。对方不是本期的路时按预制件认；strict 为假就不看预制件，它可能已被玩家升级。"""
+        def theirs(ops: set[str], prefab: str) -> bool:
+            return spot["other"] in ops if spot["other"] in ours else not ops and (not strict or prefab.casefold() == spot["prefab"].casefold())
+        spots: dict[Any, list[int]] = defaultdict(list)
+        for node in meeting:
+            if node in site.nodes:
+                spots[group(node)].append(node)
+        for nodes in spots.values():
+            roads = [road for node in nodes for road in meeting[node]]
+            if (min(dist(_xz(site.nodes[node]["position"]), tuple(spot["at"])) for node in nodes) < reach and any(spot["op"] in ops for ops, _ in roads)
+                    and (any(theirs(ops - {spot["op"]}, prefab) for ops, prefab in roads if ops != {spot["op"]})
+                         or spot["other"] not in ours and sum(site.nodes[node]["roadsConnected"] for node in nodes) > len(roads))):  # 还有没读到的路接在这里
+                return True
+        return False
+
+    close = city_plan._Groups()  # 只隔一小截路的路口算一处
+    for road in site.seen.values():
+        if city_plan.polyline_length(city_plan._road_points(road)) < 2 * city_plan.SNAP_M:
+            close.join(road["startNode"], road["endNode"])
+    joints = {kind: [spot for spot in order.get("joints", {}).get(kind, []) if spot["op"] in ours - set(site.blind)
+                     and (spot["other"] in ours or spot["other"] not in {s["op_id"] for s in order["steps"]})] for kind in ("meet", "apart")}
+    return {"unmet": [spot for spot in joints["meet"] if not share(spot, MEET_REACH_M, close.find, False)],
+            "crossed": [spot for spot in joints["apart"] if share(spot, city_plan.SNAP_M, lambda node: node, True)], "islands": islands,
+            # 早先编的工单没有接合清单，重新 compile 才能核对。
+            "unchecked": sorted(site.blind if "joints" in order else ours)}
+
+
+def _hubs(order: dict[str, Any]) -> list[tuple[tuple[float, float], float, _Lines]]:
+    """本期立交的中心、范围，以及范围内原有的道路。"""
     hubs = []
     for step in order["steps"]:
-        if step["expect"]["kind"] == "net":
-            known.add(city_plan._polyline(_path(step)))
-        elif step["expect"]["kind"] == "interchange":
+        if step["expect"]["kind"] == "interchange":
             body = (step["result"].get("response") or {}).get("body")
             ends = body.get("newNetEnds") if isinstance(body, dict) else None
             at = tuple(step["expect"]["at"])
-            hubs.append((at, max((dist(at, _xz(end)) for end in ends or []), default=0.0) + city_plan.SNAP_M))
+            hubs.append((at, max((dist(at, _xz(end)) for end in ends or []), default=0.0) + city_plan.SNAP_M,
+                         _Lines([tuple(p) for p in line] for line in step.get("under", []))))
+    return hubs
+
+
+def _extra_roads(order: dict[str, Any], site: _Site, baseline: dict[str, Any]) -> list[dict[str, Any]]:
+    """施工范围内既不在工单里、施工前也没有的道路。"""
+    known, hubs = _road_lines((baseline.get("road_graph") or {}).get("roads") or []), _hubs(order)
+    for step in order["steps"]:
+        if step["expect"]["kind"] == "net":
+            known.add(city_plan._polyline(_path(step)))
     extra = []
     for road in site.seen.values():
         line = city_plan._road_points(road)
         middle = _middle(line)
-        if not (road.get("partOfBuilding") or known.gap(middle) < math.inf or any(dist(middle, at) <= reach for at, reach in hubs)):
+        if not (road.get("partOfBuilding") or known.gap(middle) < math.inf or any(dist(middle, at) <= reach for at, reach, _ in hubs)):
             extra.append({"road": road["road"], "prefab": road.get("prefab"), "at": [round(middle[0], 1), round(middle[1], 1)]})
     return extra
 
@@ -1167,6 +1548,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--without-preview", default=None, metavar="依据", help="市长批准免预演的依据")
     r.add_argument("--tia-receipt", default=None, help="高密分区的 TIA 准入回执")
     r.add_argument("--gap-fill-approval", default=None, help="体检有严重问题时，市长对本轮补缺口或治堵的批准（JSON）")
+    r.add_argument("--no-batch", action="store_true", help="道路逐段修，不成片修")
     v = sub.add_parser("verify", help="按坐标核对现场，只读")
     v.add_argument("--role", choices=("builder-ops", "snapshot-analyst"), default="builder-ops")
     v.add_argument("--lock-token", default=None, help="builder-ops 必填")
@@ -1182,7 +1564,8 @@ def main(argv: list[str] | None = None) -> int:
             result = run(args.wo, args.lock_token, args.baseline, max_ops=args.max_ops, max_seconds=args.max_seconds,
                          without_preview=args.without_preview,
                          tia_receipt=load_json(args.tia_receipt) if args.tia_receipt else None,
-                         gap_fill_approval=load_json(args.gap_fill_approval) if args.gap_fill_approval else None)
+                         gap_fill_approval=load_json(args.gap_fill_approval) if args.gap_fill_approval else None,
+                         no_batch=args.no_batch)
         elif args.command == "verify":
             result = verify(load_json(args.wo), role=args.role, lock_token=args.lock_token,
                             baseline=load_json(args.snapshot) if args.snapshot else None)

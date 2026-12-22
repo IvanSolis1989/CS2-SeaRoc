@@ -1,9 +1,12 @@
 """桥接读数的登记、盲区解除与体检接入，以及空白地图的首期放行。"""
 import copy
+import io
 import json
+import re
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -98,6 +101,7 @@ def facts_block(**sections):
     }
     data.update(sections)
     return {"schemaVersion": 1, "gameVersion": "1.7.0f1", "bridgeVersion": "0.9.0-searoc.2", "frameIndex": 5000,
+            "cityName": "Test City", "framesSinceLoad": 9000, "simulationPaused": True, "stalenessWarning": None,
             "sections": {name: {"ok": True, "data": value} for name, value in data.items()}}
 
 
@@ -251,6 +255,480 @@ class RegistryTests(CityFactsCase):
         snapshot["city_facts"]["frameIndex"] = 4000
         errors = validate_snapshot_schema.validate(snapshot, scope="full")["errors"]
         self.assertTrue(any("frameIndex" in e for e in errors), errors)
+
+
+def panel_view(**values):
+    return {"ok": True, "refreshed": True, "panelOpen": False, "values": values, "missing": {}}
+
+
+def level(name, students, capacity, eligible):
+    return {"level": name, "students": students, "capacity": capacity, "eligible": eligible}
+
+
+# 一座能自动对账的城市：Facts 一侧按 RequestHandlers.Facts.*.cs 的字段写，面板一侧按界面收到的绑定值另写一份。
+CITY = {
+    "population": {"births": 40, "deaths": 30, "movedIn": 90, "movedAway": 0},
+    "education": {"levels": [level("elementary", 300, 500, 3100), level("highSchool", 90, 200, 95),
+                             level("college", 20, 0, 21), level("university", 0, 0, 0)]},
+    "garbage": {**garbage(120_000, 90_000.0, stored=700_000, capacity=2_000_000), "facilities": rows(
+        at(1, stored=700_000, efficiencyPercent=100.0))},
+    "happiness": {"averageHappiness": 60, "factors": [{"factor": "Leisure", "value": 3.4}, {"factor": "Tax", "value": -0.4}]},
+    "parking": {"parkedCars": 120, "capacity": 400, "usagePercent": 30.0, "facilitiesWithoutFixedSlots": 0},
+    "transit": {"passengersByMode": [{"mode": "Bus", "citizensPerMonth": 800, "touristsPerMonth": 20},
+                                     {"mode": "Subway", "citizensPerMonth": 0, "touristsPerMonth": 0}]},
+    "trade": {"panelTopImportTotal": 1000, "panelTopExportTotal": 500, "resources": [
+        {"resource": "Food", "monthlyImport": 1000, "monthlyExport": 0, "importSharePercent": 20.0,
+         "panelImportPercent": 100.0, "panelExportPercent": 0.0},
+        {"resource": "Wood", "monthlyImport": 0, "monthlyExport": 500, "importSharePercent": 0.0,
+         "panelImportPercent": 0.0, "panelExportPercent": 100.0}]},
+    "companies": {"bySector": {"office": {"companies": 20, "averageProfitabilityRaw": 130.0, "unprofitablePercent": 5.0}}},
+}
+VIEWS = {
+    "toolbar": {**panel_view(**{"toolbarBottom.unlimitedMoney": True}), "refreshed": False},
+    "milestone": {**panel_view(**{"milestone.unlockAll": True}), "refreshed": False},
+    "climate": {**panel_view(**{"climate.temperature": 12.04, "climate.seasonName": "Spring"}), "refreshed": False},
+    "cityInfo": {**panel_view(**{"cityInfo.happiness": 60, "cityInfo.happinessFactors": [{"factor": "Leisure", "weight": 3}]}),
+                 "refreshed": False},
+    "population": panel_view(**{"populationInfo.birthRate": 40, "populationInfo.deathRate": 30,
+                                "populationInfo.movedIn": 90, "populationInfo.movedAway": 0}),
+    "garbage": panel_view(**{"garbageInfo.productionRate": 120_000.0, "garbageInfo.processingRate": 90_000.3,
+                             "garbageInfo.storedGarbage": 700_000, "garbageInfo.capacity": 2_000_000}),
+    "workplaces": panel_view(**{"workplaces.workplaces": 1000, "workplaces.employees": 900}),
+    "education": panel_view(**{f"educationInfo.{name}{key}": value for name, row in (
+        ("elementary", (300, 500, 3103)), ("highSchool", (90, 200, 97)), ("college", (20, 0, 21)), ("university", (0, 0, 0)))
+        for key, value in zip(("StudentCount", "Capacity", "Eligible"), row)}),
+    "roads": panel_view(**{"roadsInfo.parkedCars": 120, "roadsInfo.parkingCapacity": 400.0}),
+    "transport": {**panel_view(**{"transportInfo.summaries": {"cargoSummaries": [], "passengerSummaries": [
+        {"id": "Subway", "citizenCount": 0, "touristCount": 0}, {"id": "Bus", "citizenCount": 800, "touristCount": 20}]}}),
+        "refreshed": False},
+    "outsideConnections": panel_view(**{
+        "outsideInfo.topImportNames": ["ResourceFood", "ResourceWood"], "outsideInfo.topImportData": {"values": [1000, 0], "total": 1000},
+        "outsideInfo.topExportNames": ["ResourceWood", "ResourceFood"], "outsideInfo.topExportData": {"values": [500, 0], "total": 500}}),
+    "company": {**panel_view(**{"companyInfoview.officeProfitability": {"min": 0, "max": 255, "current": 130.04}}), "refreshed": False},
+}
+BATCH = {"settings", "population", "education", "workplaces", "happiness", "parking", "transit"}
+
+
+class ReconcileCase(CityFactsCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.base = capture(FakeBridge(5, 5, 1, facts=facts_block(**CITY), panels={
+            **{k: v for k, v in facts_block().items() if k != "sections"}, "views": VIEWS,
+            "resourceIds": {"ResourceFood": "Food", "ResourceWood": "Wood"}}))[0]
+
+    def city(self, facts=None, views=None):
+        """facts 与 views 各给 {名称: 要改的字段}；路径用点分隔。"""
+        snapshot = copy.deepcopy(self.base)
+        for name, change in (facts or {}).items():
+            for path, value in change.items():
+                *parents, last = path.split(".")
+                target = snapshot["city_facts"]["sections"][name]["data"]
+                for key in parents:
+                    target = target[key]
+                target[last] = value
+        for name, change in (views or {}).items():
+            snapshot["panel_readings"]["views"][name]["values"].update(change)
+        return snapshot
+
+    @staticmethod
+    def status(snapshot, section, label):
+        found = [r for r in city_facts.reconcile(snapshot)["rows"] if (r["section"], r["label"]) == (section, label)]
+        assert len(found) == 1, (section, label, found)
+        return found[0]
+
+    def cli(self, *args):
+        text = io.StringIO()
+        with redirect_stdout(text):
+            code = city_facts.main(list(args))
+        return code, json.loads(text.getvalue())
+
+    def write(self, name, data):
+        target = self.dir / name
+        target.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return str(target)
+
+
+class ReconcileTests(ReconcileCase):
+    def test_every_static_row_has_a_rule_and_a_new_row_never_passes_by_default(self):
+        found = {}
+        for row in city_facts._table_rows():
+            check = city_facts._PANEL_CHECKS[f"{row[0]}.{row[3]}"]
+            key = check if isinstance(check, str) else check.origin
+            found[key] = found.get(key, 0) + 1
+        # 方案第 3.1 节逐行核过界面绑定：54 行里 33 行可对，停车拆成两行后是 34 行。
+        self.assertEqual((found["S"], found["R"], sum(found.values())), (19, 15, 55))
+        rows_now = city_facts._table_rows()
+        added = [*rows_now, ("population", "人口信息视图", "新加的一行", "births", str)]
+        with patch.object(city_facts, "_table_rows", lambda: added), \
+                patch.dict(city_facts._PANEL_CHECKS), patch.dict(city_facts._ROW_CHECKS):
+            del city_facts._PANEL_CHECKS["population.births"], city_facts._ROW_CHECKS["education"]
+            report = city_facts.reconcile(self.base)
+        reasons = {(r["section"], r["label"]): (r["status"], r["reason"]) for r in report["rows"]}
+        for key in (("population", "新加的一行"), ("education", "elementary")):
+            self.assertEqual(reasons[key], ("unavailable", "NO_RULE"))
+        self.assertFalse(report["sections"]["population"]["registrable"] or report["sections"]["education"]["registrable"])
+
+    def test_only_sections_that_match_in_full_may_be_registered_in_a_batch(self):
+        report = city_facts.reconcile(self.base)
+        self.assertEqual({n for n, s in report["sections"].items() if s["registrable"]}, BATCH)
+        self.assertEqual([r for r in report["rows"] if r["status"] == "mismatch"], [])
+        self.assertEqual((report["sections"]["garbage"]["match"], report["sections"]["garbage"]["unavailable"]), (4, 2))
+        self.assertTrue(report["sections"]["garbage"]["blockers"])
+        self.assertFalse(city_facts.reconcile({**self.base, "synthetic": True})["sections"]["population"]["registrable"])
+        self.assertFalse(self.registry.exists())
+
+    def test_numbers_are_compared_within_the_stated_tolerance_only(self):
+        for section, label, view, binding, value, expected in (
+                ("workplaces", "岗位", "workplaces", "workplaces.workplaces", 1001, "mismatch"),
+                ("garbage", "每月处理能力", "garbage", "garbageInfo.processingRate", 90.0, "mismatch"),
+                ("garbage", "每月处理能力", "garbage", "garbageInfo.processingRate", 90_009.0, "match"),
+                ("garbage", "每月处理能力", "garbage", "garbageInfo.processingRate", 90_009.1, "mismatch"),
+                ("climate", "当前温度（°C）", "climate", "climate.temperature", 12.1, "match"),
+                ("climate", "当前温度（°C）", "climate", "climate.temperature", 12.2, "mismatch"),
+                ("climate", "季节", "climate", "climate.seasonName", "Summer", "mismatch"),
+                ("settings", "全部解锁", "milestone", "milestone.unlockAll", False, "mismatch"),
+                ("settings", "全部解锁", "milestone", "milestone.unlockAll", 1, "unavailable"),
+                ("education", "elementary", "education", "educationInfo.elementaryEligible", 3104, "mismatch"),
+                ("education", "elementary", "education", "educationInfo.elementaryStudentCount", 301, "mismatch"),
+                ("transit", "Bus", "transport", "transportInfo.summaries",
+                 {"passengerSummaries": [{"id": "Bus", "citizenCount": 800, "touristCount": 21},
+                                         {"id": "Subway", "citizenCount": 0, "touristCount": 0}]}, "mismatch"),
+                ("companies", "office", "company", "companyInfoview.officeProfitability", {"current": 130.1}, "mismatch")):
+            snapshot = self.city(views={view: {binding: value}})
+            self.assertEqual(self.status(snapshot, section, label)["status"], expected, (label, value))
+            if expected != "match":
+                self.assertFalse(city_facts.reconcile(snapshot)["sections"][section]["registrable"], label)
+
+    def test_a_reading_that_is_missing_on_either_side_is_never_a_match(self):
+        renamed, failed, stale = self.city(), self.city(), self.city()
+        del renamed["panel_readings"]["views"]["population"]["values"]["populationInfo.birthRate"]
+        failed["panel_readings"]["views"]["workplaces"] = {"ok": False, "error": "InvalidOperationException: x"}
+        stale["panel_readings"]["views"]["workplaces"]["refreshed"] = False  # 面板关着又没刷新，读到的是旧值
+        for name, snapshot, section, label, reason in (
+                ("绑定改名", renamed, "population", "出生", "BINDING_MISSING"),
+                ("视图失败", failed, "workplaces", "岗位", "VIEW_FAILED"),
+                ("没有刷新", stale, "workplaces", "在岗", "VIEW_FAILED"),
+                ("桥漏读一项", self.city({"population": {"movedIn": None}}), "population", "迁入", "FACT_MISSING"),
+                ("桥少一级学校", self.city({"education": {"levels": CITY["education"]["levels"][:3]}}),
+                 "education", "university", "FACT_MISSING"),
+                ("公交方式配不上", self.city({"transit": {"passengersByMode": [
+                    {"mode": "Metro", "citizensPerMonth": 5, "touristsPerMonth": 0}]}}), "transit", "Metro", "BINDING_MISSING"),
+                ("桥漏了一种公交", self.city({"transit": {"passengersByMode": CITY["transit"]["passengersByMode"][1:]}}),
+                 "transit", "Bus", "FACT_MISSING")):
+            row = self.status(snapshot, section, label)
+            self.assertEqual((row["status"], row["reason"]), ("unavailable", reason), name)
+            sections = city_facts.reconcile(snapshot)["sections"]
+            self.assertFalse(sections[section]["registrable"], name)
+            self.assertEqual({n for n, s in sections.items() if s["registrable"]}, BATCH - {section}, name)
+        self.assertIn("InvalidOperationException", self.status(failed, "workplaces", "岗位")["hint"])
+
+    def test_zeroes_that_agree_prove_nothing(self):
+        for section, facts, views in (
+                ("population", {"births": 0, "deaths": 0}, {"population": {"populationInfo.birthRate": 0, "populationInfo.deathRate": 0}}),
+                ("parking", {"parkedCars": 0, "capacity": 0}, {"roads": {"roadsInfo.parkedCars": 0, "roadsInfo.parkingCapacity": 0.0}})):
+            result = city_facts.reconcile(self.city({section: facts}, views))["sections"][section]
+            self.assertEqual((result["mismatch"], result["unavailable"], result["registrable"]), (0, 0, False), section)
+
+    def test_landfill_total_that_the_panel_counts_twice_is_reported_with_the_reason(self):
+        two = rows(*(at(i, stored=s, efficiencyPercent=100.0, longTermStorage=True) for i, s in ((1, 700_000), (2, 300_000))))
+        facts ={"garbage": {"landfill.stored": 1_000_000, "facilities": two}}
+        row = self.status(self.city(facts, {"garbage": {"garbageInfo.storedGarbage": 1_700_000}}), "garbage", "填埋已用")
+        self.assertEqual(row["status"], "mismatch")
+        self.assertIn("重复", row["hint"])
+        self.assertEqual({k: row["parts"][0][k] for k in ("fact", "panel", "binding", "tolerance")}, {
+            "fact": 1_000_000, "panel": 1_700_000, "binding": "garbageInfo.storedGarbage", "tolerance": 100})
+        # 只有一座时面板不会重复累加，这个理由解释不了差额；面板偏小时也一样。
+        alone = self.status(self.city(views={"garbage": {"garbageInfo.storedGarbage": 1_400_000}}), "garbage", "填埋已用")
+        less = self.status(self.city(facts, {"garbage": {"garbageInfo.storedGarbage": 900_000}}), "garbage", "填埋已用")
+        self.assertEqual([(r["status"], r["hint"]) for r in (alone, less)], [("mismatch", None)] * 2)
+
+    def test_happiness_factors_allow_for_rounding_and_the_ten_row_cut(self):
+        def case(factors, shown):
+            snapshot = self.city({"happiness": {"factors": [{"factor": k, "value": v} for k, v in factors.items()]}},
+                                 {"cityInfo": {"cityInfo.happinessFactors": [{"factor": k, "weight": w} for k, w in shown.items()]}})
+            return {r["label"]: r["status"] for r in city_facts.reconcile(snapshot, ["happiness"])["rows"] if r["label"] != "平均幸福度"}
+
+        ten = {f"F{i}": 20.0 - i for i in range(9)}
+        shown = {k: round(v) for k, v in ten.items()}
+        for name, factors, panel, label, expected in (
+                ("取整", {"Leisure": 2.5}, {"Leisure": 2}, "Leisure", "match"),
+                ("差一点", {"Leisure": 2.5}, {"Leisure": 4}, "Leisure", "mismatch"),
+                ("取整为零被隐藏", {"Leisure": 3.0, "Tax": 0.5}, {"Leisure": 3}, "Tax", "match"),
+                ("该显示却没显示", {"Leisure": 3.0, "Tax": -2.0}, {"Leisure": 3}, "Tax", "mismatch"),
+                ("并列第十被截断", {**ten, "Tie": 1.5}, {**shown, "Other": 2}, "Tie", "unavailable"),
+                ("满十项但不该被截断", {**ten, "Tie": 9.0}, {**shown, "Other": 2}, "Tie", "mismatch"),
+                ("面板多一项", {"Leisure": 3.0}, {"Leisure": 3, "Crime": -1}, "Crime", "mismatch")):
+            self.assertEqual(case(factors, panel)[label], expected, name)
+
+    def test_trade_rows_pair_by_the_games_own_names(self):
+        self.assertEqual(self.status(self.base, "trade", "出口 Wood")["status"], "match")
+        # 进口行还有“占本城用量”，没有面板，对上其余数字也只能算取不到。
+        imported = self.status(self.base, "trade", "进口 Food")
+        self.assertEqual((imported["status"], imported["reason"]), ("unavailable", "NO_PANEL"))
+        self.assertEqual([p["status"] for p in imported["parts"]], ["match", "match", "match", "unavailable"])
+        unmapped = self.city()
+        del unmapped["panel_readings"]["resourceIds"]["ResourceWood"]
+        for name, snapshot, label, expected in (
+                ("数量不同", self.city(views={"outsideConnections": {"outsideInfo.topExportData": {"values": [400, 0], "total": 500}}}),
+                 "出口 Wood", "mismatch"),
+                ("合计不同", self.city(views={"outsideConnections": {"outsideInfo.topExportData": {"values": [500, 9], "total": 509}}}),
+                 "出口 Wood", "mismatch"),
+                ("没有映射", unmapped, "出口 Wood", "unavailable"),
+                ("面板多一项", self.city(views={"outsideConnections": {"outsideInfo.topImportData": {"values": [1000, 7], "total": 1007}}}),
+                 "进口 Wood", "mismatch"),
+                ("名称和数量条数不同", self.city(views={"outsideConnections": {"outsideInfo.topExportNames": ["ResourceWood"]}}),
+                 "出口 Wood", "unavailable")):
+            self.assertEqual(self.status(snapshot, "trade", label)["status"], expected, name)
+
+    def test_parking_shows_two_counts_that_hold_with_kerbside_lots_too(self):
+        self.assertEqual([r[2] for r in city_facts._table_rows() if r[0] == "parking"], ["停放车辆", "停车位"])
+        kerb = {"parkedCars": 150, "capacity": 400, "usagePercent": 30.0, "facilitiesWithoutFixedSlots": 1}
+        for facts, cars, expected in ((CITY["parking"], 120, "match"), (kerb, 150, "match"), (kerb, 120, "mismatch")):
+            snapshot = self.city({"parking": facts}, {"roads": {"roadsInfo.parkedCars": cars}})
+            self.assertEqual((self.status(snapshot, "parking", "停放车辆")["status"],
+                              self.status(snapshot, "parking", "停车位")["status"]), (expected, "match"))
+
+    def test_blocks_that_are_not_the_same_paused_moment_are_refused_outright(self):
+        cases = [(block, {key: value}) for key, value in (
+            ("gameVersion", "1.7.1f1"), ("bridgeVersion", "0.9.0-searoc.9"), ("cityName", "别的城市"), ("frameIndex", 5001),
+            ("framesSinceLoad", 9001), ("simulationPaused", False), ("stalenessWarning", "only 3 frames"), ("schemaVersion", 2))
+            for block in ("city_facts", "panel_readings")]
+        for block, change in cases:
+            snapshot = self.city()
+            snapshot[block].update(change)
+            with self.assertRaises(ValueError, msg=(block, change)):
+                city_facts.reconcile(snapshot)
+        both = self.city()
+        for block in ("city_facts", "panel_readings"):
+            del both[block]["framesSinceLoad"]  # 两边都没有不等于相同
+        for snapshot in (both, {k: v for k, v in self.base.items() if k != "panel_readings"}):
+            with self.assertRaises(ValueError):
+                city_facts.reconcile(snapshot)
+        with self.assertRaises(ValueError):
+            city_facts.reconcile(self.base, ["popluation"])
+
+    def test_command_line_reports_counts_and_folds_what_already_matches(self):
+        out, evidence = self.dir / "清单.md", self.dir / "对账.json"
+        clean = self.write("clean.json", self.base)
+        code, receipt = self.cli("reconcile", "--input", clean, "--out", str(out), "--evidence-out", str(evidence))
+        self.assertEqual((code, set(receipt["registrable"])), (0, BATCH))
+        text = out.read_text(encoding="utf-8")
+        self.assertNotIn("| 迁入 |", text)
+        self.assertIn("| 垃圾积压的楼 |", text)
+        self.assertEqual(text.count("单位抽看"), 1)
+        self.assertEqual(json.loads(evidence.read_text(encoding="utf-8")), json.loads(json.dumps(city_facts.reconcile(self.base))))
+        off = self.write("off.json", self.city(views={"workplaces": {"workplaces.workplaces": 1001}}))
+        code, receipt = self.cli("reconcile", "--input", off, "--out", str(out), "--evidence-out", str(evidence))
+        self.assertEqual((code, receipt["mismatches"]), (1, ["workplaces｜岗位"]))
+        self.assertIn("1,001", out.read_text(encoding="utf-8"))
+        moved = self.city()
+        moved["panel_readings"]["frameIndex"] = 5001
+        fresh = self.dir / "不该出现.json"
+        code, receipt = self.cli("reconcile", "--input", self.write("moved.json", moved), "--evidence-out", str(fresh))
+        self.assertEqual((code, receipt["ok"], fresh.exists(), self.registry.exists()), (2, False, False, False))
+
+
+class ChecklistTests(ReconcileCase):
+    """给市长的清单：漏核的项、登记不了的分区、读数写法和理由写法。"""
+
+    def checklist(self, snapshot):
+        out = self.dir / "清单.md"
+        _, receipt = self.cli("reconcile", "--input", self.write("s.json", snapshot), "--out", str(out),
+                              "--evidence-out", str(self.dir / "e.json"))
+        return out.read_text(encoding="utf-8"), receipt
+
+    @staticmethod
+    def part(text, number):
+        return text.split(f"\n## {number} ")[1].split("\n## ")[0]
+
+    def test_every_happiness_factor_is_compared_not_just_the_ten_on_the_panel(self):
+        factors = [*({"factor": f"F{i}", "value": 20.0 - i} for i in range(10)),
+                   {"factor": "AirPollution", "value": -1.6}, {"factor": "MailSupply", "value": 0.9},
+                   {"factor": "Tiny", "value": 0.3}]
+        shown = [{"factor": f["factor"], "weight": round(f["value"])} for f in factors[:10]]
+        snapshot = self.city({"happiness": {"factors": factors}}, {"cityInfo": {"cityInfo.happinessFactors": shown}})
+        report = city_facts.reconcile(snapshot, ["happiness"])
+        found = {r["label"]: (r["status"], r["reason"]) for r in report["rows"]}
+        self.assertEqual([found.get(n) for n in ("AirPollution", "MailSupply", "Tiny")],
+                         [("unavailable", "TOP10_CUT"), ("unavailable", "TOP10_CUT"), ("match", None)])
+        self.assertFalse(report["sections"]["happiness"]["registrable"])
+        self.assertIn("MailSupply", [r["label"] for r in city_facts.comparison_table(snapshot, ["happiness"])])
+
+    def test_sections_that_cannot_be_registered_are_named_with_the_reason(self):
+        snapshot = self.city({"population": {"births": 0, "deaths": 0},
+                              "garbage": {"accumulationRate": 0, "processingRate": 0}},
+                             {"population": {"populationInfo.birthRate": 0, "populationInfo.deathRate": 0},
+                              "garbage": {"garbageInfo.productionRate": 0.0, "garbageInfo.processingRate": 0.0}})
+        for name in ("trade", "education"):
+            snapshot["city_facts"]["sections"][name] = {"ok": False, "error": f"InvalidOperationException: {name} boom"}
+        text, receipt = self.checklist(snapshot)
+        head = self.part("\n" + text, 1)
+        for expected in ("人口（population）", "出生、死亡 为 0", "进出口贸易（trade）", "trade boom", "教育（education）",
+                         "education boom", "垃圾（garbage）"):
+            self.assertIn(expected, head)
+        # 登记不了的分区不再让人抄数字。
+        self.assertNotIn("垃圾积压的楼", self.part(text, 3))
+        self.assertNotIn("小学", self.part(text, 3))
+        self.assertEqual(sorted(receipt["failed_sections"]), ["education", "trade"])
+        self.assertIn("出生、死亡", "".join(receipt["blocked"]["population"]))
+        synthetic, _ = self.checklist({**self.base, "synthetic": True})
+        self.assertIn("不是真机快照", self.part("\n" + synthetic, 1))
+        self.assertIn("垃圾积压的楼", self.part(synthetic, 3))
+
+    def test_landfill_reason_is_offered_only_for_a_gap_that_double_counting_can_produce(self):
+        def at_most(panel, *facilities, truncated=False, share=1):
+            listed = {**rows(*(at(i, stored=s, efficiencyPercent=e, longTermStorage=long)
+                               for i, (s, e, long) in enumerate(facilities))), "truncated": truncated}
+            fact = sum(s for s, e, long in facilities if e and long) // share
+            snapshot = self.city({"garbage": {"landfill.stored": fact, "facilities": listed}},
+                                 {"garbage": {"garbageInfo.storedGarbage": panel}})
+            return self.status(snapshot, "garbage", "填埋已用")["hint"] or ""
+
+        two = ((300_000, 100.0, True), (2_000_000, 80.0, True))
+        self.assertIn("重复", at_most(4_300_000, *two))
+        for panel, facilities in ((4_301_000, two), (2_300_000_000, two), (4_300_000, ((300, 100.0, True), (2_000, 80.0, True)))):
+            hint = at_most(panel, *facilities)
+            self.assertIn("超出", hint, panel)
+            self.assertNotIn("重复计算而偏大", hint, panel)
+        # 运营中的焚烧厂存量也会被加进后面的填埋场；停运设施面板直接跳过。
+        burner = (500_000, 100.0, False)
+        self.assertIn("重复", at_most(5_300_000, burner, *two))
+        self.assertIn("超出", at_most(5_300_000, (500_000, 0.0, False), *two))
+        self.assertNotIn("重复", at_most(4_300_000, *two, truncated=True))
+        # 桥自己的合计小一千倍，跟各填埋场存量对不上：是桥读错了，不能推给游戏面板。
+        self.assertIn("桥的读数错误", at_most(4_300_000, *two, share=1000))
+        self.assertNotIn("重复", at_most(4_300_000, *two, share=1000))
+        # 一座填埋场都没标出来时算不出上限，不给任何说法。
+        self.assertEqual(at_most(10, (300, 100.0, False), (2_000, 80.0, False)), "")
+
+    def test_explain_accepts_what_the_checklist_shows_and_the_error_can_be_copied(self):
+        off = self.city(views={"education": {"educationInfo.elementaryStudentCount": 310},
+                               "garbage": {"garbageInfo.capacity": 1}})
+        args = ["confirm", "--input", self.write("off.json", off), "--section", "education", "--section", "garbage",
+                "--checked-by", "市长", "--evidence", "截图 1"]
+        code, receipt = self.cli(*args)
+        self.assertEqual(code, 2)
+        copied = re.findall(r'--explain "([^"]+)=<理由>"', receipt["error"])
+        self.assertEqual(len(copied), 2, receipt["error"])
+        garbage_key = "填埋容量"
+        for keys in (copied, ["小学（在校）", garbage_key], ["elementary（在校）", "garbage｜填埋容量"],
+                     ["education｜elementary", "垃圾|填埋容量"], ["教育｜小学", garbage_key], ["elementary", garbage_key]):
+            code, receipt = self.cli(*args, *(a for k in keys for a in ("--explain", f"{k}=看过了")))
+            self.assertEqual(code, 0, (keys, receipt))
+            self.assertEqual(receipt["record"]["sections"]["education"]["explanations"], {"elementary": "看过了"}, keys)
+        code, receipt = self.cli(*args, "--explain", "大学=x", "--explain", f"{garbage_key}=x")
+        self.assertEqual(code, 2)
+        self.assertIn("大学", receipt["error"])
+
+    def test_checklist_uses_words_and_units_that_can_be_found_on_screen(self):
+        snapshot = self.city(views={
+            "milestone": {"milestone.unlockAll": False},
+            "company": {"companyInfoview.officeProfitability": {"current": 100.0}},
+            "education": {"educationInfo.elementaryStudentCount": 310},
+            "outsideConnections": {"outsideInfo.topExportData": {"values": [400, 0], "total": 500}},
+            "garbage": {"garbageInfo.capacity": 2_500_000}})
+        text, _ = self.checklist(snapshot)
+        off = self.part(text, 2)
+        lines = {tuple(c.strip() for c in line.split("|")[1:4:2]): line for line in off.splitlines() if line.startswith("|")}
+        self.assertIn("| 是 | 否 |", lines["设置", "全部解锁"])
+        self.assertIn("| 51.0% | 39.2% | -11.8 个百分点 |", lines["企业", "办公（平均盈利）"])
+        self.assertIn("面板不显示数量，只看占比", lines["进出口贸易", "出口 Wood（出口量）"])
+        self.assertIn("| 2,000.00 t | 2,500.00 t | 500.00 t |", lines["垃圾", "填埋容量"])
+        self.assertIn(("教育", "小学（在校）"), lines)
+        for expected in ("看不到", "镜头", "内部名"):
+            self.assertIn(expected, self.part(text, 3))
+        self.assertIn("市长判断", off.split("|")[0])
+        self.assertEqual(city_facts.comparison_table(self.base, ["settings"])[0]["reading"], "是")
+        parks = {"facilities": rows(at(1, prefab="CityPark01", visitors=30, capacity=100))}
+        self.assertIn("访客 30 / 容量 100", [r[3] for r in city_facts._reading_rows({"leisure": parks})])
+
+
+class ConfirmBatchTests(ReconcileCase):
+    def evidence(self, snapshot, **change):
+        return self.write("check.json", {**city_facts.reconcile(snapshot), **change})
+
+    def test_matching_sections_are_registered_in_one_go_and_expire_with_the_version(self):
+        snapshot = self.write("snapshot.json", self.base)
+        code, receipt = self.cli("confirm-batch", "--input", snapshot, "--check", self.evidence(self.base), "--checked-by", "市长")
+        self.assertEqual((code, set(receipt["record"]["sections"])), (0, BATCH))
+        record = json.loads(self.registry.read_text(encoding="utf-8"))["records"][0]["sections"]["population"]
+        self.assertEqual((record["checked_by"], record["method"], record["same_source_rows"]), ("市长", "panel_reconcile", 4))
+        self.assertIn("check.json sha256=", record["evidence"])
+        self.assertEqual(city_facts.confirmed_sections(self.base), BATCH)
+        updated = self.city()
+        for block in ("city_facts", "panel_readings"):
+            updated[block]["bridgeVersion"] = "0.9.0-searoc.3"
+        self.assertEqual(city_facts.confirmed_sections(updated), set())
+        with self.assertRaises(ValueError):  # 旧版本的对账文件也不能再用
+            city_facts.confirm_batch(updated, self.evidence(self.base), [], checked_by="市长")
+
+    def test_nothing_is_registered_unless_the_whole_request_holds_up(self):
+        city_facts.confirm(self.base, ["garbage"], **CHECKED)
+        before = self.registry.read_bytes()
+        off = self.city(views={"workplaces": {"workplaces.workplaces": 1001}})
+        forged = json.loads(json.dumps(city_facts.reconcile(off)))
+        for row in forged["rows"]:
+            row.update(status="match", reason=None)
+        forged["sections"]["workplaces"] = {**forged["sections"]["workplaces"], "match": 2, "mismatch": 0,
+                                            "registrable": True, "blockers": []}
+        clean = city_facts.reconcile(self.base)
+        zero = self.city({"population": {"births": 0, "deaths": 0}},
+                         {"population": {"populationInfo.birthRate": 0, "populationInfo.deathRate": 0}})
+        blank = {**self.base, "synthetic": True}
+        for name, snapshot, check, names, by in (
+                ("伪造状态", off, self.write("a.json", forged), ["workplaces"], "市长"),
+                ("别的快照", off, self.write("b.json", clean), ["population"], "市长"),
+                ("改过哈希", self.base, self.write("c.json", {**clean, "blocks_sha256": "0" * 64}), [], "市长"),
+                ("旧规则", self.base, self.write("d.json", {**clean, "rules_version": 0}), [], "市长"),
+                ("别的轮次", self.base, self.write("e.json", {**clean, "run_id": "run-0"}), [], "市长"),
+                ("夹带不可登记的分区", self.base, self.write("f.json", clean), ["population", "garbage"], "市长"),
+                ("不在对账范围", self.base, self.write("g.json", city_facts.reconcile(self.base, ["population"])), ["workplaces"], "市长"),
+                ("没有可登记的分区", self.base, self.write("h.json", city_facts.reconcile(self.base, ["garbage"])), [], "市长"),
+                ("没有核对人", self.base, self.write("i.json", clean), ["population"], " "),
+                ("读数为零", zero, self.write("j.json", city_facts.reconcile(zero)), ["population"], "市长"),
+                ("合成快照", blank, self.write("k.json", city_facts.reconcile(blank)), ["population"], "市长"),
+                ("不是对账文件", self.base, self.write("l.json", []), [], "市长"),
+                ("文件不存在", self.base, str(self.dir / "none.json"), [], "市长")):
+            with self.assertRaises(ValueError, msg=name):
+                city_facts.confirm_batch(snapshot, check, names, checked_by=by)
+            self.assertEqual(self.registry.read_bytes(), before, name)
+        code, receipt = self.cli("confirm-batch", "--input", self.write("s.json", self.base), "--check", str(self.dir / "f.json"),
+                                 "--checked-by", "")
+        self.assertEqual((code, receipt["ok"]), (2, False))
+
+    def test_a_person_must_explain_every_mismatch_before_signing(self):
+        off = self.city(views={"garbage": {"garbageInfo.storedGarbage": 1_400_000, "garbageInfo.capacity": 1}})
+        reasons = {"填埋已用": "面板重复累加", "填埋容量": "抽查过设施面板"}
+        for explain in (None, {"填埋已用": "面板重复累加"}, {**reasons, "填埋容量": " "}, {**reasons, "写错的行名": "x"}):
+            with self.assertRaises(ValueError):
+                city_facts.confirm(off, ["garbage"], explain=explain, **CHECKED)
+        self.assertFalse(self.registry.exists())
+        args = ["confirm", "--input", self.write("off.json", off), "--section", "garbage", "--checked-by", "市长", "--evidence", "截图 1"]
+        self.assertEqual(self.cli(*args)[0], 2)
+        self.assertEqual(self.cli(*args, "--explain", "填埋已用")[0], 2)
+        code, receipt = self.cli(*args, *(a for k, v in reasons.items() for a in ("--explain", f"{k}={v}")))
+        record = receipt["record"]["sections"]["garbage"]
+        self.assertEqual((code, record["method"], record["explanations"]), (0, "manual", reasons))
+        # 不符只拦它所在的分区。
+        self.assertNotIn("explanations", city_facts.confirm(off, ["workplaces"], **CHECKED)["sections"]["workplaces"])
+
+    def test_old_bridge_keeps_the_manual_flow(self):
+        old = {k: v for k, v in self.base.items() if k != "panel_readings"}
+        record = city_facts.confirm(old, ["garbage"], **CHECKED)["sections"]["garbage"]
+        self.assertEqual((record["method"], "panel_check" in record), ("manual", False))
+        # 有面板块却对不了账时照旧由人登记，但要留下没对账的原因。
+        moved = self.city()
+        moved["panel_readings"]["frameIndex"] = 5001
+        self.assertIn("frameIndex", city_facts.confirm(moved, ["garbage"], **CHECKED)["sections"]["garbage"]["panel_check"])
+
+    def test_panel_readings_change_neither_the_audit_nor_the_blind_spots(self):
+        self.confirm_all()
+        wild = self.city(views={"garbage": {"garbageInfo.storedGarbage": 1, "garbageInfo.capacity": 1, "garbageInfo.processingRate": 0.0}})
+        none = {k: v for k, v in self.base.items() if k != "panel_readings"}
+        keys = ("observability", "build_blockers", "build_allowed", "gap_fill_allowed")
+        results = [self.audit(snapshot) for snapshot in (self.base, wild, none)]
+        self.assertEqual([[r[k] for k in keys] for r in results[1:]], [[results[0][k] for k in keys]] * 2)
+        self.assertEqual(city_facts.observe(wild), city_facts.observe(none))
 
 
 class JudgementTests(CityFactsCase):

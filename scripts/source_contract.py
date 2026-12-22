@@ -349,6 +349,10 @@ def not_applicable_metrics(data: Any) -> dict[str, str]:
 
 # /city/facts 分区读数。只有带该端点的候选桥会返回，缺少时盲区仍按人工核对处理。
 CITY_FACTS_BLOCK = city_facts.BLOCK
+# 界面绑定的原始读数，只用来和 city_facts 对账；现有轨道，只给总规几何检查用。
+PANEL_READINGS_BLOCK = city_facts.PANEL_BLOCK
+RAIL_GRAPH_BLOCK = "rail_graph"
+NOT_AUDITED_BLOCKS = (PANEL_READINGS_BLOCK, RAIL_GRAPH_BLOCK)
 
 SOURCE_TOP_KEYS = (
     "state", "city_overview", "demand", "budget", "services", "labor", "taxes", "policies",
@@ -359,7 +363,7 @@ SOURCE_TOP_KEYS = (
     "resource_maps",
     # 只有候选桥的 cs2_outside_connections 端点会返回；候选工具不进读写工具名单。
     "outside_connections",
-    CITY_FACTS_BLOCK,
+    CITY_FACTS_BLOCK, *NOT_AUDITED_BLOCKS,
 )
 
 # Only these non-source metadata keys are accepted on source-aligned snapshots.
@@ -1212,7 +1216,7 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
 
     # Strict allowlist: unknown supplemental top-level keys (e.g. "education") must never
     # leak into the normalized view and be mistaken for source-aligned blind-field evidence.
-    clean_source = {k: s[k] for k in SOURCE_TOP_KEYS if k in s}
+    clean_source = {k: s[k] for k in SOURCE_TOP_KEYS if k in s and k not in NOT_AUDITED_BLOCKS}
     view = dict(clean_source)
     for mk in SNAPSHOT_METADATA_KEYS:
         if mk in s:

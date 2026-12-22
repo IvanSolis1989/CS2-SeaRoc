@@ -1,0 +1,1148 @@
+diff --git a/CS2MCP.Bridge/BridgeGridBuilderSystem.cs b/CS2MCP.Bridge/BridgeGridBuilderSystem.cs
+index b3bd94a275960f0ad9b4bb41b09b78bef0146abb..00c6e45458fd8b61a27e9456d386add6b8e6d26c 100644
+--- a/CS2MCP.Bridge/BridgeGridBuilderSystem.cs
++++ b/CS2MCP.Bridge/BridgeGridBuilderSystem.cs
+@@ -126,6 +126,7 @@ namespace CS2MCP
+ 
+         public IReadOnlyList<GridJob> Jobs => m_Jobs;
+         internal bool HasPendingWork => m_Deferred.Count != 0 || m_Jobs.Exists(job => !IsFinished(job));
++        internal int UnfinishedJobs => m_Jobs.FindAll(job => !IsFinished(job)).Count;
+ 
+         /// <summary>Must be called on the simulation thread.</summary>
+         public GridJob Submit(GridJob job, RequestHandlers handlers)
+diff --git a/CS2MCP.Bridge/BridgeRequest.cs b/CS2MCP.Bridge/BridgeRequest.cs
+index 3418a709ac83752fcb6ae4a76d49c16552f1dd49..8883288d1d5ac5e52feb0ee166ed2486483e9273 100644
+--- a/CS2MCP.Bridge/BridgeRequest.cs
++++ b/CS2MCP.Bridge/BridgeRequest.cs
+@@ -26,6 +26,7 @@ namespace CS2MCP
+         public string PreviewOperation;
+         /// <summary>处理函数算出的吸附端点、岸线位置等，原样放进预演回执的 input。</summary>
+         public object PreviewNotes;
++        /// <summary>入队时的城市代次；换城后与当前代次不同，写请求作废。</summary>
+         internal long TerrainCityGeneration;
+         internal TerraformRequestLifetime TerraformLifetime;
+ 
+@@ -52,9 +53,18 @@ namespace CS2MCP
+             return Query.TryGetValue(key, out string raw) && bool.TryParse(raw, out value);
+         }
+ 
++        private Action m_WhenCompleted;
++
+         public void Complete(BridgeResponse response)
+         {
+-            m_Completion.TrySetResult(response);
++            if (m_Completion.TrySetResult(response)) m_WhenCompleted?.Invoke();
++        }
++
++        /// <summary>只在模拟线程上调用，Complete 也只在那里调用；已经完成时立即执行。</summary>
++        internal void WhenCompleted(Action callback)
++        {
++            if (m_Completion.Task.IsCompleted) callback();
++            else m_WhenCompleted = callback;
+         }
+ 
+         /// <summary>Returns null on timeout.</summary>
+diff --git a/CS2MCP.Bridge/BridgeSystem.cs b/CS2MCP.Bridge/BridgeSystem.cs
+index c1c757cf8fc06ce8366df1231b71175fbb7779dc..2e9b0060b91407fa358b2adfacffd7e3e96b8f24 100644
+--- a/CS2MCP.Bridge/BridgeSystem.cs
++++ b/CS2MCP.Bridge/BridgeSystem.cs
+@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
+ using System.Threading;
+ using Colossal.Serialization.Entities;
+ using Game;
++using Game.SceneFlow;
+ using Game.Simulation;
+ using UnityEngine.Scripting;
+ 
+@@ -29,6 +30,68 @@ namespace CS2MCP
+         internal long TerrainCityGeneration => Interlocked.Read(ref m_TerrainCityGeneration);
+         internal bool BridgeIsRunning => m_Server != null;
+ 
++        private int m_LoadGeneration;
++        private bool m_BridgeLoadStarted;
++        private volatile bool m_PauseAfterLoad;
++
++        /// <summary>本次游戏运行中完成过几次加载，回到主菜单也算一次。</summary>
++        internal int LoadGeneration => Volatile.Read(ref m_LoadGeneration);
++
++        internal uint LoadedFrameIndex => m_FrameIndexAtLoad;
++
++        /// <summary>自上次桥接存档完成或任何加载完成以来，桥接受理的写操作数。玩家手工改动不在内。</summary>
++        internal int EditsSinceCheckpoint { get; private set; }
++
++        /// <summary>存档进行中落地的写操作不一定在档里，所以只减去存档开始时已有的数。</summary>
++        internal void CheckpointSaved(int captured, long city)
++        {
++            if (city == TerrainCityGeneration) EditsSinceCheckpoint -= captured;
++        }
++
++        /// <summary>交给游戏工具的操作等有结果才计数，否则中途开始的存档会把它当成已存下。</summary>
++        private void CountEdit(BridgeRequest request, BridgeResponse response)
++        {
++            var facts = new SessionRules.EditFacts
++            {
++                Path = request.Path,
++                Mutating = HttpBridgeServer.IsMutatingPath(request.Path),
++                Preview = request.PreviewOperation != null,
++                DryRun = request.TryGetBool("dryRun", out bool dryRun) && dryRun,
++                Terraform = request.Path == HttpBridgeServer.TerraformPath,
++                HasRate = request.Query.ContainsKey("rate"),
++                HandedToGame = response == null,
++                Status = response?.Status ?? 0,
++            };
++            if (!SessionRules.CountsAsEdit(facts)) return;
++            if (response != null)
++            {
++                EditsSinceCheckpoint++;
++                return;
++            }
++            request.WhenCompleted(() =>
++            {
++                if (request.TerrainCityGeneration == TerrainCityGeneration) EditsSinceCheckpoint++;
++            });
++        }
++
++        /// <summary>触发最近一次加载的存档或地图的元数据编号。</summary>
++        internal string LastInstigatorGuid { get; private set; }
++
++        /// <summary>桥接发起的读档要等暂停生效才算结束，否则调用方会读到马上又开跑的城市。</summary>
++        internal bool IsLoading
++        {
++            get
++            {
++                GameManager manager = GameManager.instance;
++                return (manager != null && manager.isGameLoading) || m_PauseAfterLoad;
++            }
++        }
++
++        internal void PauseWhenLoaded()
++        {
++            m_BridgeLoadStarted = true;
++        }
++
+         /// <summary>
+         /// False until the simulation has advanced at least one frame after the
+         /// current save finished loading. While false, unlock replay (Locked
+@@ -90,8 +153,7 @@ namespace CS2MCP
+ 
+         private void EnqueueRequest(BridgeRequest request)
+         {
+-            if (request.TerraformLifetime != null)
+-                request.TerrainCityGeneration = TerrainCityGeneration;
++            request.TerrainCityGeneration = TerrainCityGeneration;
+             m_Pending.Enqueue(request);
+         }
+ 
+@@ -99,6 +161,7 @@ namespace CS2MCP
+         protected override void OnGameLoaded(Context context)
+         {
+             Interlocked.Increment(ref m_TerrainCityGeneration);
++            LastInstigatorGuid = context.instigatorGuid.ToString();
+             m_Handlers.InterruptTerraform("city data was reloaded");
+             base.OnGameLoaded(context);
+         }
+@@ -111,12 +174,36 @@ namespace CS2MCP
+             base.OnGameLoadingComplete(purpose, mode);
+             m_FrameIndexAtLoad = m_SimulationSystem.frameIndex;
+             SimulationHasTickedSinceLoad = false;
++            SetAutoPause(0);
++            EditsSinceCheckpoint = 0;
++            m_PauseAfterLoad = m_BridgeLoadStarted;
++            m_BridgeLoadStarted = false;
++            Interlocked.Increment(ref m_LoadGeneration);
++        }
++
++        /// <summary>
++        /// 游戏清掉内部加载标记的同时把速度设成 1（除非玩家开了加载后暂停），在那之前写入的速度都被忽略。
++        /// 先试写一个不同的值，写得进去才说明这次归零留得住。
++        /// </summary>
++        private void PauseLoadedCity()
++        {
++            float probe = m_SimulationSystem.selectedSpeed + 1f;
++            m_SimulationSystem.selectedSpeed = probe;
++            bool writable = m_SimulationSystem.selectedSpeed == probe;
++            m_SimulationSystem.selectedSpeed = 0f;
++            if (!writable) return;
++            m_Handlers.ForgetForcedPause();
++            m_PauseAfterLoad = false;
+         }
+ 
+         [Preserve]
+         protected override void OnUpdate()
+         {
+             m_Handlers.PumpTerraform();
++            if (m_PauseAfterLoad && !GameManager.instance.isGameLoading)
++            {
++                PauseLoadedCity();
++            }
+             if (!SimulationHasTickedSinceLoad && m_SimulationSystem.frameIndex != m_FrameIndexAtLoad)
+             {
+                 SimulationHasTickedSinceLoad = true;
+@@ -160,6 +247,7 @@ namespace CS2MCP
+                     Mod.Log.Warn($"error handling {request.Method} {request.Path}: {e}");
+                     response = BridgeResponse.Error(500, $"{e.GetType().Name}: {e.Message}");
+                 }
++                CountEdit(request, response);
+                 if (response != null)
+                 {
+                     request.Complete(response);
+diff --git a/CS2MCP.Bridge/CS2MCP.Bridge.csproj b/CS2MCP.Bridge/CS2MCP.Bridge.csproj
+index 1df0c84b57d7031b6181a2de7c69de8fd4308f6e..8219a87b2e75ec5ce1d1c8ca3243639532e07a63 100644
+--- a/CS2MCP.Bridge/CS2MCP.Bridge.csproj
++++ b/CS2MCP.Bridge/CS2MCP.Bridge.csproj
+@@ -46,6 +46,11 @@
+       <HintPath>$(ManagedDLLPath)\Colossal.Localization.dll</HintPath>
+       <Private>false</Private>
+     </Reference>
++    <!-- PackageAsset 的接口定义在这里，编译器解析它时需要 -->
++    <Reference Include="Colossal.AssetPipeline">
++      <HintPath>$(ManagedDLLPath)\Colossal.AssetPipeline.dll</HintPath>
++      <Private>false</Private>
++    </Reference>
+     <Reference Include="Colossal.IO.AssetDatabase">
+       <HintPath>$(ManagedDLLPath)\Colossal.IO.AssetDatabase.dll</HintPath>
+       <Private>false</Private>
+@@ -101,7 +106,7 @@
+            Text="Cities: Skylines II not found (looked in '$(GamePath)'). Set the CS2_PATH environment variable to your game install folder, or pass -p:GamePath=&quot;X:\...\Cities Skylines II&quot; to dotnet build." />
+   </Target>
+ 
+-  <Target Name="DeployToLocalMods" AfterTargets="Build" Condition="'$(SkipDeploy)' != 'true'">
++  <Target Name="DeployToLocalMods" AfterTargets="Build" Condition="'$(DeployToGame)' == 'true' and '$(SkipDeploy)' != 'true'">
+     <MakeDir Directories="$(ModDeployPath)" />
+     <ItemGroup>
+       <DeployFiles Include="$(TargetDir)$(TargetName).dll" />
+diff --git a/CS2MCP.Bridge/HttpBridgeServer.cs b/CS2MCP.Bridge/HttpBridgeServer.cs
+index 12bc9dd1e3264ff2f738d210ed64026b516f17e5..94cccf2ac46a047c97975359ebb36aa4472f3bc1 100644
+--- a/CS2MCP.Bridge/HttpBridgeServer.cs
++++ b/CS2MCP.Bridge/HttpBridgeServer.cs
+@@ -222,13 +222,14 @@ namespace CS2MCP
+         {
+             string gameMode = "Unknown";
+             bool isLoading = false;
++            BridgeSystem system = BridgeSystem.Instance;
+             try
+             {
+                 GameManager manager = GameManager.instance;
+                 if (manager != null)
+                 {
+                     gameMode = manager.gameMode.ToString();
+-                    isLoading = manager.isGameLoading;
++                    isLoading = system != null ? system.IsLoading : manager.isGameLoading;
+                 }
+             }
+             catch
+@@ -242,6 +243,7 @@ namespace CS2MCP
+                 version = Mod.Version,
+                 gameMode,
+                 isLoading,
++                loadGeneration = system?.LoadGeneration,
+             });
+         }
+ 
+diff --git a/CS2MCP.Bridge/Mod.cs b/CS2MCP.Bridge/Mod.cs
+index af2638c7c8a230ed56ead06dd137a049956e4d5f..1f8e662dfda388d4cd4d1afd55132f93f70c5227 100644
+--- a/CS2MCP.Bridge/Mod.cs
++++ b/CS2MCP.Bridge/Mod.cs
+@@ -7,7 +7,7 @@ namespace CS2MCP
+     public sealed class Mod : IMod
+     {
+         public const string Name = "CS2MCP";
+-        public const string Version = "0.9.0-searoc.3";
++        public const string Version = "0.9.0-searoc.4";
+ 
+         public static readonly ILog Log = LogManager.GetLogger(Name).SetShowsErrorsInUI(false);
+ 
+diff --git a/CS2MCP.Bridge/RequestHandlers.Meta.cs b/CS2MCP.Bridge/RequestHandlers.Meta.cs
+index 640b0b10d2a88122737cad7ef0082c1f89d091c0..525fc5a61d83f2a57743fd23e800707ebae44b9b 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Meta.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Meta.cs
+@@ -1,6 +1,10 @@
+ using System;
+ using System.Collections.Generic;
++using System.Threading.Tasks;
++using Colossal;
++using Colossal.IO.AssetDatabase;
+ using Game.Areas;
++using Game.Assets;
+ using Game.Prefabs;
+ using Game.SceneFlow;
+ using Game.Simulation;
+@@ -164,22 +168,81 @@ namespace CS2MCP
+             {
+                 return BridgeResponse.Error(503, "menu system unavailable");
+             }
+-            var saveInfo = menu.GetSaveInfo(autoSave: false);
+-            // The save pipeline requires a preview texture (null crashes it) —
+-            // capture one exactly like AutoSaveSystem does.
+-            UnityEngine.RenderTexture preview = Game.UI.ScreenCaptureHelper.CreateRenderTarget("PreviewSaveGame-CS2MCP", 680, 383);
+-            Game.UI.ScreenCaptureHelper.CaptureScreenshot(UnityEngine.Camera.main, preview, new MenuHelpers.SaveGamePreviewSettings());
++            int status = SessionRules.RefuseSave(name, LocalSaveExists(name), out string refusal);
++            if (status != 0)
++            {
++                return BridgeResponse.Error(status, refusal);
++            }
++
++            var record = new SaveRecord { name = name, status = "queued" };
++            var finished = new TaskCompletionSource<bool>();
++            long city = m_System.TerrainCityGeneration;
+             m_BridgeSaves.RemoveAll(save => save.IsCompleted);
+-            m_BridgeSaves.Add(GameManager.instance.Save(name, saveInfo, Colossal.IO.AssetDatabase.AssetDatabase.user, preview));
++            m_BridgeSaves.Add(finished.Task);
++            m_LastSave = record;
++            // 与自动存档、玩家存读档共用游戏的队列。上限 0 表示排队等待，游戏自己用的 1 会在忙时直接丢弃。
++            TaskManager.instance.EnqueueTask(SaveHelpers.kSaveLoadTaskName, () => RunSave(menu, record, city, finished), 0);
+ 
+             return BridgeResponse.Json(new
+             {
+                 saving = true,
+                 name,
+-                note = "save runs asynchronously; it appears in the game's load menu when finished",
++                status = record.status,
++                note = "the save runs asynchronously and may still fail; poll /state until session.lastSave.status is completed or failed",
+             });
+         }
+ 
++        private async Task RunSave(MenuUISystem menu, SaveRecord record, long city, TaskCompletionSource<bool> finished)
++        {
++            UnityEngine.RenderTexture preview = null;
++            try
++            {
++                record.startedAt = DateTime.Now.ToString("o");
++                // 排队期间城市可能已换，同名存档也可能刚被玩家建出来。
++                if (city != m_System.TerrainCityGeneration || m_System.IsLoading || !TryGetCity(out _, out _))
++                {
++                    throw new InvalidOperationException("the city changed before the save started; nothing was saved");
++                }
++                if (SessionRules.RefuseSave(record.name, LocalSaveExists(record.name), out string refusal) != 0)
++                {
++                    throw new InvalidOperationException(refusal);
++                }
++                record.frameIndex = World.GetOrCreateSystemManaged<SimulationSystem>().frameIndex;
++                int captured = SessionRules.EditsCaptured(m_System.EditsSinceCheckpoint,
++                    World.GetOrCreateSystemManaged<BridgeGridBuilderSystem>().UnfinishedJobs);
++                record.status = "running";
++
++                SaveInfo saveInfo = menu.GetSaveInfo(autoSave: false);
++                // The save pipeline requires a preview texture (null crashes it) —
++                // capture one exactly like AutoSaveSystem does.
++                preview = Game.UI.ScreenCaptureHelper.CreateRenderTarget("PreviewSaveGame-CS2MCP", 680, 383);
++                Game.UI.ScreenCaptureHelper.CaptureScreenshot(UnityEngine.Camera.main, preview, new MenuHelpers.SaveGamePreviewSettings());
++                if (!await GameManager.instance.Save(record.name, saveInfo, AssetDatabase.user, preview))
++                {
++                    throw new InvalidOperationException("the game did not write the save (its log has the reason; often too little disk space)");
++                }
++                m_System.CheckpointSaved(captured, city);
++                record.status = "completed";
++            }
++            catch (Exception e)
++            {
++                Mod.Log.Warn($"saving '{record.name}' failed: {e}");
++                record.error = e.Message;
++                record.status = "failed";
++            }
++            finally
++            {
++                if (preview != null) UnityEngine.Object.Destroy(preview);
++                finished.TrySetResult(true);
++            }
++        }
++
++        /// <summary>与游戏存档时查找待覆盖文件用的是同一个判断。</summary>
++        private static bool LocalSaveExists(string name)
++        {
++            return AssetDatabase.user.Exists<PackageAsset>(SaveHelpers.GetAssetDataPath<SaveGameMetadata>(AssetDatabase.user, name), out _);
++        }
++
+         private BridgeResponse GetTilesInfo()
+         {
+             if (!TryGetCity(out _, out BridgeResponse error))
+diff --git a/CS2MCP.Bridge/RequestHandlers.Popups.cs b/CS2MCP.Bridge/RequestHandlers.Popups.cs
+index 3ef368ff5a8c16f7273b8c0f5ad311c741e98f61..dd9acaf5fb464111f3aa0f606bf5d1166a13d56e 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Popups.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Popups.cs
+@@ -1,6 +1,7 @@
+ using System;
+ using System.Collections;
+ using System.Reflection;
++using Game.SceneFlow;
+ using Game.Settings;
+ using Game.UI.InGame;
+ using Unity.Entities;
+@@ -83,6 +84,34 @@ namespace CS2MCP
+             return null;
+         }
+ 
++        /// <summary>
++        /// 弹窗或失焦时界面会记下“原来在跑”，解除后自动恢复速度；错误对话框另存一份速度，关闭时写回，
++        /// 换城也不清。读档后的暂停必须把两处都清掉。
++        /// </summary>
++        internal void ForgetForcedPause()
++        {
++            TimeUISystem time = World.GetExistingSystemManaged<TimeUISystem>();
++            FieldInfo resume = typeof(TimeUISystem).GetField("m_UnpausedBeforeForcedPause", BindingFlags.Instance | BindingFlags.NonPublic);
++            if (time == null || resume == null)
++            {
++                Mod.Log.Warn("cannot clear the forced-pause memory; the city may resume when a popup closes or the window regains focus");
++            }
++            else
++            {
++                resume.SetValue(time, false);
++            }
++
++            object appBindings = GetProp(GetProp(GameManager.instance, "userInterface"), "appBindings");
++            object errors = GetPrivateField(appBindings, "m_ErrorDialogManager");
++            FieldInfo cached = errors?.GetType().GetField("m_CachedSimulationSpeed", kPrivate);
++            if (cached == null)
++            {
++                Mod.Log.Warn("cannot clear the speed remembered by the error dialog; the city may resume when an error dialog closes");
++                return;
++            }
++            cached.SetValue(errors, 0f);
++        }
++
+         /// <summary>
+         /// Closes every pending blocking popup the same way its own button does.
+         /// Returns how many were dismissed. Safe to call every frame.
+diff --git a/CS2MCP.Bridge/RequestHandlers.Session.cs b/CS2MCP.Bridge/RequestHandlers.Session.cs
+index b8860be4394cc3ca64580a11b1ce96b6a5ee25df..11fc42bcfca1a997d95a06d1810b0d9a96e60d7b 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Session.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Session.cs
+@@ -1,22 +1,41 @@
+ using System;
+ using System.Collections.Generic;
++using System.Globalization;
+ using System.Reflection;
++using Colossal.IO.AssetDatabase;
++using Game;
+ using Game.Assets;
++using Game.City;
++using Game.PSI;
+ using Game.SceneFlow;
++using Game.Simulation;
+ using Game.UI.Menu;
+ 
+ namespace CS2MCP
+ {
+     /// <summary>
+-    /// List maps / saves, start a new game, load a save.
++    /// List maps / saves, start a new game, load a rollback slot.
+     /// Uses the same MenuUISystem entry points as the main menu UI, so the game runs its
+     /// normal flow. Cheat options (unlimited money, unlock all, unlock all map tiles) are
+-    /// always forced off for new games and refused for loads.
++    /// always forced off for new games; a loaded slot keeps the options it was saved with.
+     /// </summary>
+     public sealed partial class RequestHandlers
+     {
+         private static readonly string[] kCheatOptions = { "unlimitedMoney", "unlockAll", "unlockMapTiles" };
+ 
++        /// <summary>字段名就是 /state.session.lastSave 的键名。</summary>
++        private sealed class SaveRecord
++        {
++            public string name;
++            public string status;
++            public uint? frameIndex;
++            public string startedAt;
++            public string error;
++        }
++
++        private SaveRecord m_LastSave;
++        private object m_LastLoad;
++
+         private MenuUISystem Menu => World.GetExistingSystemManaged<MenuUISystem>();
+ 
+         private static T ReadBinding<T>(object owner, string field) where T : class
+@@ -100,16 +119,62 @@ namespace CS2MCP
+                     mapName = s.mapName,
+                     population = s.population,
+                     money = s.money,
+-                    lastModified = s.lastModified.ToString("o"),
++                    lastModified = SavedAt(s),
+                     autoSave = s.autoSave,
+                     gameMode = s.gameMode,
+                     locked = s.locked,
+                     options = s.options,
++                    local = IsLocal(s),
++                    valid = IsLoadable(s),
++                    sessionGuid = s.sessionGuid.ToString(),
++                    simulationDate = new { s.simulationDate.year, s.simulationDate.month, s.simulationDate.hour, s.simulationDate.minute },
+                 });
+             }
+             return BridgeResponse.Json(new { count = list.Count, saves = list });
+         }
+ 
++        private static bool IsLocal(SaveInfo save)
++        {
++            return save.metaData != null && save.metaData.database == AssetDatabase.user;
++        }
++
++        /// <summary>
++        /// 刚存完时 SaveInfo.lastModified 还是打包前的时间，重启游戏后才变成文件时间。
++        /// 直接读文件时间，前后才一致，读档核对才不会误拒。
++        /// </summary>
++        private static string SavedAt(SaveInfo save)
++        {
++            DateTime time = save.lastModified;
++            if (IsLocal(save))
++            {
++                SourceMeta file = save.metaData.GetMeta();
++                if (file.persistent) time = file.lastWriteTime.ToLocalTime();
++            }
++            return time.ToString("o", CultureInfo.InvariantCulture);
++        }
++
++        /// <summary>游戏的有效标记不看文件是否还在；文件已删时读档会改掉城市设置却读不出来。</summary>
++        private static bool IsLoadable(SaveInfo save)
++        {
++            return save.metaData != null && save.metaData.isValidSaveGame && (!IsLocal(save) || save.metaData.GetMeta().persistent);
++        }
++
++        private object DescribeSession(bool inGame)
++        {
++            CityConfigurationSystem city = inGame ? World.GetOrCreateSystemManaged<CityConfigurationSystem>() : null;
++            return new
++            {
++                loadGeneration = m_System.LoadGeneration,
++                loadedFrameIndex = inGame ? m_System.LoadedFrameIndex : (uint?)null,
++                instigatorGuid = m_System.LastInstigatorGuid,
++                sessionGuid = inGame ? Telemetry.GetCurrentSession().ToString() : null,
++                options = city == null ? null : new { city.unlimitedMoney, city.unlockAll, city.unlockMapTiles },
++                editsSinceCheckpoint = inGame ? m_System.EditsSinceCheckpoint : (int?)null,
++                lastSave = m_LastSave,
++                lastLoad = m_LastLoad,
++            };
++        }
++
+         private BridgeResponse ListThemes()
+         {
+             MenuUISystem menu = Menu;
+@@ -177,51 +242,87 @@ namespace CS2MCP
+             });
+         }
+ 
++        /// <summary>
++        /// 丢弃当前进度读回一个回滚槽。调用方必须说清要读的是哪一份、丢弃的是哪一刻，任何一项对不上都不读。
++        /// </summary>
+         private BridgeResponse LoadGameSave(BridgeRequest request)
+         {
+             MenuUISystem menu = Menu;
+-            if (menu == null)
++            GameManager manager = GameManager.instance;
++            if (menu == null || manager == null)
+             {
+                 return BridgeResponse.Error(503, "menu system unavailable");
+             }
+-            if (GameManager.instance == null || GameManager.instance.isGameLoading)
++            List<SaveInfo> saves = ReadBinding<List<SaveInfo>>(menu, "m_SavesBinding");
++            if (saves == null)
+             {
+-                return BridgeResponse.Error(409, "game is loading");
++                return BridgeResponse.Error(503, "save list not available");
+             }
+-            if (!request.Query.TryGetValue("saveId", out string saveId) || string.IsNullOrEmpty(saveId))
++            request.Query.TryGetValue("slot", out string slot);
++            request.Query.TryGetValue("expectSavedAt", out string expectSavedAt);
++            request.Query.TryGetValue("expectSession", out string expectSession);
++            bool hasFrame = request.Query.TryGetValue("expectFrame", out string rawFrame)
++                & uint.TryParse(rawFrame, NumberStyles.None, CultureInfo.InvariantCulture, out uint expectFrame);
++            bool hasEdits = request.Query.TryGetValue("expectEdits", out string rawEdits)
++                & int.TryParse(rawEdits, NumberStyles.None, CultureInfo.InvariantCulture, out int expectEdits);
++
++            List<SaveInfo> matches = saves.FindAll(s => IsLocal(s) && s.displayName == slot);
++            SaveInfo save = matches.Count == 1 ? matches[0] : null;
++            bool ready = manager.state == GameManager.State.WorldReady;
++            var facts = new SessionRules.LoadFacts
+             {
+-                return BridgeResponse.Error(400, "saveId is required (see /game/saves)");
+-            }
+-            List<SaveInfo> saves = ReadBinding<List<SaveInfo>>(menu, "m_SavesBinding");
+-            SaveInfo save = saves?.Find(s => s.id == saveId);
+-            if (save == null)
++                Matches = matches.Count,
++                ExpectSavedAt = expectSavedAt,
++                ExpectSession = expectSession,
++                ExpectFrame = hasFrame ? expectFrame : (uint?)null,
++                ExpectEdits = hasEdits ? expectEdits : (int?)null,
++                MainMenu = ready && manager.gameMode == GameMode.MainMenu,
++                CityLoaded = ready && TryGetCity(out _, out _),
++                CurrentSession = Telemetry.GetCurrentSession().ToString(),
++                CurrentFrame = World.GetOrCreateSystemManaged<SimulationSystem>().frameIndex,
++                CurrentEdits = m_System.EditsSinceCheckpoint,
++            };
++            facts.Idle = facts.CityLoaded ? TerraformMayWrite() : !m_BridgeSaves.Exists(task => !task.IsCompleted);
++            if (save != null)
+             {
+-                return BridgeResponse.Error(404, "save not found: " + saveId);
++                facts.Valid = IsLoadable(save);
++                facts.HasAllOptions = SessionRules.HasAllOptions(save.options?.Keys);
++                facts.SavedAt = SavedAt(save);
++                facts.SaveSession = save.sessionGuid.ToString();
+             }
+-            var options = save.options != null ? new Dictionary<string, bool>(save.options) : new Dictionary<string, bool>();
+-            foreach (string cheat in kCheatOptions)
++            int status = SessionRules.RefuseLoad(slot, facts, out string refusal);
++            if (status != 0)
+             {
+-                if (options.TryGetValue(cheat, out bool on) && on)
+-                {
+-                    return BridgeResponse.Error(403, "save uses cheat option '" + cheat + "'; refusing to load");
+-                }
+-                options[cheat] = false;
++                return BridgeResponse.Error(status, refusal);
+             }
++
+             var args = new MenuUISystem.LoadGameArgs
+             {
+-                saveId = saveId,
++                saveId = save.id,
+                 cityName = save.cityName,
+-                options = options,
++                options = new Dictionary<string, bool>(save.options),
+                 gameMode = save.gameMode,
+             };
+-            CallMenu(menu, "SafeLoadGame", args, true);
++            string guid = save.metaData.id.guid.ToString();
++            int generation = m_System.LoadGeneration;
++            CallMenu(menu, "SafeLoadGame", args, false);
++            // 队列忙时游戏不报错就丢弃请求；真开始时，加载状态在这次调用里已经置位。
++            if (!manager.isGameLoading)
++            {
++                return BridgeResponse.Error(409, "load did not start (another save or load is running); nothing was loaded");
++            }
++            m_System.PauseWhenLoaded();
++            m_LastLoad = new { slot, guid, startedGeneration = generation };
+             return BridgeResponse.Json(new
+             {
+                 loading = true,
+-                saveId,
+-                name = save.displayName,
+-                cityName = save.cityName,
+-                note = "loading runs asynchronously; poll /state until cityLoaded=true and isLoading=false",
++                slot,
++                savedAt = facts.SavedAt,
++                fromFrame = facts.CityLoaded ? facts.CurrentFrame : (uint?)null,
++                loadGeneration = generation,
++                note = "poll /ping until isLoading=false and loadGeneration has increased, then check /state.session; the city is left paused. " +
++                    "expectEdits covers only edits made through the bridge: changes the player made by hand are not seen, " +
++                    "and an unchanged frame does not mean there was no unsaved construction",
+             });
+         }
+     }
+diff --git a/CS2MCP.Bridge/RequestHandlers.Terraform.cs b/CS2MCP.Bridge/RequestHandlers.Terraform.cs
+index 7894bd180b568ef36c5513531ae6c3257428e701..d7936bbf52f175b9b32ae7bc56edeb39eba5e7bb 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Terraform.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Terraform.cs
+@@ -142,7 +142,7 @@ namespace CS2MCP
+             city = Entity.Null;
+             GameManager manager = GameManager.instance;
+             return m_System.BridgeIsRunning && request.TerrainCityGeneration == m_System.TerrainCityGeneration
+-                && manager != null && !manager.isGameLoading && manager.state == GameManager.State.WorldReady
++                && manager != null && !m_System.IsLoading && manager.state == GameManager.State.WorldReady
+                 && TryGetCity(out city, out _);
+         }
+ 
+diff --git a/CS2MCP.Bridge/RequestHandlers.cs b/CS2MCP.Bridge/RequestHandlers.cs
+index 1827ee1326089a02f9b1b09522dc02ccba64f199..18305a087854b092b78e6073118685bfdc190100 100644
+--- a/CS2MCP.Bridge/RequestHandlers.cs
++++ b/CS2MCP.Bridge/RequestHandlers.cs
+@@ -49,10 +49,15 @@ namespace CS2MCP
+ 
+         public BridgeResponse Handle(BridgeRequest request)
+         {
+-            if (TerraformActive && HttpBridgeServer.IsMutatingPath(request.Path))
++            bool mutating = HttpBridgeServer.IsMutatingPath(request.Path);
++            if (TerraformActive && mutating)
+                 return BridgeResponse.Error(409, "a terrain operation owns the bridge write slot");
+ 
+-            if (HttpBridgeServer.IsMutatingPath(request.Path)
++            string refusal = SessionRules.RefuseRequest(request.Path, request.Path == HttpBridgeServer.TerraformPath, mutating,
++                m_System.IsLoading, request.TerrainCityGeneration, m_System.TerrainCityGeneration);
++            if (refusal != null) return BridgeResponse.Error(409, refusal);
++
++            if (mutating
+                 && !PreviewVerdict.ValidDryRun(request.Query.TryGetValue("dryRun", out string rawDryRun), rawDryRun))
+             {
+                 return BridgeResponse.Error(400, "dryRun must be true or false; nothing was changed");
+@@ -292,10 +297,11 @@ namespace CS2MCP
+             return BridgeResponse.Json(new
+             {
+                 gameMode = manager != null ? manager.gameMode.ToString() : "Unknown",
+-                isLoading = manager != null && manager.isGameLoading,
++                isLoading = m_System.IsLoading,
+                 cityLoaded = inGame,
+                 cityName,
+                 simulation,
++                session = DescribeSession(inGame),
+             });
+         }
+ 
+diff --git a/CS2MCP.Bridge/SessionRules.cs b/CS2MCP.Bridge/SessionRules.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d3da6bbd81d4daf266784229e802f6b2c03d7203
+--- /dev/null
++++ b/CS2MCP.Bridge/SessionRules.cs
+@@ -0,0 +1,157 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++
++namespace CS2MCP
++{
++    /// <summary>
++    /// 存档、读档和换城的放行规则。只用基本类型，离线回归脚本直接编译本文件。
++    /// </summary>
++    public static class SessionRules
++    {
++        /// <summary>桥只读这几个档，也只有这几个名字允许覆盖。</summary>
++        public static readonly string[] ManagedSlots =
++        {
++            "pre_wo_slot_1", "pre_wo_slot_2", "pre_wo_slot_3", "pre_wo_slot_4", "pre_wo_slot_5", "pre_restore_hold",
++        };
++
++        private static readonly string[] kOptions = { "leftHandTraffic", "naturalDisasters", "unlockAll", "unlimitedMoney", "unlockMapTiles" };
++
++        public struct LoadFacts
++        {
++            /// <summary>本地存档库里叫这个名字的存档数。</summary>
++            public int Matches;
++            public bool Valid;
++            public bool HasAllOptions;
++            public string SavedAt;
++            public string SaveSession;
++            public string ExpectSavedAt;
++            public string ExpectSession;
++            public uint? ExpectFrame;
++            public int? ExpectEdits;
++            public bool MainMenu;
++            public bool CityLoaded;
++            public string CurrentSession;
++            public uint CurrentFrame;
++            public int CurrentEdits;
++            /// <summary>城市已暂停，没有工具、预演、定时运行或存档在进行。</summary>
++            public bool Idle;
++        }
++
++        public struct EditFacts
++        {
++            public string Path;
++            public bool Mutating;
++            public bool Preview;
++            public bool DryRun;
++            /// <summary>地形请求的 dryRun 在请求体里，路由层看不到。</summary>
++            public bool Terraform;
++            public bool HasRate;
++            /// <summary>处理函数已把操作交给游戏工具，稍后才有结果。</summary>
++            public bool HandedToGame;
++            public int Status;
++        }
++
++        /// <summary>
++        /// 这次请求算不算一次对城市的写操作。交给游戏工具后无论回执如何都算，因为中断或收尾出错时改动可能已经落地；
++        /// 多算只会让调用方重读一次状态，少算会让读档悄悄丢掉施工。
++        /// </summary>
++        public static bool CountsAsEdit(EditFacts f)
++        {
++            if (!f.Mutating || f.Preview || f.DryRun) return false;
++            if (f.Path.StartsWith("/camera/", StringComparison.Ordinal) || f.Path.StartsWith("/ui/", StringComparison.Ordinal)
++                || f.Path.StartsWith("/sim/", StringComparison.Ordinal) || f.Path.StartsWith("/game/", StringComparison.Ordinal)
++                || f.Path == "/build/grid/cancel") return false;
++            // 不带 rate 时只是查询税率。
++            if (f.Path == "/city/taxes/resource" && !f.HasRate) return false;
++            if (f.HandedToGame) return true;
++            // 地形的即时成功只可能是 dryRun；500 是处理中途抛出的异常，改动可能已做了一部分。
++            return !f.Terraform && ((f.Status >= 200 && f.Status < 300) || f.Status == 500);
++        }
++
++        /// <summary>存档开始时已经落地的写操作数。批量路网提交时就计了数，没铺完的不能算进这份存档。</summary>
++        public static int EditsCaptured(int edits, int unfinishedGridJobs)
++        {
++            return Math.Max(0, edits - unfinishedGridJobs);
++        }
++
++        public static bool IsManagedSlot(string name)
++        {
++            return Array.IndexOf(ManagedSlots, name) >= 0;
++        }
++
++        /// <summary>缺项时游戏会沿用上一次读档留下的值，所以五项必须齐全。</summary>
++        public static bool HasAllOptions(ICollection<string> names)
++        {
++            return names != null && kOptions.All(names.Contains);
++        }
++
++        /// <summary>
++        /// 加载中只答状态；换城前排队的写请求不能落到新城市。地形请求有自己的中断回执，不在这里拦。
++        /// </summary>
++        public static string RefuseRequest(string path, bool terraform, bool mutating, bool loading, long queuedIn, long current)
++        {
++            if (terraform) return null;
++            if (loading && path != "/state") return "game is loading; nothing was changed";
++            return mutating && queuedIn != current
++                ? "the city changed after this request was queued; nothing was changed, read back before sending it again"
++                : null;
++        }
++
++        /// <summary>返回 0 表示可以存，否则是 HTTP 状态码。exists 按游戏自己的规则判断，不区分大小写。</summary>
++        public static int RefuseSave(string name, bool exists, out string error)
++        {
++            error = null;
++            if (IsManagedSlot(name)) return 0;
++            if (ManagedSlots.Contains(name, StringComparer.OrdinalIgnoreCase))
++            {
++                error = $"'{name}' differs from a rollback slot only in letter case and would share its file; nothing was saved";
++                return 400;
++            }
++            if (!exists) return 0;
++            error = $"a save named '{name}' already exists and is not overwritten; choose another name";
++            return 409;
++        }
++
++        /// <summary>返回 0 表示可以读档，否则是 HTTP 状态码。</summary>
++        public static int RefuseLoad(string slot, LoadFacts f, out string error)
++        {
++            int status = Refuse(slot, f, out string reason);
++            error = reason == null ? null : reason + "; nothing was loaded";
++            return status;
++        }
++
++        private static int Refuse(string slot, LoadFacts f, out string error)
++        {
++            error = null;
++            if (!IsManagedSlot(slot)) error = "slot must be pre_wo_slot_1..5 or pre_restore_hold";
++            else if (string.IsNullOrEmpty(f.ExpectSavedAt) || string.IsNullOrEmpty(f.ExpectSession)) error = "expectSavedAt and expectSession are required (see /game/saves)";
++            else if (f.CityLoaded && f.ExpectFrame == null) error = "expectFrame is required while a city is loaded (see /state)";
++            else if (f.CityLoaded && f.ExpectEdits == null) error = "expectEdits is required while a city is loaded (see session.editsSinceCheckpoint in /state)";
++            if (error != null) return 400;
++
++            if (f.Matches == 0)
++            {
++                error = $"no local save named {slot}";
++                return 404;
++            }
++            if (f.Matches > 1) error = $"{f.Matches} local saves are named {slot}";
++            else if (!f.Valid) error = $"{slot} is not a valid save file";
++            else if (!f.HasAllOptions) error = $"{slot} does not record all game options";
++            else if (f.SavedAt != f.ExpectSavedAt) error = $"{slot} was saved at {f.SavedAt}, not at expectSavedAt";
++            else if (!SameSession(f.SaveSession, f.ExpectSession)) error = $"{slot} does not belong to expectSession";
++            else if (!f.MainMenu && !f.CityLoaded) error = "a save can be loaded only from the main menu or from a loaded city";
++            else if (f.CityLoaded && !SameSession(f.CurrentSession, f.SaveSession)) error = $"{slot} belongs to another city than the loaded one";
++            else if (f.CityLoaded && f.CurrentFrame != f.ExpectFrame) error = $"the city is at frame {f.CurrentFrame}, not at expectFrame";
++            else if (f.CityLoaded && f.CurrentEdits != f.ExpectEdits) error = $"the bridge has made {f.CurrentEdits} edits since the last save or load, not expectEdits";
++            else if (!f.Idle) error = "loading needs a paused city, the default tool, and no preview, build, timed run or save in progress";
++            return error == null ? 0 : 409;
++        }
++
++        /// <summary>空的血统号证明不了是同一座城市。</summary>
++        private static bool SameSession(string a, string b)
++        {
++            return Guid.TryParse(a, out Guid left) && Guid.TryParse(b, out Guid right) && left == right && left != Guid.Empty;
++        }
++    }
++}
+diff --git a/README.CHS.md b/README.CHS.md
+index 68a46c22f3615db9865f5f234d77a1919519f666..ed1e86803e4a781ee72dd4361e1ce93957128070 100644
+--- a/README.CHS.md
++++ b/README.CHS.md
+@@ -31,8 +31,11 @@ Cities: Skylines II
+ ## 构建与安装
+ 
+ ```powershell
+-# 1. 编译游戏内 Mod（构建后自动部署到游戏的本地 Mods 目录）
+-dotnet build CS2MCP.Bridge\CS2MCP.Bridge.csproj
++# 1. 编译游戏内 Mod（只编译，不会复制到游戏目录）
++dotnet build CS2MCP.Bridge\CS2MCP.Bridge.csproj -c Release
++
++#    要安装时先关闭游戏，再显式要求部署；这会替换游戏里现有的 DLL
++dotnet build CS2MCP.Bridge\CS2MCP.Bridge.csproj -c Release -p:DeployToGame=true
+ 
+ # 2. 构建 MCP server
+ cd mcp-server
+@@ -40,7 +43,7 @@ npm install
+ npm run build
+ ```
+ 
+-Mod 会部署到 `%USERPROFILE%\AppData\LocalLow\Colossal Order\Cities Skylines II\Mods\CS2MCP\`，游戏启动时自动加载，无需发布到 Paradox Mods。想临时禁用：把该文件夹改名为 `.CS2MCP`。
++带 `-p:DeployToGame=true` 时，Mod 会复制到 `%USERPROFILE%\AppData\LocalLow\Colossal Order\Cities Skylines II\Mods\CS2MCP\`，游戏启动时自动加载，无需发布到 Paradox Mods。想临时禁用：把该文件夹改名为 `.CS2MCP`。
+ 
+ ### 游戏路径配置
+ 
+diff --git a/README.md b/README.md
+index 875fd0f16e41e8b64260cdf61701addaef944181..c5ad7df6dcd510b2ee1f67d5e1cdc0044748688a 100644
+--- a/README.md
++++ b/README.md
+@@ -31,8 +31,11 @@ Cities: Skylines II
+ ## Build & Install
+ 
+ ```powershell
+-# 1. Build the in-game mod (auto-deploys to the game's local Mods folder)
+-dotnet build CS2MCP.Bridge\CS2MCP.Bridge.csproj
++# 1. Build the in-game mod (nothing is copied into the game)
++dotnet build CS2MCP.Bridge\CS2MCP.Bridge.csproj -c Release
++
++#    To install it, close the game and ask for deployment explicitly; this replaces the installed DLL
++dotnet build CS2MCP.Bridge\CS2MCP.Bridge.csproj -c Release -p:DeployToGame=true
+ 
+ # 2. Build the MCP server
+ cd mcp-server
+@@ -40,7 +43,7 @@ npm install
+ npm run build
+ ```
+ 
+-The mod deploys to `%USERPROFILE%\AppData\LocalLow\Colossal Order\Cities Skylines II\Mods\CS2MCP\` and loads automatically on game start — no Paradox Mods publishing required. To disable it temporarily, rename the folder to `.CS2MCP`.
++With `-p:DeployToGame=true` the mod is copied to `%USERPROFILE%\AppData\LocalLow\Colossal Order\Cities Skylines II\Mods\CS2MCP\`; the game loads it automatically on start — no Paradox Mods publishing required. To disable it temporarily, rename the folder to `.CS2MCP`.
+ 
+ ### Game path configuration
+ 
+diff --git a/mcp-server/src/index.ts b/mcp-server/src/index.ts
+index 50c88e23a7171eb85c5cca72da8d81f57074e011..e66a77d9a055912d8ad3ec5d981e52213dce2730 100644
+--- a/mcp-server/src/index.ts
++++ b/mcp-server/src/index.ts
+@@ -160,7 +160,10 @@ server.registerTool(
+       "Get the current game state: game mode, whether a city is loaded, city name, " +
+       "simulation pause/speed and the in-game date/time. simulation.forcedPause is 'popup' while a blocking " +
+       "milestone/signature dialog holds the game at speed 0 (close it with cs2_dismiss_popups) and " +
+-      "'unfocused' while the game window lacks focus.",
++      "'unfocused' while the game window lacks focus. session tells which save the city came from: loadGeneration " +
++      "(goes up with every finished load), loadedFrameIndex, sessionGuid (the same for all saves of one city), options, " +
++      "editsSinceCheckpoint (edits made through this bridge since its last finished save or any load; the player's own changes are not seen), " +
++      "and lastSave/lastLoad as performed by this bridge.",
+     inputSchema: {},
+   },
+   async () => {
+@@ -1103,8 +1106,10 @@ server.registerTool(
+   {
+     title: "Save the game",
+     description:
+-      "Trigger a manual save (asynchronous). Use before large construction batches as a safety net. " +
+-      "Default name is timestamped 'CS2MCP ...'.",
++      "Trigger a manual save. It waits for a running autosave, then runs asynchronously and may still fail: it is " +
++      "done only when cs2_game_state reports session.lastSave.status=completed. Use before large construction batches " +
++      "as a safety net. Default name is timestamped 'CS2MCP ...'. The name of an existing save is refused, never " +
++      "overwritten; pre_wo_slot_* and pre_restore_hold belong to scripts/rollback_slots.py, do not use them here.",
+     inputSchema: {
+       name: z.string().optional().describe("Save name (default: timestamped)"),
+     },
+@@ -1120,6 +1125,34 @@ server.registerTool(
+   },
+ );
+ 
++/** Must match ManagedSlots in CS2MCP.Bridge/SessionRules.cs. */
++const ROLLBACK_SLOTS = ["pre_wo_slot_1", "pre_wo_slot_2", "pre_wo_slot_3", "pre_wo_slot_4", "pre_wo_slot_5", "pre_restore_hold"];
++
++server.registerTool(
++  "cs2_list_saves",
++  {
++    title: "List saves",
++    description:
++      "Saves the game knows, with id, city name, lastModified, population, money, in-game date, options (unlimited " +
++      "money, unlocks), sessionGuid (the same for all saves of one city), local and valid. By default only the local " +
++      "rollback slots pre_wo_slot_1..5 and pre_restore_hold are listed and hiddenCount says how many others exist. " +
++      "Read-only; loading a slot goes through scripts/rollback_slots.py.",
++    inputSchema: {
++      slotsOnly: z.boolean().optional().describe("false also lists the player's own saves, including other cities (default true)"),
++    },
++    annotations: { readOnlyHint: true },
++  },
++  async ({ slotsOnly = true }) => {
++    try {
++      const { saves } = (await bridgeJson("/game/saves")) as { saves: { name: string; local?: boolean }[] };
++      const listed = slotsOnly ? saves.filter((s) => s.local !== false && ROLLBACK_SLOTS.includes(s.name)) : saves;
++      return jsonResult({ slotsOnly, count: listed.length, hiddenCount: saves.length - listed.length, saves: listed });
++    } catch (err) {
++      return errorResult(err);
++    }
++  },
++);
++
+ registerJsonTool(
+   "cs2_tiles_info",
+   "Get map tile info",
+diff --git a/mcp-server/test/bridge-tools.test.mjs b/mcp-server/test/bridge-tools.test.mjs
+index 5faa2a2eb842539b84482d117eb68ccfa48b11ad..2a931c1ad4147a99d86dcb5d21ab712bdb1cba5a 100644
+--- a/mcp-server/test/bridge-tools.test.mjs
++++ b/mcp-server/test/bridge-tools.test.mjs
+@@ -1,6 +1,7 @@
+ import test from "node:test";
+ import assert from "node:assert/strict";
+ import http from "node:http";
++import { readFile } from "node:fs/promises";
+ import { fileURLToPath } from "node:url";
+ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+@@ -247,3 +248,25 @@ test("interchange prefabs are searchable and curve points are described as contr
+   const graph = (await client.listTools()).tools.find((tool) => tool.name === "cs2_road_graph");
+   assert.match(graph.description, /native/);
+ });
++
++test("listing saves is read-only and shows only the local rollback slots by default", async (t) => {
++  const saves = [
++    { name: "pre_wo_slot_2", local: true }, { name: "pre_restore_hold", local: true },
++    { name: "pre_wo_slot_2", local: false }, { name: "My Other City", local: true },
++  ];
++  const { client, requests } = await openBridge(t, () => [200, { count: saves.length, saves }]);
++  const list = async (args) => JSON.parse((await client.callTool({ name: "cs2_list_saves", arguments: args })).content[0].text);
++
++  assert.deepEqual(await list({}), { slotsOnly: true, count: 2, hiddenCount: 2, saves: saves.slice(0, 2) });
++  assert.deepEqual((await list({ slotsOnly: false })).saves, saves);
++  assert.deepEqual(requests.map(({ method, url }) => `${method} ${url.pathname}`), ["GET /game/saves", "GET /game/saves"]);
++
++  const tool = (await client.listTools()).tools.find(({ name }) => name === "cs2_list_saves");
++  assert.equal(tool.annotations.readOnlyHint, true);
++  const rules = await readFile(new URL("../../CS2MCP.Bridge/SessionRules.cs", import.meta.url), "utf8");
++  const managed = rules.match(/ManagedSlots =\s*\{([^}]*)\}/)[1].match(/\w+/g);
++  const every = ["pre_wo_slot_1", "pre_wo_slot_2", "pre_wo_slot_3", "pre_wo_slot_4", "pre_wo_slot_5", "pre_restore_hold"];
++  assert.deepEqual(managed, every);
++  saves.splice(0, saves.length, ...every.map((name) => ({ name, local: true })));
++  assert.equal((await list({})).count, every.length);
++});
+diff --git a/mcp-server/test/terraform-tool.test.mjs b/mcp-server/test/terraform-tool.test.mjs
+index bbd9f97a095635712df5404361846bf25588dcad..25b261017935b085bd76998bcdca1a27c9c8b0c6 100644
+--- a/mcp-server/test/terraform-tool.test.mjs
++++ b/mcp-server/test/terraform-tool.test.mjs
+@@ -46,7 +46,7 @@ test("terraform is a bounded write tool and dispatches only validated requests",
+   const { client, call, calls } = await openCandidate(t);
+   const { tools } = await client.listTools();
+   const tool = tools.find(({ name }) => name === "cs2_terraform");
+-  assert.equal(tools.length, 86);
++  assert.equal(tools.length, 87);
+   assert.equal(tool.annotations.readOnlyHint, false);
+   assert.equal(tool.annotations.destructiveHint, true);
+   assert.equal(tool.annotations.idempotentHint, false);
+diff --git a/tests/SessionRulesTests.cs b/tests/SessionRulesTests.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7852b36705d99f3ec162e455f2078d1c19874525
+--- /dev/null
++++ b/tests/SessionRulesTests.cs
+@@ -0,0 +1,114 @@
++using System;
++
++namespace CS2MCP
++{
++    public static class SessionRulesTests
++    {
++        private const string City = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
++        private const string OtherCity = "9b18906e-e9ca-4ef3-873e-3cb3eb44114d";
++        private const string Saved = "2026-12-22T10:00:00.1234567+08:00";
++
++        private static SessionRules.LoadFacts Loadable()
++        {
++            return new SessionRules.LoadFacts
++            {
++                Matches = 1, Valid = true, HasAllOptions = true, SavedAt = Saved, SaveSession = City,
++                ExpectSavedAt = Saved, ExpectSession = City, ExpectFrame = 81234, ExpectEdits = 3,
++                CityLoaded = true, CurrentSession = City, CurrentFrame = 81234, CurrentEdits = 3, Idle = true,
++            };
++        }
++
++        public static int Run()
++        {
++            int checks = 0;
++            Action<bool, string> check = (condition, message) =>
++            {
++                if (!condition) throw new Exception(message);
++                checks++;
++            };
++            Action<int, string, SessionRules.LoadFacts, string> load = (expected, slot, facts, message) =>
++            {
++                int actual = SessionRules.RefuseLoad(slot, facts, out string error);
++                if (actual != expected) throw new Exception(message + ": expected " + expected + ", got " + actual + " " + error);
++                if ((actual == 0) != (error == null)) throw new Exception(message + ": a refusal needs a reason and only a refusal has one");
++                checks++;
++            };
++
++            const string slot2 = "pre_wo_slot_2";
++            load(0, slot2, Loadable(), "a slot of the paused city at the expected frame");
++            load(0, "pre_restore_hold", Loadable(), "the hold save can be loaded back");
++            foreach (string bad in new[] { null, "", "pre_wo_slot_0", "pre_wo_slot_6", "PRE_WO_SLOT_2", " pre_wo_slot_2", "My City" })
++            {
++                load(400, bad, Loadable(), "slot '" + bad + "' is not managed");
++            }
++
++            var f = Loadable(); f.ExpectSavedAt = null; load(400, slot2, f, "expectSavedAt is required");
++            f = Loadable(); f.ExpectSession = ""; load(400, slot2, f, "expectSession is required");
++            f = Loadable(); f.ExpectFrame = null; load(400, slot2, f, "expectFrame is required in a loaded city");
++            f = Loadable(); f.ExpectEdits = null; load(400, slot2, f, "expectEdits is required in a loaded city");
++            f = Loadable(); f.Matches = 0; load(404, slot2, f, "missing slot");
++            f = Loadable(); f.Matches = 2; load(409, slot2, f, "ambiguous slot");
++            f = Loadable(); f.Valid = false; load(409, slot2, f, "file gone or unreadable");
++            f = Loadable(); f.HasAllOptions = false; load(409, slot2, f, "a missing option would inherit the last loaded value");
++            f = Loadable(); f.SavedAt = "2026-12-22T10:05:00.0000000+08:00"; load(409, slot2, f, "slot overwritten since it was recorded");
++            f = Loadable(); f.ExpectSession = OtherCity; load(409, slot2, f, "slot is not from the expected city");
++            f = Loadable(); f.SaveSession = f.ExpectSession = OtherCity; load(409, slot2, f, "slot of another city than the loaded one");
++            f = Loadable(); f.CurrentFrame++; load(409, slot2, f, "the city moved on after the caller looked");
++            f = Loadable(); f.CurrentEdits++; load(409, slot2, f, "something was built while paused, on the same frame");
++            f = Loadable(); f.CurrentEdits = 0; load(409, slot2, f, "a save finished after the caller looked");
++            f = Loadable(); f.Idle = false; load(409, slot2, f, "running, previewing, building or saving");
++            string empty = Guid.Empty.ToString();
++            f = Loadable(); f.SaveSession = f.ExpectSession = f.CurrentSession = empty; load(409, slot2, f, "empty city ids never match");
++
++            f = Loadable(); f.CityLoaded = false; f.MainMenu = true; f.ExpectFrame = null; f.ExpectEdits = null; f.CurrentSession = empty;
++            load(0, slot2, f, "from the main menu there is no progress to lose");
++            f.Idle = false; load(409, slot2, f, "main menu with an unfinished save");
++            f = Loadable(); f.CityLoaded = false; load(409, slot2, f, "editor or half-ready world");
++            load(400, slot2, default(SessionRules.LoadFacts), "missing facts never pass");
++
++            check(SessionRules.HasAllOptions(new[] { "leftHandTraffic", "naturalDisasters", "unlockAll", "unlimitedMoney", "unlockMapTiles" }), "all five options");
++            check(!SessionRules.HasAllOptions(new[] { "leftHandTraffic", "naturalDisasters", "unlockAll", "unlimitedMoney" })
++                && !SessionRules.HasAllOptions(null), "incomplete options");
++
++            string error;
++            check(SessionRules.RefuseSave("CS2MCP 2026-12-22 10-00-00", false, out error) == 0 && error == null, "a new name is saved");
++            check(SessionRules.RefuseSave("My City", true, out error) == 409 && error != null, "a player's save is never overwritten");
++            check(SessionRules.RefuseSave("pre_wo_slot_1", true, out error) == 0 && error == null, "slots rotate by overwriting");
++            check(SessionRules.RefuseSave("Pre_Wo_Slot_1", false, out error) == 400 && error != null, "a case variant would take the slot's file");
++
++            check(SessionRules.RefuseRequest("/build/road", false, true, false, 4, 4) == null, "a fresh write runs");
++            check(SessionRules.RefuseRequest("/build/road", false, true, false, 2, 4) != null, "a write queued for the previous city is dropped");
++            check(SessionRules.RefuseRequest("/city/overview", false, false, false, 2, 4) == null, "a read simply reports the current city");
++            check(SessionRules.RefuseRequest("/build/road", false, true, true, 4, 4) != null
++                && SessionRules.RefuseRequest("/city/overview", false, false, true, 4, 4) != null, "nothing but state is answered while loading");
++            check(SessionRules.RefuseRequest("/state", false, false, true, 2, 4) == null, "state answers while loading");
++            check(SessionRules.RefuseRequest("/build/terraform", true, true, true, 2, 4) == null, "terrain requests get their own receipt");
++
++            Func<string, int, SessionRules.EditFacts> sent = (path, status) =>
++                new SessionRules.EditFacts { Path = path, Mutating = true, Status = status, HandedToGame = status == 0 };
++            check(SessionRules.CountsAsEdit(sent("/build/road", 0)), "work handed to a game tool counts whatever its receipt says");
++            check(SessionRules.CountsAsEdit(sent("/city/taxes/set", 200)), "a setting applied at once counts");
++            check(SessionRules.CountsAsEdit(sent("/city/tiles/buy", 500)), "a write that threw may have changed something");
++            foreach (int refused in new[] { 400, 404, 409, 503 })
++            {
++                check(!SessionRules.CountsAsEdit(sent("/city/taxes/set", refused)), "a refused write does not count: " + refused);
++            }
++            foreach (string path in new[] { "/camera/set", "/ui/popups/dismiss", "/ui/popups/set", "/sim/control", "/sim/run", "/game/save", "/game/load", "/game/new", "/build/grid/cancel" })
++            {
++                check(!SessionRules.CountsAsEdit(sent(path, 200)), path + " does not edit the city");
++            }
++            var edit = sent("/build/road", 0); edit.Preview = true; check(!SessionRules.CountsAsEdit(edit), "a game-validated preview does not count");
++            edit = sent("/build/grid", 200); check(SessionRules.CountsAsEdit(edit), "a submitted grid job counts");
++            edit.DryRun = true; check(!SessionRules.CountsAsEdit(edit), "a planned grid does not count");
++            edit = sent("/build/terraform", 200); edit.Terraform = true; check(!SessionRules.CountsAsEdit(edit), "an immediate terrain receipt is a dry run");
++            edit = sent("/build/terraform", 0); edit.Terraform = true; check(SessionRules.CountsAsEdit(edit), "started terrain brushes count");
++            edit = sent("/city/taxes/resource", 200); check(!SessionRules.CountsAsEdit(edit), "reading a resource tax does not count");
++            edit.HasRate = true; check(SessionRules.CountsAsEdit(edit), "setting a resource tax counts");
++            edit = sent("/city/overview", 200); edit.Mutating = false; check(!SessionRules.CountsAsEdit(edit), "a read does not count");
++
++            check(SessionRules.EditsCaptured(4, 0) == 4 && SessionRules.EditsCaptured(4, 1) == 3 && SessionRules.EditsCaptured(0, 1) == 0,
++                "an unfinished grid job is not in the save");
++            return checks;
++        }
++    }
++}
+diff --git a/tests/bridge-regressions.ps1 b/tests/bridge-regressions.ps1
+index ba7b3b5655f25b9df9e0b772fad8a40a67b99dba..e312f64f5c594e26d3254ce6e3794de1b4a99795 100644
+--- a/tests/bridge-regressions.ps1
++++ b/tests/bridge-regressions.ps1
+@@ -4,9 +4,13 @@ Add-Type -Path @(
+     (Join-Path $taskRepo 'CS2MCP.Bridge/GridPlanValidation.cs'),
+     (Join-Path $PSScriptRoot 'GridPlanValidationTests.cs'),
+     (Join-Path $taskRepo 'CS2MCP.Bridge/PreviewVerdict.cs'),
+-    (Join-Path $PSScriptRoot 'PreviewVerdictTests.cs')
++    (Join-Path $PSScriptRoot 'PreviewVerdictTests.cs'),
++    (Join-Path $taskRepo 'CS2MCP.Bridge/SessionRules.cs'),
++    (Join-Path $PSScriptRoot 'SessionRulesTests.cs')
+ )
+ $taskChecks = [CS2MCP.GridPlanValidationTests]::Run()
+ Write-Output "$taskChecks grid planning regression checks passed."
+ $previewChecks = [CS2MCP.PreviewVerdictTests]::Run()
+ Write-Output "$previewChecks preview verdict regression checks passed."
++$sessionChecks = [CS2MCP.SessionRulesTests]::Run()
++Write-Output "$sessionChecks save and load rule checks passed."
