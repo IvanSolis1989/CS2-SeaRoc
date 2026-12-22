@@ -112,8 +112,10 @@ class CitySystemInputIntegrityTests(unittest.TestCase):
         electricity = source["services"]["electricity"]
         for generation, fulfilled, net_import, shortage in ((100, 40, 60, True), (0, 80, 80, False), (0, 0, 0, True)):
             with self.subTest(generation=generation, fulfilled=fulfilled, net_import=net_import):
-                electricity.update({"production": generation, "consumption": 80,
-                                    "fulfilledConsumption": fulfilled, "import": net_import, "export": 0})
+                # 桥返回游戏原始刻度，游戏界面按 10000 = 1 MW 显示。
+                electricity.update({"production": generation * 10_000, "consumption": 800_000,
+                                    "fulfilledConsumption": fulfilled * 10_000, "import": net_import * 10_000,
+                                    "export": 0})
                 result = audit_city_systems.audit(source, mode="unlimited", city_log=NO_CITY_LOG)
                 issues = {i["code"]: i for i in result["issues"]}
                 self.assertEqual("UTILITY_ELECTRICITY_CRITICAL" in issues, shortage)
@@ -127,7 +129,8 @@ class CitySystemInputIntegrityTests(unittest.TestCase):
 
     def test_systems_preserves_current_readings_when_growth_already_reported_shortage(self):
         source = json.loads(SOURCE_FIXTURE.read_text(encoding="utf-8"))
-        source["services"]["electricity"].update({"production": 100, "consumption": 80, "fulfilledConsumption": 40})
+        source["services"]["electricity"].update(
+            {"production": 1_000_000, "consumption": 800_000, "fulfilledConsumption": 400_000})
         result = audit_city_systems.audit(source, mode="unlimited", city_log=NO_CITY_LOG, report_current_electricity=False)
         self.assertNotIn("UTILITY_ELECTRICITY_CRITICAL", {i["code"] for i in result["issues"]})
         self.assertEqual(result["summary"]["electricity"]["current_supply"]["fulfilled"], 40)

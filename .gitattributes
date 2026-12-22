@@ -1,0 +1,2 @@
+# 补丁按字节锁定在 docs/upstream-lock.json，检出时不转换换行。
+*.patch -text

@@ -1,0 +1,300 @@
+"""采集器回归：用一座按真实端点上限应答的假桥，验证大城市能取全、取不全时如实阻断。"""
+import http.client
+import io
+import json
+import math
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import parse_qsl, urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import bridge_guard  # noqa: E402
+import capture_snapshot as cap  # noqa: E402
+import run_audit  # noqa: E402
+import validate_snapshot_schema as schema  # noqa: E402
+
+FIXTURE = Path(__file__).parent / "fixtures" / "source_aligned_sample.json"
+WORLD = {"worldMin": -7168, "worldMax": 7168}
+
+
+def ref(index):
+    return {"index": index, "version": 1}
+
+
+FACTS = {"schemaVersion": 1, "gameVersion": "1.7.0f1", "bridgeVersion": "test", "frameIndex": 5000, "sections": {}}
+
+
+class FakeBridge:
+    """按锁定源码的参数截断规则应答：limit 与 radius 会被夹到端点上限。
+
+    facts 给出 /city/facts 的应答时模拟候选桥，路网图同时认识 curves；为 None 时模拟旧桥。
+    """
+
+    def __init__(self, buildings=1800, roads=1300, stops=700, facts=None):
+        base = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        self.blocks, self.facts, self.frame, self.calls = base, facts, 5000, []
+        self.advance_frames, self.hidden_buildings, self.fail = 0, 0, {}
+        # 建筑集中在一小片市中心，外加零散的远郊，逼出多级细分。
+        self.buildings = [
+            {"entity": ref(10_000 + i), "prefab": "EU_ResidentialLow01_L1_2x2",
+             "position": self._spot(i, buildings, 700.0)} for i in range(buildings)]
+        self.roads = []
+        for i in range(roads):
+            p = self._spot(i, roads, 6800.0)
+            self.roads.append({"road": ref(50_000 + i), "prefab": "Small Road", "startNode": i, "endNode": i + 1,
+                               "start": {"x": p["x"], "y": 10.0, "z": p["z"]},
+                               "end": {"x": p["x"] + 40.0, "y": 10.0, "z": p["z"]},
+                               "length": 40, "partOfBuilding": False, "flowPercent": 90, "volume": 12})
+        self.stops = [{"entity": ref(90_000 + i), "type": "bus", "passenger": True, "cargo": False,
+                       "position": self._spot(i, stops, 5000.0), "prefab": "Bus Stop", "lines": []}
+                      for i in range(stops)]
+
+    @staticmethod
+    def _spot(i, n, spread):
+        angle, r = i * 2.399963, spread * math.sqrt((i + 0.5) / n)
+        return {"x": round(r * math.cos(angle), 2), "z": round(r * math.sin(angle), 2)}
+
+    @staticmethod
+    def _controls(road, bend=0.0):
+        """端点三等分处的贝塞尔控制点；bend 让中段向 +z 鼓出。"""
+        a, d = road["start"], road["end"]
+        return [value for t in (1 / 3, 2 / 3)
+                for value in (a["x"] + (d["x"] - a["x"]) * t, 10.0, a["z"] + (d["z"] - a["z"]) * t + bend)]
+
+    @staticmethod
+    def _near(items, at, q, max_radius):
+        if "x" not in q:
+            return items
+        x, z = float(q["x"]), float(q["z"])
+        radius = min(float(q["radius"]), max_radius)
+        return [i for i in items if math.hypot(at(i)[0] - x, at(i)[1] - z) <= radius]
+
+    def fetch(self, path, params):
+        q = {k: str(v) for k, v in params.items()}
+        self.calls.append((path, q))
+        if path in self.fail:
+            raise self.fail[path]
+        limit = int(q.get("limit", 100))
+        pos = lambda i: (i["position"]["x"], i["position"]["z"])  # noqa: E731
+        mid = lambda r: ((r["start"]["x"] + r["end"]["x"]) / 2, r["start"]["z"])  # noqa: E731
+        if path == "/state":
+            state = json.loads(json.dumps(self.blocks["state"]))
+            state["simulation"]["frameIndex"] = self.frame
+            self.frame += self.advance_frames
+            return state
+        if path == "/city/buildings":
+            items = self.buildings[:min(limit, 500)]
+            return {"totalMatches": len(self.buildings) + self.hidden_buildings, "returned": len(items),
+                    "buildings": items}
+        if path == "/city/buildings/near":
+            hits = self._near(self.buildings, pos, q, 1000.0)
+            return {"matched": len(hits), "buildings": hits[:min(limit, 300)]}
+        if path == "/city/roads":
+            hits = self._near(self.roads, mid, q, math.inf)[:]
+            page = [{"entity": r["road"], **{k: r[k] for k in ("prefab", "start", "end", "length")}}
+                    for r in hits[:min(limit, 500)]]
+            return {"totalMatches": len(hits), "returned": len(page), "roads": page}
+        if path == "/city/road-graph":
+            hits = self._near(self.roads, mid, q, 2000.0)
+            page = hits[:min(limit, 3000)]
+            nodes = [{"node": ref(i), "position": {"x": 0, "y": 0, "z": 0}, "roadsConnected": 1,
+                      "segmentsConnected": 1, "trafficLights": False} for r in page for i in (r["startNode"], r["endNode"])]
+            graph = {"area": {}, "roadsMatched": len(hits), "roads": page, "junctions": nodes, "note": "graph"}
+            if self.facts and q.get("curves") == "true":
+                graph["curves"] = [self._controls(r) for r in page]
+            return graph
+        if path == "/city/traffic":
+            return {**self.blocks["traffic"], "area": None, "roadsInArea": len(self.roads)}
+        if path == "/transit/stops":
+            hits = self._near(self.stops, pos, q, math.inf)
+            return {"totalMatches": len(hits), "returned": min(len(hits), limit), "stops": hits[:limit]}
+        if path == "/city/terrain":
+            return {"resolution": 16, **WORLD, "cellSize": 896.0, "heights": [10.0] * 256, "waterDepths": [0.0] * 256}
+        if path == "/city/gridmap":
+            return {"layer": q["layer"], "textureSize": 16, **WORLD, "cellSize": 896.0, "unit": "x", "values": [0] * 256}
+        if path == "/city/statistics":
+            return {"type": q["type"], "parameter": 0, "current": 3, "values": [3], "frames": [1]}
+        if path == "/city/facts":
+            if not self.facts:
+                raise cap.CaptureError("/city/facts: bridge returned HTTP 404")
+            return self.facts
+        block = {"/city/overview": "city_overview", "/city/budget": "budget", "/city/demand": "demand",
+                 "/city/services": "services", "/city/labor": "labor", "/city/zoning": "zoning",
+                 "/city/notifications": "notifications", "/city/vehicles": "vehicles",
+                 "/city/production": "production", "/city/resources": "resources", "/transit/lines": "transit_lines",
+                 "/city/taxes": "taxes", "/city/policies": "policies", "/city/service-budgets": "service_budgets",
+                 "/districts": "districts", "/city/tiles": "tiles_info", "/city/loan": "loan", "/city/fees": "fees",
+                 "/ui/popups": "popups"}[path]
+        return self.blocks[block]
+
+
+def run(bridge):
+    return cap.capture(save_id="save-1", run_id="run-1", revision="1", fetch=bridge.fetch)
+
+
+class CaptureSnapshotTests(unittest.TestCase):
+    def test_city_beyond_every_endpoint_cap_is_captured_whole(self):
+        bridge = FakeBridge()
+        snapshot, receipt = run(bridge)
+        self.assertEqual(receipt["problems"], [])
+        self.assertEqual(receipt["status"], "CAPTURED_FULL")
+        for block, items, expected in (("buildings", "buildings", bridge.buildings), ("roads", "roads", bridge.roads),
+                                       ("road_graph", "roads", bridge.roads), ("transit_stops", "stops", bridge.stops)):
+            field = "road" if block == "road_graph" else "entity"
+            source = "road" if block in ("roads", "road_graph") else "entity"
+            got = [i[field]["index"] for i in snapshot[block][items]]
+            self.assertEqual(sorted(got), sorted(i[source]["index"] for i in expected), block)
+        self.assertTrue(schema.validate(snapshot, scope="full")["full_city_coverage"])
+
+    def test_full_audit_accepts_the_captured_snapshot_as_whole_city(self):
+        snapshot, _ = run(FakeBridge())
+        with tempfile.TemporaryDirectory() as temp:
+            result = run_audit.run(data=snapshot, suite="full", mode_arg="finite", save_id="save-1",
+                                   synthetic=False, revision="1", state_profile=Path(temp) / "profile.json",
+                                   timeseries=Path(temp) / "none.jsonl", out_dir=temp)
+        self.assertEqual(result["sample_or_full"], "full")
+        self.assertTrue(result["pipeline_ok"])
+        self.assertNotIn("COVERAGE_NOT_FULL", result["build_blockers"])
+
+    def test_running_simulation_is_never_declared_complete(self):
+        bridge = FakeBridge(buildings=20, roads=20, stops=5)
+        bridge.advance_frames = 60
+        snapshot, receipt = run(bridge)
+        self.assertEqual(receipt["status"], "CAPTURED_INCOMPLETE")
+        self.assertIn("暂停", receipt["problems"][0])
+        self.assertFalse(schema.validate(snapshot, scope="full")["full_city_coverage"])
+
+    def test_missing_entities_and_failed_blocks_stay_visible(self):
+        short = FakeBridge()
+        short.hidden_buildings = 7
+        _, receipt = run(short)
+        self.assertEqual(receipt["status"], "CAPTURED_INCOMPLETE")
+        self.assertTrue(any("buildings.totalMatches=1807" in p for p in receipt["problems"]), receipt["problems"])
+
+        broken = FakeBridge(buildings=20, roads=20, stops=5)
+        broken.fail = {"/city/labor": cap.CaptureError("bridge returned HTTP 500"),
+                       "/city/loan": cap.CaptureError("bridge returned HTTP 500")}
+        snapshot, receipt = run(broken)
+        self.assertNotIn("labor", snapshot)
+        self.assertTrue(any(p.startswith("labor:") for p in receipt["problems"]))
+        self.assertTrue(any(n.startswith("loan:") for n in receipt["notes"]))
+        self.assertFalse(any("loan" in p for p in receipt["problems"]))
+
+    def test_a_full_icon_count_is_enough_when_only_the_icon_list_is_cut(self):
+        bridge = FakeBridge(20, 20, 5)
+        icons = [{"type": "HighRent"}] * 500
+        for counts, status in (({"HighRent": 700, "Garbage": 1}, "CAPTURED_FULL"), ({"HighRent": 500}, "CAPTURED_INCOMPLETE")):
+            bridge.blocks["notifications"].update(total=701, returned=500, notifications=icons, countsByType=counts)
+            self.assertEqual(run(bridge)[1]["status"], status)
+
+    def test_ship_routes_survive_the_split_by_type(self):
+        bridge = FakeBridge(20, 20, 5)
+        lines = [{"entity": ref(80_000 + i), "type": kind} for i, kind in
+                 enumerate(["ship"] + ["bus"] * 150 + ["train"] * 60)]
+        answer = bridge.fetch
+
+        def fetch(path, params, **kwargs):
+            if path != "/transit/lines":
+                return answer(path, params, **kwargs)
+            hits = [line for line in lines if params.get("type") in (None, line["type"])]
+            return {"totalMatches": len(hits), "returned": min(len(hits), 200), "lines": hits[:200]}
+
+        bridge.fetch = fetch
+        snapshot, receipt = run(bridge)
+        self.assertEqual((receipt["status"], len(snapshot["transit_lines"]["lines"])), ("CAPTURED_FULL", 211))
+
+    def test_building_while_paused_is_noticed(self):
+        def add_building(bridge):
+            bridge.buildings.append({**bridge.buildings[0], "entity": ref(19_999)})
+
+        def replace_road(bridge):
+            bridge.roads[0] = {**bridge.roads[0], "road": ref(59_999)}
+
+        for change, trigger in ((add_building, "/city/facts"), (replace_road, "/city/road-graph")):
+            bridge = FakeBridge(20, 20, 5)
+            answer, done = bridge.fetch, []
+
+            def fetch(path, params, **kwargs):
+                if path == trigger and not done:
+                    done.append(change(bridge))
+                return answer(path, params, **kwargs)
+
+            bridge.fetch = fetch
+            receipt = run(bridge)[1]
+            self.assertEqual(receipt["status"], "CAPTURED_INCOMPLETE")
+            self.assertIn("被改动", receipt["problems"][0])
+
+    def test_city_facts_are_optional(self):
+        old, receipt = run(FakeBridge(20, 20, 5))
+        self.assertFalse(receipt["city_facts"])
+        self.assertNotIn("controls", old["road_graph"]["roads"][0])
+        new, receipt = run(FakeBridge(20, 20, 5, facts=FACTS))
+        self.assertTrue(receipt["city_facts"])
+        self.assertTrue(all(len(r["controls"]) == 6 for r in new["road_graph"]["roads"]))
+
+
+class CaptureCliTests(unittest.TestCase):
+    ARGS = ["--save-id", "save-1", "--run-id", "run-1", "--revision", "1"]
+
+    def cli(self, transport, out):
+        text = io.StringIO()
+        with patch.object(bridge_guard, "_urllib_transport", transport), redirect_stdout(text), \
+                patch.dict(bridge_guard.os.environ, {"CS2_BRIDGE_URL": bridge_guard.DEFAULT_BRIDGE_URL}):
+            code = cap.main([*self.ARGS, "--out", str(out)])
+        return code, json.loads(text.getvalue())
+
+    def test_every_request_passes_the_read_only_guard_and_the_file_is_written(self):
+        bridge, methods = FakeBridge(buildings=900, roads=40, stops=5, facts=FACTS), set()
+
+        def transport(*, method, url, body, **_):
+            methods.add((method, body))
+            parts = urlsplit(url)
+            return {"status": 200, "body": json.dumps(bridge.fetch(parts.path, dict(parse_qsl(parts.query))))}
+
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp) / "raw_latest.json"
+            code, receipt = self.cli(transport, out)
+            self.assertEqual((code, receipt["status"]), (0, "CAPTURED_FULL"), receipt)
+            saved = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(len(list(Path(temp).iterdir())), 2)
+        self.assertEqual(methods, {("GET", None)})
+        self.assertEqual((saved["save_id"], saved["revision"], saved["synthetic"]), ("save-1", "1", False))
+        self.assertEqual(len(saved["buildings"]["buildings"]), 900)
+
+    def test_offline_bridge_or_main_menu_writes_nothing(self):
+        def unreachable(**_):
+            raise bridge_guard.BridgeTransportError("BRIDGE_UNREACHABLE", "cannot reach bridge")
+
+        def menu(**_):
+            return {"status": 200, "body": json.dumps({"gameMode": "MainMenu", "isLoading": False, "cityLoaded": False})}
+
+        for transport in (unreachable, menu):
+            with tempfile.TemporaryDirectory() as temp:
+                code, receipt = self.cli(transport, Path(temp) / "raw_latest.json")
+                self.assertEqual((code, receipt["status"]), (2, "BRIDGE_OFFLINE"))
+                self.assertEqual(list(Path(temp).iterdir()), [])
+
+    def test_a_game_that_quits_mid_request_reports_offline(self):
+        with patch("urllib.request.OpenerDirector.open", side_effect=http.client.RemoteDisconnected("closed")):
+            with self.assertRaises(bridge_guard.BridgeTransportError) as caught:
+                bridge_guard.guarded_request("GET", "/state", role="snapshot-analyst", environ={})
+        self.assertEqual(caught.exception.code, "BRIDGE_UNREACHABLE")
+
+    def test_oversized_response_is_an_error_not_a_cut_body(self):
+        class Response(io.BytesIO):
+            status = 200
+
+        with patch.object(bridge_guard, "MAX_RESPONSE_BYTES", 10), \
+                patch("urllib.request.OpenerDirector.open", return_value=Response(b"x" * 11)):
+            with self.assertRaises(bridge_guard.BridgeTransportError) as caught:
+                bridge_guard.guarded_request("GET", "/state", role="snapshot-analyst", environ={})
+        self.assertEqual(caught.exception.code, "BRIDGE_RESPONSE_TOO_LARGE")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import http.client
 import ipaddress
 import json
 import os
@@ -49,6 +50,7 @@ WRITER_ROLE = "builder-ops"
 READ_ONLY_ROLES = frozenset({"snapshot-analyst", "carto-visual-inspector"})
 ALLOWED_ROLES = READ_ONLY_ROLES | {WRITER_ROLE}
 MAX_BODY_BYTES = 1024 * 1024
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 TERRAFORM_CANDIDATE_PATH = "/build/terraform"
 
 # Read-only GET routes from the CS2MCP bridge route table (RequestHandlers.cs).
@@ -60,6 +62,8 @@ READ_ONLY_GET_PATHS = frozenset({
     "/game/themes",
     "/city/overview",
     "/city/demand",
+    # Only the candidate bridge serves this read-only route; others answer 404.
+    "/city/facts",
     "/city/budget",
     "/city/services",
     "/city/labor",
@@ -435,6 +439,18 @@ def validate_work_order_lock(
     }
 
 
+def _zones(route: str, target: str, body: Any) -> bool:
+    """Whether a build request paints zoning; removing zoning (zone=None) does not count.
+
+    The bridge matches query keys case-insensitively and lets /build/grid take its zones from the body.
+    """
+    query = urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query, keep_blank_values=True)
+    painted = [value for key, value in query if key.lower() == "zone" and value not in ("", "None")]
+    dezone = any(key.lower() == "zone" and value == "None" for key, value in query)
+    return (route == "/build/specialized-area" or route == "/build/zone" and (bool(painted) or not dezone)
+            or route == "/build/grid" and (bool(painted) or body not in (None, "", b"")))
+
+
 def authorize_request(
     method: Any,
     path: Any,
@@ -445,6 +461,8 @@ def authorize_request(
     bridge_url: str | None = None,
     environ: Mapping[str, str] | None = None,
     terraform_candidate: bool = False,
+    audit_summary: str | os.PathLike[str] | None = None,
+    body: Any = None,
 ) -> dict[str, Any]:
     """Validate and authorize a bridge request without performing network I/O."""
     endpoint = parse_bridge_url(bridge_url, environ=environ)
@@ -483,6 +501,9 @@ def authorize_request(
         if route not in MUTATING_POST_PATHS and not terraform_candidate:
             raise BridgePathError("BRIDGE_PATH_DENIED", f"path {route!r} is not in the known mutating POST whitelist")
         lock_summary = validate_work_order_lock(lock_token, lock_path=lock_path)
+        blocked = work_order_lock.zoning_block(lock_summary, audit_summary) if _zones(route, path, body) else None
+        if blocked:
+            raise BridgeLockError("BRIDGE_BUILD_SCOPE", blocked)
         if terraform_candidate and lock_summary["synthetic"]:
             raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "terraform candidate requires a formal work-order lock with synthetic=false")
         authorization = "builder_locked_post"
@@ -544,12 +565,19 @@ def _urllib_transport(
                 raise BridgeTransportError("BRIDGE_HTTP_ERROR", f"bridge returned HTTP {exc.code}") from exc
             response = exc
         with response:
-            raw = response.read(2_000_000)
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                # A cut-off body would look like a complete but malformed answer.
+                raise BridgeTransportError(
+                    "BRIDGE_RESPONSE_TOO_LARGE", f"bridge response exceeds {MAX_RESPONSE_BYTES} bytes")
             return {"status": int(response.status), "body": raw.decode("utf-8", "replace")}
     except urllib.error.URLError as exc:
         raise BridgeTransportError("BRIDGE_UNREACHABLE", f"cannot reach bridge: {exc.reason}") from exc
     except TimeoutError as exc:
         raise BridgeTransportError("BRIDGE_TIMEOUT", "bridge request timed out") from exc
+    except (http.client.HTTPException, OSError) as exc:
+        # The game quit after accepting the connection; urllib leaves these unwrapped.
+        raise BridgeTransportError("BRIDGE_UNREACHABLE", f"bridge dropped the connection: {exc!r}") from exc
 
 
 def guarded_request(
@@ -581,6 +609,7 @@ def guarded_request(
         bridge_url=bridge_url,
         environ=environ,
         terraform_candidate=terraform_candidate,
+        body=body,
     )
     if method == "GET":
         if body is not None:
@@ -670,6 +699,7 @@ def main(argv: list[str] | None = None) -> int:
                 role=args.role,
                 lock_token=lock_token,
                 terraform_candidate=args.terraform_candidate,
+                body=body,
             )
             if args.method == "GET" and body is not None:
                 raise BridgeRequestError("BRIDGE_BODY_NOT_ALLOWED", "GET request must not include a body")

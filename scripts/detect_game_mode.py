@@ -26,6 +26,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (DEFAULT_PROFILE, clean_id, dump_json, identity_of, load_json, load_profile, now_iso,  # noqa: E402
                      num, parse_bool, pick_profile, raw_identity_values, save_profile)
+import city_facts  # noqa: E402
 import source_contract as sc  # noqa: E402
 
 ARCHETYPES = ("TOD_UTOPIC", "VERTICAL_CYBER", "PORT_INDUSTRIAL", "SCENIC_RESORT")
@@ -144,6 +145,11 @@ UNLOCK_TRUE_KEYS = {"unlock_all", "all_unlocked", "unlock_all_milestones", "all_
                     "milestones_unlocked", "unlock_everything", "sandbox_unlock_all"}
 
 
+# 无限资金存档里 PlayerMoney.money 恒返回这个值（Game.City.PlayerMoney.kMaxMoney）。
+# 有限资金也可能恰好封顶在这里，所以只作强提示，仍需确认一次。
+UNLIMITED_MONEY_READING = 2_000_000_000
+
+
 def _truthy(v: Any) -> bool:
     if isinstance(v, bool):
         return v
@@ -225,6 +231,21 @@ def inspect_state(state: dict[str, Any]) -> dict[str, Any]:
                 api_mode = "unlimited"
                 evidence.append(f"api:{key}={val!r}")
 
+    # 候选桥直接给出存档选项。资金组件在读档时由选项复制而来，不一致说明运行中被改过，不下结论。
+    # 还没在游戏里对过表的读数只作提示，仍由人确认模式。
+    settings = city_facts.sections(state).get("settings") or {}
+    settings_checked = "settings" in city_facts.confirmed_sections(state)
+    settings_hint: str | None = None
+    unlimited, component = settings.get("unlimitedMoney"), settings.get("moneyComponentUnlimited")
+    if type(unlimited) is bool:
+        evidence.append(f"api:city_facts.settings.unlimitedMoney={unlimited} moneyComponentUnlimited={component}"
+                        f" checked={settings_checked}")
+        reading = ("unlimited" if unlimited else "finite") if component in (unlimited, None) else None
+        api_mode, settings_hint = (reading, None) if settings_checked else (api_mode, reading)
+    if type(settings.get("unlockAll")) is bool:
+        evidence.append(f"api:city_facts.settings.unlockAll={settings['unlockAll']} checked={settings_checked}")
+        api_unlock = settings["unlockAll"] if settings_checked else api_unlock
+
     # Cheats / options nested dicts
     for key, val in flat:
         lk = key.lower()
@@ -251,6 +272,7 @@ def inspect_state(state: dict[str, Any]) -> dict[str, Any]:
             break
 
     res: dict[str, Any] = {"city": city, "save_id": save_id, "api_mode": api_mode,
+                           "mode_from_facts": settings_checked and type(unlimited) is bool,
                            "api_unlock_all": api_unlock, "evidence": evidence}
 
     # Layer 2 heuristic only when API didn't explicitly identify mode
@@ -270,6 +292,9 @@ def inspect_state(state: dict[str, Any]) -> dict[str, Any]:
         if isinstance(money_raw, str) and money_raw.strip().lower() in {"∞", "inf", "infinity", "unlimited", "infinite"}:
             hint_mode, hint_conf = "unlimited", "high"
             hints.append(f"cash_string={money_raw!r}")
+        elif mnum == UNLIMITED_MONEY_READING:
+            hint_mode, hint_conf = "unlimited", "high"
+            hints.append(f"cash_at_unlimited_reading={money_raw!r}")
         elif math.isinf(mnum) or mnum >= 1e12:
             hint_mode, hint_conf = "unlimited", "medium"
             hints.append(f"cash_huge={money_raw!r}")
@@ -295,6 +320,9 @@ def inspect_state(state: dict[str, Any]) -> dict[str, Any]:
                 elif len(follows_budget) >= 1 and hint_mode is None:
                     hint_mode, hint_conf = "finite", "medium"
                     hints.append(f"cash_follows_budget={len(follows_budget)}x")
+        if settings_hint:
+            hint_mode, hint_conf = settings_hint, "high"
+            hints.append("city_facts.settings 尚未对表，只作提示")
         res.update({"heuristic_mode": hint_mode, "heuristic_confidence": hint_conf, "heuristic_evidence": hints,
                     "money_observed": None if math.isinf(mnum) else mnum})
     return res
@@ -541,6 +569,13 @@ def detect(state: dict[str, Any] | None, *, city: str | None = None, confirm: st
                 **_revision_policy_fields(saved=bool(save))}
 
     # 1) API explicit
+    recorded_mode = entry.get("economy_mode") if entry and entry.get("detection_layer") == "user_confirm" else None
+    if (info["mode_from_facts"] and info.get("api_mode") in ("finite", "unlimited")
+            and recorded_mode not in (None, info["api_mode"])):
+        # 人确认过的画像与本轮读数不一致时重新问人，不静默改写。
+        info = {**info, "heuristic_mode": info["api_mode"], "heuristic_confidence": "high", "api_mode": None,
+                "heuristic_evidence": [f"本轮读到 {info['api_mode']}，画像里人工确认的是 {recorded_mode}"]}
+        entry = None
     if info.get("api_mode") in ("finite", "unlimited"):
         mode = info["api_mode"]
         saved = False

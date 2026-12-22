@@ -96,7 +96,7 @@ Copy-Item "$env:USERPROFILE\.config\opencode\opencode.jsonc.bak-cs2-<timestamp>"
 
 ## 7. 地形平整隔离候选
 
-本候选在 LancerComet 的锁定版本上增加 `cs2_terraform`。在一个单独检出上重放 [源码补丁](../patches/cs2mcp/cs2-terraform.patch)，保留原 vendor、生产工具注册和已安装的桥接。补丁与许可出处见 [上游锁](upstream-lock.json)，候选的实机状态见 [变更日志](../CHANGELOG.md)。
+本候选在 LancerComet 的锁定版本上增加 `cs2_terraform`。§8 的城市读数候选叠加在它之上，实机验收时只替换一次 DLL，用 §8 的产物即可。在一个单独检出上重放 [源码补丁](../patches/cs2mcp/cs2-terraform.patch)，保留原 vendor、生产工具注册和已安装的桥接。补丁与许可出处见 [上游锁](upstream-lock.json)，候选的实机状态见 [变更日志](../CHANGELOG.md)。
 
 ### 重建与证据
 
@@ -124,3 +124,33 @@ npm --prefix (Join-Path $cs2TerrainCheckout 'mcp-server') test
 - 新工具当前用于 `level` 局部平整，每次提交 1–8 个有明确目标高程的刷点。默认 `dry_run=true`，回执包含刷心高程及原生笔刷范围。实际写入前按同档同 revision 逐刷确认完整范围落在批准边界内，并核实目标高程、基准档和停工条件。流向和改动结果须实机复测。
 - 只有 `builder-ops` 持当前正式工单锁时走 `bridge_guard.py` 的专用候选路由，锁与真机身份、模式及批准记录逐项核对。用候选 MCP 时，在本工单的独立进程中以 `CS2_TERRAFORM_GUARD` 指向项目守卫脚本，并继承 `CS2_WORK_ORDER_TOKEN`。常驻客户端保持既有工具集。守卫也接受持锁者经 stdin 传入 `lock_token` 与请求 `body` 的专用调用，令牌值保留在工单进程范围内。
 - 首验使用 `26983845` 的有备份副本，选远离道路、建筑和水岸的小块区域。先预检，再按已批准工单单次应用，用 `cs2_terrain` 及原版高度图层核对改动位置和周边。请求超时、中断或回执与目标不符时保留「可能有改动」结果，停工并读回，避免重复刷地。恢复走基准档，确认恢复结果，并在任何真实地形变化后按新 revision 复采。
+
+## 8. 城市读数隔离候选
+
+在 §7 的候选之上增加只读端点 `/city/facts`、MCP 工具 `cs2_city_facts`，以及 `/city/road-graph` 的可选参数 `curves=true`。读数来自游戏信息面板使用的系统和组件，算法按本机 build `26983845` 的程序集核对，尚未在游戏里对表。现有端点的默认返回不变。
+
+### 重建
+
+`$cs2FactsCheckout` 指向基线的独立克隆。先按 §7 的步骤应用地形补丁，再叠加 [读数补丁](../patches/cs2mcp/cs2-city-facts.patch)：
+
+```powershell
+$cs2FactsPatch = (Resolve-Path 'patches/cs2mcp/cs2-city-facts.patch').Path
+git -C $cs2FactsCheckout apply --index --check $cs2FactsPatch
+if ($LASTEXITCODE -ne 0) { throw 'Patch preflight failed' }
+git -C $cs2FactsCheckout apply --index $cs2FactsPatch
+if ($LASTEXITCODE -ne 0) { throw 'Patch application failed' }
+git -C $cs2FactsCheckout write-tree   # 与 upstream-lock.json 的 candidate_source_tree 一致
+dotnet build (Join-Path $cs2FactsCheckout 'CS2MCP.Bridge/CS2MCP.Bridge.csproj') -c Release -p:SkipDeploy=true
+npm --prefix (Join-Path $cs2FactsCheckout 'mcp-server') ci
+npm --prefix (Join-Path $cs2FactsCheckout 'mcp-server') test
+```
+
+### 实机验收
+
+1. 退出游戏。备份 `Mods\CS2MCP\CS2MCP.dll`，再换成候选 `bin/Release/CS2MCP.dll`。三端的 MCP 注册不用改，采集脚本直接经守卫读取新端点。
+2. 载入存档副本，放开时间约 40 秒后暂停。
+3. 采集：`python scripts/capture_snapshot.py --save-id <save_id> --run-id <run_id> --revision <revision>`，回执应为 `CAPTURED_FULL` 且 `city_facts:true`。
+4. 对表：`python scripts/city_facts.py table --input logs/snapshot/raw_latest.json --out logs/snapshot/facts-table.md`，保持暂停，逐项填写面板读数。选一座已有居民、电厂、学校和商业的城市，空白地图上多数读数为 0，比不出对错。
+5. 一致的分区用 `python scripts/city_facts.py confirm --input logs/snapshot/raw_latest.json --section <分区> --checked-by <核对人> --evidence <清单或截图位置>` 登记。不一致的分区不登记，把面板数字和读数一并记下，用于修正口径。
+6. 登记时序并体检：`python scripts/record_metrics.py --input logs/snapshot/raw_latest.json`，再运行 `run_audit.py --profile full`。
+7. 恢复现用版本：退出游戏，换回备份的 DLL。登记按桥版本失效，盲区自动回到人工核对。

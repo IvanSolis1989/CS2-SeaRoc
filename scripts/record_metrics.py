@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""record_metrics.py — 由完整快照生成一行时序指标，供 forecast_trends / run_audit 前馈使用。
+
+城市有居民后，没有时序样本的体检会停在 NO_DATA。本脚本只写快照里直接读到、或由归一化视图
+按体检同口径算出的指标；读不到的写进 skipped 并说明原因，不补值。
+
+时序文件只保留当前 save_id + synthetic + revision 的行：
+- 其他存档或旧 revision 的行移到同目录 archive/，不删除；
+- 读回更早的存档后，帧号更大的行属于已放弃的进度，同样归档；
+- 对表登记后水电等指标改用桥的读数，口径变了；同一 revision 里旧口径的行也归档，不与新行连成趋势；
+- 归档时，仍在冷却期内的干预带原游戏日期转记到新行。
+
+用法：python scripts/record_metrics.py --input logs/snapshot/raw_latest.json [--intervention tax_fare:住宅税+2%]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import city_facts  # noqa: E402
+import source_contract as sc  # noqa: E402
+import validate_snapshot_schema  # noqa: E402
+from _common import REPO_ROOT, dump_json, identity_of, load_json, validate_identity  # noqa: E402
+from forecast_trends import COOLDOWN_DEFAULTS, _cooldown_category, _month_ord  # noqa: E402
+
+LIVE = REPO_ROOT / "logs" / "metrics" / "timeseries.jsonl"
+DEMO = REPO_ROOT / "logs" / "demo" / "metrics" / "timeseries.jsonl"
+# 登记后会改变指标口径的分区。
+BASIS_SECTIONS = {"climate", "electricity", "water", "garbage", "education", "housing"}
+
+
+def _num(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _reserve(capacity: Any, demand: Any) -> float | None:
+    return round((capacity - demand) / demand * 100, 1) if _num(capacity) and _num(demand) and demand > 0 else None
+
+
+def metrics_of(snapshot: dict[str, Any]) -> tuple[dict[str, float], dict[str, str]]:
+    """返回 (指标, 未登记的指标及原因)。"""
+    view = sc.normalize_snapshot(snapshot)
+    el, util = view["electricity"], view["utilities"]
+    found: dict[str, Any] = {"cash": view["finance"]["money"]}
+    skipped: dict[str, str] = {}
+
+    demand = el.get("winter_peak_demand_mw") or el.get("consumption_mw")
+    imported, exported = el.get("import_mw"), el.get("export_mw")
+    water = util.get("water") or {}
+    if sc.is_undeveloped(snapshot):
+        # 水电余量只反映设施自身用电用水；配齐前按首期生命线处理。
+        skipped.update(dict.fromkeys(("power_reserve_pct", "water_reserve_pct"), "还没有居民和分区"))
+    else:
+        if (_num(imported) and _num(exported) and imported > exported
+                and el.get("fulfilled_consumption_mw") == el.get("consumption_mw")):
+            # 与体检同口径：足额净购电时本地余量不代表缺电；外联能否撑过冬季由体检另判。
+            skipped["power_reserve_pct"] = "正在足额外购电，本地余量不能代表供电能力"
+        else:
+            found["power_reserve_pct"] = _reserve(el.get("capacity_mw"), demand)
+        if water.get("served_by_outside"):
+            skipped["water_reserve_pct"] = "正在由外部管道足额供水，本地余量不能代表供水能力"
+        else:
+            found["water_reserve_pct"] = _reserve(water.get("capacity"), water.get("consumption"))
+    garbage, room = util.get("garbage") or {}, (view.get("garbage_backlog") or {}).get("landfill_room_months")
+    if _num(garbage.get("capacity")) and garbage["capacity"] > 0:
+        found["garbage_load_pct"] = round(garbage["consumption"] / garbage["capacity"] * 100, 1)
+    elif _num(room):
+        skipped["garbage_load_pct"] = (f"填埋余量还够 {room:.0f} 个月，不按处理能力算负载" if room >= 3
+                                       else "还没有垃圾处理设施，由体检按积压判断")
+    school = (view.get("education") or {}).get("elementary") or {}
+    wanted = school["eligible"] if _num(school.get("eligible")) else school.get("students")
+    if _num(wanted) and _num(school.get("capacity")) and school["capacity"] > 0:
+        found["elementary_saturation_pct"] = round(wanted / school["capacity"] * 100, 1)
+    found["high_rent_pct"] = view["micro"].get("high_rent_pct")
+
+    for name in ("power_reserve_pct", "water_reserve_pct", "garbage_load_pct", "elementary_saturation_pct",
+                 "high_rent_pct"):
+        if found.get(name) is None and name not in skipped:
+            skipped[name] = "快照没有可用读数，或当前没有对象可算"
+    return {name: value for name, value in found.items() if _num(value)}, skipped
+
+
+def basis_of(snapshot: Any) -> str:
+    """指标口径：哪些分区已经对过表、改用桥的读数。口径不同的行不能连成趋势。"""
+    return "+".join(sorted(BASIS_SECTIONS & city_facts.confirmed_sections(snapshot)))
+
+
+def _read_rows(path: Path) -> list[dict[str, Any]]:
+    rows = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines() if path.is_file() else (), start=1):
+        if line.strip():
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                raise ValueError(f"{path.name} 第 {number} 行不是对象，先人工核对")
+            rows.append(row)
+    return rows
+
+
+def _still_cooling(event: dict[str, Any], now: str) -> bool:
+    kind = _cooldown_category(event.get("type") or event.get("category") or event.get("kind") or event.get("event") or "")
+    months = event.get("cooldown_months")
+    months = months if _num(months) else COOLDOWN_DEFAULTS.get(kind, 2)
+    started, current = _month_ord(event.get("t")), _month_ord(now)
+    return started is None or current is None or current - started < months
+
+
+def _write_lines(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+        os.replace(temp, path)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
+
+
+def record(snapshot: dict[str, Any], path: Path | None = None, interventions: list[dict[str, Any]] | None = None,
+           ) -> dict[str, Any]:
+    check = validate_snapshot_schema.validate(snapshot, scope="full")
+    if not check["ok"]:
+        raise ValueError(f"快照不完整或校验未通过，不登记：{'; '.join(str(e) for e in check['errors'][:3])}")
+    identity = identity_of(snapshot)
+    missing = validate_identity(identity, require_revision=True)
+    if missing:
+        raise ValueError(f"快照身份不完整：{'、'.join(missing)}")
+    simulation = snapshot["state"]["simulation"]
+    now, frame = str(simulation.get("gameDateTime") or "")[:7], simulation["frameIndex"]
+    if _month_ord(now) is None:
+        raise ValueError(f"读不到游戏日期：{simulation.get('gameDateTime')!r}")
+    target = Path(path or (DEMO if identity["synthetic"] else LIVE))
+
+    basis = basis_of(snapshot)
+    kept: list[dict[str, Any]] = []
+    archived: dict[Path, list[dict[str, Any]]] = {}
+    carried: list[dict[str, Any]] = []
+    for row in _read_rows(target):
+        owner = identity_of(row)
+        same_save = all(owner[k] == identity[k] for k in ("save_id", "synthetic"))
+        same_revision = same_save and owner["revision"] == identity["revision"]
+        abandoned = same_save and _num(row.get("frame")) and row["frame"] > frame
+        # 手工补的行没有口径标记，视为可比。
+        rebased = same_revision and row.get("basis") not in (None, basis)
+        if same_revision and not abandoned and not rebased:
+            if owner["run_id"] == identity["run_id"]:
+                raise ValueError(f"run_id={identity['run_id']} 已经登记过，不重复追加")
+            kept.append(row)
+            continue
+        suffix = "-abandoned" if abandoned else "-old-basis" if rebased else ""
+        label = re.sub(r"[^\w.-]+", "_", f"{owner['save_id']}-r{owner['revision']}{suffix}")
+        archived.setdefault(target.parent / "archive" / f"{target.stem}-{label}.jsonl", []).append(row)
+        if same_save:
+            events = [{"t": row.get("t"), "frame": row.get("frame"), **e}
+                      for e in row.get("interventions") or [] if isinstance(e, dict)]
+            # 读回更早的存档后，只有在它之前实施的干预仍然成立。
+            carried += [e for e in events if e not in carried and _still_cooling(e, now)
+                        and not (abandoned and _num(e["frame"]) and e["frame"] > frame)]
+
+    metrics, skipped = metrics_of(snapshot)
+    row = {"t": now, **{k: identity[k] for k in ("save_id", "run_id", "synthetic", "revision")}, "frame": frame,
+           "basis": basis, "metrics": metrics}
+    events = carried + [{"t": now, "frame": frame, **e} for e in interventions or []]
+    if events:
+        row["interventions"] = events
+    # 先落归档再改正文；中断时至多重复归档，不会丢行。
+    for file, rows in archived.items():
+        _write_lines(file, _read_rows(file) + rows)
+    _write_lines(target, kept + [row])
+    return {"ok": True, "file": str(target), "row": row, "skipped": skipped, "samples": len(kept) + 1,
+            "archived": {str(f): len(r) for f, r in archived.items()}, "carried_interventions": len(carried)}
+
+
+def _intervention(text: str) -> dict[str, str]:
+    kind, _, name = text.partition(":")
+    if kind not in COOLDOWN_DEFAULTS or not name.strip():
+        raise argparse.ArgumentTypeError(f"格式为 类型:名称，类型只能是 {'、'.join(COOLDOWN_DEFAULTS)}")
+    return {"type": kind, "name": name.strip()}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="由完整快照登记一行时序指标")
+    ap.add_argument("--input", "-i", required=True, help="capture_snapshot.py 产出的完整快照")
+    ap.add_argument("--timeseries", help="时序文件；默认真机 logs/metrics/，demo 为 logs/demo/metrics/")
+    ap.add_argument("--intervention", action="append", type=_intervention, default=[],
+                    help="本轮刚实施的干预，格式 类型:名称，可重复")
+    args = ap.parse_args(argv)
+    try:
+        result = record(load_json(args.input), Path(args.timeseries) if args.timeseries else None, args.intervention)
+    except ValueError as exc:
+        dump_json({"ok": False, "error": str(exc)})
+        return 1
+    dump_json(result)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

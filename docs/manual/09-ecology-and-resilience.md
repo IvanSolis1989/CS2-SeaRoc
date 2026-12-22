@@ -70,6 +70,7 @@
 - 不得仅靠行道树/绿带降噪：优先退界、道路升级 `soundBarrier`/隔声布局，树带仅辅助；源头控制（重卡禁行/限速/`Speed Bumps`/公交轨交分流）联动 15/04/02。
 - 几何保真：源仅端点时 `road_centerline_geometry=ENDPOINTS_ONLY/UNOBSERVABLE`，弦线距离不得判合规；输出 `NOISE_GEOMETRY_ENDPOINTS_ONLY` 建议，须由 `carto-visual-inspector` 截图人工复核并单独 `--manual-check-confirm road_centerline_geometry`（不可由其它指标替代）；人工改后递增 `revision` 全量重扫、旧产物作废。
 - 空气/噪声源叠加时取更严缓冲；商业/工业/港口/货运/风电源同样按上表逐项核距。
+- 候选桥污染源对过表后，只有噪声的设施（风机、水坝、核电站、港口）按上表基础缓冲核距，不套用下风向和取水口水污染规则；风向取污染源所在格的地表风，缺数据或弱于盛行风一成时按风向未知的 1000 m 处理。游戏没有重工业标志，工业分区建筑按 `industry` 计。[工具: city_facts.py]
 
 ### 3.2 污染缓冲 `POLLUTION_BUFFER`（受体：住宅/学校/医院/取水口等）
 

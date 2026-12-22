@@ -12,6 +12,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 
+import bridge_guard  # noqa: E402
 import sync_agents  # noqa: E402
 import work_order_lock  # noqa: E402
 
@@ -57,6 +58,46 @@ class ClaudeWorkOrderTests(unittest.TestCase):
         self.assertFalse(self.lock_path.exists())
         self.assertEqual(self.evaluate("mcp__cs2__cs2_build_road"), "deny")
 
+    def test_zoning_needs_a_passing_audit_of_this_revision_on_both_write_channels(self) -> None:
+        summary = self.root / "audit_summary.json"
+        base = {"save_id": "offline-save", "revision": "1", "synthetic": False, "build_allowed": True}
+
+        def hook(tool: str, **tool_input) -> str:
+            result = sync_agents.evaluate_claude_hook(
+                {"tool_name": f"mcp__cs2__{tool}", "agent_type": "builder-ops", "tool_input": tool_input},
+                lock_path=self.lock_path, audit_summary=summary)
+            return result["hookSpecificOutput"]["permissionDecision"]
+
+        def guard(path: str, body=None) -> str:
+            try:
+                bridge_guard.authorize_request("POST", path, role="builder-ops", lock_token=lock.token, body=body,
+                                               lock_path=self.lock_path, environ={}, audit_summary=summary)
+            except bridge_guard.BridgeLockError as exc:
+                return exc.code
+            return "allow"
+
+        zoning = (("cs2_zone_area", {"zone": "EU Residential Low"}, "/build/zone?zone=EU+Residential+Low"),
+                  ("cs2_build_grid", {"zone": "EU Residential Low"}, "/build/grid?zone=EU+Residential+Low"),
+                  ("cs2_specialized_area", {}, "/build/specialized-area"))
+        other = (("cs2_zone_area", {"zone": "None"}, "/build/zone?zone=None"), ("cs2_build_grid", {}, "/build/grid"),
+                 ("cs2_connect_road", {}, "/build/road/connect"), ("cs2_place_building", {}, "/build/place"))
+        shut = ("deny", "BRIDGE_BUILD_SCOPE")
+        with self.lock(synthetic=False) as lock:
+            self.assertEqual((hook("cs2_zone_area", zone="EU"), guard("/build/zone?zone=EU")), shut, "没有体检摘要")
+            for scope, change, expected in (
+                    ("LIFELINES_FIRST", {}, shut), ("NORMAL", {"revision": "2"}, shut), ("NORMAL", {"save_id": "other"}, shut),
+                    ("NORMAL", {"build_allowed": False}, shut), ("NORMAL", {}, ("allow", "allow"))):
+                summary.write_text(json.dumps({**base, **change, "build_scope": scope,
+                                               "bootstrap_requirements": ["water"]}), encoding="utf-8")
+                for tool, tool_input, path in zoning:
+                    self.assertEqual((hook(tool, **tool_input), guard(path)), expected, (scope, change, tool))
+                for tool, tool_input, path in other:
+                    self.assertEqual((hook(tool, **tool_input), guard(path)), ("allow", "allow"), (scope, tool))
+                # 桥不分查询键大小写，网格的分区也可以放在正文里。
+                for path, body in (("/build/grid", {"zones": [{"zone": "EU"}]}), ("/build/grid?Zone=EU", None),
+                                   ("/build/zone?zone=None&zone=EU", None)):
+                    self.assertEqual(guard(path, body), expected[1], (scope, change, path))
+
     def test_malformed_lock_fails_closed_without_blocking_reads(self) -> None:
         with self.lock(synthetic=False) as lock:
             valid = lock.record.copy()
@@ -84,7 +125,7 @@ class ClaudeWorkOrderTests(unittest.TestCase):
     def test_cli_reads_the_repo_lock_and_emits_claude_decision(self) -> None:
         scripts = self.root / "scripts"
         scripts.mkdir()
-        for name in ("sync_agents.py", "source_contract.py", "work_order_lock.py"):
+        for name in ("sync_agents.py", "source_contract.py", "city_facts.py", "_common.py", "work_order_lock.py"):
             shutil.copyfile(SCRIPTS / name, scripts / name)
 
         def decision() -> str:

@@ -17,8 +17,9 @@ class AuditLifelineContractTests(unittest.TestCase):
     def setUp(self):
         self.data = build_healthy_snapshot()
         electricity = self.data["services"]["electricity"]
-        electricity.update(production=100, consumption=80, fulfilledConsumption=40)
-        electricity["import"] = 40
+        # 桥返回游戏原始刻度，游戏界面按 10000 = 1 MW 显示。
+        electricity.update(production=1_000_000, consumption=800_000, fulfilledConsumption=400_000)
+        electricity["import"] = 400_000
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)

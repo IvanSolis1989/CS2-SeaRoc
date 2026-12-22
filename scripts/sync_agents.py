@@ -521,7 +521,7 @@ def _agent_tools(agent_name: str) -> set[str]:
 
 
 def evaluate_claude_hook(
-    payload: dict[str, Any], *, lock_path: Path | None = None,
+    payload: dict[str, Any], *, lock_path: Path | None = None, audit_summary: Path | None = None,
 ) -> dict[str, Any] | None:
     """Evaluate a Claude Code PreToolUse request without executing the tool."""
     tool = str(payload.get("tool_name") or "")
@@ -552,6 +552,12 @@ def evaluate_claude_hook(
             return _hook_decision("deny", f"Invalid CS2 work-order lock: {exc}")
         if lock is None or lock["synthetic"]:
             return _hook_decision("deny", "builder-ops requires a formal work-order lock with synthetic=false")
+        zone = tool_input.get("zone")
+        zones = (raw_tool == "cs2_specialized_area" or raw_tool == "cs2_zone_area" and zone != "None"
+                 or raw_tool == "cs2_build_grid" and zone not in (None, "", "None"))
+        blocked = work_order_lock.zoning_block(lock, audit_summary) if zones else None
+        if blocked:
+            return _hook_decision("deny", blocked)
         return _hook_decision("allow", "builder-ops has a valid formal work-order lock record")
 
     # 2) File writes: redteam-auditor is a report-only writer (single path).

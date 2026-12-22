@@ -169,6 +169,36 @@
 | `building_occupancy_households` | 用地 | buildings 列表只给 entity/prefab/isSubBuilding/position；逐实体 cs2_inspect 可给 renterCount/renters[{prefab,citizens,employees}]/employees（部分租户摘要），但入住容量、入住率、总户数/岗位总数仍盲 | check_service_coverage,audit_city_systems | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内单体建筑信息面板，确认入住率、入住容量与实际产出；buildings 只给实体、prefab 与坐标，inspect 只给部分租户/员工计数。 |
 | `highway_opening_exact_attributes` | 路网 | road_graph 无 ramp/opening 布尔属性；只能从 prefab/拓扑间接推断开口 | audit_road_hierarchy,audit_multimodal_transit | `UNOBSERVABLE_MANUAL_CHECK` — 请人工查看游戏内道路交叉口面板，核对快速路/主干路开口与匝道属性；源码仅可据 prefab 与拓扑间接推断。 |
 
+### 2.4 候选桥 `/city/facts` 可解除的盲区（待实机）
+
+隔离候选桥（见 [接入备忘](mcp-setup.md)）新增只读 `GET /city/facts?sections=&lists=&limit=` 和 MCP 工具 `cs2_city_facts`，返回游戏信息面板自己的数字。锁定的生产工具注册和上面的 81 项统计不变。盲区同时满足三个条件才输出 `status: "BRIDGE_OBSERVED"`：快照含对应分区；分区已由市长按当前「游戏版本 + 桥版本」对过表；读数能回答该指标，且有体检规则判断数字好坏。映射、待答问题和判断规则以 `scripts/city_facts.py` 的 `METRIC_EVIDENCE`、`_OPEN_QUESTIONS`、`findings()` 为准，新增映射必须同时有规则，由 `scripts/tests/test_city_facts.py` 校验。
+
+| 指标 ID | 所需分区 |
+|---|---|
+| `game_economy_mode_unlock_all` | settings |
+| `downwind_weather_temperature` | climate |
+| `winter_peak_solar_split` | electricity、climate |
+| `water_intake_sewage_flow` | water |
+| `garbage_processing_backlog` | garbage |
+| `education_capacity_enrollment` | education |
+| `births_deaths_counts` | population |
+| `company_rent_profit_complaints` | companies、housing |
+| `import_dependence_exact_share` | trade |
+| `wellbeing_factor_breakdown` | happiness |
+| `nonrenewable_remaining_depletion` | naturalResources |
+| `leisure_venue_capacity_visitors` | leisure |
+| `service_actual_coverage_capacity` | serviceCoverage、healthcare、education |
+| `building_occupancy_households` | housing、workplaces |
+| `pollution_source_inventory` | pollutionSources |
+| `highway_opening_exact_attributes` | roadTypes |
+
+- `/city/road-graph?curves=true` 另返回每条路段的两个贝塞尔控制点。全部路段有效时道路几何为 `OBSERVED`，按真实曲线计算噪声距离和开口。
+- 仍需人工核对的 8 项：`aquifer_fertile_fishing_zones`（读数只有总量，没有保护区位置）、`traffic_v_c_queue_lanes_speed`、`zoning_landuse_polygons`、`substation_loads_hv_ring_40mw`、`transit_daily_riders_capacity`、`freight_flow_paths`、`maintenance_cost_exact`、`infrastructure_skeleton_flags`。其中车道数、限速、排队、变压器负载已可读取，缺的是通行能力 v/c 与高压环网，引擎没有这两个概念。`maintenance_cost_exact` 缺的是口径保证。
+- 读数齐全也可能留给人工：冬季外购或储能撑不撑得住、地表取水口是否在排污口上游、有路段还没生成车道数据。
+- 覆盖完整且确认没有对象可查时（零居民、零分区、没有供排水设施等），对应盲区输出 `NOT_APPLICABLE`；字段缺失、为空或只有局部覆盖时不适用。
+- `import_dependence_exact_share` 的读数与外部连接面板同一算法，是需求减产量的推导值，不是逐笔进口统计，体检标 `DERIVED_BY_GAME_FORMULA`。
+- 没有面板可比的输入（冬季用电倍率等）在登记文件的 `no_panel` 和体检的 `derived_inputs` 单列。
+
 ## 3. 盲区输出契约与字段对齐规则
 
 1. 所有 `[当前盲区/人工盯面板]` 项必须在体检输出的 `observability[]` 中给出：`{"metric":..., "classification":"blind", "status":"UNOBSERVABLE_MANUAL_CHECK", "manual_check_hint":"..."}`；`run_audit.py` 将其聚合进 `audit_summary.json.observability`。
@@ -177,7 +207,7 @@
 4. 旧版精简夹具（`schema_version: 1`）保留兼容校验与执行，但**不得获得 source-aligned 全城覆盖背书**：`validate_snapshot_schema.py` 对 legacy 返回 `coverage_complete=false`、`coverage_status="LEGACY_UNVERIFIED"`、`coverage_scope="legacy"`（`ok` 仅表示 legacy schema 可执行），供 `run_audit`/驾驶舱阻断正式 build；legacy 人工补充字段（如 `education`、`demographics`、`pollution`、`service_budgets` 字典等）在 validate/normalize 中统一标注 `manual_supplied_unverified` 与 `provenance=manual_supplied/status=UNVERIFIED`，不删除旧夹具能力，但不得与源码对齐盲区同时呈现确定 0% 绿灯。`service_budgets.services` 在 source-aligned 下必须严格为 vendor 数组（元素含 `name/budgetPercent/efficiencyPercent/estimatedUpkeep/buildings`），字典形态直接报错拒绝；legacy 字典仅作为展示兼容并标 UNVERIFIED，不得当作源码直读。`validate_snapshot_schema.py` 对 `schema_version >= 2`/源码对齐快照按真实字段与数组长度（terrain `resolution²`、gridmap `textureSize²`）严格校验；源码对齐顶层只允许 `SOURCE_TOP_KEYS` + 元数据白名单（`schema_version/source/captured_at/save_id/run_id/synthetic/bridge_status/coverage*/revision` 等）；未知补充字段（如 `education`）以 `UNKNOWN_TOP_LEVEL_FIELD` 拒绝且不进入 normalize 视图。
 5. 覆盖完整性契约（source-aligned）：**`full` 必需业务块集合**固定为 `source_contract.FULL_REQUIRED_BLOCKS`（19 块）：`state, city_overview, budget, demand, services, labor, roads, buildings, terrain, gridmaps, zoning, notifications, traffic, vehicles, road_graph, transit_stops, transit_lines, production, resources`。任何声明 `coverage.scope=full`（或调用方 `validate(..., scope="full")`）的快照必须同时包含全部必需块，不再只校验“存在的块”；**缺失任一块硬阻断**，输出 `COVERAGE_INCOMPLETE`（附 `MISSING_REQUIRED_BLOCK`、`missing_blocks`、`required_blocks`、`coverage.missing_blocks`，`schema_ok=false`、`ok=false`、`coverage_complete=false`），`coverage.complete=true` 自报元数据不能放行。每个存在的限流列表块必须同时暴露计数元数据（`totalMatches`/`returned`，`notifications` 使用 vendor 字段 `total`/`returned`）且与数组长度一致，`road_graph` 必须暴露 `roadsMatched` 且等于 `len(roads)`，并在同一采集窗口用无范围筛选的 `traffic.area:null`、`traffic.roadsInArea` 核对公路段总数，图内公路实体不得重复；`production.count` 必须为整数且等于 `len(production.resources)`；缺任一字段/计数字段、非整数、截断或不一致一律输出 `COVERAGE_INCOMPLETE` 错误并阻断 `ok`（不再因缺字段跳过）。即使计数自洽（例如 `totalMatches=returned=1`）也不能自动证明全城完整：快照必须附带显式覆盖元数据 `coverage={scope:"full"|"area"|"sample", complete:true|false}`（或兼容顶层 `coverage_scope`/`coverage_complete`；冲突/缺失/非法值拒绝），但**coverage 元数据只是范围声明，不是完整性证明**（`metadata_is_scope_declaration_only=true`、`metadata_proves_completeness=false`）。只有 `scope="full"` 且 `complete=true` 且全部必需业务块存在并通过各自字段/计数契约，才给出 `coverage_complete=true`、`status="OK"`、`coverage_status="OK"`；`area`/`sample` 仅用于诊断，返回 `coverage_scope=area|sample`、`coverage_complete=false`、`coverage_status="COVERAGE_INCOMPLETE"`、`diagnostic_only=true`，`ok=false`，`run_audit.build_allowed` 不得继承全城 ok。`validate` 同时返回 `status/coverage_scope/coverage_complete/coverage_status/coverage/full_city_coverage/diagnostic_only/required_blocks/missing_blocks`，并支持可选 `scope=`/`coverage_scope=` 参数声明调用方所需覆盖范围（如 `run_audit` 传 `scope="full"`；不会替代数据内显式 coverage 元数据）。
 6. 地图回执与 revision：正式地图要求输入快照本身具有完整 `save_id/run_id/synthetic/revision`，顶层与嵌套身份及 CLI 一旦冲突即阻断。输入来源缺证但其余出图条件满足时可生成 `UNVERIFIED_REFERENCE_ONLY` 参考图，回执不得作为当前图进入驾驶舱。驾驶舱只接受身份一致的快照图，旧 Carto 外部来源须从当前快照重出。
-7. 源码对齐快照中的派生字段（flowPercent→拥堵代理、production/consumption→备用率、buildings prefab→受体/设施、gridmap→污染热点、road_graph→拓扑/割边割点/开口）在输出中均不冒充源码直读；其余盲区见上表。源码对齐道路端点 start/end 的 `x/y/z` 是真实暴露字段（`start.y/end.y` 可用于相对地形抬升推算，`z_layer_from_road_y` 为间接推算并标 datum/UNKNOWN），但接口仅给端点（Bezier a/d）而无曲线控制点；所有道路/噪声源/开口等派生物统一标 `geometry_fidelity=ENDPOINTS_ONLY`，不得把端点弦线冒充真实曲线或据此给曲线几何绿灯；拓扑与路段长度仍可用。
+7. 源码对齐快照中的派生字段（flowPercent→拥堵代理、production/consumption→备用率、buildings prefab→受体/设施、gridmap→污染热点、road_graph→拓扑/割边割点/开口）在输出中均不冒充源码直读；其余盲区见上表。源码对齐道路端点 start/end 的 `x/y/z` 是真实暴露字段（`start.y/end.y` 可用于相对地形抬升推算，`z_layer_from_road_y` 为间接推算并标 datum/UNKNOWN），但接口仅给端点（Bezier a/d）而无曲线控制点；没有控制点时，所有道路/噪声源/开口等派生物统一标 `geometry_fidelity=ENDPOINTS_ONLY`（候选桥给全控制点时为 `OBSERVED`，见 §2.4），不得把端点弦线冒充真实曲线或据此给曲线几何绿灯；拓扑与路段长度仍可用。
 
 ## 4. 生成校验
 

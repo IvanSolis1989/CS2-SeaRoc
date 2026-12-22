@@ -67,7 +67,7 @@
 |---|---|---|
 | 直接可观测（source_direct） | `cs2_zoning` 格数/占用；`cs2_demand` 分项需求；`cs2_gridmap` 地价、污染和噪声栅格；`cs2_labor` 就业、失业、无家可归和年龄结构；`cs2_traffic` 流畅度、流量和瓶颈；建筑及站点资产和坐标 | 保留源字段和观测时段，使用同身份证据。 |
 | 脚本派生（indirect） | `check_service_coverage.py` 覆盖率/盲区网格/`health_ok`；`audit_city_systems.py` 的 `tia_admission`/学校饱和度/电力水垃圾负载；`city_growth_check.py` 高租金与公用负载分级；`forecast_trends.py` 前馈击穿与冷却；`find_buildable_zone.py` `terrain_grades`/候选 | 必须引用脚本输出及同次身份（`save_id`/`run_id`/`synthetic`/`revision`）；派生指标缺失或不可判定时标盲区，不按 0 或默认绿灯。 |
-| 盲区（blind） | v/c、排队米数与延误、车道数与限速、风向/污染源类型位置、分区多边形/单户地块几何、逐户入住率/户数/容量/租金/利润、企业租金/利润/投诉、地价来源标注、经济模式/全解锁、曲线道路几何 `ENDPOINTS_ONLY` | 统一输出 `status:"UNOBSERVABLE_MANUAL_CHECK"` + `manual_check_hint`；由人类查看对应游戏面板或 2D/截图确认并留证；在确认前 TIA 相关缺项一律 DENY。 |
+| 盲区（blind） | v/c、排队米数与延误、车道数与限速、风向/污染源类型位置、分区多边形/单户地块几何、逐户入住率/户数/容量/租金/利润、企业租金/利润/投诉、地价来源标注、经济模式/全解锁、曲线道路几何 `ENDPOINTS_ONLY` | 统一输出 `status:"UNOBSERVABLE_MANUAL_CHECK"` + `manual_check_hint`；由人类查看对应游戏面板或 2D/截图确认并留证；在确认前 TIA 相关缺项一律 DENY。候选桥对过表后，风向、污染源、入住、企业与租金、模式和道路曲线可由读数回答，以真值表 §2.4 为准。 |
 | 不可作精确计算的现场量 | 平均通勤分钟、VMT/VHT、置换人数、居民个体步行路径、单企业承受租金阈值 | 仅以交通压力代理（`traffic`）、覆盖/屏障人工复核、租金/投诉/无家可归信号与提案卡定性检查项表达，不伪造数值或模型输出。 |
 
 ## 2. 核验依据与来源索引

@@ -340,10 +340,16 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
         if short_supply:
             utility_limits_zoning = True
             add("P0", "UTILITY_ELECTRICITY_CRITICAL", "critical",
-                f"电力欠供（实供 {fulfilled:g} / 需求 {use_raw:g}，游戏原始刻度）",
+                f"电力欠供（实供 {fulfilled:g} / 需求 {use_raw:g} MW）",
                 "核对断电片区线路、变电站及外部连接。恢复供电前不要新增住宅/工业分区")
         elif local_limit:
             utility_limits_zoning = True
+            if u.get("served_by_outside"):
+                util_status[name]["load_pct"] = None
+                add("P1", f"UTILITY_{name.upper()}_IMPORT_RELIANCE", "high",
+                    f"{name} 当前全部接得上，但要靠外部连接（本地能力 {r1(cap)} / 用量 {r1(use)}）",
+                    f"新增负荷前核对外部管道余量，或补本地 {name} 设施")
+                continue
             imported, exported = u.get("import"), u.get("export")
             if (source_electricity
                     and all(type(v) in (int, float) for v in (cap_raw, use_raw, fulfilled, imported, exported))
@@ -352,7 +358,7 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
                     and 0 <= exported < imported < float("inf")):
                 util_status[name]["load_pct"] = None
                 add("P1", "UTILITY_ELECTRICITY_IMPORT_RELIANCE", "high",
-                    f"电力当前足额供应（实供 {fulfilled:g} / 需求 {use_raw:g}，净购电 {imported - exported:g}，游戏原始刻度）",
+                    f"电力当前足额供应（实供 {fulfilled:g} / 需求 {use_raw:g}，净购电 {imported - exported:g} MW）",
                     "新增负荷前核对外联线路容量、备用供电与冬季峰值")
                 continue
             supply_basis = "当期生产" if source_electricity else "容量"
@@ -433,7 +439,9 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
                 add("P1", "CASH_RUNWAY_LOW", "high", f"现金预计仅够 4 至不足 8 周（周数显示 {r1(runway)}）",
                     "延期高维护费项目，只做低成本分期发育")
                 blocked.extend(["build_metro", "build_landmark"])
-        if expenses > 0 and expenses > income:
+        if sc.has_no_residents(data):
+            pass  # 没有居民就没有税收，支出比例没有意义；能撑多久看上面的现金周数
+        elif expenses > 0 and expenses > income:
             if opex_ratio is None:
                 message = f"收入 {income:,.0f}，支出 {expenses:,.0f}，收入无正值，无法计算支出/收入比"
             else:

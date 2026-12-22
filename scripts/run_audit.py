@@ -34,6 +34,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (DEFAULT_PROFILE, REPO_ROOT, clean_id, dump_json, identity_of, load_json, load_profile,  # noqa: E402
                      now_iso, parse_bool, raw_identity_values, validate_identity, with_identity)
+import city_facts  # noqa: E402
 import source_contract as source_contract  # noqa: E402
 import validate_snapshot_schema  # noqa: E402
 import detect_game_mode  # noqa: E402
@@ -44,6 +45,7 @@ import city_growth_check  # noqa: E402
 import audit_multimodal_transit  # noqa: E402
 import audit_city_systems  # noqa: E402
 import forecast_trends  # noqa: E402
+import record_metrics  # noqa: E402
 
 DEFAULT_TIMESERIES = REPO_ROOT / "logs" / "metrics" / "timeseries.jsonl"
 DEFAULT_SUMMARY = REPO_ROOT / "logs" / "snapshot" / "audit_summary.json"
@@ -257,6 +259,33 @@ def _verified_empty_road_network(data: dict[str, Any], schema: dict[str, Any]) -
             and data["road_graph"]["junctions"] == [] and traffic["worstRoads"] == []
             and all(key not in traffic or type(traffic[key]) is int and traffic[key] == 0
                     for key in ("cityRoadsAveraged", "roadsWithTraffic")))
+
+
+# 零居民城市缺这些设施时，它们是首期工单的内容，不是城市故障。
+LIFELINE_GAPS = {"UTILITY_ELECTRICITY_CRITICAL": "electricity", "ELECTRICITY_WINTER_SHORTAGE": "electricity",
+                 "SOLAR_CLOUDY_WINTER_SHORTFALL": "electricity", "UTILITY_WATER_CRITICAL": "water",
+                 "UTILITY_SEWAGE_CRITICAL": "sewage"}
+
+
+def _missing_lifelines(res: dict[str, Any], health: dict[str, Any], *, undeveloped: bool) -> list[str]:
+    """零居民城市的严重项是否只是水电污还没配齐；是则列出缺项，否则返回空。
+
+    没有分区时用量只来自泵站、电厂自身，先建哪一项都会让另一项显得欠供，缺口仍是首期要补的内容。
+    已经划了区，就只豁免还没有任何用量的项。
+    """
+    if health["health_t1_redline"] or health.get("health_critical_services"):
+        return []
+    gaps = [LIFELINE_GAPS.get(str(f.get("code"))) for f in health["health_findings"]["critical"]]
+    if not gaps or not all(gaps) or len(gaps) != health["health_critical"]:
+        return []
+    utilities = (res.get("summary") or {}).get("utilities") or {}
+    unused = all((utilities.get(name) or {}).get("consumption") == 0 for name in gaps)
+    return sorted(set(gaps)) if undeveloped or unused else []
+
+
+def _unrecorded_metrics(data: dict[str, Any], mode: Any) -> list[str]:
+    """快照里能算、却没有登记进时序的指标；无限资金下现金不参与判断。"""
+    return sorted(set(record_metrics.metrics_of(data)[0]) - ({"cash"} if mode == "unlimited" else set()))
 
 
 def _count_items(res: dict[str, Any]) -> dict[str, Any]:
@@ -622,7 +651,8 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
     full_coverage = False
     explicit_geometry_review = _payload_geometry_review(data) or (isinstance(data, dict) and any(
         _payload_geometry_review(data.get(key)) for key in ("roads", "road_graph", "traffic")))
-    geometry_manual_review = source_aligned or explicit_geometry_review
+    geometry_manual_review = ((source_aligned and not source_contract.road_geometry_observed(data))
+                              or explicit_geometry_review)
     road_geometry_not_applicable = False
     road_geometry_input = data
 
@@ -635,17 +665,29 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
             e["manual_cleared_from"] = source_contract.UNOBSERVABLE
         return e
 
+    bridge_readings = city_facts.observe(data)
+    not_applicable: dict[str, str] = {}
+    no_residents = undeveloped = False
+    bootstrap_requirements: list[str] = []
+
     def add_obs(entries: Any) -> None:
         if isinstance(entries, list):
             for e in entries:
                 if isinstance(e, dict) and e.get("metric"):
-                    add_e = maybe_manual_clear(e)
+                    if e.get("status") == source_contract.UNOBSERVABLE and e["metric"] in not_applicable:
+                        all_obs[str(e["metric"])] = {
+                            "metric": e["metric"], "domain": e.get("domain"), "status": "NOT_APPLICABLE",
+                            "detail": f"全城覆盖核验通过，{not_applicable[e['metric']]}。"}
+                        continue
+                    add_e = city_facts.apply_observation(
+                        maybe_manual_clear(e), bridge_readings, source_contract.UNOBSERVABLE)
                     all_obs[str(add_e["metric"])] = add_e
 
     def run_step(step: str) -> None:
         nonlocal mode, mode_source, needs_confirm, schema_ok
         nonlocal coverage_scope, coverage_complete, coverage_status, full_coverage, geometry_manual_review
         nonlocal road_geometry_not_applicable, road_geometry_input
+        nonlocal not_applicable, no_residents, undeveloped, bootstrap_requirements
         t0 = time.perf_counter()
         entry: dict[str, Any] = {"ok": False, "status": "ERROR"}
 
@@ -665,6 +707,10 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                 full_coverage = bool(
                     schema_ok and coverage_scope == "full" and coverage_complete is True
                     and str(coverage_status).upper() not in ("LEGACY_UNVERIFIED", "COVERAGE_INCOMPLETE"))
+                if suite == "full" and full_coverage and source_aligned:
+                    not_applicable = source_contract.not_applicable_metrics(data)
+                    no_residents = source_contract.has_no_residents(data)
+                    undeveloped = source_contract.is_undeveloped(data)
                 if (suite == "full" and full_coverage and source_aligned and not explicit_geometry_review
                         and _verified_empty_road_network(data, res)):
                     road_geometry_not_applicable = True
@@ -754,6 +800,8 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                 series: list[dict[str, Any]] = []
                 filtered_foreign = 0
                 filtered_run = 0
+                old_basis = 0
+                basis = record_metrics.basis_of(data)
                 series_issues: list[str] = []
                 runs_seen: set[str] = set()
                 runs_used: set[str] = set()
@@ -805,6 +853,9 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                         if explicit_run_filter and ident.get("run_id") != explicit_run_filter:
                             filtered_run += 1
                             continue
+                        if obj.get("basis") not in (None, basis):
+                            old_basis += 1  # 对表前后口径不同，重新登记后由 record_metrics 归档
+                            continue
                         runs_used.add(str(ident.get("run_id")))
                         series.append(obj)
                 if series_issues:
@@ -821,6 +872,7 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                     "file": str(ts), "total_used": res.get("samples", 0),
                     "filtered_foreign_save_or_synthetic": filtered_foreign,
                     "filtered_other_run": filtered_run,
+                    "filtered_old_basis": old_basis,
                     "identity_errors": series_issues,
                     "run_id_filter_applied": bool(explicit_run_filter),
                     "run_id_filter": explicit_run_filter,
@@ -830,6 +882,14 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                 fc_sum = res.get("summary") or {}
                 fc_status = str(res.get("status") or "OK")
                 fc_health = bool(res.get("health_ok", res.get("ok", False)))
+                if fc_status == "NO_DATA" and full_coverage and source_aligned and not series_issues:
+                    unrecorded = _unrecorded_metrics(data, mode)
+                    if unrecorded:
+                        entry["next"] = (f"快照里有可登记的指标（{'、'.join(unrecorded)}），先运行 "
+                                         "record_metrics.py --input <本轮快照> 再体检")
+                    elif no_residents and not filtered_run and not old_basis:
+                        # 没有居民，也没有任何可预测的指标；别轮已有登记时不豁免。
+                        fc_status, fc_health = "BOOTSTRAP", True
                 add_obs(res.get("observability"))
                 finish(res, {
                     "ok": fc_health,
@@ -861,6 +921,8 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
             # BOOTSTRAP (e.g. 0-population service coverage) is a successful execution,
             # not an ERROR and never a fake 100% coverage. Preserve its own status.
             health_info = _scan_specialty_health(res)
+            missing_lifelines = (_missing_lifelines(res, health_info, undeveloped=undeveloped)
+                                 if step in ("city_growth", "city_systems") and no_residents else [])
             explicit_health_flags: list[bool] = []
             for health_key in ("health_ok", "city_health_ok"):
                 if health_key in res and res.get(health_key) is not None:
@@ -872,6 +934,10 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                 and health_info["health_t1_redline"] == 0
                 and health_info.get("health_critical_services", 0) == 0
             )
+            if missing_lifelines:
+                bootstrap_requirements = sorted({*bootstrap_requirements, *missing_lifelines})
+                step_status, step_health_ok, explicit_health_ok = "BOOTSTRAP", True, True
+                health_info.update(health_critical=0, bootstrap_requirements=missing_lifelines)
             summary_extra.update(health_info)
             summary_extra.update({
                 "ok": res_ok, "pipeline_ok": True, "status": step_status,
@@ -1007,6 +1073,10 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
     manual_confirmed_items = [m for m, o in all_obs.items()
                               if isinstance(o, dict) and o.get("status") == "MANUAL_CONFIRMED"
                               and o.get("confirmed_by") == "cli_manual"]
+    bridge_observed_items = [m for m, o in all_obs.items()
+                             if isinstance(o, dict) and o.get("status") == city_facts.OBSERVED]
+    bridge_unconfirmed = sorted({name for o in all_obs.values() if isinstance(o, dict)
+                                 for name in o.get("bridge_unconfirmed_sections") or []})
     unobservable_blocking = bool(unobservable_items)
     identity_ok = not identity_errors
     specialty_health_ok = bool(
@@ -1120,6 +1190,11 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
             "unobservable_blocking": unobservable_blocking,
             "manual_confirmed_metrics": manual_confirmed_valid,
             "manual_confirmed_items": manual_confirmed_items,
+            "build_scope": "LIFELINES_FIRST" if bootstrap_requirements else "NORMAL",
+            "bootstrap_requirements": bootstrap_requirements,
+            "bridge_observed_items": bridge_observed_items,
+            "bridge_unconfirmed_sections": bridge_unconfirmed,
+            "bridge_registry_error": city_facts.registry_error(),
             "manual_clearance_errors": manual_clearance_errors,
             "manual_clearance_ok": manual_clearance_ok,
             "tia_admission_denied": bool(admission_denied_steps),
@@ -1146,6 +1221,10 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                 "unobservable_metrics": len(unobservable_items),
                 "observability_total": len(all_obs),
                 "manual_confirmed_metrics": len(manual_confirmed_valid),
+                "build_scope": "LIFELINES_FIRST" if bootstrap_requirements else "NORMAL",
+                "bootstrap_requirements": bootstrap_requirements,
+                "bridge_observed_metrics": len(bridge_observed_items),
+                "bridge_unconfirmed_sections": bridge_unconfirmed,
                 "manual_clearance_errors": manual_clearance_errors,
                 "manual_clearance_ok": manual_clearance_ok,
                 "matrix": source_contract.matrix_summary(),

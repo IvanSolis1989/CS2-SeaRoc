@@ -411,7 +411,9 @@ def find_buildable(data: dict, *, max_slope: float | None = None, min_side: int 
         kind = str(s.get("kind", "industry")).lower()
         sx, sz = float(s.get("x", 0)), float(s.get("z", 0))
         rad = float(s.get("radius_m", POLLUTION_DEFAULTS.get(kind, 400.0)))
-        sources.append((kind, sx, sz, rad))
+        # 水坝、核电站这类只有噪声，按基础缓冲退界，不套用空气污染的风向规则。
+        sources.append((kind, sx, sz, rad, kind in AIR_KINDS and s.get("noise_only") is not True,
+                        s.get("downwind_deg", downwind_deg)))
 
     excl = []
     for c in data.get("reserved_corridors") or []:
@@ -451,9 +453,9 @@ def find_buildable(data: dict, *, max_slope: float | None = None, min_side: int 
             if blocked:
                 rejected["excluded_rect"] += 1
                 continue
-            for kind, sx, sz, rad in sources:
+            for kind, sx, sz, rad, airborne, source_wind in sources:
                 d = math.hypot(x - sx, z - sz)
-                if kind in AIR_KINDS and downwind_deg is None:
+                if airborne and source_wind is None:
                     # 风向未知：空气污染源按 max(base_buf, 1000 m) 保守缓冲
                     if d < max(rad, conservative_buffer_m):
                         blocked = True
@@ -462,11 +464,11 @@ def find_buildable(data: dict, *, max_slope: float | None = None, min_side: int 
                 if d < rad:
                     blocked = True
                     break
-                if kind in AIR_KINDS and downwind_deg is not None and d < rad * 1.25:
+                if airborne and source_wind is not None and d < rad * 1.25:
                     dx, dz = x - sx, z - sz
                     # direction toward which the wind blows (0°=north/+z, 90°=east/+x)
                     ang_cell = math.degrees(math.atan2(dx, dz)) % 360.0
-                    diff = abs((ang_cell - float(downwind_deg) + 180.0) % 360.0 - 180.0)
+                    diff = abs((ang_cell - float(source_wind) + 180.0) % 360.0 - 180.0)
                     if diff <= 35.0:
                         blocked = True
                         break
@@ -534,7 +536,10 @@ def find_buildable(data: dict, *, max_slope: float | None = None, min_side: int 
     terrace_cells = sum(1 for row in terrace_valid for v in row if v)
     wind_known = downwind_deg is not None
     pollution_source_inventory = "OBSERVED" if sources else sc.UNOBSERVABLE
-    pollution_buffer_mode = ("downwind_known" if wind_known else "wind_unknown_conservative_1000m") if sources else "no_sources_unobservable"
+    # 桥逐源给风向时，个别污染源仍可能按风向未知处理。
+    wide_buffer_sources = sum(airborne and wind is None for *_, airborne, wind in sources)
+    pollution_buffer_mode = ("wind_unknown_conservative_1000m" if wide_buffer_sources or sources and not wind_known
+                             else "downwind_known") if sources else "no_sources_unobservable"
     res = {
         "ok": True,
         "grid": {"cell_m": cell_m, "cell_m_source": cell_m_source, "x0": x0, "z0": z0,
@@ -561,7 +566,7 @@ def find_buildable(data: dict, *, max_slope: float | None = None, min_side: int 
                 "manual_check_hint": POLLUTION_SITE_HINT, "layers": pollution_layers,
             },
             "pollution_buffer_mode": pollution_buffer_mode,
-            "wind_unknown_conservative_buffer_applied": bool(sources and not wind_known),
+            "wind_unknown_conservative_buffer_applied": bool(wide_buffer_sources or sources and not wind_known),
             "best_area_cells": candidates[0]["area_cells"] if candidates else 0,
             "rejected": rejected,
         },

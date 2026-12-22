@@ -37,7 +37,7 @@ git -C vendor/cities-skylines-2-mcp rev-parse HEAD
 ```
 
 - 同时核对 `cities2-kb`、`cs2-carto-citymap`、`cs2-agent-helpers` 的锁定提交（见 `docs/upstream-lock.json.components`）。
-- 源码移植从 `source_ports` 的宿主提交准备隔离候选，按记录的捐赠提交核对改动和归属。重建 CS2MCP 地形候选时将 `patches/cs2mcp/cs2-terraform.patch` 应用于该隔离宿主，读回 `LICENSE.nachocheesedog` 并核对锁定摘要。地形移植继续受单 Mod、工单锁及重大地形操作审批约束。
+- 源码移植从 `source_ports` 的宿主提交准备隔离候选，按记录的捐赠提交核对改动和归属。重建 CS2MCP 地形候选时将 `patches/cs2mcp/cs2-terraform.patch` 应用于该隔离宿主，读回 `LICENSE.nachocheesedog` 并核对锁定摘要。城市读数候选在该树上再应用 `patches/cs2mcp/cs2-city-facts.patch`，它是本项目自写的读取代码，没有捐赠者；游戏更新后须重新核对各分区算法并重新对表。地形移植继续受单 Mod、工单锁及重大地形操作审批约束。
 - 保留本地 `vendor/` 的构建步骤见 `docs/mcp-setup.md`；构建后只部署/使用，不提交 `node_modules`、`dist`、`bin`、`obj`、`*.dll`、`*.pdb`。
 - 记录游戏版本基线：Steam AppID `949230` 的 `appmanifest_949230.acf`（`buildid`）、`Cities2_Data/app.info`、`Cities2.exe` SHA-256、以及全部 `Cities2_Data/Content/*/Locale.cok` 的字节数与 SHA-256。
 

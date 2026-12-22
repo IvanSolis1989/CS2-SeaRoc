@@ -12,6 +12,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+import city_facts
+
 UNOBSERVABLE = "UNOBSERVABLE_MANUAL_CHECK"
 
 READ_ONLY_TOOLS = [
@@ -285,7 +287,68 @@ def all_blind_ids(domain: str | None = None) -> list[str]:
     return [m["id"] for m in METRICS if m["classification"] == "blind" and (domain is None or m["domain"] == domain)]
 
 
+# ------------------------- applicability -------------------------
+
+def _zero(data: Any, *paths: str) -> bool:
+    """每个路径都读到了数值且恰好为 0。没读到不算 0。"""
+    for path in paths:
+        value = data
+        for key in path.split("."):
+            value = value.get(key) if isinstance(value, dict) else None
+        if not _finite_num(value) or value != 0:
+            return False
+    return True
+
+
+def has_no_residents(data: Any) -> bool:
+    return _zero(data, "city_overview.population", "city_overview.populationWithMoveIn")
+
+
+def is_undeveloped(data: Any) -> bool:
+    """零居民且没有划分区：用水用电只来自市政设施自身，没有人受影响。"""
+    return has_no_residents(data) and _zero(data, "zoning.zonedCells")
+
+
+def not_applicable_metrics(data: Any) -> dict[str, str]:
+    """已核验全城覆盖的快照里，对象根本不存在的盲区：指标 -> 理由。
+
+    只认读到的 0。调用方必须先确认全城覆盖，局部样本里的 0 不能说明城市没有该对象。
+    """
+    empty = has_no_residents(data)
+    no_buildings = _zero(data, "buildings.totalMatches")
+    no_zoning = _zero(data, "zoning.zonedCells")
+    no_economy = empty and _zero(data, "production.count")
+    out: dict[str, str] = {}
+
+    def skip(condition: bool, reason: str, *metrics: str) -> None:
+        if condition:
+            out.update(dict.fromkeys(metrics, reason))
+
+    skip(empty, "城市没有居民", "births_deaths_counts", "building_occupancy_households",
+         "education_capacity_enrollment", "wellbeing_factor_breakdown", "service_actual_coverage_capacity",
+         "leisure_venue_capacity_visitors")
+    skip(no_economy, "城市没有居民，也没有任何产销", "company_rent_profit_complaints",
+         "import_dependence_exact_share", "freight_flow_paths")
+    skip(empty and no_buildings, "城市没有居民和建筑", "infrastructure_skeleton_flags")
+    skip(empty and no_zoning, "城市没有居民和分区，现有车流都是过境交通", "traffic_v_c_queue_lanes_speed")
+    skip(no_buildings, "城市没有建筑", "pollution_source_inventory")
+    skip(no_zoning, "城市没有已划分区", "zoning_landuse_polygons")
+    skip(_zero(data, "budget.totalExpenses"), "预算没有任何支出", "maintenance_cost_exact")
+    skip(_zero(data, "services.garbage.accumulationRate"), "城市不产生垃圾", "garbage_processing_backlog")
+    skip(_zero(data, "services.electricity.consumption"), "城市没有用电", "winter_peak_solar_split",
+         "substation_loads_hv_ring_40mw")
+    # 泵站或排污口建好、还没人用水时，上下游关系已经定了，仍要核。
+    skip(_zero(data, "services.water.freshConsumption", "services.water.sewageConsumption",
+               "services.water.freshCapacity", "services.water.sewageCapacity"),
+         "城市没有供水、排污设施和用水", "water_intake_sewage_flow")
+    skip(_zero(data, "transit_lines.totalMatches"), "城市没有公交线路", "transit_daily_riders_capacity")
+    return out
+
+
 # ------------------------- source-aligned snapshot detection & normalization -------------------------
+
+# /city/facts 分区读数。只有带该端点的候选桥会返回，缺少时盲区仍按人工核对处理。
+CITY_FACTS_BLOCK = city_facts.BLOCK
 
 SOURCE_TOP_KEYS = (
     "state", "city_overview", "demand", "budget", "services", "labor", "taxes", "policies",
@@ -293,6 +356,7 @@ SOURCE_TOP_KEYS = (
     "notifications", "traffic", "vehicles", "road_graph", "transit_stops", "transit_lines",
     "districts", "production", "resources", "map_tiles", "tiles_info", "objects", "popups",
     "camera", "loan", "fees", "specialized_areas", "tool_status", "zones", "prefabs", "zone_types",
+    CITY_FACTS_BLOCK,
 )
 
 # Only these non-source metadata keys are accepted on source-aligned snapshots.
@@ -397,6 +461,7 @@ def annotate_legacy_provenance(data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 GEOMETRY_FIDELITY_ENDPOINTS_ONLY = "ENDPOINTS_ONLY"
+GEOMETRY_FIDELITY_OBSERVED = "OBSERVED"
 Z_LAYER_DEFAULT_TOLERANCE_M = 2.0
 Z_LAYER_OFFSETS_M = {
     "+20m": 20.0, "+10m": 10.0, "0m": 0.0, "-10m": -10.0, "-20m": -20.0, "-30m": -30.0,
@@ -425,6 +490,40 @@ def is_source_aligned(data: Any) -> bool:
     if isinstance(rg, dict) and isinstance(rg.get("roads"), list) and "junctions" in rg:
         return True
     return False
+
+
+def road_curve_points(road: Any) -> list[list[float]] | None:
+    """由端点和两个贝塞尔控制点还原路段中心线 [[x, z], ...]；缺控制点返回 None。"""
+    if not isinstance(road, dict):
+        return None
+    start, end, controls = road.get("start"), road.get("end"), road.get("controls")
+    if not (isinstance(start, dict) and isinstance(end, dict) and isinstance(controls, list) and len(controls) == 6):
+        return None
+    raw = [start.get("x"), start.get("z"), controls[0], controls[2], controls[3], controls[5], end.get("x"), end.get("z")]
+    if not all(_finite_num(v) for v in raw):
+        return None
+    ax, az, bx, bz, cx, cz, dx, dz = (float(v) for v in raw)
+    chord = math.hypot(dx - ax, dz - az)
+    bend = max(abs((px - ax) * (dz - az) - (pz - az) * (dx - ax)) for px, pz in ((bx, bz), (cx, cz)))
+    if chord > 0 and bend / chord < 0.25:
+        return [[ax, az], [dx, dz]]
+    span = math.hypot(bx - ax, bz - az) + math.hypot(cx - bx, cz - bz) + math.hypot(dx - cx, dz - cz)
+    steps = min(32, max(4, math.ceil(span / 16.0)))
+    points = []
+    for i in range(steps + 1):
+        t = i / steps
+        u = 1.0 - t
+        k = (u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t)
+        points.append([round(k[0] * ax + k[1] * bx + k[2] * cx + k[3] * dx, 2),
+                       round(k[0] * az + k[1] * bz + k[2] * cz + k[3] * dz, 2)])
+    return points
+
+
+def road_geometry_observed(data: Any) -> bool:
+    """路网图里每条路段都带有效控制点时，道路中心线才算实测。"""
+    graph = data.get("road_graph") if isinstance(data, dict) else None
+    roads = graph.get("roads") if isinstance(graph, dict) else None
+    return bool(isinstance(roads, list) and roads and all(road_curve_points(r) for r in roads))
 
 
 def _grid_nested(flat: list[float], size: int) -> list[list[float]]:
@@ -697,7 +796,8 @@ def _classify_receptor(prefab: str) -> str:
         return "school"
     if any(k in p for k in ("hospital", "clinic", "medical", "health", "医院", "诊所", "医疗")):
         return "hospital"
-    if any(k in p for k in ("water", "pump", "intake", "取水", "水厂")):
+    not_intake = ("wastewater", "waterfront", "watertower", "water tower", "sewage", "oil")
+    if any(k in p for k in ("water", "pump", "intake", "取水", "水厂")) and not any(k in p for k in not_intake):
         return "water_intake"
     if any(k in p for k in ("residential", "apartment", "house", "housing", "住宅", "住宅楼", "公寓")):
         return "residential"
@@ -840,22 +940,24 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
     elec = svc.get("electricity") if isinstance(svc.get("electricity"), dict) else {}
     water = svc.get("water") if isinstance(svc.get("water"), dict) else {}
     garbage = svc.get("garbage") if isinstance(svc.get("garbage"), dict) else {}
+    # 桥返回游戏原始功率刻度，换算成 MW 后才能和 40 MW 等阈值比较。
+    mw = {k: v / city_facts.POWER_UNITS_PER_MW if _finite_num(v) else v for k, v in elec.items()}
     electricity = {
-        "capacity_mw": elec.get("production"),
-        "generation_mw": elec.get("production"),
-        "peak_demand_mw": elec.get("consumption"),
-        "consumption_mw": elec.get("consumption"),
-        "fulfilled_consumption_mw": elec.get("fulfilledConsumption"),
-        "battery_charge_mwh": elec.get("batteryCharge"),
-        "battery_capacity_mwh": elec.get("batteryCapacity"),
-        "import_mw": elec.get("import"),
-        "export_mw": elec.get("export"),
+        "capacity_mw": mw.get("production"),
+        "generation_mw": mw.get("production"),
+        "peak_demand_mw": mw.get("consumption"),
+        "consumption_mw": mw.get("consumption"),
+        "fulfilled_consumption_mw": mw.get("fulfilledConsumption"),
+        "battery_charge_mwh": mw.get("batteryCharge"),
+        "battery_capacity_mwh": mw.get("batteryCapacity"),
+        "import_mw": mw.get("import"),
+        "export_mw": mw.get("export"),
         "source_fields": "cs2_city_services.electricity",
     }
-    utilities = {"electricity": {"capacity_mw": elec.get("production"), "consumption_mw": elec.get("consumption"),
-                                 "production_mw": elec.get("production"), "fulfilled_consumption": elec.get("fulfilledConsumption"),
-                                 "battery_charge": elec.get("batteryCharge"), "battery_capacity": elec.get("batteryCapacity"),
-                                 "import": elec.get("import"), "export": elec.get("export")}}
+    utilities = {"electricity": {"capacity_mw": mw.get("production"), "consumption_mw": mw.get("consumption"),
+                                 "production_mw": mw.get("production"), "fulfilled_consumption": mw.get("fulfilledConsumption"),
+                                 "battery_charge": mw.get("batteryCharge"), "battery_capacity": mw.get("batteryCapacity"),
+                                 "import": mw.get("import"), "export": mw.get("export")}}
     if water:
         utilities["water"] = {"capacity": water.get("freshCapacity"), "consumption": water.get("freshConsumption"),
                               "fresh_import": water.get("freshImport"), "fresh_export": water.get("freshExport")}
@@ -992,6 +1094,14 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
         }
 
     rg = s.get("road_graph") if isinstance(s.get("road_graph"), dict) else {}
+    top_fidelity = GEOMETRY_FIDELITY_OBSERVED if road_geometry_observed(s) else GEOMETRY_FIDELITY_ENDPOINTS_ONLY
+
+    def _curve_fields(road_obj: dict[str, Any]) -> dict[str, Any]:
+        points = road_curve_points(road_obj)
+        fidelity = GEOMETRY_FIDELITY_OBSERVED if points else GEOMETRY_FIDELITY_ENDPOINTS_ONLY
+        return {"geometry_fidelity": fidelity, "road_centerline_geometry": fidelity,
+                **({"points": points} if points else {})}
+
     roads_out = []
     if isinstance(rg.get("roads"), list) and rg["roads"]:
         for i, r in enumerate(rg["roads"]):
@@ -1007,8 +1117,7 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
                 "start": {"x": st.get("x"), "z": st.get("z"), "y": st.get("y")},
                 "end": {"x": en.get("x"), "z": en.get("z"), "y": en.get("y")},
                 "length": r.get("length"), "flowPercent": r.get("flowPercent"), "volume": r.get("volume"),
-                "geometry_fidelity": GEOMETRY_FIDELITY_ENDPOINTS_ONLY,
-                "road_centerline_geometry": GEOMETRY_FIDELITY_ENDPOINTS_ONLY,
+                **_curve_fields(r),
             }
             item.update(_z_fields(r))
             roads_out.append(item)
@@ -1048,10 +1157,10 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
                 "end": {"x": en.get("x"), "z": en.get("z"), "y": en.get("y")},
                 "length": r.get("length"), "length_m": r.get("length"),
                 "flowPercent": r.get("flowPercent"), "volume": r.get("volume"),
+                "part_of_building": r.get("partOfBuilding") is True,
                 "ramp": ("ramp" in prefab.lower() or "匝道" in prefab),
                 "opening": ("ramp" in prefab.lower() or "匝道" in prefab),
-                "geometry_fidelity": GEOMETRY_FIDELITY_ENDPOINTS_ONLY,
-                "road_centerline_geometry": GEOMETRY_FIDELITY_ENDPOINTS_ONLY,
+                **_curve_fields(r),
             }
             edge.update(_z_fields(r))
             edges_out.append(edge)
@@ -1092,8 +1201,8 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
     view.update({
         "_source_aligned": True,
         "_source": clean_source,
-        "geometry_fidelity": GEOMETRY_FIDELITY_ENDPOINTS_ONLY,
-        "road_centerline_geometry": GEOMETRY_FIDELITY_ENDPOINTS_ONLY,
+        "geometry_fidelity": top_fidelity,
+        "road_centerline_geometry": top_fidelity,
         "city": city,
         "city_name": city_name,
         "state": state,
@@ -1145,12 +1254,14 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
         if e.get("ramp") or e.get("opening"):
             st, en = e.get("start") or {}, e.get("end") or {}
             if st.get("x") is not None and en.get("x") is not None:
+                pts = e.get("points")
+                mid = pts[len(pts) // 2] if pts and len(pts) > 2 else [(st["x"] + en["x"]) / 2.0, (st["z"] + en["z"]) / 2.0]
                 openings_out.append({
-                    "id": e.get("id", f"o{i}"), "x": (st["x"] + en["x"]) / 2.0, "z": (st["z"] + en["z"]) / 2.0,
+                    "id": e.get("id", f"o{i}"), "x": mid[0], "z": mid[1],
                     "class": e.get("class", "expressway"), "corridor": e.get("prefab", "default"),
-                    "geometry_fidelity": GEOMETRY_FIDELITY_ENDPOINTS_ONLY,
-                    "derived_from": "endpoint_chord_midpoint",
-                    "curve_geometry_verified": False,
+                    "geometry_fidelity": e["geometry_fidelity"],
+                    "derived_from": "curve_midpoint" if pts else "endpoint_chord_midpoint",
+                    "curve_geometry_verified": bool(pts),
                 })
     if openings_out:
         view["highway_openings"] = openings_out
@@ -1181,6 +1292,11 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
         if e.get("class") in ("expressway", "arterial"):
             st, en = e.get("start") or {}, e.get("end") or {}
             if all(isinstance(p.get(k), (int, float)) for p in (st, en) for k in ("x", "z")):
+                if e.get("points"):
+                    noise_sources.append({"id": e["id"], "kind": e["class"], "x": st["x"], "z": st["z"],
+                                          "points": e["points"], "geometry_fidelity": e["geometry_fidelity"],
+                                          "derived_from": "road_curve", "curve_geometry_verified": True})
+                    continue
                 noise_sources.append({"id": e["id"], "kind": e["class"], "x": st["x"], "z": st["z"],
                                       "x2": en["x"], "z2": en["z"],
                                       "geometry_fidelity": GEOMETRY_FIDELITY_ENDPOINTS_ONLY,
@@ -1189,6 +1305,7 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
                                       "note": "endpoint chord only; do not use as true curve geometry green"})
     if noise_sources:
         view["noise_sources"] = noise_sources
+    city_facts.apply(view, s)
     return view
 
 
@@ -1221,7 +1338,7 @@ def render_view(data: dict[str, Any]) -> dict[str, Any]:
     roads = []
     for r in v.get("roads") or []:
         st, en = r.get("start") or {}, r.get("end") or {}
-        pts = [[st.get("x"), st.get("z")], [en.get("x"), en.get("z")]]
+        pts = r.get("points") or [[st.get("x"), st.get("z")], [en.get("x"), en.get("z")]]
         if all(p[0] is not None and p[1] is not None for p in pts):
             roads.append({
                 "id": r.get("id"), "prefab": r.get("prefab"), "class": r.get("class"), "points": pts,
@@ -1269,7 +1386,9 @@ def render_view(data: dict[str, Any]) -> dict[str, Any]:
         "congestion_points": congestion,
         "transit": {"lines": transit_lines, "stops": transit_stops},
         "annotations": [],
-        "geometry_fidelity": GEOMETRY_FIDELITY_ENDPOINTS_ONLY,
-        "road_centerline_geometry": GEOMETRY_FIDELITY_ENDPOINTS_ONLY,
-        "geometry_note": "source-aligned roads only expose start/end (Bezier a/d); drawn as endpoint chords, true curve geometry is UNOBSERVABLE",
+        "geometry_fidelity": v["geometry_fidelity"],
+        "road_centerline_geometry": v["geometry_fidelity"],
+        "geometry_note": (None if v["geometry_fidelity"] == GEOMETRY_FIDELITY_OBSERVED else
+                          "source-aligned roads only expose start/end (Bezier a/d); drawn as endpoint chords, "
+                          "true curve geometry is UNOBSERVABLE"),
     }

@@ -24,6 +24,7 @@ from _common import (DEFAULT_CITY_LOG, DEFAULT_PROFILE, ModeUnknown, clean_id, d
                      parse_bool, parse_city_log_residential_added, point, r1, raw_identity_values,
                      resolve_mode, with_identity)
 from finance_period import cash_runway_weeks, expense_ratio  # noqa: E402
+import city_facts  # noqa: E402
 import source_contract  # noqa: E402
 
 SEV = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
@@ -81,6 +82,15 @@ NOISE_BUFFER = {
 }
 NOISE_KINDS = {"expressway", "highway", "rail", "railway", "train", "port", "freight", "wind_turbine"}
 SENSITIVE_TYPES = {"residential", "school", "hospital"}
+# 引擎 CitizenHappinessSystem.HappinessFactor 的归口；费用类不是服务故障，单列为 fee。
+HAPPINESS_FACTOR_GROUPS = {
+    **dict.fromkeys(("healthcare", "airpollution", "groundpollution", "waterpollution", "water", "sewage", "garbage"),
+                    "health"),
+    **dict.fromkeys(("noisepollution", "crime", "mail", "welfare", "leisure", "entertainment", "education", "telecom",
+                     "electricity", "apartment", "buildings", "consumption", "trafficpenalty", "deathpenalty",
+                     "homelessness", "unemployment", "parkpride"), "wellbeing"),
+    **dict.fromkeys(("tax", "electricityfee", "waterfee"), "fee"),
+}
 SCHOOL_RADIUS = {"fire": 1500.0, "police": 1500.0, "healthcare": 1500.0, "clinic": 800.0, "garbage": 1200.0}
 
 
@@ -560,6 +570,9 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
     city_name = city.get("name", data.get("city_name", "未命名城市"))
     population = num(city.get("population", data.get("population", 0)))
 
+    for finding in data.get("bridge_findings") or []:
+        add(**{k: finding[k] for k in ("code", "severity", "detail", "entities", "fix")})
+
     # ---------------- 1) electricity & winter resilience ----------------
     el = data.get("electricity") or data.get("power") or {}
     cap_mw = num(el.get("capacity_mw", el.get("installed_mw", el.get("production_mw", 0))))
@@ -574,7 +587,7 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
     if measured_winter_peak is not None:
         winter_peak = measured_winter_peak
         winter_peak_estimated = False
-        winter_peak_status = "MEASURED"
+        winter_peak_status = "GAME_CURVE" if el.get("winter_peak_basis") == "game_temperature_curve" else "MEASURED"
     elif source_aligned:
         # source-aligned 无实测冬季峰值：不输出可用于确定绿灯的 winter_peak/reserve 字段
         winter_peak = None
@@ -621,7 +634,7 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                         and 0 <= fulfilled < demand < math.inf)
         if report_current_electricity and short_supply:
             add("UTILITY_ELECTRICITY_CRITICAL", "critical",
-                f"电力欠供（实供 {fulfilled:g} / 需求 {demand:g}，游戏原始刻度）", current_supply,
+                f"电力欠供（实供 {fulfilled:g} / 需求 {demand:g} MW）", current_supply,
                 "核对断电片区线路、变电站及外部连接。恢复供电前不要新增住宅/工业分区")
     temp = el.get("temperature_c", data.get("temperature_c"))
     season = str(data.get("season", el.get("season", ""))).lower()
@@ -634,7 +647,21 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                f"无实测冬季峰值；直接流量峰值 {r1(peak)} MW × {winter_uplift} 估算 {r1(winter_peak_estimated_raw) if winter_peak_estimated_raw is not None else 'N/A'} MW"
                f"（估算备用 {est_pct if est_pct is not None else 'N/A'}%）仅供参考，不得当作实测绿灯{risk_note}",
                "请人工查看游戏内电力/冬季取暖峰值面板并记录实测值后复核；估算值不作为 T1 实测放行依据")
-    if winter_reserve is not None and not (source_aligned and measured_winter_peak is None):
+    # 正在足额购电时，本地出力低于冬季峰值不等于会断电（判定见 city_facts.winter_supply）。
+    import_backing = el.get("winter_import_backing")
+    if import_backing == "proven":
+        advise("ELECTRICITY_WINTER_IMPORT_RELIANCE",
+               f"按游戏温度曲线推算的冬季峰值 {r1(winter_peak)} MW，本地可用 {r1(generation_mw)} MW，"
+               f"差额在当前净购电 {r1(num(el.get('winter_net_import_mw')))} MW 以内",
+               "入冬前核对外部连接线路容量，或补足本地电源")
+    elif import_backing == "unproven":
+        add("ELECTRICITY_WINTER_IMPORT_UNPROVEN", "high",
+            f"冬季峰值 {r1(winter_peak)} MW，本地可用 {r1(generation_mw)} MW，加上当前净购电 "
+            f"{r1(num(el.get('winter_net_import_mw')))} MW 仍凑不出两成余量",
+            {"winter_peak_mw": r1(winter_peak), "generation_mw": r1(generation_mw),
+             "net_import_mw": r1(num(el.get("winter_net_import_mw")))},
+            "人工核对外部连接线路能否送足差额；不能确认就先补本地电源")
+    elif winter_reserve is not None and not (source_aligned and measured_winter_peak is None):
         if elec_summary["generation_reserve_pct"] < 0:
             add("ELECTRICITY_WINTER_SHORTAGE", "critical",
                 f"冬季峰值 {r1(winter_peak)} MW 超过可用发电 {r1(generation_mw)} MW（缺口 {r1(winter_peak-generation_mw)} MW）",
@@ -667,9 +694,13 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
         ratio = (load / scap) if scap > 0 else (1.0 if load > 0 else 0.0)
         total_sub_cap += scap
         sub_out.append({"id": s.get("id", f"s{i}"), "load_mw": r1(load), "capacity_mw": r1(scap), "load_pct": r1(ratio * 100)})
+        observed = "bottleneck" in s
+        if observed and not s["bottleneck"] and s.get("steps_down") is False:
+            continue  # 升压外售把余电送满是常态，不影响供电
         if ratio > 0.95:
             sub_pressure += 1
-            add("SUBSTATION_PRESSURE", "critical", f"变电站 {s.get('id', i)} 负载 {r1(ratio*100)}%（>95%）",
+            # 游戏逐站送满再用下一站，满载不等于缺电；桥读到的以游戏自己的瓶颈标志为准。
+            add("SUBSTATION_PRESSURE", "high" if observed and not s["bottleneck"] else "critical", f"变电站 {s.get('id', i)} 负载 {r1(ratio*100)}%（>95%）",
                 {"substation": s.get("id", f"s{i}"), "load_pct": r1(ratio * 100)}, "分片转供/新建变电站与高压环网，避免单站过载连锁停电")
         elif ratio > 0.85:
             sub_pressure += 1
@@ -686,7 +717,8 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                 f"总峰值 {r1(peak)} MW > 40 MW，但变电站仅 {len(subs)} 座 / 高压环网={hv_ring}",
                 {"peak_demand_mw": r1(peak), "substations": len(subs), "high_voltage_ring": hv_ring},
                 "高密度 CBD/工业区必须布设高压环网 + 多点变电站分片降压，防止道路内置低压电缆 40 MW 输电瓶颈")
-    if peak > 0 and total_sub_cap > 0 and peak > total_sub_cap * 0.9:
+    # 已逐站读到实际吞吐时以负载率为准；低压直供的电厂不经变电站，总容量比较会误报。
+    if not el.get("substations_measured") and peak > 0 and total_sub_cap > 0 and peak > total_sub_cap * 0.9:
         add("SUBSTATION_CAPACITY_SHORTAGE", "critical", f"峰值 {r1(peak)} MW 超过变电站总容量 90%",
             {"peak_demand_mw": r1(peak), "substation_capacity_mw": r1(total_sub_cap)}, "扩容变电站与高压进线")
 
@@ -702,6 +734,7 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
     imports_observed = isinstance(import_rows, list)
     imports = []
     import_proxies = []
+    imports_derived = False  # 游戏外部连接面板的口径：需求减产量，不是逐笔进口
     for i, it in enumerate(import_rows if isinstance(import_rows, list) else []):
         if not isinstance(it, dict):
             imports_observed = False
@@ -718,20 +751,22 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
         local_share = _observed_number(it.get("local_share")) if it.get("local_share") is not None else 1.0 - share
         if local_share is not None and not 0 <= local_share <= 1:
             local_share = None
+        imports_derived = imports_derived or it.get("derived") is True
         imports.append({"resource": str(it.get("resource", it.get("name", f"item{i}"))),
                         "import_share": share, "local_share": local_share})
+    share_label = "进口依赖（按需求减产量推导）" if imports_derived else "进口占比"
     high_imports = [x for x in imports if x["import_share"] > 0.5]
     severe_imports = [x for x in imports if x["import_share"] > 0.75]
     for x in severe_imports:
-        add("IMPORT_DEPENDENCE_HIGH", "high", f"{x['resource']} 进口占比 {r1(x['import_share']*100)}%（>75%）",
+        add("IMPORT_DEPENDENCE_HIGH", "high", f"{x['resource']} {share_label} {r1(x['import_share']*100)}%（>75%）",
             {"resource": x["resource"], "import_share_pct": r1(x["import_share"] * 100)},
             "建立本地特产原料→加工→商业闭环，补贴/减税本地生产，降低外部货运压力与高价进口")
     for x in high_imports:
         if x not in severe_imports:
-            add("IMPORT_DEPENDENCE_MEDIUM", "medium", f"{x['resource']} 进口占比 {r1(x['import_share']*100)}%（>50%）",
+            add("IMPORT_DEPENDENCE_MEDIUM", "medium", f"{x['resource']} {share_label} {r1(x['import_share']*100)}%（>50%）",
                 {"resource": x["resource"], "import_share_pct": r1(x["import_share"] * 100)}, "扩展本地替代产能或签订稳定供应")
     closure = None
-    if imports_observed and imports and all(x["local_share"] is not None for x in imports):
+    if imports_observed and not imports_derived and imports and all(x["local_share"] is not None for x in imports):
         closure = r1(100.0 * sum(x["local_share"] for x in imports) / len(imports))
     if isinstance(source_proxies, list):
         import_proxies.extend(source_proxies)
@@ -810,7 +845,9 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
             add("FINITE_BANKRUPTCY_COUNTDOWN", "critical" if runway < 4 else "high",
                 f"现金预计可支撑不足 {limit} 周（约 {fin_out['weeks_to_bankruptcy']} 周）", fin_out,
                 "立即削减 OPEX、提高税基/税率，暂停扩张与高维护费项目")
-        if income is not None and income <= 0 and expenses is not None and expenses > 0:
+        if source_contract.has_no_residents(data):
+            pass  # 没有居民就没有税收，支出比例没有意义；能撑多久看上面的现金周数
+        elif income is not None and income <= 0 and expenses is not None and expenses > 0:
             add("FINITE_OPEX_RATIO_HIGH", "critical", f"收入 {income:g}，支出 {expenses:g}，无法计算支出/收入比例",
                 fin_out, "核对预算并暂停新增高维护费项目")
         elif opex_ratio is not None and opex_ratio > 0.85:
@@ -839,20 +876,29 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
             continue
         # education capacity/enrollment is a contract blind field; legacy/manual supplied
         # values are diagnostic only and must never masquerade as source_direct green.
-        education_unverified = True
+        provenance = (city_facts.OBSERVED if e.get("provenance") == city_facts.OBSERVED
+                      else MANUAL_SUPPLIED_UNVERIFIED)
+        education_unverified = education_unverified or provenance == MANUAL_SUPPLIED_UNVERIFIED
         cap = num(e.get("capacity", 0))
         stu = num(e.get("students", e.get("enrollment", 0)))
         sat = (stu / cap) if cap > 0 else (None if stu <= 0 else 99.0)
         edu_out[level] = {
             "capacity": r1(cap), "students": r1(stu),
             "saturation_pct": None if sat is None else r1(sat * 100),
-            "provenance": MANUAL_SUPPLIED_UNVERIFIED,
-            "status": MANUAL_SUPPLIED_UNVERIFIED,
+            "provenance": provenance,
+            "status": provenance,
         }
         edu_ent = {
             "level": level, "saturation_pct": None if sat is None else r1(sat * 100),
-            "provenance": MANUAL_SUPPLIED_UNVERIFIED, "status": MANUAL_SUPPLIED_UNVERIFIED,
+            "provenance": provenance, "status": provenance,
         }
+        eligible = _observed_number(e.get("eligible"))
+        if provenance == city_facts.OBSERVED and eligible is not None and eligible > cap:
+            # 游戏不会让在校生超过容量，缺口体现在预计就读需求（在读加预期申请）上，与教育面板的供需条同口径。
+            # 刚入住的几个孩子还不值得停工；成规模又一个学位都没有才算严重。
+            severe = level == "elementary" and cap <= 0 and eligible >= 100
+            add("EDUCATION_SEAT_SHORTAGE", "critical" if severe else "high", f"{level} 预计就读需求 {r1(eligible)} 人 > 学位 {r1(cap)}",
+                {**edu_ent, "eligible": r1(eligible)}, "按片区补建或扩建对应学段，先核对通学可达性")
         if sat is not None and sat > 1.0:
             add("EDUCATION_CAPACITY_OVERFLOW", "critical" if level in ("elementary", "high_school") else "high",
                 f"{level} 学位饱和度 {r1(sat*100)}% > 100%", edu_ent,
@@ -961,6 +1007,7 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
             wind = None
     wind_unknown = wind is None
     wind_unknown_buffer_m = 1000.0
+    wide_buffer_sources = 0
     pollution_violations = 0
     checked_pairs = 0
     for i, s in enumerate(sources_raw):
@@ -971,12 +1018,15 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
             continue
         kind = _pkey(s.get("kind", s.get("type", "industry")))
         base_buf = float(s.get("radius_m", POLLUTION_BUFFER.get(kind, 400.0)))
-        conservative_wind_unknown = bool(wind_unknown and kind in AIR_KINDS)
+        noise_only = s.get("noise_only") is True  # 水坝、核电站这类只有噪声，不污染水和空气
+        source_wind = s.get("downwind_deg", wind)  # 桥给出污染源所在地的风时用它，山谷里和全图平均不同
+        conservative_wind_unknown = bool(source_wind is None and kind in AIR_KINDS and not noise_only)
         effective_buf = max(base_buf, wind_unknown_buffer_m) if conservative_wind_unknown else base_buf
+        wide_buffer_sources += conservative_wind_unknown
         for r in receptors:
             checked_pairs += 1
             d = math.hypot(p[0] - r["x"], p[1] - r["z"])
-            if r["kind"] == "water_intake" and kind in WATER_RISK_KINDS and d < 500.0:
+            if r["kind"] == "water_intake" and kind in WATER_RISK_KINDS and not noise_only and d < 500.0:
                 pollution_violations += 1
                 add("WATER_INTAKE_CONTAMINATION_RISK", "critical",
                     f"水源取水口 {r['id']} 距 {kind} 仅 {r1(d)} m（<500 m）", {"source": s.get("id", f"p{i}"), "receptor": r["id"], "distance_m": r1(d)},
@@ -986,7 +1036,8 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                 continue
             if d < effective_buf:
                 pollution_violations += 1
-                sev = "critical" if (kind in ("landfill", "incinerator", "heavy_industry", "power_plant") and r["kind"] in ("school", "hospital")) else "high"
+                sev = "critical" if (kind in ("landfill", "incinerator", "heavy_industry", "power_plant") and not noise_only
+                                     and r["kind"] in ("school", "hospital")) else "high"
                 ents = {"source": s.get("id", f"p{i}"), "kind": kind, "receptor": r["id"],
                         "distance_m": r1(d), "buffer_m": effective_buf}
                 if conservative_wind_unknown:
@@ -999,9 +1050,9 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                     detail = f"{kind} 污染源至 {r['kind']} {r['id']} 距离 {r1(d)} m < 缓冲红线 {effective_buf:.0f} m"
                     fix = "按手册防污染缓冲距离外扩隔离带/迁址；缓冲带只允许绿地、道路与市政走廊，不得划住宅/学校/医院"
                 add("POLLUTION_BUFFER_VIOLATION", sev, detail, ents, fix)
-            elif wind is not None and not wind_unknown and kind in AIR_KINDS and d < base_buf * 1.25:
+            elif source_wind is not None and kind in AIR_KINDS and not noise_only and d < base_buf * 1.25:
                 ang = math.degrees(math.atan2(r["x"] - p[0], r["z"] - p[1])) % 360.0
-                if _degree_diff(ang, float(wind)) <= 35.0:
+                if _degree_diff(ang, float(source_wind)) <= 35.0:
                     pollution_violations += 1
                     add("DOWNWIND_POLLUTION_RISK", "high",
                         f"{r['kind']} {r['id']} 位于 {kind} 下风向 {r1(d)} m（< 下风向红线 {base_buf*1.25:.0f} m）",
@@ -1044,10 +1095,14 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
             p2 = (float(ns["x2"]), float(ns["z2"]))
         elif isinstance(ns.get("to"), (list, dict)):
             p2 = point(ns.get("to"))
+        curve = [q for q in (point(v) for v in ns.get("points") or []) if q]
         for r in receptors:
             if r["kind"] not in SENSITIVE_TYPES:
                 continue
-            d = _dist_point_seg((r["x"], r["z"]), p, p2) if p2 else math.hypot(p[0] - r["x"], p[1] - r["z"])
+            if len(curve) >= 2:
+                d = min(_dist_point_seg((r["x"], r["z"]), a, b) for a, b in zip(curve, curve[1:]))
+            else:
+                d = _dist_point_seg((r["x"], r["z"]), p, p2) if p2 else math.hypot(p[0] - r["x"], p[1] - r["z"])
             if d < buf:
                 noise_violations += 1
                 ents = {"source": ns.get("id", f"n{i}"), "kind": kind, "receptor": r["id"], "distance_m": r1(d), "buffer_m": buf}
@@ -1062,7 +1117,8 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
     noise_geometry_unverified = bool(
         noise_endpoints_only
         or top_geom_fid in ("ENDPOINTS_ONLY", "UNOBSERVABLE")
-        or (source_aligned and not noise_sources_raw and not empty_road_noise_geometry)
+        or (source_aligned and not noise_sources_raw and not empty_road_noise_geometry
+            and top_geom_fid != source_contract.GEOMETRY_FIDELITY_OBSERVED)
     )
     if noise_geometry_unverified:
         advise("NOISE_GEOMETRY_ENDPOINTS_ONLY",
@@ -1145,6 +1201,10 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
             garbage_backlog or {"garbage_overflow": True},
             "立即扩容垃圾处理/清运，禁止在溢流解除前启用高级工业污染治理或扩大工业/商业；监测地表/空气污染层")
 
+    if (garbage_backlog.get("buildings_over_warning") or 0) > 0 and not garbage_overflow:
+        add("GARBAGE_UNCOLLECTED", garbage_backlog.get("uncollected_severity") or "medium", f"{garbage_backlog['buildings_over_warning']} 栋建筑垃圾超过告警线",
+            garbage_backlog, "核对垃圾车数量与到达路径，再判断是否缺处理能力")
+
     # Health vs Well-being split
     wf = data.get("wellbeing") or data.get("happiness_factors") or (data.get("services") or {}).get("happiness_factors") or {}
     health_keys = {"healthcare", "health", "pollution", "sickness", "water", "sewage", "medical"}
@@ -1156,9 +1216,12 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
             if val is None or val >= 0:
                 continue
             kl = str(k).lower()
-            if any(h in kl for h in health_keys):
+            group = HAPPINESS_FACTOR_GROUPS.get(kl)
+            if source_aligned and val > -0.5:
+                continue  # 游戏提示框四舍五入到整数，不足 1 点的不显示
+            if group == "health" or group is None and any(h in kl for h in health_keys):
                 health_score += abs(val)
-            elif any(w in kl for w in well_keys):
+            elif group == "wellbeing" or group is None and any(w in kl for w in well_keys):
                 well_score += abs(val)
                 if "crime" not in kl:
                     non_crime_well_score += abs(val)
@@ -1206,6 +1269,15 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                 advise("SOLAR_CLOUDY_WINTER_ESTIMATE_SHORTFALL",
                        f"按估算冬季峰值计算的阴天折减后净装机 {r1(effective)} MW、估算备用 {r1(solar_reserve)}% 偏低，需人工核对冬季峰值面板",
                        "补非光电源/跨区购电通道或储能；冬季峰值须人工实测确认后再判定 T1")
+        elif winter_peak_status == "GAME_CURVE":
+            # 上面的冬季判断已按阴天光伏折减，这里只提醒夜里没有光伏。
+            night_gap = num(el.get("winter_night_gap_mw"))
+            if night_gap + winter_peak * elec_reserve_min > 0:
+                advise("ELECTRICITY_WINTER_NIGHT",
+                       (f"冬季夜间没有光伏，按峰值还差 {r1(night_gap)} MW，要靠储能"
+                        f"（容量 {r1(num(el.get('battery_capacity_mwh')))} MWh）或外购" if night_gap > 0 else
+                        "冬季夜间没有光伏，按峰值供得上，但不足两成余量"),
+                       "核对储能一夜的放电量；不够就补非光伏电源")
         elif solar_reserve is not None and (solar_reserve < elec_reserve_min * 100.0 or effective < winter_peak_for_solar):
             add("SOLAR_CLOUDY_WINTER_SHORTFALL", "critical" if effective < winter_peak_for_solar else "high",
                 f"阴天 -25% 折减后净装机 {r1(effective)} MW（光伏 {r1(solar_cap)}→{r1(solar_eff)} MW），冬季备用 {r1(solar_reserve)}%",
@@ -1232,7 +1304,8 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                            "depletion_rate_pct_per_period": r1(rate) if rate is not None and rate >= 0 else None,
                            "periods_left": r1(periods_left) if periods_left is not None and math.isfinite(periods_left) else None}
         if rem_pct < 10.0:
-            add("NONRENEWABLE_DEPLETION_WARNING", "critical", f"{rk} 剩余储量 {r1(rem_pct)}%（<10%）", res_summary[rk],
+            # 桥读到的是自然开采的结果，不可逆，按严重处理会让城市永远不能再施工。
+            add("NONRENEWABLE_DEPLETION_WARNING", "high" if source_aligned else "critical", f"{rk} 剩余储量 {r1(rem_pct)}%（<10%）", res_summary[rk],
                 "立即启动产业转型：从资源开采转向加工/旅游/办公/高教；提前重构货运走廊并向 economy-fiscal-agent 发预警")
         elif rem_pct < 25.0:
             add("NONRENEWABLE_DEPLETION_WARNING", "medium", f"{rk} 剩余储量 {r1(rem_pct)}%（<25%）", res_summary[rk],
@@ -1320,7 +1393,8 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
     estimated_imports_high = sum(share > 0.50 for share in proxy_shares) if proxy_shares else None
     estimated_local_closure = r1(100.0 * (1.0 - sum(proxy_shares) / len(proxy_shares))) if proxy_shares else None
     bad_company_clusters_out = len(bad_by_district) if companies_observed else None
-    imports_status = "OBSERVED" if imports_observed else source_contract.UNOBSERVABLE
+    imports_status = (source_contract.UNOBSERVABLE if not imports_observed
+                      else "DERIVED_BY_GAME_FORMULA" if imports_derived else "OBSERVED")
     companies_status = "OBSERVED" if companies_observed else source_contract.UNOBSERVABLE
     leisure_status = "OBSERVED" if leisure_observed else source_contract.UNOBSERVABLE
     if noise_endpoints_only or top_geom_fid == source_contract.GEOMETRY_FIDELITY_ENDPOINTS_ONLY:
@@ -1378,7 +1452,8 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
             "pollution_source_inventory": pollution_source_inventory,
             "wind_downwind_deg": wind,
             "wind_status": source_contract.UNOBSERVABLE if wind_unknown else "OBSERVED",
-            "wind_unknown_conservative_buffer_applied": bool(wind_unknown and sources_raw),
+            "wind_unknown_conservative_buffer_applied": wide_buffer_sources > 0,
+            "wind_unknown_sources": wide_buffer_sources,
             "noise_violations": noise_violations if not source_aligned or noise_sources_raw else None,
             "noise_violations_status": noise_violations_status,
             "noise_geometry_fidelity": noise_geometry_fidelity,

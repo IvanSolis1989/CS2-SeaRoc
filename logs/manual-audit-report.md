@@ -681,3 +681,118 @@
 5. **轻量执行。** 候选回执读回刷心前后高程、完整原生笔刷边界、尺寸和强度；拒绝把缺失、错位或退化边界当作成功预检。刷心采样只支持其所在点的结论。仅经另行批准在备份副本验收单 Mod 加载、默认预检无地形改动、一次受控平整的刷内与边缘效果、超时处置、基准档恢复及新 revision 复采。
 
 **复审裁定。** 隔离移植与离线回归在所列范围通过，未发现未关闭的 P0/P1。生产状态保留既有 `DRAFT` 实机待验范围；游戏内加载、地形效果及恢复待验证。
+
+---
+
+<a id="cs2-city-facts-review"></a>
+
+# `/city/facts` 读数候选与采集链独立五维审计
+
+存档模式 `UNOBSERVABLE_MANUAL_CHECK`。日期 2026-12-22，对象为 `1492fb5` 之上的未提交工作树。本席只读静态核查，没有执行测试、脚本、编译或实机操作。补丁、DLL 和源码树的哈希未复算。
+
+**结论：P0 2 条、P1 7 条、P2 6 条。P0 清零并复验前，`docs/manual/INDEX.md` 保持 `DRAFT`。** 两条 P0 都会让未核实的 T1 事项通过 `build_allowed`。P0-1 的第一条路径在现用桥上就能触发，P0-2 要等候选桥部署并完成对表才会触发。
+
+## 一、P0
+
+### P0-1　给排流向和水源污染没核就能放行划区
+- **依据**：`docs/manual/INDEX.md:43` 把给排流向列为 T1。09 册 `:92` 要求取水口在上游、排污口在下游，污染水体不得建抽水站。07 册 `:11` 把饮用水源污染列为 T1。
+- **路径 A（现用桥即可触发）**：`scripts/source_contract.py:340-341` 只要用水和污水量为 0，就把 `water_intake_sewage_flow` 判为 `NOT_APPLICABLE`。首期泵站和排污口已建成、还没有居民时，设施存在而用量可以为 0，体检转为 `NORMAL` 并允许划区，上下游关系始终没人核。用量是否恰为 0 取决于所建设施，这一点是推测；代码路径确定，`test_city_facts.py:503` 的夹具就是这种状态。
+- **路径 B（候选桥）**：`scripts/city_facts.py:218-220` 解除该盲区时不看流向。桥已返回取水点、排污点和水流方向（`RequestHandlers.Facts.Utility.cs:604-606,646-648`），没有规则使用。
+- **路径 C（候选桥）**：`scripts/city_facts.py:388-391` 对取水超标的泵站只报 `high`，`:379-387` 对少量喝到脏水的楼只报 `medium`，两者都不阻断施工。
+- **改法**：`NOT_APPLICABLE` 改为以泵站和排污口都不存在为条件。解除盲区须同时有 `outlets.items`、位置和流向，并有上下游规则；判不出时留给人工。取水超标按 T1 阻断。
+- **复测**：无泵无排污口的空图应为不适用；两者已建、用量为 0 时应保持人工核对；泵站取水超标时 `build_allowed=false`。
+
+### P0-2　冬季夜间缺电已经算出，仍解除盲区并放行
+- **位置**：`scripts/audit_city_systems.py:1266-1273` 只给 `ELECTRICITY_WINTER_NIGHT` 提示；`scripts/city_facts.py:264-268` 的待答问题不含夜间缺口；`test_city_facts.py:323-330` 把这个结果固定为预期。
+- **触发**：非光伏 60 MW、光伏额定 200 MW、冬季峰值 150 MW。按阴天光伏折减后备用为 40%，没有任何问题项。桥的说明写明夜间光伏为 0，夜里实际缺 90 MW，储能够不够撑一夜读不出来。
+- **影响**：冬季电力属 T1。该盲区原本由人核对，现在输出 `BRIDGE_OBSERVED`，不再问人。
+- **改法**：夜间缺口大于 0 时保留 `UNOBSERVABLE_MANUAL_CHECK`，提示核对储能一夜的放电量；确认供不上时按 T1 阻断。
+- **复测**：非光伏加净购电能覆盖峰值时应解除；上例应保持人工核对并阻断。
+
+## 二、P1
+
+### P1-1　新判断与分册阈值冲突，且分册没有回写
+- 冬季备用为负时，07 册 `:44,99` 判 critical。代码在净购电能补上缺口时只给提示，补不上时降为 `high`（`scripts/audit_city_systems.py:652-663`），两种情况都没有 20% 余量检查。
+- 变电站负载超过 95% 时，07 册 `:98` 判红灯。代码在游戏未标瓶颈时降为 `medium`（`:703`）。
+- 服务覆盖低于 50%、预计就读需求超过学位等新规则在 08 册没有对应条款。05/06/07/08/09 册仍把冬季峰值、学位、垃圾处理和风向写成只能人工核对。
+- **影响**：规划局只读分册，会与体检摘要得出相反结论。
+- **改法**：由市长裁定 T1 口径，再同步脚本和分册；放宽 T1 的条目在裁定前按原阈值执行。
+
+### P1-2　垃圾负载 T1 指标有读数却被略去
+- **位置**：`scripts/city_facts.py:538-541` 只在溢流时写入处理能力；`scripts/record_metrics.py:67-69,76-79` 因此不登记 `garbage_load_pct`，还写成“快照没有可用读数”。
+- **触发**：每月产生 98 t、处理 100 t，负载 98%，体检不报问题，时序也没有该指标。
+- **影响**：07 册 `:59,117` 的 95% T1 前馈和 80/85/95 分级都不会触发，而盲区已解除。
+- **改法**：始终登记真实负载，是否溢流另行判断。若改以填埋余量为准，须先改分册，并如实写明略去原因。
+
+### P1-3　供需缺口推算冒充实测进口占比
+- **位置**：`RequestHandlers.Facts.Economy.cs:565` 用（需求 − 产量）/ 需求计算 `importSharePercent`，`:650-653` 注明这是推导值、可能偏高。`scripts/city_facts.py:607-609` 去掉推算标记后写入，`scripts/audit_city_systems.py:757-764` 以“进口占比”报出并标 `OBSERVED`。
+- **影响**：06 册 `:46` 规定这种代理只能作预警。`import_dependence_exact_share` 盲区因此被错误解除。
+- **改法**：保留推算标记并维持盲区，或改用 `measuredNetImport` 且写明平滑和滞后。
+
+### P1-4　含水层、沃土、渔场的位置未知却解除盲区
+- **位置**：`scripts/city_facts.py:230` 只要求全城资源合计，`:424-432` 只看剩余比例和受污染比例。
+- **影响**：09 册 `:93` 要求按 300/150/300 m 核污染源距离，资源不可见时保持人工核对。体检的五维距离检查仍为空（`scripts/audit_city_systems.py:1455`），盲区却显示已解除。
+- **改法**：用地下水和资源栅格生成位置并执行距离规则后再解除，否则留给人工。
+
+### P1-5　污染缓冲在两处被放宽
+- 登记气候分区后，`scripts/city_facts.py:471-475` 用全图平均风向代表每个污染源，空气污染源随即不再适用 1000 m 保守缓冲（`scripts/audit_city_systems.py:1018-1019`、`scripts/find_buildable_zone.py:457-465`）。桥的说明要求选址用最近的 `windGrid` 格。山谷地形的偏差幅度是推测。
+- `scripts/city_facts.py:451-453` 把工业分区建筑一律按 400 m 退界。09 册 `:79` 对重工业要求 800 m。
+- **改法**：按污染源位置取局部风向，风速过小或缺格时维持 1000 m；无法区分重工业时按 800 m 或留给人工。
+
+### P1-6　对表登记不留人工证据，没有面板的数字也算已核
+- **位置**：`scripts/city_facts.py:170-203` 只保存桥自己的读数，没有面板读数、核对人和原件引用。一次登记对同版本的所有存档生效，最多解除 17 项盲区。
+- `:636-638,734,744` 标明“没有面板”的数字无法由人比对，其中全年用电倍率是冬季 T1 判断的输入。SOP 没有说明这些项如何处理。
+- `docs/agents/builder-ops.md` 没写接单时如何核对 `BRIDGE_OBSERVED`。
+- **改法**：`confirm` 必填面板读数和证据引用。无面板项单独标为“按代码计算，未核”，影响 T1 的须另有验证办法。builder 接单时核对登记记录。
+
+### P1-7　LIFELINES_FIRST 的划区拦截覆盖不足
+- `CHANGELOG.md:13`、`docs/agents/builder-ops.md:16`、`docs/agents/snapshot-analyst.md:32` 称钩子和桥守卫会拒绝划区。钩子只在 Claude 配置里；OpenCode 没有钩子或插件，`scripts/sync_agents.py:229-230` 给 builder 放行全部 `cs2_*`，而 `README.md:16` 推荐用 OpenCode。
+- `scripts/work_order_lock.py:126-133` 在摘要缺失、损坏或 revision 不同时返回“不拦截”。完工后递增 revision、还没重新体检时，拦截已经失效。
+- **改法**：划区改为必须有同存档、同 revision、`build_allowed=true` 且 `NORMAL` 的摘要，缺任何一项就拒绝。OpenCode 补同等拦截，或在文档写明只靠角色规则。
+- **复测**：同 revision 且 `NORMAL` 时放行；摘要缺失、revision 不同或 `LIFELINES_FIRST` 时拒绝。
+
+## 三、P2
+
+- **P2-1** `docs/capability-truth-matrix.md:190` 列出 safety 分区，`scripts/city_facts.py:232-233` 并不要求。公园覆盖也没有判断规则（`:402`），而该盲区的人工提示包含公园。改为一致。
+- **P2-2** `docs/capability-truth-matrix.md:207` 仍称道路几何一律 `ENDPOINTS_ONLY`，与 `:195` 和代码不符；`:197` 的“零通行”没有对应条件；`docs/agents/snapshot-analyst.md:89` 仍写盲区一律人工核对，与 `:30` 矛盾。
+- **P2-3** `docs/skills/cs2-city-checkup/SKILL.md:22-23` 第 3 步先跑 full，第 4 步才说要先登记时序。照做会先得到 `NO_DATA`。应对调两步。
+- **P2-4** `docs/agents/snapshot-analyst.md:29` 没说对表清单如何交给市长。清单远超 20 行回执上限，`table` 命令也没有输出文件参数；同时没写比对期间须保持暂停。
+- **P2-5** `README.md:36` 的示例把道路、两个低密街坊和水电排污放进同一首期，与 `:95` 和 `LIFELINES_FIRST` 冲突。
+- **P2-6** `CHANGELOG.md:9` 称“经三轮独立复核返修”，仓库内未找到复核记录。应附证据位置或删去。
+
+## 四、五维核查范围
+
+1. **溯源**：源码和补丁各有 24 个分区登记。锁表的 83/84/85 工具数、宿主提交 `d035511`、桥版本 `0.9.0-searoc.2` 与文档一致。采集脚本所用的 500/300/3000/200/100 条及 1000/2000 m 上限与锁定源码相符；读数端点上限 5000 条、稳定门槛 2304 帧与文档相符。
+2. **引擎边界**：v/c、高压环网、逐线日客流、货运起讫和用地多边形均未被说成可读，候选部分标明待实机。越界见 P0-1、P1-3、P1-4。
+3. **跨册**：TIA 仍由独立回执判定，`NOT_APPLICABLE` 和 `BRIDGE_OBSERVED` 不能替代；冷却类型和月数一致；身份、帧号和合成标记有校验。冲突见 P0 和 P1-1、P1-2、P1-5。
+4. **文档与代码**：采集、对表、时序登记的命令、参数和采集退出码 0/1/2 与脚本一致。不符处见 P1-7 和 P2。
+5. **轻量执行**：桥不可用、采集不完整、版本变化和读数为 0 都有停止点。缺口见 P1-6、P2-3、P2-4。
+
+**复审要求。** P0 修复后由授权执行者在同一版本上跑所列对照用例、全量 unittest 和 `sync_agents.py --check`，再交独立复验。候选桥的加载、字段和对表仍待实机。
+
+> 以上正文由独立红队席给出，该席没有追加写文件的工具，由主会话原文代录。以下返修对照由主会话整理，不代替独立复验。
+
+## 五、返修对照（主会话整理）
+
+| 条目 | 处理 | 回归用例 |
+| --- | --- | --- |
+| P0-1 | 有泵站或排污口即不再判不适用；同时有地表取水口和带排放点的排污口时一律留给人工核上下游；取水超标为 critical | `test_surface_intakes_and_outfalls_are_left_for_a_person_to_compare`、`test_dirty_water_blocks_construction_when_it_is_more_than_a_local_fault`、`test_finished_lifelines_lead_on_to_zoning_in_both_modes` |
+| P0-2 | 冬夜 `非光 + 净购电` 盖不住峰值时盲区保留，附储能核对提示 | `test_winter_verdict_does_not_depend_on_the_hour_of_the_capture` |
+| P1-1 | 外购须留两成余量才算有保障，否则留给人工；满载未标瓶颈改为 high；口径回写 06、07、08、09 册 | `test_winter_shortage_and_what_bought_power_can_excuse`、`test_a_full_transformer_is_severe_only_where_the_game_sees_a_bottleneck` |
+| P1-2 | 填埋余量不足 3 个月时登记负载并按 80/85/95 分级，略去时写明真实原因 | `test_garbage_load_is_recorded_whenever_it_decides_anything` |
+| P1-3 | 保留解除：读数与玩家在外部连接面板看到的是同一算法；体检标 `DERIVED_BY_GAME_FORMULA`，停算本地闭环率，06 册和真值表写明是推导值 | — |
+| P1-4 | `aquifer_fertile_fishing_zones` 不再由读数解除 | `test_values_the_engine_does_not_have_stay_manual` |
+| P1-5 | 风向改用污染源所在格的地表风，缺失或过弱按 1000 m；工业分区沿用分册 `industry` 400 m，游戏没有重工业标志 | `test_air_pollution_uses_the_wind_at_the_source_and_keeps_the_wide_buffer_without_it` |
+| P1-6 | 登记必填核对人与证据位置；无面板项在登记文件 `no_panel` 和体检 `derived_inputs` 单列；施工接单核对登记文件 | `test_readings_clear_blind_spots_only_after_a_human_comparison` |
+| P1-7 | 划区须有同存档、同 revision、放行且 `NORMAL` 的摘要，否则拒绝；OpenCode 无钩子，写明由施工席自核 | `test_zoning_needs_a_passing_audit_of_this_revision_on_both_write_channels` |
+| P2-1 至 P2-6 | 真值表、角色说明、体检 SOP 顺序、对表清单输出、README 示例和日志措辞均已修正 | — |
+
+## 六、独立复验结论
+
+同一红队席在返修后的工作树上静态复验两轮，结论由主会话转录。
+
+- P0-1、P0-2 关闭，P0 在静态范围内清零。
+- P1-2 至 P1-7、P2-1 至 P2-6 关闭；其中 P1-3 保留解除、P1-5 工业分区沿用 400 m 两处理由成立。
+- P1-1 仍开：两处放宽 T1 口径需市长裁定。一是足额净购电且留有两成余量时，冬季本地缺口只提示不阻断；二是变电站负载超过 95% 但游戏未标瓶颈时由 critical 降为 high。
+- 主会话在复验版本上执行全量 unittest：296 项，295 通过，1 项因 Windows 不适用 POSIX 执行位跳过，0 失败；`sync_agents.py --check` 通过；候选桥编译 0 错误，MCP 服务端测试 13 项通过。
+- 候选桥的加载、字段和对表仍待实机，`docs/manual/INDEX.md` 保持 `DRAFT`。

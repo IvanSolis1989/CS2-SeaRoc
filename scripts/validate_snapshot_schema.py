@@ -15,6 +15,7 @@ from math import inf
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import dump_json, load_json  # noqa: E402
+import city_facts  # noqa: E402
 import source_contract as sc  # noqa: E402
 
 LEGACY_KNOWN = ["city", "roads", "edges", "nodes", "buildings", "zones", "stops", "lines", "utilities",
@@ -40,6 +41,10 @@ def _is_finite_num(v) -> bool:
 
 def _is_int(v) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _is_full_count(counts, total: int) -> bool:
+    return isinstance(counts, dict) and all(_is_int(v) for v in counts.values()) and sum(counts.values()) == total
 
 
 def _full_city_road_graph_issue(roads: list, traffic, report: dict) -> str | None:
@@ -178,6 +183,9 @@ def _check_coverage(data: dict, requested_scope: str | None = None) -> tuple[lis
             detail = f"{block}.{total_field} must be integer (got {tm!r})"
         elif not _is_int(ret):
             detail = f"{block}.returned must be integer (got {ret!r})"
+        elif tm != ret and block == "notifications" and ret == arr_len and _is_full_count(blk.get("countsByType"), tm):
+            # 图标明细单次最多 500 条且不能分页，但总数和分类计数覆盖全城；体检只用计数。
+            entry["items_truncated"] = True
         elif tm != ret:
             detail = f"{block}.{total_field}={tm} != returned={ret} (array_len={arr_len}); result truncated"
         elif ret != arr_len:
@@ -551,6 +559,13 @@ def _check_source(data: dict) -> tuple[list[str], list[str], list[str]]:
                 errors.append(f"resources.values length must be resolution^2={rres*rres}")
         if "clusters" in res_blk and not isinstance(res_blk.get("clusters"), list):
             errors.append("resources.clusters must be array")
+    if sc.CITY_FACTS_BLOCK in data:
+        facts = data[sc.CITY_FACTS_BLOCK]
+        errors.extend(city_facts.validate_block(facts))
+        state_frame = ((data.get("state") or {}).get("simulation") or {}).get("frameIndex")
+        if isinstance(facts, dict) and facts.get("frameIndex") != state_frame:
+            errors.append(f"{sc.CITY_FACTS_BLOCK}.frameIndex={facts.get('frameIndex')!r} differs from "
+                          f"state.simulation.frameIndex={state_frame!r}")
     # optional blocks warnings
     for key in ("taxes", "statistics", "gridmaps", "road_graph", "transit_stops", "transit_lines"):
         if key not in data:

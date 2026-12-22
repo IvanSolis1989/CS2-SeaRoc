@@ -42,8 +42,8 @@
 | `budget_totals` / `tax_rates` / `service_budgets_state` / `map_tiles_and_money` / `loan_and_fees` / `production_resources` / `natural_resource_maps` | source_direct | 可直接采信，但须校验 schema、身份与时效（`stalenessWarning`） | — |
 | `budget_expense_categories` | derived | 由 `expenses{}` 分类归并；只有总额时不能断言维护费最高项 | 预算/服务预算分类明细 |
 | `maintenance_cost_exact` | blind | 快照无单列维护费保证；`maintenance_known=false` 时维护费比输出 `null`，标 `UNOBSERVABLE_MANUAL_CHECK`，严禁按 0 算绿；脚本仅按 `expenses` 键名含 maintenance/upkeep 汇总作代理 | 预算/服务预算面板费用分项 |
-| `company_rent_profit_complaints` | blind | 无企业级租金负担/利润率/投诉；高租金/低利润集群须人工核验，代理输入仅用于预警 | 经济/企业面板（租金负担、利润率、投诉） |
-| `import_dependence_exact_share` | blind | `production.importExport` 是仓储贸易净额；用 `production.resources` 的 `balance/consumption` 赤字代理只能作预警，不得当 source_direct 绿灯或对外宣称闭环达标 | 生产/进口资源面板 |
+| `company_rent_profit_complaints` | blind | 无企业级租金负担/利润率/投诉；高租金/低利润集群须人工核验，代理输入仅用于预警。候选桥对过表后，由读数给出各行业亏损占比与高租金住宅占比 | 经济/企业面板（租金负担、利润率、投诉） |
+| `import_dependence_exact_share` | blind | `production.importExport` 是仓储贸易净额；用 `production.resources` 的 `balance/consumption` 赤字代理只能作预警，不得当 source_direct 绿灯或对外宣称闭环达标。候选桥对过表后，进口占比与外部连接面板同一算法（需求减产量，市政按满额维护量计，可能偏高），只用于依赖预警 | 生产/进口资源面板 |
 | `game_economy_mode_unlock_all` | blind | 无法判定 `finite`/`unlimited` → 禁止建设类派单与财政放行结论 | 选项/难度面板 |
 | 关联盲区（跨册） | blind | `transit_daily_riders_capacity`、`leisure_venue_capacity_visitors`、`nonrenewable_remaining_depletion`、`building_occupancy_households`、`service_actual_coverage_capacity` 等仅可人工面板核验，不得按 0/正常填报 | 公交/旅游/资源/住房/服务面板 |
 

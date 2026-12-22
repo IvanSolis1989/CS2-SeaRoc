@@ -585,8 +585,9 @@ def _e(v) -> str:
     return html.escape(str(v if v is not None else ""))
 
 
-GREEN_STATUSES = {"OK", "PASS", "SUCCESS", "PROFILE_CONFIRMED", "SOURCE_DIRECT", "MANUAL_CONFIRMED"}
-WARN_TOKENS = ("UNOBSERVABLE", "NEEDS_CONFIRMATION", "NEEDS_MODE_CONFIRMATION", "IN_COOLDOWN",
+GREEN_STATUSES = {"OK", "PASS", "SUCCESS", "PROFILE_CONFIRMED", "SOURCE_DIRECT", "MANUAL_CONFIRMED",
+                  "BRIDGE_OBSERVED"}
+WARN_TOKENS = ("BOOTSTRAP", "UNOBSERVABLE", "NEEDS_CONFIRMATION", "NEEDS_MODE_CONFIRMATION", "IN_COOLDOWN",
                "WARNING", "NO_DATA", "NOT_RUN", "WATCH")
 BAD_TOKENS = ("ERROR", "SCHEMA_ERROR", "BLOCKED", "IDENTITY", "BREACHED", "CRITICAL",
               "T1_REDLINE", "ISSUES", "FAIL")
@@ -716,6 +717,9 @@ def render_html(ctx: dict) -> str:
         else:
             gate_html = ("<div class='gates'>" + badge("IDENTITY_BLOCKED · 体检门禁暂不可信", "bad")
                          + "<span class='muted'>身份不一致/不明时不得展示绿灯门禁</span></div>")
+        if id_ok and summary.get("build_scope") == "LIFELINES_FIRST":
+            missing = "、".join(str(r) for r in summary.get("bootstrap_requirements") or [])
+            gate_html += "<p class='note'>" + badge("首期只放行道路和生命线", "warn") + _e(f" 还缺：{missing}；不得划区") + "</p>"
         blockers = summary.get("build_blockers") or []
         if blockers:
             gate_html += "<p class='note'>build_blockers：" + _e(", ".join(str(b) for b in blockers)) + "</p>"

@@ -57,6 +57,17 @@ def slope(vals):
     return sum((x - mx) * (y - my) for x, y in zip(xs, vals)) / den if den else 0.0
 
 
+def _steps_to_reserve_limit(reserves: list[float], limit: float) -> float | None:
+    """余量还要几步跌破红线；按负载率（用量/能力）外推，不会跌破时返回 None。
+
+    余量 =（能力 − 用量）/ 用量，用量从很小起步时呈双曲线下降，直接对余量做线性外推会把
+    几十倍富余的新城判成即将断供。能力不变时负载率才随用量线性变化。
+    """
+    loads = [100.0 / (100.0 + r) for r in reserves]
+    rate = slope(loads)
+    return max(0.0, (100.0 / (100.0 + limit) - loads[-1]) / rate) if rate > 1e-9 else None
+
+
 def _raw_identity_conflict_errors(obj, ident) -> list[str]:
     """Reject top-level/identity nested conflicts before identity_of can mask them."""
     errs: list[str] = []
@@ -317,7 +328,8 @@ def forecast(series, thresholds=None, warn_steps=3, interventions=None, allow_t1
         elif s > 1e-9 and direction == "above":
             tte = max(0.0, (lim - cur) / s)
         elif s < -1e-9 and direction == "below":
-            tte = max(0.0, (lim - cur) / s)
+            tte = (_steps_to_reserve_limit(arr, lim) if k.endswith("_reserve_pct") and min(arr) > -100
+                   else max(0.0, (lim - cur) / s))
         sev = "ok"
         if tte is not None and tte <= 0:
             sev = "breached"

@@ -88,8 +88,8 @@
 
 ## 5. 启动自检、盲区真值与热教训
 - 第 0 步：先读 `logs/lessons-learned.md`（单行格式热生效教训本；每攒满 10 条再批量汇入分册并过红队）；再查 `logs/save-profile.json` 模式是否锁定（模式画像按 `save_id`+`synthetic` 持久，跨 revision 复用不失效；current audit/map/timeseries 必须同 revision，旧 revision 产物失效不得接力）；进入新城市走 `cs2-live-probe`。
-- 快照/体检：`snapshot-analyst` 只读采数 → 一键 `run_audit.py --profile full|traffic|economy|utility|probe` → `logs/snapshot/audit_summary.json` + `audit_*.json`；`validate_snapshot_schema.py` 契约失败即阻断上报。
-- 盲区纪律：`[当前盲区/人工盯面板]` 项（v/c、排队米数、冬季峰值/光伏拆分、变电站负载、学校饱和度、出生/死亡、企业租金/利润、垃圾处理能力/积压、日客流、休闲容量、风向/温度、经济模式/全解锁等）统一输出 `status: "UNOBSERVABLE_MANUAL_CHECK"` 并附 `manual_check_hint` 提醒人工看游戏内对应面板；严禁按 `0` 报正常/绿灯。
+- 快照/体检：`snapshot-analyst` 用 `scripts/capture_snapshot.py` 只读采全城并落盘，用 `scripts/record_metrics.py` 登记本轮时序 → 一键 `run_audit.py --profile full|traffic|economy|utility|probe` → `logs/snapshot/audit_summary.json` + `audit_*.json`；`validate_snapshot_schema.py` 契约失败即阻断上报。
+- 盲区纪律：`[当前盲区/人工盯面板]` 项（v/c、排队米数、冬季峰值/光伏拆分、变电站负载、学校饱和度、出生/死亡、企业租金/利润、垃圾处理能力/积压、日客流、休闲容量、风向/温度、经济模式/全解锁等）统一输出 `status: "UNOBSERVABLE_MANUAL_CHECK"` 并附 `manual_check_hint` 提醒人工看游戏内对应面板；严禁按 `0` 报正常/绿灯。候选桥的面板读数由市长按「游戏版本 + 桥版本」对过一次表、且有体检规则判断好坏后，才输出 `BRIDGE_OBSERVED` 并免去逐项确认；版本变化即失效。
 - 源码对齐：体检脚本与 `validate_snapshot_schema.py` 以 `vendor/cities-skylines-2-mcp/` 真实字段/嵌套为准；离线回归夹具 `scripts/tests/fixtures/source_aligned_sample.json`。
 - 空间语言：主控与 15 个规划局只用 `logs/spatial-registry.json` 的语义锚点（anchors/districts/reserved_corridors + `z_layer`）。选址工具仅在专项输入显式提供排除范围时执行剔除；正式快照候选须按同 revision 与保留走廊叠图核对后才可采用。
 - Z 轴三维分层红线：`+20m/+10m` 跨水桥与高架；`0m` 地面超街区/轻轨；`-10m` 地下连廊/车行环道；`-20m` 常规地铁；`-30m` 快轨与货运隧道。

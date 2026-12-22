@@ -2,6 +2,22 @@
 
 上游来源、完整 SHA 和许可证见 [上游锁](docs/upstream-lock.json)。观察、采纳与实机验收的记录口径见 [上游同步 SOP](docs/upstream-sync-sop.md#01-上游登记与变更日志)。
 
+## 2026-12-22
+
+### 采纳
+
+- 隔离候选在 `cs2_terraform` 之上增加只读端点 `/city/facts`（24 个分区）、MCP 工具 `cs2_city_facts`，以及 `/city/road-graph` 的可选参数 `curves`。读数取自游戏信息面板使用的系统与组件，算法按 build `26983845` 的程序集核对。独立五维审计与返修对照见 [审计记录](logs/manual-audit-report.md#cs2-city-facts-review)。补丁为 [`cs2-city-facts.patch`](patches/cs2mcp/cs2-city-facts.patch)，是本项目自写代码，叠加在地形补丁上；锁定的生产工具注册仍为 83 个。
+- 新增 `scripts/capture_snapshot.py`：经桥守卫只读采集整城，自动分块越过端点单次上限并核对总数，供 `run_audit.py` 直接使用。此前仓库没有采集入口，稍大的城市不可能通过完整性校验。
+- 新增 `scripts/city_facts.py`：读数先由市长在游戏里对表，连同核对人和证据按「游戏版本 + 桥版本」登记，再解除对应盲区。解除的前提是有体检规则判断数字好坏，脏水、污水倒灌、垃圾溢流、冬季缺电等按影响面分级报出。
+- 新增 `scripts/record_metrics.py`：由快照登记时序、归档旧 revision，并转记未满的冷却。
+- 零居民且没配齐水电污的新图不再被判为城市故障：full 体检放行道路和生命线，标 `build_scope=LIFELINES_FIRST`。划区改为须有当前存档与 revision 的 full 摘要且放行范围为 `NORMAL`，否则施工钩子和桥守卫拒绝。
+- 水电余量的趋势预测改按负载率外推。原算法直接对余量做线性外推，用量刚起步的新城会被判成即将断供。
+- 修正：桥返回的电力是游戏原始刻度（10000 = 1 MW），体检此前直接当 MW 用，「超过 40 MW」恒成立；桥守卫对超过 2 MB 的响应会静默截断，现改为 32 MB 上限并报错；游戏中途退出时返回桥接不可用，不再抛未处理异常。
+
+### 待实机
+
+- `/city/facts` 各分区的数字尚未在游戏里与面板对过表，`cs2_city_facts` 未在运行中的游戏里加载过。验收步骤见 [接入备忘 §8](docs/mcp-setup.md#8-城市读数隔离候选)。对表前所有盲区照旧由人核对。
+
 ## 2026-12-20
 
 ### 观察

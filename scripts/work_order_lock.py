@@ -29,6 +29,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LOCK_PATH = ROOT / "logs" / "work-order.lock"
+DEFAULT_AUDIT_SUMMARY = ROOT / "logs" / "snapshot" / "audit_summary.json"
 REQUIRED_FIELDS = ("owner", "token", "save_id", "run_id", "wo_id", "synthetic", "revision", "pid", "timestamp")
 FORMAL_OWNER = "builder-ops"
 LOCK_FIELDS = ("owner", "token", "save_id", "run_id", "wo_id", "synthetic", "revision", "pid", "timestamp")
@@ -113,6 +114,30 @@ def read_lock(lock_path: str | os.PathLike[str] | None = None) -> dict[str, Any]
     if not isinstance(data.get("pid"), int) or isinstance(data.get("pid"), bool):
         raise LockError(f"corrupt lock file {path}: pid must be an integer")
     return data
+
+
+def zoning_block(lock: dict[str, Any], summary_path: str | os.PathLike[str] | None = None) -> str | None:
+    """Why this work order may not zone, or None.
+
+    Zoning brings in residents, so it needs a full audit of the lock's own save and revision
+    that allows building with build_scope=NORMAL. A map still missing utilities passes with
+    LIFELINES_FIRST: roads and lifelines only.
+    """
+    try:
+        summary = json.loads(Path(summary_path or DEFAULT_AUDIT_SUMMARY).read_text(encoding="utf-8"))
+        same_city = (summary["save_id"], str(summary["revision"]), summary["synthetic"]) == (
+            lock["save_id"], str(lock["revision"]), lock["synthetic"])
+    except (OSError, ValueError, KeyError, TypeError):
+        same_city = False
+    if not same_city:
+        return "zoning needs a full audit of this save and revision in logs/snapshot/audit_summary.json; run it first"
+    if summary.get("build_scope") == "LIFELINES_FIRST":
+        missing = ", ".join(str(r) for r in summary.get("bootstrap_requirements") or [])
+        return (f"build_scope=LIFELINES_FIRST: build roads and lifelines ({missing}) first; "
+                "zone after the next full audit reports NORMAL")
+    if summary.get("build_allowed") is not True:
+        return "the full audit of this revision does not allow building; clear its build_blockers before zoning"
+    return None
 
 
 def is_locked(lock_path: str | os.PathLike[str] | None = None) -> bool:

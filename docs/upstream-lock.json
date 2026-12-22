@@ -87,6 +87,34 @@
         "isolated_mcp_tools": 84
       },
       "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
+    },
+    "cs2_city_facts": {
+      "origin": "本项目自写，无源码捐赠者；算法按下列游戏程序集核对",
+      "license": "Apache-2.0",
+      "candidate_base": {
+        "component": "cs2_mcp",
+        "role": "叠加在地形候选之上的隔离宿主",
+        "path": ".local/upstreams/cs2mcp-facts",
+        "commit": "d035511273b912bf505aece3f31355f8d370f22d",
+        "applies_after": "patches/cs2mcp/cs2-terraform.patch",
+        "base_source_tree": "cfa17a2af51e9e2852c04de91e4ff02a6da3a75c"
+      },
+      "patch": "patches/cs2mcp/cs2-city-facts.patch",
+      "patch_sha256": "3cd8a24ebde3aa1694b7be0d75090b49685f7a4548536dcec1a37f487d1d84e5",
+      "candidate_source_tree": "e29de87d14d70c81e5dc98679f5fe38ff9f93ed9",
+      "bridge_version": "0.9.0-searoc.2",
+      "scope": "只读 /city/facts（24 个分区）、cs2_city_facts，以及 /city/road-graph 的可选 curves",
+      "offline_validation": {
+        "installed_steam_build_id": "26983845",
+        "game_dll_sha256": "7e90cbafeccca140f70e91fd7f57c5c4bda5c1a7797187eb01bc05f6593b2760",
+        "build": "Release, SkipDeploy=true",
+        "candidate_dll_sha256": "122033b780d2b74ac50cc6ba45ddda19192ef7558695b28aa89285b1a5cd908f",
+        "candidate_dll_note": "哈希随编译目录变化；换目录重建时以 candidate_source_tree 为准",
+        "preserved_mcp_tools": 83,
+        "isolated_mcp_tools": 85,
+        "city_facts_sections": 24
+      },
+      "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
     }
   },
   "upstream_observation": {

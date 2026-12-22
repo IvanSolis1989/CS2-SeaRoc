@@ -20,6 +20,8 @@ logs/dashboard.html
 logs/work-order.lock
 logs/*.log
 logs/metrics/timeseries.jsonl.tmp*
+logs/metrics/archive/
+logs/city-facts-verification.json
 
 # ---- Python / Node / build caches ----
 __pycache__/
