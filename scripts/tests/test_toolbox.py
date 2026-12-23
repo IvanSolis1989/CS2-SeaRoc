@@ -294,6 +294,18 @@ class MultimodalAndSystemsTests(unittest.TestCase):
         # hub H1 stops 150m apart exactly -> no explicit hub issue; H2 rail feeder 400m -> gap
         self.assertGreaterEqual(res["summary"]["rail_feeder_gaps"], 1)
 
+    def test_both_scripts_judge_clinic_distance_the_same(self) -> None:
+        for distance, covered in ((299.0, True), (301.0, False)):
+            coverage = check_service_coverage.check({
+                "facilities": [{"id": "c", "type": "clinic", "x": 0, "z": 0}],
+                "demand_points": [{"id": "r", "x": distance, "z": 0, "population": 100}]}, required=["clinic"])
+            systems = audit_city_systems.audit({
+                "receptors": [{"id": "r", "kind": "residential", "x": distance, "z": 0}],
+                "services": {"clinic": {"stations": [{"x": 0, "z": 0}]}}},
+                mode="unlimited", city_log=REPO / "logs" / "does-not-exist.md")
+            gaps = [i for i in systems["issues"] if i["code"] == "EMERGENCY_SERVICE_COVERAGE_GAP"]
+            self.assertEqual((coverage["services"]["clinic"]["coverage_pct"] == 100.0, not gaps), (covered, covered), distance)
+
     def test_city_systems_dual_mode(self) -> None:
         fin = audit_city_systems.audit(load_fixture("city_systems_finite.json"), mode="finite",
                                        city_log=REPO / "logs" / "does-not-exist.md")

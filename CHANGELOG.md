@@ -13,7 +13,9 @@
 - 影响较大的更正：垃圾填埋场 1000 m 缓冲不比国标严，它只是脚本初筛线；坡度 6%/12% 分级是项目口径，不是国标；南京教育公平论文的结论方向；环岛依据由 NCHRP 672 改为 NCHRP 1043；单行环保法改引生态环境法典。
 - 统一跨册口径：04、06、08、10、12、13 册补回 TIA 的路口通畅核实这条证据路径；10 册的失败熔断改为满 2 次；14 册写明选址工具在正式快照上不会剔除污染和保留走廊。
 - TIA 的人工 v/c 明确取最差进口道的值，与 CJJ/T 141-2010 附录 B 条文说明一致，0.85 的门槛不变。
-- `archive_extract.py` 改用 `html.parser` 读取网页原文（`lxml` 会把中国政府网页面截断），并支持论文 XML。
+- 诊所半径统一为 300 m：`audit_city_systems.py` 原来的 800 m 没有依据，现直接取 `check_service_coverage.py` 的 `RULES_M`。正式快照不走这条检查，体检结论不变。
+- 取水口检查加看上游：500 m 圆不分上下游的红线不变；候选桥读得到水流方向时，来向一侧 500–1000 m 的污染源在 `advisories` 里提示 `WATER_INTAKE_UPSTREAM_SOURCE`，读不到时提示 `WATER_INTAKE_FLOW_UNKNOWN`，两者都不拦施工。
+- `archive_extract.py` 改用 `html.parser` 读取网页原文（`lxml` 会把中国政府网页面截断），并支持论文 XML；`archive_ocr.py` 的网页图片清单同样改用 `html.parser`。
 
 ## 2026-12-22
 

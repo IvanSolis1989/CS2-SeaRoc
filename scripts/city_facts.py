@@ -605,7 +605,8 @@ def _apply_water(view: dict[str, Any], water: dict[str, Any]) -> None:
         intakes = [(p, p.get("intakePosition") or p.get("position")) for p in _rows(pumps)
                    if p.get("source") in ("ground", "surface", "both")]
         view["receptors"] = [r for r in view["receptors"] if r.get("kind") != "water_intake"] + [
-            {"id": _entity_id("pump", p), "kind": "water_intake", "x": at["x"], "z": at["z"], "prefab": p.get("prefab")}
+            {"id": _entity_id("pump", p), "kind": "water_intake", "x": at["x"], "z": at["z"], "prefab": p.get("prefab"),
+             "intake_source": p["source"], "flow_toward_deg": p.get("flowTowardDegrees")}
             for p, at in intakes if isinstance(at, dict)]
 
 

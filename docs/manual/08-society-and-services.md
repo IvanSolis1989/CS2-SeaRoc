@@ -31,7 +31,7 @@
 
 - **医疗机制**：诊所与医院治疗自行前往或救护车转运的患者，各自有患者容量与救护车数量限制，可升级扩容；市民前往医疗点距离过远会延长康复时间并提高死亡风险；百科明确建议把医疗设施建在中心、贴近市民、道路可达易达位置；建筑面板可看设施运行状况，人口增长后需补建。[机制: cities2-kb:Healthcare; Medical Clinics & Hospitals]
 - **殡葬机制**：每位市民最终会死亡，殡葬服务负责接运与安置；墓园是类似公园的场地，市民会前往探访，并提升**附近居民福祉**；火葬场占地较小、无需大块墓地；灵车把遗体运往墓园或火葬场。[机制: cities2-kb:Deathcare]
-- **覆盖口径**：生活圈层 `check_service_coverage.py RULES_M`：clinic 300 m=37.5 格、hospital 1000 m=125 格；市政/应急宽覆盖层 `audit_city_systems.py SCHOOL_RADIUS`：healthcare 1500 m=187.5 格、clinic 800 m=100 格（均核住宅；学校/医院非住宅受体仅核 fire/healthcare，clinic 800 仅住宅）。两层口径并行不互替；fire 1500、police 1500（均 187.5 格）、garbage 1200 m=150 格同属 `SCHOOL_RADIUS` 工具 T4，但分别归 13/13/07 主责。[工具: check_service_coverage.py / audit_city_systems.py]
+- **覆盖口径**：生活圈层 `check_service_coverage.py RULES_M`：clinic 300 m=37.5 格、hospital 1000 m=125 格；市政/应急宽覆盖层 `audit_city_systems.py SCHOOL_RADIUS`：healthcare 1500 m=187.5 格（学校/医院受体也只核 fire/healthcare）。两层口径并行不互替；诊所只有一个半径 300 m，两个脚本共用 `RULES_M` 的值；fire 1500、police 1500（均 187.5 格）、garbage 1200 m=150 格同属 `SCHOOL_RADIUS` 工具 T4，但分别归 13/13/07 主责。[工具: check_service_coverage.py / audit_city_systems.py]
 - **容量与盲区**：`services` 仅市政聚合，不含医疗/教育/休闲覆盖、床位、排队或建筑容量；`service_actual_coverage_capacity` 为 blind；实际容量/候诊/救护车/床位须人工查医疗与服务面板；CS2 无“养老机构/护理院”独立服务建筑字段，老龄化压力下不要把护理院/养老院伪造成现有设施。[工具: source_contract.py][人工接管]
 - **殡葬数据**：CS2 无殡葬覆盖率/床位/火化能力快照字段；`births_deaths_counts` 为 blind（`labor_market.ageStructure` 仅给各年龄段人数为 source_direct），死亡潮与殡葬容量须人工查人口/殡葬面板，缺口标 `UNOBSERVABLE_MANUAL_CHECK`。[工具: source_contract.py][人工接管]
 
@@ -64,7 +64,7 @@
 | 论文 #49 Xu/Song/Liu 2018 Sustainability（南京公办小学学区，2008–2018，DOI `10.3390/su10072305`） | 社会—空间可达性=地理可达+机会可得+经济可负担，三者方向可以相反：中心城区离学校近，但学位机会比外围差且差距扩大；外围的地理与机会可达在改善，教育质量没有明显提高；2008 年外围配校曾落后于住宅 | `RULES_M` 的 `primary_school` / `middle_school`（高中兼容键）、`elementary_saturation_pct` 等、`land_value_index`、`high_rent_pct`、`labor_market` | 中心高密区与外围新区都分别核覆盖和学位饱和，新增住宅同步配校，不预设哪一侧缺学位；地价/租金高的片区同样保障基础教育可达；无学区房/房价收入比/学校质量字段不伪造 | 概念参考+工具 T4（单城市） |
 | 论文 #40 Zhang 等 2023（深圳适老室外空间）和 #41 Dong/Sun/Fu 2025（北京社区公园） | 仅保留空间通达与布局审查，研究假设、行为分类和评分见 §5 档案 | `buildings` 资产及坐标、道路和步道几何、1.7 场所面板访客数及容量 | 核入口是否接入连续步行路线，截图记录可放置资产及动线 | 视觉审查+面板 |
 | 论文 #02 Jiang 等 2026（西安城市活力多尺度） | 第三场所密度、混合使用、小街区、公交/轨道可达与公共空间组合催化活力；大型设施/铁路/高速/封闭地块形成边界真空；密度/路网密度存在非线性倒 U | `zoning`、`transit_stops`、`roads`/`road_graph`、`services`、`park`/休闲资产 | 片区审查增“第三场所/休闲节点是否邻近居住与公交”；大设施/封闭街区周边用支路/慢行缝合；吸收“密度并非越高越好、避免过境交通伤害活力”；不移植 q 值/回归系数/百分比阈值 | 概念参考 |
-| 论文 #57 Zhou 等 2025（上海洪涝养老急救公平） | 空间公平看分布而非平均；常态中心急救可达优于郊区，洪水使低洼/郊区养老机构急救可达显著恶化；灾时路网连通性可能从有利转为脆弱 | `RULES_M` clinic 300/hospital 1000、`SCHOOL_RADIUS` healthcare 1500/clinic 800、`road_graph` 割点/割边、游戏医疗面板 | 老龄压力高与边缘/低洼/工业交界片区优先查医疗覆盖+人工容量；学校/医院双通道与生命线冗余是项目规则（09/13），不出自本文；不移植响应分钟、Gini/区位熵/GWR、情景统计值；CS2 无养老机构独立服务建筑 | 概念参考+工具 T4 |
+| 论文 #57 Zhou 等 2025（上海洪涝养老急救公平） | 空间公平看分布而非平均；常态中心急救可达优于郊区，洪水使低洼/郊区养老机构急救可达显著恶化；灾时路网连通性可能从有利转为脆弱 | `RULES_M` clinic 300/hospital 1000、`SCHOOL_RADIUS` healthcare 1500、`road_graph` 割点/割边、游戏医疗面板 | 老龄压力高与边缘/低洼/工业交界片区优先查医疗覆盖+人工容量；学校/医院双通道与生命线冗余是项目规则（09/13），不出自本文；不移植响应分钟、Gini/区位熵/GWR、情景统计值；CS2 无养老机构独立服务建筑 | 概念参考+工具 T4 |
 | 论文 #19 Wang 等 2025（蓝绿空间与健康伞形综述）；#52 Jin 等 2026（交通噪声恢复） | 绿地/蓝水是公共健康基础设施：降温/净化/降噪/体力活动/社交/心理恢复；蓝绿共址、可步行、优先高密缺绿；快速路邻居住区高绿视率+自然声是心理缓冲，不能替代物理降噪 | `buildings` 公园/休闲/医疗资产、游戏场所和医疗信息面板、`zoning`/`gridmaps` 蓝绿/污染/噪声、`pathways`；09 `NOISE_BUFFER` | 蓝绿共址、可步行、高密缺绿片区优先补公共公园/蓝绿节点；快速路邻居住区先按 09 工具 T4 退界，再配连续绿带；论文 #52 只支持绿视与自然声的心理缓冲，退界和安静场地是项目做法；NDVI/OR/HR/GRADE、dB(A)/GVI/HRV/EDA 等全部排除 | 概念参考（健康结局/声景数值排除） |
 | 论文 #29 Erturk 等 2024（伦敦光照与犯罪）；GB 3096-2008；GB 51080-2015；GB 51143-2015；GB/T 50337-2018；GB 50137-2011/自然资发〔2023〕234 号 | 光照/CPTED 归 13 作定性安全审查；消防/避难/环卫/用地分类与公共设施用地分类作为敏感受体、危险源缓冲与用地分类联审背景；本册不重复各专项工程规则 | `statistics_crime_rate`、福祉因子、`LOW_WELLBEING_CRIME_LINK`、受体分类、`SCHOOL_RADIUS`/`POLLUTION_BUFFER`/`NOISE_BUFFER`、`zoning` | 08 只保留低福祉→犯罪→福利兜底接口；学校/医院/福利设施作为敏感受体交 07/09/13 核缓冲与生命线；GB 51080/51143 的消防/避难工程数值、GB/T 50337 环卫半径、GB 3096 dB(A)、用地分类代码与配建指标全部仅概念/排除 | 概念参考（归口 07/09/13；工程/统计数值排除） |
 | 义务教育法（2018修正）第15、22条；基本医疗卫生与健康促进法第30、35、37条；殡葬管理条例（国务院令第824号）第16、17、22条；城市公园管理办法（住建部令第59号）第6、10条 | 学校随适龄人口数量与分布调整，新居民区需配的学校同步建设；常见病在基层看，医院主治急危重症；殡葬设施按人口与供需布点并避开禁区；公园分类分级、差别养护 | 教育/医疗/殡葬/公园面板、`labor_market.ageStructure`、`zoning`、`service_budgets` | 落到 §3.1 配校与撤并、§3.2 两级补点与墓园选址、§4.3 公园名录；行政程序与罚则不用 | 概念参考（流程） |
@@ -85,7 +85,7 @@
 
 ### 3.2 医疗与殡葬规则
 
-- **医疗覆盖双层**：生活圈 `RULES_M` clinic 300 m=37.5 格、hospital 1000 m=125 格；市政/应急宽覆盖 `SCHOOL_RADIUS` healthcare 1500 m=187.5 格、clinic 800 m=100 格；两层半径并行不互替（前者管步行生活圈，后者管应急宽覆盖初筛）。诊所放在住区相对中心、交通便利且安静处，远离污染源、易燃易爆场所和高压线（建标 163-2013 第15条，标准参考）；医院靠近主次干路便于救护车到达（项目口径，百科要求居中、贴近居民、道路易达）；缓冲按 09 工具 T4 与受体检查。[工具: check_service_coverage.py / audit_city_systems.py][机制: cities2-kb:Medical Clinics & Hospitals]
+- **医疗覆盖双层**：生活圈 `RULES_M` clinic 300 m=37.5 格、hospital 1000 m=125 格；市政/应急宽覆盖 `SCHOOL_RADIUS` healthcare 1500 m=187.5 格；两层半径并行不互替（前者管步行生活圈，后者管应急宽覆盖初筛）。诊所放在住区相对中心、交通便利且安静处，远离污染源、易燃易爆场所和高压线（建标 163-2013 第15条，标准参考）；医院靠近主次干路便于救护车到达（项目口径，百科要求居中、贴近居民、道路易达）；缓冲按 09 工具 T4 与受体检查。[工具: check_service_coverage.py / audit_city_systems.py][机制: cities2-kb:Medical Clinics & Hospitals]
 - **容量与分诊**：医疗设施位置/距离影响康复与死亡风险，必须“覆盖 + 容量”双证据；几何覆盖通过不等于床位/候诊/救护车足够（`service_actual_coverage_capacity` blind），须人工查医疗面板。Health 负分中污染/给排水/水污染源头归 07/09 先治，医疗扩容/布局归 08；不得用加公园/商业掩盖 Health 负分。[机制: cities2-kb:Healthcare][工具: audit_city_systems.py]
 - **医疗按两级补**：片区常见病缺口先补诊所；重症多、救护车不足或全城患者容量紧张时再扩医院。扩建前并列人口、在治人数、患者容量和救护车占用，不用一座大医院代替分散的诊所。游戏没有首诊和转诊制度，这只是布点次序；脚本把诊所与医院合并计入 `clinic` 覆盖，须另看面板容量。[标准参考: 基本医疗卫生与健康促进法第30、35、37条]
 - **撤并或搬迁医院**：先按片区列出就医路程变化，不只看全城平均；路程增加最多的片区先补诊所或救护车，新院开通、道路通畅后再拆旧院。游戏内以百科为准：就医路远会延长康复并提高死亡可能。现实综述（12 项研究，美、英及其他欧洲国家）对一般急诊人群没有得出风险上升的充分证据，只有急性心梗研究显示风险上升，且研究质量偏低，不能当作搬远无害的依据。[机制: cities2-kb:Medical Clinics & Hospitals][论文: Chambers 2020 BMC Med]
@@ -129,7 +129,7 @@
 | `community_park` 社区公园 | 500 | 62.5 | 独立 CLI 专项 |
 | `district_park` 区级公园 | 1000 | 125 | 独立 CLI 专项 |
 | `bus_hub` 公交枢纽 / `metro` 轨道站 | 1000 / 800 | 125 / 100 | 独立 CLI 专项 |
-| `SCHOOL_RADIUS` 应急初筛 | 医疗、消防与警察 1500；诊所 800；垃圾 1200 | 187.5 / 100 / 150 | `audit_city_systems.py` 可选站点输入，消防和警察归 13，垃圾清运归 07 |
+| `SCHOOL_RADIUS` 应急初筛 | 医疗、消防与警察 1500；诊所 300（与 `RULES_M` 共用）；垃圾 1200 | 187.5 / 37.5 / 150 | `audit_city_systems.py` 可选站点输入，消防和警察归 13，垃圾清运归 07 |
 
 - `planning_radius_proxy` 衡量建筑和站点到需求点的几何覆盖。学校学位、医院床位、路线可走性和公交运营状态另行查看教育、医疗、交通面板和街道网络。专项 `--required` 选择指定设施分档，正式 full 执行项目默认集合。
 - **半径来源**：`primary_school` 500 m、`clinic` 300 m 分别对应 GB 50180-2018 附录 C 的小学和社区卫生服务站；卫生服务中心和门诊部一级是 1000 m。该标准不含高中，`middle_school`（高中）1000 m 是借用初中半径的项目值。`clinic` 判红而诊所规模较大时，先看 1000 m 对照和面板容量再决定加建；对照结果不能用来放行。[标准参考: GB 50180-2018 表C.0.1、表C.0.2]
@@ -213,7 +213,7 @@
 - `[模式与身份]` 写当前模式 `finite/unlimited` 来源（`logs/save-profile.json`/`detect_game_mode.py`）与 `save_id/run_id/synthetic/revision`；模式未知先暂停询问人类看选项/难度面板，不出建设放行结论。[人工接管]
 - `[覆盖与状态]` 列出必查服务覆盖率/设施数/需求点数、缺失服务、盲区簇坐标（8 m 对齐）与补点优先级；明确区分 `BOOTSTRAP`、`DATA_MISSING`、`missing_service`、几何代理 ok/warn/critical；不得把不同状态混写为“100%”。[工具: check_service_coverage.py]
 - `[教育]` 各学段容量/在读/饱和度及来源（`MANUAL_SUPPLIED_UNVERIFIED` 手填或人工面板读数、游戏日期）、小学优先处置、新增住宅同步配校、学校 6 个月冷却状态；未核验时不得放行高密住宅扩量。[工具: audit_city_systems.py / forecast_trends.py]
-- `[医疗与殡葬]` 生活圈 clinic/hospital 覆盖 + 应急宽覆盖 healthcare/clinic 初筛、人工容量/排队状态、游戏老年组占比/同口径出生死亡/死亡潮触发（`AGING_PRESSURE`/`DEATH_WAVE_RISK`）、医疗/殡葬容量缺口与预留用地；无数据列人工面板核验。[工具: T4][人工接管]
+- `[医疗与殡葬]` 生活圈 clinic/hospital 覆盖 + 应急宽覆盖 healthcare 初筛、人工容量/排队状态、游戏老年组占比/同口径出生死亡/死亡潮触发（`AGING_PRESSURE`/`DEATH_WAVE_RISK`）、医疗/殡葬容量缺口与预留用地；无数据列人工面板核验。[工具: T4][人工接管]
 - `[分诊与犯罪链路]` `diagnosis.root_cause=health|wellbeing|mixed|none|UNOBSERVABLE_MANUAL_CHECK`、因子分/映射局；mixed 先 Health；`LOW_WELLBEING_CRIME_LINK` 时按 13 §3.5 分别写明非犯罪福祉缺口、就业和警力调度的证据，只列已证实的缺口；犯罪率缺失标人工核验。[工具: audit_city_systems.py]
 - `[休闲与公共空间]` 记录场馆面板访客数与容量、实际入口与步道连接，附已选可放置资产的视觉证据。缺访客数或容量证据时标 `UNOBSERVABLE_MANUAL_CHECK`。[工具: audit_city_systems.py][人工接管]
 - `[预算与联动]` 设施 OPEX/CAPEX 与服务预算约束交 06 复核；联动 02/03/05/07/09/10/12/13 的触发项、移交稀疏摘要（坐标/缺口/盲区状态）与回滚槽、复测 KPI（覆盖率、学位饱和度、诊断、福祉因子）。[工具: city_growth_check.py][人工接管]

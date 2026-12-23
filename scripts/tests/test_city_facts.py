@@ -941,6 +941,32 @@ class RuleInputTests(CityFactsCase):
             result = audit_city_systems.audit(snapshot, mode="unlimited", city_log=self.dir / "x")
             self.assertEqual("WATER_INTAKE_CONTAMINATION_RISK" in {i["code"] for i in result["issues"]}, expected)
 
+    def test_sources_upstream_of_an_intake_are_reported_beyond_the_all_round_red_line(self):
+        self.confirm_all()
+
+        def found(x, flow, source="surface"):
+            factory = {"topSources": rows(at(9, x, 0.0, prefab="IndustrialManufacturing01", category="industrial",
+                                             ground=9, air=0, noise=0))}
+            intake = water(pumps={"count": 1, "capacity": 100_000, "polluted": 0, "items": rows(
+                at(3, 0.0, 0.0, prefab="WaterPumpingStation01", source=source, capacity=100_000,
+                   intakePosition={"x": 0.0, "y": 0.0, "z": 0.0}, flowTowardDegrees=flow))})
+            result = audit_city_systems.audit(
+                capture(FakeBridge(5, 5, 1, facts=facts_block(pollutionSources=factory, water=intake)))[0],
+                mode="unlimited", city_log=self.dir / "x")
+            return {i["code"]: i.get("severity") for i in result["issues"] + result["advisories"]
+                    if i["code"].startswith("WATER_INTAKE")}
+
+        red, upstream = {"WATER_INTAKE_CONTAMINATION_RISK": "critical"}, {"WATER_INTAKE_UPSTREAM_SOURCE": None}
+        # 水往东流（90 度），上游在西边（x 为负）。500 m 内不论上下游都是红线。
+        for x, flow, source, expected in (
+                (-499.0, 90.0, "surface", red), (499.0, 90.0, "surface", red),
+                (-500.0, 90.0, "surface", upstream), (-999.0, 90.0, "surface", upstream), (800.0, 90.0, "surface", {}),
+                (-800.0, 270.0, "surface", {}), (-1001.0, 90.0, "surface", {}),
+                (-800.0, 90.0, "ground", {}),
+                (-800.0, None, "surface", {"WATER_INTAKE_FLOW_UNKNOWN": None}), (-800.0, None, "ground", {}),
+                (-800.0, "east", "surface", {"WATER_INTAKE_FLOW_UNKNOWN": None}), (-499.0, "east", "surface", red)):
+            self.assertEqual(found(x, flow, source), expected, (x, flow, source))
+
     def test_openings_follow_the_engine_highway_flag_not_the_name(self):
         def bridge(extra):
             bridge = FakeBridge(5, 2, 0, facts=facts_block(roadTypes={"unreadableSegments": 0, "types": [

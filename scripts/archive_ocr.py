@@ -11,7 +11,7 @@
 规则见 docs/standards/COLLATION_RULES.md。原始 PDF/HTML 永不修改；OCR/图表派生文本只保存在
 本地 docs/standards/_ocr/ 与 docs/standards/_html_assets/（.gitignore 排除），sources.json 只记录
 方法、校验统计与本地输出位置。依赖：PyMuPDF(fitz)、Pillow、opencv-python、numpy、
-rapidocr_onnxruntime、beautifulsoup4、lxml。
+rapidocr_onnxruntime、beautifulsoup4。
 verify-all 的范围是全卷 OCR 清单与 HTML 图片资产；单独保存的补页审计和文本层 PDF 不在此命令范围内。
 """
 from __future__ import annotations
@@ -949,8 +949,14 @@ def _clean_text(s: str) -> str:
     return re.sub(r"\s+", " ", s or "").strip()
 
 
-def extract_html_images(html_path: Path, only: str | None = None, force: bool = False) -> int:
+def _html_images(path: Path) -> list[Any]:
+    """中国政府网的页面中途就有 </html>，lxml 会丢掉后面的正文，所以用 html.parser。"""
     from bs4 import BeautifulSoup
+
+    return BeautifulSoup(path.read_text(encoding="utf-8", errors="replace"), "html.parser").find_all("img")
+
+
+def extract_html_images(html_path: Path, only: str | None = None, force: bool = False) -> int:
     from PIL import Image
     from rapidocr_onnxruntime import RapidOCR
 
@@ -963,8 +969,7 @@ def extract_html_images(html_path: Path, only: str | None = None, force: bool = 
         if old.get("source_sha256") == html_sha:
             print(f"[SKIP] {html_path.name}: assets manifest already complete (use --force)")
             return 0
-    soup = BeautifulSoup(html_path.read_text(encoding="utf-8", errors="replace"), "lxml")
-    imgs = soup.find_all("img")
+    imgs = _html_images(html_path)
     out_dir.mkdir(parents=True, exist_ok=True)
     ocr = RapidOCR()
     assets = []
@@ -1154,15 +1159,12 @@ def _verify_image_evidence(directory: Path, asset: dict[str, Any], image_sha: st
 
 def _verify_html_manifest(mfile: Path, manifest: dict[str, Any],
                           expected_source: Path | None) -> list[str]:
-    from bs4 import BeautifulSoup
-
     issues = []
     src = ROOT / manifest["html_file"]
     if (manifest["status"] != "complete" or (expected_source is not None and src != expected_source)
             or not src.is_file() or sha256_file(src) != manifest.get("source_sha256")):
         return ["source HTML missing/changed or manifest incomplete"]
-    soup = BeautifulSoup(src.read_text(encoding="utf-8", errors="replace"), "lxml")
-    images = soup.find_all("img")
+    images = _html_images(src)
     assets = manifest["assets"]
     if len(images) != manifest["img_count"] or len(assets) != len(images):
         issues.append("asset count differs from source HTML")

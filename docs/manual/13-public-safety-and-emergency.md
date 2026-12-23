@@ -28,7 +28,7 @@
 | 游戏信息视图（人工） | Police：警力覆盖/犯罪概率/监狱可用；Fire & Rescue：覆盖/火险/瞭望塔范围；Disaster Control：避难可用/覆盖/受损建筑；Healthcare：覆盖/救护车；Administration：福利覆盖/福祉 | 面板绿红为实时综合结果，快照无法复制 | 所有“实际覆盖/容量/到达/避难可用”结论须人工面板/截图留证 |
 
 - **服务预算机制（方向性，版本敏感）**：服务预算可在 50%–150% 调整，降低预算会降低效率/容量与覆盖范围、提高预算改善服务（旧 Wiki 的精确效率百分比映射属版本敏感旧快照，不作为规则；以当前游戏面板为准，口径与 06 分册 §1/§2 对齐）。[机制: cities2-kb:Services][06 分册]
-- **工具 T4 常量速查**：`SCHOOL_RADIUS`（`audit_city_systems.py`）=fire/police/healthcare 1500 m、clinic 800 m、garbage 1200 m；`RULES_M`（`check_service_coverage.py`）=clinic 300 m、hospital 1000 m、小/社区/区级公园 300/500/1000 m、小学/中学 500/1000 m；`POLLUTION_BUFFER`/`NOISE_BUFFER` 见 §3.2。两套半径口径不同：前者为应急宽覆盖/服务点可达，后者为生活圈步行覆盖初筛，不得互相替代。圈层对照（标准参考，GB 50180-2018 附录 C）：诊所 300 m 对应五分钟生活圈的社区卫生服务站；十五分钟生活圈的卫生服务中心、门诊部为不宜大于 1000 m。[工具: audit_city_systems.py / check_service_coverage.py]
+- **工具 T4 常量速查**：`SCHOOL_RADIUS`（`audit_city_systems.py`）=fire/police/healthcare 1500 m、clinic 300 m（取自 `RULES_M`）、garbage 1200 m；`RULES_M`（`check_service_coverage.py`）=clinic 300 m、hospital 1000 m、小/社区/区级公园 300/500/1000 m、小学/中学 500/1000 m；`POLLUTION_BUFFER`/`NOISE_BUFFER` 见 §3.2。两套半径口径不同：前者为应急宽覆盖/服务点可达，后者为生活圈步行覆盖初筛，不得互相替代。圈层对照（标准参考，GB 50180-2018 附录 C）：诊所 300 m 对应五分钟生活圈的社区卫生服务站；十五分钟生活圈的卫生服务中心、门诊部为不宜大于 1000 m。[工具: audit_city_systems.py / check_service_coverage.py]
 - **工具触发链**：人工或旧诊断数据显式给出 `services` 站点坐标时，`audit_city_systems.py` 可按服务半径初筛住宅及学校、医院的超距，输出 `EMERGENCY_SERVICE_COVERAGE_GAP`。正式快照的 `services` 没有这组站点坐标，须查游戏服务面板和路网可达，缺告警时保持覆盖待验证。福祉因子告警也仅用于定位原因。[工具: audit_city_systems.py / city_growth_check.py]
 
 ### 1.2 警察/犯罪/行政链路
@@ -73,7 +73,7 @@
 | GB/T 51327-2018 城市综合防灾规划标准 | 疏散救援出入口数量（5.4.1）、固定避难人口比例（5.4.3）、避难场地避让危险源与雨洪调蓄区（7.2.7） | `road_graph` 查对外连接与割边；Emergency Shelter 面板容量对照常住人口，见 §4.1、§4.2 | 标准参考 |
 | 消防法（2021 修正）；突发事件应对法（2024 修订） | 消防规划纳入城乡规划（第八条）、修路影响救援须事先通知（第二十九条）、大型高风险单位建专职消防队（第三十九条）；预警分级响应（第六十三、六十六、六十七条）与恢复重建（第八十六、八十七、九十二条） | 总规消防同图、施工先通后断、机场港口电厂就近配站、灾前灾后动作次序，见 §3.4、§4.2；部门职责、期限和罚则不入册 | 流程 |
 | 国卫医发〔2020〕19号 院前医疗急救指导意见 | 城市急救服务半径不超过 5 km，地级市每 3 万人 1 辆救护车（一（三）） | 只作发现明显空白的对照线，见 §3.1；不放宽 healthcare 1500 m | 标准参考 |
-| 工具 T4：`audit_city_systems.py` / `check_service_coverage.py` | 应急服务宽覆盖与生活圈步行覆盖并行；危险源/噪声布局隔离代理 | fire/police/healthcare 1500 m=187.5 格、clinic 800 m=100 格、garbage 1200 m=150 格；clinic 300 m=37.5 格、hospital 1000 m=125 格；`POLLUTION_BUFFER` 见 §3.2；产出 `EMERGENCY_SERVICE_COVERAGE_GAP`、`LOW_WELLBEING_CRIME_LINK`、`POLLUTION_BUFFER_VIOLATION` 等 | 工具 T4 |
+| 工具 T4：`audit_city_systems.py` / `check_service_coverage.py` | 应急服务宽覆盖与生活圈步行覆盖并行；危险源/噪声布局隔离代理 | fire/police/healthcare 1500 m=187.5 格、garbage 1200 m=150 格；clinic 300 m=37.5 格、hospital 1000 m=125 格；`POLLUTION_BUFFER` 见 §3.2；产出 `EMERGENCY_SERVICE_COVERAGE_GAP`、`LOW_WELLBEING_CRIME_LINK`、`POLLUTION_BUFFER_VIOLATION` 等 | 工具 T4 |
 | Erturk 2024 ISPRS IJGI（伦敦，拨钟前后一周对比） | 黑暗时段人身盗窃、抢劫显著增加；作者明确不提供街灯影响的信息。引言转述前人观点：街道眼、自然监控，以及视野、逃逸、藏匿三要素 | CS2 无昼夜—犯罪系统、无街灯犯罪弹性字段、无犯罪类型分解；只作夜间可见性的定性审查，犯罪监测仍用 `CrimeRate` + 福祉因子面板；论文统计系数/时段比值不移植 | 概念参考（照明犯罪弹性 excluded） |
 | Zhou 2025 Land（上海养老机构，乡镇街道尺度） | 空间公平：常态急救可达性中心优于郊区；洪水道路中断使低洼/郊区养老机构急救可达性显著恶化、资源两极分化；灾时路网连通性可能从有利转为脆弱；规划应优化急救设施布局、避洪涝高风险、增道路冗余与多级预警 | CS2 无急救响应分钟、Gini/区位熵、养老机构独立服务建筑字段；响应时间阈值与 Gini/GWR 等统计值全部仅参考/不入脚本；落地为“边缘/低洼片区 + 学校/医院等敏感设施优先核 coverage/fire/healthcare 187.5 格 T4 + `road_graph` 割点割边/≥2 独立应急通道 + 灾害面板人工复盘”；洪水风险与淹没格局归 09，医疗容量/老龄化归 08 | 概念参考（分钟/Gini/GWR 排除） |
 | Montagna 2025 Fire Saf J；Bélanger 2015 CIRRELT（工作论文，综述）；Blanes i Vidal 2018 Rev Econ Stud（录用稿）；Chalfin 2018 Rev Econ Stat（2015 年工作稿）；Deshpande 2022 Q J Econ | 荷兰火灾响应越晚重损越多；急救选址要考虑车辆被占用；大曼彻斯特警察到场越慢破案率越低；美国城市警力与犯罪负相关；美国停发补助后刑事指控增加 | 落到最远最堵片区先补、热点片区第二座站、治安补点看实走路程、削减警力和福利前算总账，见 §3.1、§3.3、§3.4；弹性、分钟数和金额不作游戏参数 | 论文发现 |
@@ -87,7 +87,7 @@
 | fire | 1500 | 187.5 | 住宅 + 学校/医院 | 消防站覆盖初筛；高火险工业/商业密集区、林缘社区人工复核加密 |
 | police | 1500 | 187.5 | 住宅（工具仅对住宅核验） | 学校/医院等敏感设施周边治安人工面板复核；应急宽覆盖非“5 分钟达标” |
 | healthcare | 1500 | 187.5 | 住宅 + 学校/医院 | 应急医疗宽覆盖初筛；与 08 生活圈 hospital 1000 m=125 格、clinic 300 m=37.5 格并行不互替 |
-| clinic | 800 | 100 | 住宅 | audit 宽口径；不是 `RULES_M` 诊所 300 m=37.5 格 的生活圈口径 |
+| clinic | 300 | 37.5 | 住宅 | 与 08 生活圈诊所同一半径，脚本直接取 `RULES_M` 的值 |
 | garbage | 1200 | 150 | 住宅 | 07 主责清运/处理覆盖；13 只共用敏感受体避让接口，不重复计分 |
 
 - 覆盖判定：`audit_city_systems.py` 仅在显式提供 `services` 站点坐标/半径时计算 `EMERGENCY_SERVICE_COVERAGE_GAP`；缺有效站点坐标的服务直接跳过，不得把零告警当成有覆盖；站点直距为几何代理，不代表实际道路行驶时间/容量/出警可达；几何盲区与接近阈值的敏感设施须人工查信息视图/截图。[工具: audit_city_systems.py][人工接管]
@@ -195,7 +195,7 @@
 
 - `[依据]` 本册条款 + 证据块（`statistics` CrimeRate、`service_budgets` 预算/效率、`buildings` 站点/受体、`roads`/`road_graph` 割点割边与瓶颈、`traffic`/`vehicles` 死锁/事故线索、`notifications`/状态）+ 工具输出（`EMERGENCY_SERVICE_COVERAGE_GAP`、`LOW_WELLBEING_CRIME_LINK`、`POLLUTION_BUFFER_VIOLATION`/`NOISE_BUFFER_VIOLATION`）；人工面板/截图注明 `UNOBSERVABLE_MANUAL_CHECK`，不得伪造数值。
 - `[现状]` 警察/消防/医疗覆盖缺口格数或站点直距、CrimeRate/福祉触发、服务预算与效率、危险源缓冲冲突、敏感设施（学校/医院/住宅集群）分布、关键通道瓶颈/割点/断头路、避难可用与公平（中心 vs 边缘/低洼/滨水/工业交界）。
-- `[提案]` 站点坐标/服务半径（fire/police/healthcare 187.5 格、clinic 100 格等工具 T4）与预算动作、行政升级（City Hall Court/Welfare Office）、避难/开敞空间节点与多向通道、瓶颈/单行成对/断头路治理、危险源避让与下风向/上游核查、敏感设施优先补点；标明坐标/格数/费用且不新增高风险布局。
+- `[提案]` 站点坐标/服务半径（fire/police/healthcare 187.5 格、clinic 37.5 格等工具 T4）与预算动作、行政升级（City Hall Court/Welfare Office）、避难/开敞空间节点与多向通道、瓶颈/单行成对/断头路治理、危险源避让与下风向/上游核查、敏感设施优先补点；标明坐标/格数/费用且不新增高风险布局。
 - `[冲突仲裁]` T1 生命安全/应急通道/生命线优先于成本与效率；T0 拆改建成区/新建或改线主干路/桥隧/滨水留白/水坝海岸/地形/新片区总规必须人类市长审批；新增高密住宅、大医院、大枢纽和放大型地标商业走 System 2；命中高密住宅、地标、枢纽或商业加密的工单另核 TIA；仅低风险微调才走 System 1。
 - `[风险/审批]` 列出盲区（无响应时间/实际覆盖/犯罪类型/避难容量/恐惧感）、需人工面板确认项、需 snapshot-analyst 补数或需人类市长审批项；重大/跨册项唤 `redteam-auditor` 压测；本卡 ≤20 行，超限退回。
 

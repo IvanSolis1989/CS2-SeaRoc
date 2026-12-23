@@ -153,6 +153,12 @@ class ArchiveOCREvidenceTests(unittest.TestCase):
         (directory / "img_002.txt").unlink()
         self.assertIn("asset 2: unreadable OCR txt/JSON", " ".join(ocr._verify_html_manifest(manifest, data, source)))
 
+    def test_images_after_an_early_closing_tag_are_kept(self):
+        # 中国政府网的页头里就有一个 </html>，正文在它后面。
+        page = self.standards / "gov.html"
+        page.write_text('<html><body><img src="a"></body></html><div><img src="b"></div>', encoding="utf-8")
+        self.assertEqual([image["src"] for image in ocr._html_images(page)], ["a", "b"])
+
     def test_verify_detects_missing_registered_manifests_without_writing(self):
         source = self.standards / "index.html"
         source.write_text("<html></html>", encoding="utf-8")

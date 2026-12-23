@@ -29,6 +29,7 @@ from _common import (DEFAULT_CITY_LOG, DEFAULT_PROFILE, REPO_ROOT, ModeUnknown, 
 from finance_period import cash_runway_weeks, expense_ratio  # noqa: E402
 import city_facts  # noqa: E402
 import source_contract  # noqa: E402
+from check_service_coverage import RULES_M  # noqa: E402
 
 SEV = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 _HEALTH_T1_KEYS = ("t1", "t1_redline", "t1_redline_override", "is_t1")
@@ -78,6 +79,8 @@ POLLUTION_BUFFER = {
 }
 AIR_KINDS = {"industry", "heavy_industry", "landfill", "incinerator", "power_plant", "recycling", "sewage", "port", "freight"}
 WATER_RISK_KINDS = {"industry", "heavy_industry", "landfill", "incinerator", "sewage", "power_plant"}
+WATER_INTAKE_BUFFER_M = 500.0  # 不分上下游的红线
+WATER_INTAKE_UPSTREAM_M = 1000.0  # 上游加看一段，参考 HJ 338-2018 河流一级保护区上游长度，只提示不拦
 NOISE_BUFFER = {
     "expressway": 50.0, "highway": 50.0, "arterial": 50.0, "collector": 30.0, "local": 20.0,
     "rail": 50.0, "railway": 50.0, "train": 50.0, "wind_turbine": 300.0, "commercial": 30.0,
@@ -94,7 +97,7 @@ HAPPINESS_FACTOR_GROUPS = {
                      "homelessness", "unemployment", "parkpride"), "wellbeing"),
     **dict.fromkeys(("tax", "electricityfee", "waterfee"), "fee"),
 }
-SCHOOL_RADIUS = {"fire": 1500.0, "police": 1500.0, "healthcare": 1500.0, "clinic": 800.0, "garbage": 1200.0}
+SCHOOL_RADIUS = {"fire": 1500.0, "police": 1500.0, "healthcare": 1500.0, "clinic": RULES_M["clinic"], "garbage": 1200.0}
 
 
 def _pkey(kind: str) -> str:
@@ -1007,7 +1010,10 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
             continue
         p = point(r)
         if p:
-            receptors.append({"id": str(r.get("id", f"r{i}")), "x": p[0], "z": p[1], "kind": _receptor_kind(r)})
+            flow = r.get("flow_toward_deg")
+            readable = isinstance(flow, (int, float)) and not isinstance(flow, bool) and math.isfinite(flow)
+            receptors.append({"id": str(r.get("id", f"r{i}")), "x": p[0], "z": p[1], "kind": _receptor_kind(r),
+                              "flow_toward_deg": flow if readable else None, "groundwater": r.get("intake_source") == "ground"})
     sources_raw = (data.get("pollution") or {}).get("sources") or data.get("pollution_sources") or []
     wind_raw = ((data.get("wind") or {}).get("downwind_deg", (data.get("pollution") or {}).get("wind_downwind_deg")))
     wind = None
@@ -1021,6 +1027,8 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
     wide_buffer_sources = 0
     pollution_violations = 0
     checked_pairs = 0
+    upstream_sources: list[dict] = []
+    unknown_flow: list[dict] = []
     for i, s in enumerate(sources_raw):
         if not isinstance(s, dict):
             continue
@@ -1037,13 +1045,23 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
         for r in receptors:
             checked_pairs += 1
             d = math.hypot(p[0] - r["x"], p[1] - r["z"])
-            if r["kind"] == "water_intake" and kind in WATER_RISK_KINDS and not noise_only and d < 500.0:
-                pollution_violations += 1
-                add("WATER_INTAKE_CONTAMINATION_RISK", "critical",
-                    f"水源取水口 {r['id']} 距 {kind} 仅 {r1(d)} m（<500 m）", {"source": s.get("id", f"p{i}"), "receptor": r["id"], "distance_m": r1(d)},
-                    "取水口上游 500 m / 周边 500 m 禁止污染源；污水厂布置在城区与水体下游")
-                continue
             if r["kind"] == "water_intake":
+                if kind not in WATER_RISK_KINDS or noise_only or d >= WATER_INTAKE_UPSTREAM_M:
+                    continue
+                flow = r["flow_toward_deg"]
+                upstream = (_degree_diff(math.degrees(math.atan2(p[0] - r["x"], p[1] - r["z"])), flow) > 90.0
+                            if flow is not None and not r["groundwater"] else None)
+                ents = {"source": s.get("id", f"p{i}"), "receptor": r["id"], "distance_m": r1(d), "upstream": upstream}
+                if d < WATER_INTAKE_BUFFER_M:
+                    pollution_violations += 1
+                    side = "" if upstream is None else "，在水流来向一侧" if upstream else "，在水流去向一侧"
+                    add("WATER_INTAKE_CONTAMINATION_RISK", "critical",
+                        f"水源取水口 {r['id']} 距 {kind} 仅 {r1(d)} m（<{WATER_INTAKE_BUFFER_M:.0f} m{side}）", ents,
+                        "取水口周边 500 m 内不论上下游都不放污染源；排污口放在取水口下游，污水厂按退界核")
+                elif upstream:
+                    upstream_sources.append(ents)
+                elif upstream is None and not r["groundwater"]:
+                    unknown_flow.append(ents)
                 continue
             if d < effective_buf:
                 pollution_violations += 1
@@ -1069,6 +1087,16 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                         f"{r['kind']} {r['id']} 位于 {kind} 下风向 {r1(d)} m（< 下风向红线 {base_buf*1.25:.0f} m）",
                         {"source": s.get("id", f"p{i}"), "kind": kind, "receptor": r["id"], "distance_m": r1(d), "downwind_buffer_m": r1(base_buf * 1.25)},
                         "污染源移至主导风向居住区下游，或在更远下风侧重新选址")
+
+    for code, found, where, action in (
+            ("WATER_INTAKE_UPSTREAM_SOURCE", upstream_sources, "在水流来向一侧",
+             "人工看是否排入同一水体；新设施改放下游，已有的由市长定迁污染源还是移取水口"),
+            ("WATER_INTAKE_FLOW_UNKNOWN", unknown_flow, "读不到水流方向", "人工看水流，确认它们不在取水口上游")):
+        if found:
+            nearest = min(found, key=lambda e: e["distance_m"])
+            advise(code, f"取水口外 500–1000 m 有 {len(found)} 处污染源，{where}；"
+                         f"最近的是 {nearest['source']}，距 {nearest['receptor']} {nearest['distance_m']} m",
+                   f"{action}。1000 m 是标准参考，不拦施工")
 
     noise_sources_raw = data.get("noise_sources") or []
     if not noise_sources_raw and sources_raw and data.get("noise") is not None:

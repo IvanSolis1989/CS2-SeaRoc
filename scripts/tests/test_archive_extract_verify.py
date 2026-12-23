@@ -38,6 +38,15 @@ class ArchiveVerifyTests(unittest.TestCase):
                 self.assertNotIn("conversion", row)
                 self.assertNotIn("notes", row)
 
+    def test_text_after_an_early_closing_tag_is_extracted(self):
+        # 中国政府网的页头里就有一个 </html>，正文在它后面。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "gov.html").write_text("<html><body>页头</body></html><p>第一条</p>", encoding="utf-8")
+            with patch.multiple(archive, ROOT=root, STD_DIR=root):
+                archive.extract_html(root / "gov.html", root / "out.txt")
+            self.assertIn("第一条", (root / "out.txt").read_text(encoding="utf-8"))
+
     def test_local_source_integrity(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
