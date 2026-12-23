@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-19",
+  "generated_at": "2026-12-23T08:55:13Z",
   "storage_note": "Full-text files in docs/standards (PDF/HTML/TXT) are local-only and ignored by Git; this manifest and README are tracked. Verify with python scripts/fetch_standards.py verify.",
   "sources": [
     {
@@ -839,7 +839,8 @@
       "source_url": "https://jtw.beijing.gov.cn/csdlyh/zlybz/202111/P020211109557720142032.pdf",
       "validation_evidence": "既有PDF原文（fetch_standards.py原记录，北京市交通委公开附件），PDF页数与哈希本次复核。",
       "license_or_access_note": "既有公开原文，用于对照；版权归原标准出版方。",
-      "status": "existing_full"
+      "status": "existing_full",
+      "superseded_by": "CJJ 37-2012（2016 年版）"
     },
     {
       "standard_id": "GB 55011-2021",
@@ -1100,8 +1101,9 @@
       "page_count": null,
       "validation_evidence": "GAP（未取得并归档最终发布版完整原文）：自然资源部公告 2021年第38号（2021-06-18）确认 TD/T 1063-2021《国土空间规划城市体检评估规程》与 TD/T 1064-2021《城区范围确定规程》发布并自发布之日起实施，但公告页不附标准正文。可公开取得的官方附件为“报批稿”：广元市自然资源局公开的34页PDF（http://zrzy.cngy.gov.cn/UploadFile/SiteFile/20160720104022027/2021/10/22/ce981159d42a4f52a8758822168adbc6.pdf）封面/页眉明确标注“（报批稿）”“2021年6月XX日”，正文止于附录F（印刷页28），并非最终发布版；福清智慧城市规划网2026-08-15 Wayback存档全文亦为2021-04-30报批稿（封面 TD/T XXXXX—202X）。商业标准站预览显示最终发布版封面为“TD/T 1063—2021 2021-06-18发布 2021-06-18实施”，共41页，含附录A-F及参考文献（目录页码至34），但仅公开3页预览并需付费/登录，不构成合法完整原文。按“只保留完整本、不伪造”原则不归档报批稿或预览，记为gap。",
       "license_or_access_note": "官方公告、官方报批稿可免费公开获取，但最终发布版全文未找到合法免费完整本；商业标准站/文档站仅提供预览或付费/登录下载，未采用其内容或文件；报批稿不等同于现行最终标准，未写入 docs/standards。",
-      "status": "gap",
-      "relevance_to_cs2": "对应 CS2 城市体检/城市审计框架：安全、便利、自然环境、出行、开放创新、公共服务覆盖与居民满意度等评估维度，可与项目 city-checkup / audit_city_systems.py 的体检思路互为参考；具体指标统计口径、国土空间规划实施评估报表与审批流程并非 CS2 模拟对象。因缺最终完整原文，本项仅登记缺口，不引用其条文阈值。"
+      "status": "excluded_superseded",
+      "relevance_to_cs2": "对应 CS2 城市体检/城市审计框架：安全、便利、自然环境、出行、开放创新、公共服务覆盖与居民满意度等评估维度，可与项目 city-checkup / audit_city_systems.py 的体检思路互为参考；具体指标统计口径、国土空间规划实施评估报表与审批流程并非 CS2 模拟对象。因缺最终完整原文，本项仅登记缺口，不引用其条文阈值。",
+      "superseded_by": "TD/T 1063（2025 年修订版，编号未核实）"
     },
     {
       "standard_id": "TD/T 1065-2021",
@@ -2236,7 +2238,8 @@
       "relevance_to_cs2": "美国统一交通控制设施手册：交通标志、标线、信号灯、行人/自行车/学校区域/临时交通管制等设施的设计、设置与运行规则，含信号设置条件（warrants）、信号相位与配时、标志标线体系；可映射CS2道路标志、标线、信号灯、人行横道、学校区域与路口控制概念。CS2不模拟MUTCD工程尺寸、反光材料、可读性视距与设施验收。",
       "bytes": 24096072,
       "sha256": "a3fd296d8fe2e4747085b4fb758da9794e089c74cf7144416927aed36b40684b",
-      "page_count": 1161
+      "page_count": 1161,
+      "superseded_by": "FHWA MUTCD 11th Edition with Revision 1 (December 2025)"
     },
     {
       "standard_id": "FHWA-HOP-08-024",
@@ -2281,7 +2284,8 @@
       "relevance_to_cs2": "环岛规划、几何设计、通行能力、安全、行人/自行车、标志标线与照明、公众参与及新型环岛；可映射CS2环岛/无信号交叉口、安全与效率、慢行过街与道路层级概念。CS2不模拟环岛详细几何、冲突点计算、事故预测模型与照明/标志工程参数。",
       "bytes": 21577603,
       "sha256": "b4f12927027476c392d6274ccd267607b5400f4cdfba0ff01f7480d9e0acc979",
-      "page_count": 407
+      "page_count": 407,
+      "superseded_by": "NCHRP Research Report 1043 (2023)"
     },
     {
       "standard_id": "GA/T 527 系列",
@@ -2292,20 +2296,1760 @@
       "target_file": null
     },
     {
-      "standard_id": "GB 5768.2-2022",
-      "status": "gap_optional",
-      "reason": "可选部分未纳入本轮（为控制在6–10份核心规范并避免349 MB超大文件）；现行状态已核验。",
-      "verified_status": "SAMR平台：GB 5768.2-2022《道路交通标志和标线 第2部分：道路交通标志》现行，2022-03-15发布、2022-10-01实施，代替GB 5768.2-2009（废止）。",
-      "evidence": "完整PDF在Wikimedia Commons（File:GB 5768.2-2022.pdf，Public domain/PD-PRC-Road Traffic Signs，349,139,081字节）匿名可取得；本轮未下载，可后续作为第10份补齐。GB 5768.7/.8已在本地收录。",
-      "target_file": null
-    },
-    {
       "standard_id": "GB 5768.3-2009",
       "status": "excluded_superseded",
       "reason": "已被GB 5768.3-2025代替，故未下载2009版。",
       "verified_status": "SAMR平台：GB 5768.3-2009状态“废止”；GB 5768.3-2025现行，2025-10-05发布、2026-05-01实施。",
       "evidence": "本地已收录GB 5768.3-2025（docx? 实为官方页图合成PDF），见sources条目。",
       "target_file": null
+    },
+    {
+      "standard_id": "中华人民共和国预算法（2018）",
+      "title": "中华人民共和国预算法（2018年12月29日第二次修正）",
+      "target_file": "docs/standards/中华人民共和国预算法-2018_中国人大网.html",
+      "source_url": "http://www.npc.gov.cn/npc/c2/c30834/201905/t20190521_296660.html",
+      "source_page_url": "http://www.npc.gov.cn/npc/c2/c30834/201905/t20190521_296660.html",
+      "format": "html",
+      "bytes": 55398,
+      "sha256": "f93a9f3c1d1fcef584378f51fe7ae409e4d3405470875f414e8aac480c60b741",
+      "validation_evidence": "原始网页已保存；题注载明1994年通过、2014与2018两次修正；目录11章；正文第一条至第一百零一条齐全，末条为施行条款。现行状态：2026年3月的报道检索摘要称预算法修改仍在推进（news.cn/politics/20260310/...），未检索到新的修正通过；未在国家法律法规数据库逐字核对。",
+      "license_or_access_note": "政府网站公开的法律法规文本，免费访问；依《著作权法》第五条，法律法规和行政性文件不适用著作权保护",
+      "manuals": [
+        "06"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "国务院令第712号",
+      "title": "政府投资条例（2019）",
+      "target_file": "docs/standards/国令712_政府投资条例.html",
+      "source_url": "https://www.gov.cn/zhengce/content/2019-05/05/content_5388798.htm",
+      "source_page_url": "https://www.gov.cn/zhengce/content/2019-05/05/content_5388798.htm",
+      "format": "html",
+      "bytes": 52304,
+      "sha256": "5e4d2a05d8f995b88bcc2dc16d80cd1b2fc359bbf86fe71bb3c756e9f84c0ad1",
+      "validation_evidence": "原始网页含发文字号国令第712号、成文2019-04-14、发布2019-05-05；第一条至第三十九条齐全，末条载明自2019年7月1日起施行。检索中未见废止或修订。",
+      "license_or_access_note": "政府网站公开的法律法规文本，免费访问；依《著作权法》第五条，法律法规和行政性文件不适用著作权保护",
+      "manuals": [
+        "06"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "国办发〔2024〕52号",
+      "title": "国务院办公厅关于优化完善地方政府专项债券管理机制的意见（2024）",
+      "target_file": "docs/standards/国办发2024-52_优化完善地方政府专项债券管理机制的意见.html",
+      "source_url": "https://www.gov.cn/zhengce/zhengceku/202412/content_6994503.htm",
+      "source_page_url": "https://www.gov.cn/zhengce/zhengceku/202412/content_6994503.htm",
+      "format": "html",
+      "bytes": 52075,
+      "sha256": "4c16eb23263889a57d13b589a99ec408aa7864dc98bef64cf14e5a58b1b02380",
+      "validation_evidence": "原始网页载明成文2024-12-22、发布2024-12-25；正文至附件1-3（含附件3自审自发试点地区名单）完整。2024年12月印发，检索中未见废止。",
+      "license_or_access_note": "政府网站公开的法律法规文本，免费访问；依《著作权法》第五条，法律法规和行政性文件不适用著作权保护",
+      "manuals": [
+        "06"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "国家发展改革委、住房城乡建设部令第46号",
+      "title": "城镇供水价格管理办法（2021）",
+      "target_file": "docs/standards/令46-2021_城镇供水价格管理办法.pdf",
+      "source_url": "https://zfxxgk.ndrc.gov.cn/upload/images/20227/2022715155937.pdf",
+      "source_page_url": "https://www.gov.cn/gongbao/content/2021/content_5643272.htm",
+      "format": "pdf",
+      "bytes": 177658,
+      "sha256": "0bd1e60d4ee55112869e71e3cea6000393f8eb8ed1a8319a3b683bf11a54b175",
+      "page_count": 12,
+      "validation_evidence": "发改委规章版PDF共12页；首页载明2021-08-03令第46号公布、2021-10-01施行；正文至第三十八条附则完整。检索中未见修订或废止。",
+      "license_or_access_note": "政府网站公开的法律法规文本，免费访问；依《著作权法》第五条，法律法规和行政性文件不适用著作权保护",
+      "manuals": [
+        "06",
+        "07"
+      ],
+      "replaces": "计价格〔1998〕1810号《城市供水价格管理办法》、发改价格〔2004〕2708号修订通知",
+      "status": "full"
+    },
+    {
+      "standard_id": "中华人民共和国资源税法（2019）",
+      "title": "中华人民共和国资源税法（含资源税税目税率表）",
+      "target_file": "docs/standards/中华人民共和国资源税法-2019_生态环境部.html",
+      "source_url": "https://www.mee.gov.cn/ywgz/fgbz/fl/202303/t20230314_1019553.shtml",
+      "source_page_url": "https://www.mee.gov.cn/ywgz/fgbz/fl/202303/t20230314_1019553.shtml",
+      "format": "html",
+      "bytes": 154060,
+      "sha256": "e61be068b76dd9cb96ace0d90a9519ce8eb56756c741f8b2484839e17b388cde",
+      "validation_evidence": "政府网站转载页；第一条至第十七条齐全，末条载明2020-09-01施行并废止1993年资源税暂行条例；附税目税率表。检索中未见修订。",
+      "license_or_access_note": "政府网站公开的法律法规文本，免费访问；依《著作权法》第五条，法律法规和行政性文件不适用著作权保护",
+      "manuals": [
+        "06",
+        "11"
+      ],
+      "replaces": "中华人民共和国资源税暂行条例（1993，2011修订）",
+      "status": "full"
+    },
+    {
+      "standard_id": "中华人民共和国矿产资源法（2024）",
+      "title": "中华人民共和国矿产资源法（2024年11月8日修订）",
+      "target_file": "docs/standards/中华人民共和国矿产资源法-2024_中国政府网.html",
+      "source_url": "https://www.gov.cn/yaowen/liebiao/202411/content_6985756.htm",
+      "source_page_url": "https://www.gov.cn/yaowen/liebiao/202411/content_6985756.htm",
+      "format": "html",
+      "bytes": 62529,
+      "sha256": "962ba99a0f0ddf2526c38eab913c4e08fbcac94ee8c4d8f84ccc402f6a3859d0",
+      "validation_evidence": "新华社发布全文页；题注载明2024-11-08修订；正文至第八十条，载明自2025-07-01起施行。检索中未见再次修订。",
+      "license_or_access_note": "政府网站公开的法律法规文本，免费访问；依《著作权法》第五条，法律法规和行政性文件不适用著作权保护",
+      "manuals": [
+        "11",
+        "09"
+      ],
+      "replaces": "中华人民共和国矿产资源法（1986，2009修正）",
+      "status": "full"
+    },
+    {
+      "standard_id": "国发〔2013〕45号",
+      "title": "全国资源型城市可持续发展规划（2013-2020年）",
+      "target_file": "docs/standards/国发2013-45_全国资源型城市可持续发展规划2013-2020.html",
+      "source_url": "https://www.gov.cn/zwgk/2013-12/03/content_2540070.htm",
+      "source_page_url": "https://www.gov.cn/zwgk/2013-12/03/content_2540070.htm",
+      "format": "html",
+      "bytes": 116284,
+      "sha256": "bf252f01fa7c3048ff9e564330dc2eab12fa7145250627640850e476a7a8efa5",
+      "validation_evidence": "原始网页载明国发〔2013〕45号、2013-11-12成文、2013-12-03发布；正文与附录城市名单（成长、成熟、衰退、再生型）完整。注意：规划期2013-2020年已届满，只取分类与接续产业概念，不作现行政策引用。",
+      "license_or_access_note": "政府网站公开的法律法规文本，免费访问；依《著作权法》第五条，法律法规和行政性文件不适用著作权保护",
+      "manuals": [
+        "11"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "World Bank Report 88878 (2014)",
+      "title": "Municipal Finances: A Handbook for Local Governments",
+      "target_file": "docs/standards/WorldBank88878-2014_Municipal_Finances_Handbook.pdf",
+      "source_url": "https://documents1.worldbank.org/curated/en/403951468180872451/pdf/Municipal-finances-a-handbook-for-local-governments.pdf",
+      "source_page_url": "https://documents.worldbank.org/en/publication/documents-reports/documentdetail/403951468180872451",
+      "format": "pdf",
+      "bytes": 27270025,
+      "sha256": "374fa82acac2aef3fc1aea472d7c21b053f274f0b3b56a560e26fba76e42567a",
+      "page_count": 521,
+      "validation_evidence": "PDF 521页，版权页为2014年IBRD/世界银行；含8章与索引（索引止于第518页），未检索到新版。",
+      "license_or_access_note": "世界银行公开发布，CC BY 3.0 IGO",
+      "manuals": [
+        "06"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "UNIDO/WBG/GIZ EIP Framework 2.0 (2021)",
+      "title": "An International Framework for Eco-Industrial Parks, Version 2.0",
+      "target_file": "docs/standards/UNIDO_WBG_GIZ-2021_Eco_Industrial_Parks_Framework_v2.pdf",
+      "source_url": "https://documents1.worldbank.org/curated/en/350851612561873572/pdf/An-International-Framework-for-Eco-Industrial-Parks-Version-2-0.pdf",
+      "source_page_url": "https://documents.worldbank.org/en/publication/documents-reports/documentdetail/350851612561873572/an-international-framework-for-eco-industrial-parks-version-2-0",
+      "format": "pdf",
+      "bytes": 5460145,
+      "sha256": "e027d0ce440d9ebf78425ecccf8010186dd9ec059bfd923834c852305c0d2255",
+      "page_count": 88,
+      "validation_evidence": "PDF 88页；封面 Version 2.0、January 2021，含致谢与正文、封底；检索未见3.0版。",
+      "license_or_access_note": "世界银行公开发布，CC BY-NC 3.0 IGO",
+      "manuals": [
+        "11",
+        "09"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "World Bank (2018)",
+      "title": "Managing Coal Mine Closure: Achieving a Just Transition for All",
+      "target_file": "docs/standards/WorldBank-2018_Managing_Coal_Mine_Closure.pdf",
+      "source_url": "https://documents1.worldbank.org/curated/en/484541544643269894/pdf/130659-REVISED-PUBLIC-Managing-Coal-Mine-Closure-Achieving-a-Just-Transition-for-All-November-2018-final.pdf",
+      "source_page_url": "https://openknowledge.worldbank.org/entities/publication/74a5860b-24a7-522a-975b-265768d32b9a",
+      "format": "pdf",
+      "bytes": 3921415,
+      "sha256": "8898bbcd126e55879fa7a3e6e96b8af7c9528ddd76ef242c8ede82918bf69c9e",
+      "page_count": 33,
+      "validation_evidence": "PDF 33页（正文为跨页版式，印刷页码至64），封面 November 2018，末页为封底。",
+      "license_or_access_note": "世界银行公开发布，CC BY 3.0 IGO",
+      "manuals": [
+        "11",
+        "06"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "发改投资〔2006〕1325号",
+      "title": "建设项目经济评价方法与参数（第3版）",
+      "target_file": null,
+      "source_page_url": "https://www.mohurd.gov.cn/gongkai/zhengce/zhengcefilelib/200607/20060725_156804.html",
+      "validation_evidence": "检索摘要显示官网通知只附《若干规定》，《经济评价方法》《经济评价参数》两个附件标注为略；本次直接请求该页返回404，未取得任何全文。未使用转载站。",
+      "status": "gap"
+    },
+    {
+      "standard_id": "中华人民共和国生态环境法典（2026）",
+      "title": "中华人民共和国生态环境法典",
+      "target_file": "docs/standards/中华人民共和国生态环境法典_2026.html",
+      "source_url": "https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/bgt/art/2026/art_e81fe47c6817477da98d33f96fdd11a3.html",
+      "source_page_url": "https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/bgt/art/2026/art_e81fe47c6817477da98d33f96fdd11a3.html",
+      "format": "html",
+      "bytes": 2035689,
+      "sha256": "5e262512554d2aca72c6e070a3ec4a485db82e137d607d9ff33853afb87f9b01",
+      "validation_evidence": "2026-03-12 十四届全国人大四次会议通过，2026-08-15 施行。脚本核对第1条至第1242条条号全部出现，五编齐全，末条为施行与废止条款；与河南省政府网发布的400页PDF(xcoss.henan.gov.cn/typtfile/20260313/0dbcdaf0a6054f37886b8a748afa7142.pdf)条号核对一致",
+      "license_or_access_note": "国家市场监督管理总局政府信息公开页面，法律文本不受著作权保护",
+      "manuals": [
+        "09",
+        "07",
+        "05",
+        "14"
+      ],
+      "replaces": [
+        "中华人民共和国环境保护法",
+        "中华人民共和国环境影响评价法",
+        "中华人民共和国海洋环境保护法",
+        "中华人民共和国大气污染防治法",
+        "中华人民共和国水污染防治法",
+        "中华人民共和国土壤污染防治法",
+        "中华人民共和国固体废物污染环境防治法",
+        "中华人民共和国噪声污染防治法",
+        "中华人民共和国放射性污染防治法",
+        "中华人民共和国清洁生产促进法"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "GB 3095-2026",
+      "title": "环境空气质量标准",
+      "target_file": "docs/standards/GB3095-2026_环境空气质量标准.pdf",
+      "source_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/dqhjbh/dqhjzlbz/202602/W020260225340726552289.pdf",
+      "source_page_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/dqhjbh/dqhjzlbz/202602/t20260225_1144419.shtml",
+      "format": "pdf",
+      "bytes": 2010904,
+      "sha256": "f9f937e95d115a73938d1f0018b51cc28f4429dbd3878cbed5f906a181377c0a",
+      "page_count": 10,
+      "validation_evidence": "扫描版，逐页渲染查看：封面(2026-02-13发布、2026-03-01实施、代替GB 3095-2012)、目次、前言、正文至附录A末页结束线，共10页；MEE列表页标注2012版自2026-03-01废止",
+      "license_or_access_note": "生态环境部官网公开发布的标准文本，免费下载，无需登录；版权归发布机关及出版社",
+      "manuals": [
+        "09"
+      ],
+      "replaces": "GB 3095-2012",
+      "status": "full",
+      "ocr": {
+        "status": "complete",
+        "source_sha256": "f9f937e95d115a73938d1f0018b51cc28f4429dbd3878cbed5f906a181377c0a",
+        "method": "RapidOCR (PP-OCRv3 det/rec + cls), PyMuPDF render, physical-page and part orientation (upright early exit or four angles), projection deskew",
+        "dpi": 200,
+        "layout": "none",
+        "physical_pages": 10,
+        "logical_pages": 10,
+        "nonblank_pages": 10,
+        "total_substantive_chars": 5776,
+        "mean_confidence_weighted": 0.8408,
+        "min_page_confidence": 0.7894,
+        "low_confidence_pages": [],
+        "rotated_page_count": 0,
+        "deskewed_page_count": 0,
+        "output_dir": "docs/standards/_ocr/GB3095-2026_环境空气质量标准",
+        "manifest": "docs/standards/_ocr/GB3095-2026_环境空气质量标准/manifest.json",
+        "auto_verified": false,
+        "spot_check_verified": false
+      }
+    },
+    {
+      "standard_id": "GB 3838-2002",
+      "title": "地表水环境质量标准",
+      "target_file": "docs/standards/GB3838-2002_地表水环境质量标准.pdf",
+      "source_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/shjbh/shjzlbz/200206/W020061027509896672057.pdf",
+      "source_page_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/shjbh/shjzlbz/200206/t20020601_66497.shtml",
+      "format": "pdf",
+      "bytes": 553100,
+      "sha256": "fdd26799ac2bb1d29b1d5bbba25b701dbc8a8ceb38767195b72074841dd28b98",
+      "page_count": 12,
+      "validation_evidence": "扫描版，渲染抽查封面、目次、前言、正文首页与末两页(续表及结束线)，共12页；2002-06-01实施，MEE列表页现列；饮用水水源地项目将由GB 3838.1-2026部分代替(2028-01-01实施)",
+      "license_or_access_note": "生态环境部官网公开发布的标准文本，免费下载，无需登录；版权归发布机关及出版社",
+      "manuals": [
+        "09",
+        "07"
+      ],
+      "status": "full",
+      "ocr": {
+        "status": "complete",
+        "source_sha256": "fdd26799ac2bb1d29b1d5bbba25b701dbc8a8ceb38767195b72074841dd28b98",
+        "method": "RapidOCR (PP-OCRv3 det/rec + cls), PyMuPDF render, physical-page and part orientation (upright early exit or four angles), projection deskew",
+        "dpi": 200,
+        "layout": "none",
+        "physical_pages": 12,
+        "logical_pages": 12,
+        "nonblank_pages": 12,
+        "total_substantive_chars": 7327,
+        "mean_confidence_weighted": 0.7933,
+        "min_page_confidence": 0.7239,
+        "low_confidence_pages": [
+          6,
+          10,
+          11
+        ],
+        "rotated_page_count": 0,
+        "deskewed_page_count": 0,
+        "output_dir": "docs/standards/_ocr/GB3838-2002_地表水环境质量标准",
+        "manifest": "docs/standards/_ocr/GB3838-2002_地表水环境质量标准/manifest.json",
+        "auto_verified": false,
+        "spot_check_verified": false
+      }
+    },
+    {
+      "standard_id": "GB 36600-2018",
+      "title": "土壤环境质量 建设用地土壤污染风险管控标准（试行）",
+      "target_file": "docs/standards/GB36600-2018_建设用地土壤污染风险管控标准.pdf",
+      "source_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/trhj/201807/W020190626596188930731.pdf",
+      "source_page_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/trhj/201807/t20180703_446027.shtml",
+      "format": "pdf",
+      "bytes": 7336842,
+      "sha256": "63accde7d08ecbf28dd5b0a83651abf98f2fbeec1ca767754790d70539b8696c",
+      "page_count": 18,
+      "validation_evidence": "扫描版(页面倒置)，渲染查看封面(2018-06-22发布、2018-08-01实施)、公告、目次、前言、正文、附录A及封底，共18页；MEE土壤标准列表页现列，检索未见修订发布公告",
+      "license_or_access_note": "生态环境部官网公开发布的标准文本，免费下载，无需登录；版权归发布机关及出版社",
+      "manuals": [
+        "09",
+        "05"
+      ],
+      "status": "full",
+      "ocr": {
+        "status": "complete",
+        "source_sha256": "63accde7d08ecbf28dd5b0a83651abf98f2fbeec1ca767754790d70539b8696c",
+        "method": "RapidOCR (PP-OCRv3 det/rec + cls), PyMuPDF render, physical-page and part orientation (upright early exit or four angles), projection deskew",
+        "dpi": 200,
+        "layout": "none",
+        "physical_pages": 18,
+        "logical_pages": 18,
+        "nonblank_pages": 18,
+        "total_substantive_chars": 14395,
+        "mean_confidence_weighted": 0.8242,
+        "min_page_confidence": 0.7536,
+        "low_confidence_pages": [],
+        "rotated_page_count": 0,
+        "deskewed_page_count": 1,
+        "output_dir": "docs/standards/_ocr/GB36600-2018_建设用地土壤污染风险管控标准",
+        "manifest": "docs/standards/_ocr/GB36600-2018_建设用地土壤污染风险管控标准/manifest.json",
+        "auto_verified": false,
+        "spot_check_verified": false
+      }
+    },
+    {
+      "standard_id": "GB 12348-2008",
+      "title": "工业企业厂界环境噪声排放标准",
+      "target_file": "docs/standards/GB12348-2008_工业企业厂界环境噪声排放标准.pdf",
+      "source_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/wlhj/hjzspfbz/200809/W020161230342919235970.pdf",
+      "source_page_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/wlhj/hjzspfbz/200809/t20080918_128936.shtml",
+      "format": "pdf",
+      "bytes": 1091175,
+      "sha256": "098e87129239595e950da7e4e2dedf1bc5601d7b2f4e277b4ecd7a68b3d620b7",
+      "page_count": 11,
+      "validation_evidence": "逐页渲染查看：封面(2008-08-19发布、2008-10-01实施)、公告、目次、前言、正文至第7章结束线，共11页(第4页为空白页)；MEE排放标准列表页现列",
+      "license_or_access_note": "生态环境部官网公开发布的标准文本，免费下载，无需登录；版权归发布机关及出版社",
+      "manuals": [
+        "09",
+        "11",
+        "05"
+      ],
+      "replaces": "GB 12348-90、GB 12349-90",
+      "status": "full",
+      "ocr": {
+        "status": "complete",
+        "source_sha256": "098e87129239595e950da7e4e2dedf1bc5601d7b2f4e277b4ecd7a68b3d620b7",
+        "method": "RapidOCR (PP-OCRv3 det/rec + cls), PyMuPDF render, physical-page and part orientation (upright early exit or four angles), projection deskew",
+        "dpi": 200,
+        "layout": "none",
+        "physical_pages": 11,
+        "logical_pages": 11,
+        "nonblank_pages": 10,
+        "total_substantive_chars": 4881,
+        "mean_confidence_weighted": 0.8402,
+        "min_page_confidence": 0.7579,
+        "low_confidence_pages": [],
+        "rotated_page_count": 0,
+        "deskewed_page_count": 0,
+        "output_dir": "docs/standards/_ocr/GB12348-2008_工业企业厂界环境噪声排放标准",
+        "manifest": "docs/standards/_ocr/GB12348-2008_工业企业厂界环境噪声排放标准/manifest.json",
+        "auto_verified": false,
+        "spot_check_verified": false
+      }
+    },
+    {
+      "standard_id": "HJ 338-2018",
+      "title": "饮用水水源保护区划分技术规范",
+      "target_file": "docs/standards/HJ338-2018_饮用水水源保护区划分技术规范.pdf",
+      "source_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/jcffbz/201803/W020180322408213299531.pdf",
+      "source_page_url": "https://www.mee.gov.cn/gkml/hbb/bgg/201803/t20180321_432801.htm",
+      "format": "pdf",
+      "bytes": 1038708,
+      "sha256": "d740be66382fc10e18a4140a42463c15b1ed26eec6be1b4968568559c092792c",
+      "page_count": 35,
+      "validation_evidence": "封面(2018-03-12发布、2018-07-01实施、代替HJ/T 338-2007)、目次、正文、附录A至E末页齐全，共35页。封面标注“发布稿”并注明以中国环境科学出版社正式文本为准(发布公告 环境保护部公告2018年第19号)",
+      "license_or_access_note": "生态环境部官网公开发布的标准文本，免费下载，无需登录；版权归发布机关及出版社",
+      "manuals": [
+        "09",
+        "07"
+      ],
+      "replaces": "HJ/T 338-2007",
+      "status": "full"
+    },
+    {
+      "standard_id": "WHO 2021 (ISBN 9789240034228)",
+      "title": "WHO global air quality guidelines",
+      "target_file": "docs/standards/WHO-2021_Global_Air_Quality_Guidelines.pdf",
+      "source_url": "https://iris.who.int/server/api/core/bitstreams/551b515e-2a32-4e1a-a58c-cdaecd395b19/content",
+      "source_page_url": "https://iris.who.int/handle/10665/345329",
+      "format": "pdf",
+      "bytes": 7321751,
+      "sha256": "32f3bf1470e20803decb63ab1ee5babf289b4182bc8af94d62b7a5b998642353",
+      "page_count": 300,
+      "validation_evidence": "封面题名与仓储元数据一致(2021-09-21)，300页，末页为WHO欧洲中心联系信息封底",
+      "license_or_access_note": "CC BY-NC-SA 3.0 IGO，WHO IRIS 机构库",
+      "manuals": [
+        "09"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "WHO 2018 (ISBN 9789289053563)",
+      "title": "Environmental Noise Guidelines for the European Region",
+      "target_file": "docs/standards/WHO-2018_Environmental_Noise_Guidelines_European_Region.pdf",
+      "source_url": "https://iris.who.int/server/api/core/bitstreams/f53c45ba-11d3-4502-a424-c1cf49f5a053/content",
+      "source_page_url": "https://iris.who.int/handle/10665/279952",
+      "format": "pdf",
+      "bytes": 4074689,
+      "sha256": "bebd6a3aade15e0bf8aa44865d1b3483fc812c07561062dee06ba1ddbcbc8a72",
+      "page_count": 181,
+      "validation_evidence": "封面题名一致，181页，含各声源推荐值与末页出版说明",
+      "license_or_access_note": "WHO 欧洲区域办事处出版物，WHO IRIS 公开下载",
+      "manuals": [
+        "09",
+        "01",
+        "02",
+        "14"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "CARB April 2005",
+      "title": "Air Quality and Land Use Handbook: A Community Health Perspective",
+      "target_file": "docs/standards/CARB-2005_Air_Quality_and_Land_Use_Handbook.pdf",
+      "source_url": "https://webarchive.library.unt.edu/web/20161225063047id_/https://www.arb.ca.gov/ch/handbook.pdf",
+      "source_page_url": "https://ww2.arb.ca.gov/sites/default/files/2023-05/Land%20Use%20Handbook_0.pdf",
+      "format": "pdf",
+      "bytes": 1535078,
+      "sha256": "a7f1b7500278a72375c27906468396877533bb34c68b6c3905a6812a5d9f168c",
+      "page_count": 109,
+      "validation_evidence": "封面(April 2005, CARB)、目录、附录A至G，共109页(末页空白)。术语表最后一条在“future develop”处断开，属存档原件版面。属建议性文件，2005年版，引用距离时须注明年代",
+      "license_or_access_note": "加州空气资源委员会公开出版物；官网对本次下载返回403，改取北得克萨斯大学政府网页存档中的官网原件",
+      "manuals": [
+        "09",
+        "05",
+        "04"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "GB 50201-2014",
+      "title": "防洪标准",
+      "target_file": "docs/standards/GB50201-2014_防洪标准.pdf",
+      "source_url": "http://oss.ly.gov.cn/shuiliju/uploads/ueditor/20210428/2-21042Q21242593.pdf",
+      "source_page_url": "http://oss.ly.gov.cn/shuiliju/uploads/ueditor/20210428/2-21042Q21242593.pdf",
+      "format": "pdf",
+      "bytes": 8138611,
+      "sha256": "5e3806d4d1c2fdcb534297e2f3b71540ed687e20d4fbdb64b6e709420cc5b87e",
+      "page_count": 51,
+      "validation_evidence": "扫描版：封面(2014-06-23发布、2015-05-01实施)、住建部公告第545号、目次、正文、引用标准名录、条文说明齐全，51个扫描页(多为对开页)。现行状态依据为第三方标准库与检索未见修订公告，官方页面未能直接打开",
+      "license_or_access_note": "洛阳市水利局政府网站公开附件(中国计划出版社印本扫描件)；国家标准版权归出版社",
+      "manuals": [
+        "09",
+        "05",
+        "14"
+      ],
+      "replaces": "GB 50201-94",
+      "status": "full"
+    },
+    {
+      "standard_id": "中华人民共和国城乡规划法（2019年修正）",
+      "title": "中华人民共和国城乡规划法",
+      "target_file": "docs/standards/中华人民共和国城乡规划法_2019修正.html",
+      "source_url": "https://www.mee.gov.cn/ywgz/fgbz/fl/201906/t20190605_705768.shtml",
+      "source_page_url": "https://www.mee.gov.cn/ywgz/fgbz/fl/201906/t20190605_705768.shtml",
+      "format": "html",
+      "bytes": 81330,
+      "sha256": "d3469fbb5759f207a96990c756fa788b0bcbbb74204147f232a422b89b03adcc",
+      "validation_evidence": "生态环境部网站转载（页面注明来源中国人大网）。题注含2015年第一次、2019-04-23第二次修正；正文第一条至第七十条齐全（脚本核对共70条），第三十八条为2019年修正后文本。现行状态：2026-12检索，《国土空间规划法》仍列在国务院2026年度立法计划中、未见提请审议或本法废止的消息。",
+      "license_or_access_note": "政府网站公开的法规或规范性文件正文，无登录无付费；保存原始网页。",
+      "manuals": [
+        "05",
+        "10"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "住房和城乡建设部令第35号（2017）",
+      "title": "城市设计管理办法",
+      "target_file": "docs/standards/城市设计管理办法_住建部令第35号_2017.html",
+      "source_url": "https://www.gov.cn/zhengce/2022-02/04/content_5711935.htm",
+      "source_page_url": "https://www.gov.cn/zhengce/2022-02/04/content_5711935.htm",
+      "format": "html",
+      "bytes": 33842,
+      "sha256": "7e0fea29b672785c7b7f47e6766d181d7c65455ba1a55339a8a40fd0b01e1415",
+      "validation_evidence": "中国政府网国家规章库版本；题注2017-03-14发布、2017-06-01施行；第一条至第二十五条齐全。与国务院公报版（content_5230274.htm）条数一致。检索未见废止公告。",
+      "license_or_access_note": "政府网站公开的法规或规范性文件正文，无登录无付费；保存原始网页。",
+      "manuals": [
+        "10"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "国务院令第524号（2008公布，2017年修订）",
+      "title": "历史文化名城名镇名村保护条例",
+      "target_file": "docs/standards/历史文化名城名镇名村保护条例_2017修订.html",
+      "source_url": "https://www.gov.cn/gongbao/content/2019/content_5468892.htm",
+      "source_page_url": "https://www.gov.cn/gongbao/content/2019/content_5468892.htm",
+      "format": "html",
+      "bytes": 58358,
+      "sha256": "ce42a62ae519f1d4b741744922032070ccdc6fed06df3dc31b89bb61af809998",
+      "validation_evidence": "国务院公报版；题注含2017-10-07修订；第一条至第四十八条齐全。2026-12检索未见修订或废止消息。",
+      "license_or_access_note": "政府网站公开的法规或规范性文件正文，无登录无付费；保存原始网页。",
+      "manuals": [
+        "10",
+        "05"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "建科〔2021〕63号",
+      "title": "住房和城乡建设部关于在实施城市更新行动中防止大拆大建问题的通知",
+      "target_file": "docs/standards/城市更新防止大拆大建通知_建科2021-63号.html",
+      "source_url": "http://www.hunan.gov.cn/zqt/zcsd/202109/t20210901_20423688.html",
+      "source_page_url": "http://www.hunan.gov.cn/zqt/zcsd/202109/t20210901_20423688.html",
+      "format": "html",
+      "bytes": 32435,
+      "sha256": "648cb742972a8d4cc0a38247feb6e349bd0efd4d8b1f8239f9000db716640128",
+      "validation_evidence": "含文号建科〔2021〕63号、一至三部分全部条款、落款住房和城乡建设部2021年8月30日及“此件公开发布”。现行状态未见废止公告（未作专门清理目录核查）。",
+      "license_or_access_note": "政府网站公开的法规或规范性文件正文，无登录无付费；保存原始网页。 住建部原页面本次返回404，取湖南省政府门户转载全文。",
+      "manuals": [
+        "05",
+        "10"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "中共中央办公厅、国务院办公厅意见（2025-05-02）",
+      "title": "中共中央办公厅 国务院办公厅关于持续推进城市更新行动的意见",
+      "target_file": "docs/standards/持续推进城市更新行动的意见_中办国办_2025.html",
+      "source_url": "https://www.mee.gov.cn/zcwj/zyygwj/202505/t20250516_1119546.shtml",
+      "source_page_url": "https://www.mee.gov.cn/zcwj/zyygwj/202505/t20250516_1119546.shtml",
+      "format": "html",
+      "bytes": 56072,
+      "sha256": "b43bfc36b5bb3f016e121d3300fca6227de1becdcac6b28ae341cee3a058d4e9",
+      "validation_evidence": "生态环境部网站转载新华社受权发布稿；一至四部分及各项任务齐全，落款2025年5月2日。",
+      "license_or_access_note": "政府网站公开的法规或规范性文件正文，无登录无付费；保存原始网页。 属党政规范性文件，非法律法规。",
+      "manuals": [
+        "05",
+        "10"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "GB 55038-2025",
+      "title": "住宅项目规范",
+      "target_file": "docs/standards/GB55038-2025_住宅项目规范.pdf",
+      "source_url": "https://www.gov.cn/zhengce/zhengceku/202504/P020250401157366903671.pdf",
+      "source_page_url": "https://www.gov.cn/zhengce/zhengceku/202504/content_7016620.htm",
+      "format": "pdf",
+      "bytes": 3724937,
+      "sha256": "91ef6593dda54013affebb186735ac5df58faf0913748d70e6f377d5259c01b1",
+      "page_count": 26,
+      "validation_evidence": "住建部公告2025年第39号（2025-03-13）发布，2025-05-01实施，废止GB 50368-2005并废止相关标准强制性条文。附件26页：前言、目次（1—7章）、正文印刷页1—23，末条7.5.6；已渲染首末页目视核对。官方附件不含封面页和条文说明。",
+      "license_or_access_note": "中国政府网政策文件库公告附件；页面带“住房城乡建设部信息公开 浏览专用”水印，扫描件无文字层。",
+      "manuals": [
+        "05"
+      ],
+      "status": "full",
+      "ocr": {
+        "status": "complete",
+        "source_sha256": "91ef6593dda54013affebb186735ac5df58faf0913748d70e6f377d5259c01b1",
+        "method": "RapidOCR (PP-OCRv3 det/rec + cls), PyMuPDF render, physical-page and part orientation (upright early exit or four angles), projection deskew",
+        "dpi": 200,
+        "layout": "none",
+        "physical_pages": 26,
+        "logical_pages": 26,
+        "nonblank_pages": 26,
+        "total_substantive_chars": 11219,
+        "mean_confidence_weighted": 0.859,
+        "min_page_confidence": 0.7061,
+        "low_confidence_pages": [
+          3,
+          8,
+          9
+        ],
+        "rotated_page_count": 0,
+        "deskewed_page_count": 0,
+        "output_dir": "docs/standards/_ocr/GB55038-2025_住宅项目规范",
+        "manifest": "docs/standards/_ocr/GB55038-2025_住宅项目规范/manifest.json",
+        "auto_verified": false,
+        "spot_check_verified": false
+      }
+    },
+    {
+      "standard_id": "建办科〔2021〕55号",
+      "title": "完整居住社区建设指南",
+      "target_file": "docs/standards/完整居住社区建设指南_住房和城乡建设部办公厅_2021.pdf",
+      "source_url": "https://www.beijing.gov.cn/zhengce/zhengcefagui/qtwj/202204/W020220415824776314060.pdf",
+      "source_page_url": "https://www.beijing.gov.cn/zhengce/zhengcefagui/qtwj/202204/W020220415824776314060.pdf",
+      "format": "pdf",
+      "bytes": 5225095,
+      "sha256": "4d6e30e9e2bed20dd929dd8e6ac2a27acb5e067cb61dd208435a51470497493d",
+      "page_count": 79,
+      "validation_evidence": "79页：封面、序言、目录（1—4章）、正文至印刷页73（沈阳案例结尾）；渲染核对首末页。PDF生成日期2021-12-30。",
+      "license_or_access_note": "北京市政府门户公开附件。",
+      "manuals": [
+        "05",
+        "08"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "HS/059/15E",
+      "title": "International Guidelines on Urban and Territorial Planning",
+      "target_file": "docs/standards/UN-Habitat_IG-UTP_2015_International_Guidelines_Urban_Territorial_Planning.pdf",
+      "source_url": "https://unhabitat.org/sites/default/files/download-manager-files/IG-UTP_English.pdf",
+      "source_page_url": "https://unhabitat.org/international-guidelines-on-urban-and-territorial-planning",
+      "format": "pdf",
+      "bytes": 1491985,
+      "sha256": "c84a23f8f61e9215ab4e514e9055eda8fc5bb8cfc1aca1677972dff4226775b7",
+      "page_count": 40,
+      "validation_evidence": "40页，封面题名、目录、封底HS Number HS/059/15E。国际指南，无强制力。",
+      "license_or_access_note": "UN-Habitat官网免费公开。",
+      "manuals": [
+        "10",
+        "05"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "UN-Habitat Urban Planning Discussion Note 3",
+      "title": "A New Strategy of Sustainable Neighbourhood Planning: Five Principles",
+      "target_file": "docs/standards/UN-Habitat_Five_Principles_Sustainable_Neighbourhood_Planning_2014.pdf",
+      "source_url": "https://unhabitat.org/sites/default/files/download-manager-files/A%20New%20Strategy%20of%20Sustainable%20Neighbourhood%20Planning%20Five%20principles.pdf",
+      "source_page_url": "https://unhabitat.org/knowledge/publications/a-new-strategy-of-sustainable-neighbourhood-planning-five-principles-urban-planning",
+      "format": "pdf",
+      "bytes": 479821,
+      "sha256": "4c19f38bd11634ae454dd0e5fba8e673e5ab690a69cba2dbe6b44cedec491cc2",
+      "page_count": 8,
+      "validation_evidence": "8页完整讨论稿，首页列五原则，末页参考文献说明与联系方式；已渲染首末页。属讨论性文件，非正式标准。",
+      "license_or_access_note": "UN-Habitat官网免费公开。",
+      "manuals": [
+        "05",
+        "10"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "UN-Habitat GUMF（2022-03）",
+      "title": "The Global Urban Monitoring Framework: A Guide for urban monitoring of SDGs and NUA",
+      "target_file": "docs/standards/UN-Habitat_Global_Urban_Monitoring_Framework_2022.pdf",
+      "source_url": "https://unhabitat.org/sites/default/files/2022/08/the_global_urban_monitoring_framework_metadata.pdf",
+      "source_page_url": "https://unhabitat.org/the-global-urban-monitoring-framework",
+      "format": "pdf",
+      "bytes": 20111771,
+      "sha256": "3ce118271b7020126d4df651c541b28a2df0477335107f579ef9e0102ee7bd7b",
+      "page_count": 220,
+      "validation_evidence": "220页，下载字节数20111771与Content-Length一致；封面题名及MARCH 2022、目录、封底联系信息。",
+      "license_or_access_note": "UN-Habitat官网免费公开。",
+      "manuals": [
+        "10",
+        "05"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "TD/T 1062-2021",
+      "title": "社区生活圈规划技术指南",
+      "target_file": null,
+      "source_page_url": "https://m.mnr.gov.cn/gk/bzgf/202106/t20210616_2657688.html",
+      "validation_evidence": "自然资源部2021年第36号公告确认2021-07-01实施，但公告页无附件；部标准专题页链到 http://www.nrsis.org.cn/portal/stdDetail/240432，本次多次返回502；搜到的政府附件为报批稿（未采用）。可待nrsis恢复后人工下载。",
+      "status": "gap"
+    },
+    {
+      "standard_id": "TD/T 1063（2025 年修订版，编号未核实）",
+      "title": "国土空间规划城市体检评估规程（2025年修订版）",
+      "target_file": null,
+      "source_page_url": "https://www.news.cn/politics/20250516/53d205e14ea34b9fbaf972e04385d268/c.html",
+      "validation_evidence": "已核实2025-05-16发布、110项指标，自然资办发〔2025〕20号通知要求按该版开展评价；未找到官方全文、标准编号或代替表述。不以2021版或报批稿替代。",
+      "status": "gap"
+    },
+    {
+      "standard_id": "ISO 37120",
+      "title": "Sustainable cities and communities — Indicators for city services and quality of life",
+      "target_file": null,
+      "source_page_url": "https://www.iso.org/",
+      "validation_evidence": "ISO标准全文为付费出版物，现行版次未核实；以UN-Habitat GUMF替代。",
+      "status": "gap"
+    },
+    {
+      "standard_id": "NCHRP Research Report 1043 (2023)",
+      "title": "Guide for Roundabouts",
+      "target_file": "docs/standards/NCHRP1043_环岛指南_GuideForRoundabouts.pdf",
+      "source_url": "https://townofcrestedbutte.colorado.gov/sites/g/files/lrnvjt3261/files/documents/NCHRP_-_Guide_to_Rountabouts_-_2023.pdf",
+      "source_page_url": "https://www.trb.org/Main/Blurbs/182939.aspx",
+      "format": "pdf",
+      "bytes": 22653128,
+      "sha256": "8ac2fe617a088dec8273372686712d06413aced34af078029a197e3593fe053b",
+      "page_count": 428,
+      "validation_evidence": "封面 NCHRP Research Report 1043 Guide for Roundabouts (2023)；428 页；书签含 Part I–V 及各章；末页封底 ISBN 978-0-309-69840-5。TRB 页面与 Kittelson 公告称其取代 NCHRP Report 672。",
+      "license_or_access_note": "版权归美国国家科学院。本地文件取自地方政府网站的公开附件，未核实其转发授权；正式来源是 TRB/NAP 页面，可由人工在该页下载同版文件后替换并复核哈希。仅供本地研究，不再分发。",
+      "manuals": [
+        "15",
+        "01"
+      ],
+      "replaces": "NCHRP Report 672",
+      "status": "full"
+    },
+    {
+      "standard_id": "FHWA MUTCD 11th Edition with Revision 1 (December 2025)",
+      "title": "Manual on Uniform Traffic Control Devices for Streets and Highways, 11th Edition with Revision 1",
+      "target_file": "docs/standards/MUTCD11R1_2025_ManualOnUniformTrafficControlDevices.pdf",
+      "source_url": "https://web.archive.org/web/20261123155008id_/https://mutcd.fhwa.dot.gov/pdfs/11th_Editionr1/mutcd11theditionr1.pdf",
+      "source_page_url": "https://mutcd.fhwa.dot.gov/kno_11th_Editionr1.htm",
+      "format": "pdf",
+      "bytes": 29954502,
+      "sha256": "90297fb5e48c0eb493f23f33c5bf9fe4f9b5a2119542d28df2be41b7048a2a82",
+      "page_count": 1162,
+      "validation_evidence": "首页 December 2023 Including Revision 1 dated December 2025；1162 页，Part 1–9 与附录书签齐全。联邦公报 2026-04365：Revision 1 自 2026-03-05 生效 https://www.govinfo.gov/content/pkg/FR-2026-03-05/html/2026-04365.htm",
+      "license_or_access_note": "美国联邦政府作品（公有领域）。FHWA 站点在本网络 TLS 握手失败，取 Internet Archive 对官方 URL 的快照（2026-11-23）。",
+      "manuals": [
+        "15",
+        "03"
+      ],
+      "replaces": "FHWA MUTCD 11th Edition (December 2023)",
+      "status": "full"
+    },
+    {
+      "standard_id": "GB 5768.2-2022",
+      "title": "道路交通标志和标线 第2部分：道路交通标志（含第1号修改单）",
+      "target_file": "docs/standards/GB5768.2-2022_道路交通标志和标线_第2部分道路交通标志.pdf",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/d/d1/GB_5768.2-2022.pdf",
+      "source_page_url": "https://commons.wikimedia.org/wiki/File:GB_5768.2-2022.pdf",
+      "format": "pdf",
+      "bytes": 349139081,
+      "sha256": "a18fc2a69e21abb0a9fb4aa709cd3a1fd037149042cce402b5f4c487f7e3a506",
+      "page_count": 375,
+      "validation_evidence": "目视核对封面：2022-03-15 发布、2022-10-01 实施、代替 GB 5768.2-2009；目次、索引、第1号修改单（2025-06-30 批准，2026-01-01 实施）齐全；375 页（末页空白）。gov.cn 发布访谈 https://www.gov.cn/zhengce/202212/content_6716689.htm ；国家标准全文公开平台本次连接超时，未在平台复核现行状态。",
+      "license_or_access_note": "Wikimedia Commons 标注 Public domain（中国强制性国家标准），匿名直链；页面带 SAC 水印。",
+      "manuals": [
+        "15"
+      ],
+      "replaces": "GB 5768.2-2009",
+      "status": "full",
+      "ocr": {
+        "status": "complete",
+        "source_sha256": "a18fc2a69e21abb0a9fb4aa709cd3a1fd037149042cce402b5f4c487f7e3a506",
+        "method": "RapidOCR (PP-OCRv3 det/rec + cls), PyMuPDF render, physical-page and part orientation (upright early exit or four angles), projection deskew",
+        "dpi": 200,
+        "layout": "none",
+        "physical_pages": 375,
+        "logical_pages": 375,
+        "nonblank_pages": 372,
+        "total_substantive_chars": 81216,
+        "mean_confidence_weighted": 0.8128,
+        "min_page_confidence": 0.6918,
+        "low_confidence_pages": [
+          3,
+          4,
+          29,
+          42,
+          43,
+          50,
+          98,
+          99,
+          101,
+          134,
+          136,
+          137,
+          160,
+          162,
+          163,
+          166,
+          172,
+          176,
+          269,
+          272,
+          273,
+          275,
+          277,
+          278,
+          293,
+          294,
+          295,
+          296,
+          297,
+          298,
+          300,
+          303,
+          304,
+          305,
+          307,
+          308,
+          309,
+          311,
+          312,
+          318,
+          319,
+          323,
+          325,
+          326,
+          327,
+          328,
+          329,
+          330,
+          331,
+          332,
+          333,
+          334,
+          335,
+          340,
+          344,
+          345,
+          347,
+          348,
+          351,
+          352,
+          353,
+          355,
+          356,
+          357,
+          358,
+          359,
+          360,
+          364
+        ],
+        "rotated_page_count": 1,
+        "deskewed_page_count": 3,
+        "output_dir": "docs/standards/_ocr/GB5768.2-2022_道路交通标志和标线_第2部分道路交通标志",
+        "manifest": "docs/standards/_ocr/GB5768.2-2022_道路交通标志和标线_第2部分道路交通标志/manifest.json",
+        "auto_verified": false,
+        "spot_check_verified": false
+      }
+    },
+    {
+      "standard_id": "中华人民共和国道路交通安全法（2021修正）",
+      "title": "中华人民共和国道路交通安全法（2021修正）",
+      "target_file": "docs/standards/中华人民共和国道路交通安全法2021_全国人大常委会.pdf",
+      "source_url": "https://fgw.sh.gov.cn/cmsres/63/6374efe966944eaeb6b18dfa23e22af6/73f8278fc622b431c3a8296531b8e4ef.pdf",
+      "source_page_url": "https://fgw.sh.gov.cn/",
+      "format": "pdf",
+      "bytes": 317142,
+      "sha256": "6dc917b6715ca50df0f53b3037806d488e70b5200ad8a8fcda15b95e05b00094",
+      "page_count": 39,
+      "validation_evidence": "题注载明 2003 通过、2007/2011/2021 修正；39 页，第一条至第一百二十四条连续。新华网 2026-08-26：修订草案 8 月 25 日初审，现行法仍为 2021 修正版 https://www.news.cn/20260826/147a6711d58b47d696a476d32425bb48/c.html ；本次检索未见已通过的新文本。",
+      "license_or_access_note": "法律文本不受著作权保护；上海市发改委网站公开附件。国家法律法规数据库与中国人大网本次连接超时。",
+      "manuals": [
+        "15",
+        "03"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "中华人民共和国道路交通安全法实施条例（2017修订）",
+      "title": "中华人民共和国道路交通安全法实施条例",
+      "target_file": "docs/standards/中华人民共和国道路交通安全法实施条例2017_国务院.html",
+      "source_url": "https://www.gov.cn/gongbao/content/2019/content_5468932.htm",
+      "source_page_url": "https://www.gov.cn/gongbao/content/2019/content_5468932.htm",
+      "format": "html",
+      "bytes": 114016,
+      "sha256": "6a81c958cebf1e86ca63aa1f74939813eb1767c75a9f4501fef7a31fa3285100",
+      "validation_evidence": "题注：国务院令第405号公布，根据2017年10月7日修改决定修订；第一条至第一百一十五条连续。",
+      "license_or_access_note": "国务院公报（中国政府网）官方全文。",
+      "manuals": [
+        "15",
+        "03"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "发改价格〔2015〕2975号",
+      "title": "关于进一步完善机动车停放服务收费政策的指导意见",
+      "target_file": "docs/standards/发改价格2015-2975号_机动车停放服务收费政策指导意见.html",
+      "source_url": "https://www.ndrc.gov.cn/xxgk/zcfb/tz/201512/t20151221_963529.html",
+      "source_page_url": "https://www.ndrc.gov.cn/xxgk/zcfb/tz/201512/t20151221_963529.html",
+      "format": "html",
+      "bytes": 15113,
+      "sha256": "46f4fa645fd92efb4a8ec5365c446415dc5c5c9bd4ce123240948720373318c1",
+      "validation_evidence": "正文一至五部分、三部门落款 2015-12-15；废止计价格〔2000〕933号。未检索到废止公告（现行状态未获官方清单确认）。",
+      "license_or_access_note": "国家发展改革委官网公开。",
+      "manuals": [
+        "03"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "国办函〔2021〕46号",
+      "title": "国务院办公厅转发国家发展改革委等部门关于推动城市停车设施发展意见的通知",
+      "target_file": "docs/standards/国办函2021-46号_关于推动城市停车设施发展的意见.html",
+      "source_url": "https://www.gov.cn/zhengce/zhengceku/2021-05/21/content_5609800.htm",
+      "source_page_url": "https://www.gov.cn/zhengce/zhengceku/2021-05/21/content_5609800.htm",
+      "format": "html",
+      "bytes": 49872,
+      "sha256": "7ff68204405fb92c7689630c4895ef6e302100771b737d412ed20939f2c705d6",
+      "validation_evidence": "成文 2021-05-07、发布 2021-05-21，发文字号国办函〔2021〕46号；意见正文至第（二十二）条。",
+      "license_or_access_note": "中国政府网公开。",
+      "manuals": [
+        "03"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "中共中央 国务院关于进一步加强城市规划建设管理工作的若干意见（2016）",
+      "title": "中共中央 国务院关于进一步加强城市规划建设管理工作的若干意见",
+      "target_file": "docs/standards/中共中央国务院2016_进一步加强城市规划建设管理工作的若干意见.html",
+      "source_url": "https://www.gov.cn/zhengce/2016-02/21/content_5044367.htm",
+      "source_page_url": "https://www.gov.cn/zhengce/2016-02/21/content_5044367.htm",
+      "format": "html",
+      "bytes": 50571,
+      "sha256": "2a1d37fd3602df1196dead96ef750af6d8361c51f4873bcceca69bbe8589cc3c",
+      "validation_evidence": "2016-02-21 发布全文，至第（三十）条；第（十六）条含窄马路密路网、路网密度 8 km/平方公里、道路面积率 15%、单行组织。指标目标期限为 2020 年，引用时注明。",
+      "license_or_access_note": "中国政府网公开（新华社电）。",
+      "manuals": [
+        "01",
+        "15",
+        "03"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "FHWA-SA-14-028",
+      "title": "Road Diet Informational Guide (2014)",
+      "target_file": "docs/standards/FHWA-SA-14-028_RoadDietInformationalGuide.pdf",
+      "source_url": "https://web.archive.org/web/20250202141821id_/https://safety.fhwa.dot.gov/road_diets/guidance/info_guide/rdig.pdf",
+      "source_page_url": "https://safety.fhwa.dot.gov/road_diets/guidance/info_guide/",
+      "format": "pdf",
+      "bytes": 1979062,
+      "sha256": "b20c6a2d44b4db8ca142db090f8465848a773068494528ffd1743da51e74ee61",
+      "page_count": 72,
+      "validation_evidence": "封面 Road Diet Informational Guide；72 页，含可行性、设计、效果评价、结论与附录 A；末页 FHWA-SA-14-028。是否有后续版本未核实。",
+      "license_or_access_note": "美国联邦政府作品；取 Internet Archive 对官方 URL 的快照。",
+      "manuals": [
+        "15",
+        "03",
+        "01"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "FHWA-SA-18-077",
+      "title": "Bikeway Selection Guide (2019)",
+      "target_file": "docs/standards/FHWA-SA-18-077_BikewaySelectionGuide.pdf",
+      "source_url": "https://web.archive.org/web/20250225131823id_/https://safety.fhwa.dot.gov/ped_bike/tools_solve/docs/fhwasa18077.pdf",
+      "source_page_url": "https://safety.fhwa.dot.gov/ped_bike/",
+      "format": "pdf",
+      "bytes": 20284214,
+      "sha256": "b586351d5a42d68767a6184dcce0eca0cb35055ab28654685243e0e32f9422fd",
+      "page_count": 52,
+      "validation_evidence": "封面 February 2019 Bikeway Selection Guide；52 页，第 1–5 章，末页 FHWA-SA-18-077 封底。是否有后续版本未核实。",
+      "license_or_access_note": "美国联邦政府作品；取 Internet Archive 对官方 URL 的快照。",
+      "manuals": [
+        "03"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "FHWA-HOP-12-026",
+      "title": "Contemporary Approaches to Parking Pricing: A Primer (2012)",
+      "target_file": "docs/standards/FHWA-HOP-12-026_ParkingPricingPrimer.pdf",
+      "source_url": "https://web.archive.org/web/20250710082721id_/https://ops.fhwa.dot.gov/publications/fhwahop12026/fhwahop12026.pdf",
+      "source_page_url": "https://ops.fhwa.dot.gov/publications/fhwahop12026/",
+      "format": "pdf",
+      "bytes": 2452468,
+      "sha256": "6e371144c04543e8f0132e32d1074948029a760e541126f8805f83ca35deb514",
+      "page_count": 48,
+      "validation_evidence": "封面标题一致；48 页，第 1–8 章及引用文献，末页 May 2012 FHWA-HOP-12-026。",
+      "license_or_access_note": "美国联邦政府作品；取 Internet Archive 对官方 URL 的快照。",
+      "manuals": [
+        "03"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "中华人民共和国消防法（2021修正）",
+      "title": "中华人民共和国消防法（2021年4月29日第二次修正）",
+      "target_file": "docs/standards/中华人民共和国消防法_2021修正.html",
+      "source_url": "https://www.beijing.gov.cn/zhengce/zhengcefagui/qtwj/202307/t20230726_3207767.html",
+      "source_page_url": "https://www.beijing.gov.cn/zhengce/zhengcefagui/qtwj/202307/t20230726_3207767.html",
+      "format": "html",
+      "bytes": 57761,
+      "sha256": "ef848c30d32db06a8955871a3aa6cc3beb023c626b135f6a9e4d08bf29f0dd6e",
+      "validation_evidence": "页头标题与修正沿革（1998通过、2008修订、2019第一次修正、2021-04-29第二次修正）；第一条至第七十四条连续无缺号；页面标注有效性“是”。2026-12 检索未见消防法本身的修订草案。",
+      "license_or_access_note": "法律法规官方文本，依《著作权法》第五条不适用著作权保护；政府/官方媒体网页匿名访问（北京市人民政府门户转载）",
+      "manuals": [
+        "13"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "中华人民共和国突发事件应对法（2024修订）",
+      "title": "中华人民共和国突发事件应对法（2024年6月28日修订）",
+      "target_file": "docs/standards/中华人民共和国突发事件应对法_2024修订.html",
+      "source_url": "https://www.gov.cn/yaowen/liebiao/202406/content_6960130.htm",
+      "source_page_url": "https://www.gov.cn/yaowen/liebiao/202406/content_6960130.htm",
+      "format": "html",
+      "bytes": 75042,
+      "sha256": "3c1ccc10a381bb9a759d6ba757de6fd9fc372b4ab61d18fe553f9ad1d586eed2",
+      "validation_evidence": "页内题名与修订沿革；目录八章；第一条至第一百零六条连续无缺号；末条“本法自2024年11月1日起施行”。",
+      "license_or_access_note": "法律法规官方文本，依《著作权法》第五条不适用著作权保护；政府/官方媒体网页匿名访问（中国政府网）",
+      "manuals": [
+        "13"
+      ],
+      "replaces": "中华人民共和国突发事件应对法（2007）",
+      "status": "full"
+    },
+    {
+      "standard_id": "中华人民共和国民用航空法（2025修订）（主席令第六十五号）",
+      "title": "中华人民共和国民用航空法（2025年12月27日修订，2026年7月1日起施行）",
+      "target_file": "docs/standards/中华人民共和国民用航空法_2025修订.html",
+      "source_url": "http://www.news.cn/politics/20251227/a00ca714510447559536477398b6fb4d/c.html",
+      "source_page_url": "https://www.gov.cn/yaowen/liebiao/202512/content_7052927.htm",
+      "format": "html",
+      "bytes": 118405,
+      "sha256": "756ba6b321e7591c9dee0ff93a61edececdbd4a01027a26ffae3541f680d2134",
+      "validation_evidence": "页内修订沿革与十六章目录；第一条至第二百六十二条连续无缺号；末条“本法自2026年7月1日起施行”。",
+      "license_or_access_note": "法律法规官方文本，依《著作权法》第五条不适用著作权保护；政府/官方媒体网页匿名访问（新华网受权发布）；民航局PDF（sjzx.caac.gov.cn）TLS握手失败未取得",
+      "manuals": [
+        "14"
+      ],
+      "replaces": "中华人民共和国民用航空法（2021修正）",
+      "status": "full"
+    },
+    {
+      "standard_id": "民用机场管理条例（国务院令第553号，2019年3月2日修订）",
+      "title": "民用机场管理条例（2019修订）",
+      "target_file": "docs/standards/民用机场管理条例_2019修订.pdf",
+      "source_url": "http://xzfg.moj.gov.cn/law/download?LawID=291&type=pdf",
+      "source_page_url": "http://xzfg.moj.gov.cn/front/law/detail?LawID=291",
+      "format": "pdf",
+      "bytes": 488942,
+      "sha256": "fe2c636f1d62259b814b38bb2e58a05c01c209e74cc5d5f770bc3b2869f20e04",
+      "page_count": 21,
+      "validation_evidence": "PDF 21页；首页题名与公布/修订沿革；第一条至第八十七条连续无缺号；末页第八十七条施行日期。注意：2025修订的民用航空法2026-07-01施行后，条例尚未见配套修订，冲突时以上位法为准。",
+      "license_or_access_note": "法律法规官方文本，依《著作权法》第五条不适用著作权保护；政府/官方媒体网页匿名访问（司法部国家行政法规库PDF）",
+      "manuals": [
+        "14",
+        "09"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "中华人民共和国港口法（2018修正）",
+      "title": "中华人民共和国港口法（2018年12月29日第三次修正）",
+      "target_file": "docs/standards/中华人民共和国港口法_2018修正.html",
+      "source_url": "http://ggzy.lyg.gov.cn/lygweb/zcfg/006001/20190211/e55f3dfd-807c-4c8c-a167-2cf62074ab39.html",
+      "source_page_url": "http://ggzy.lyg.gov.cn/lygweb/zcfg/006001/20190211/e55f3dfd-807c-4c8c-a167-2cf62074ab39.html",
+      "format": "html",
+      "bytes": 67228,
+      "sha256": "8f57dcbe2276094262e72603e12c84a086e2265ca736070523e8aced7c616742",
+      "validation_evidence": "页内三次修正沿革（2015/2017/2018）；第一条至第六十二条连续无缺号。NPC Observer 立法追踪页显示修订草案2023年公开征求意见后审议仍待定，现行仍为2018修正本。",
+      "license_or_access_note": "法律法规官方文本，依《著作权法》第五条不适用著作权保护；政府/官方媒体网页匿名访问（连云港市公共资源交易平台转载，非发布机关首发页；正式引用建议与国家法律法规数据库核对）",
+      "manuals": [
+        "14"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "港口规划管理规定（交通部令2007年第11号）",
+      "title": "港口规划管理规定",
+      "target_file": "docs/standards/港口规划管理规定_交通部令2007年第11号.pdf",
+      "source_url": "https://xxgk.mot.gov.cn/2020/gz/202112/W020211227354798497500.pdf",
+      "source_page_url": "https://xxgk.mot.gov.cn/2020/gz/202112/t20211227_3633339.html",
+      "format": "pdf",
+      "bytes": 257102,
+      "sha256": "137365dfdce07f0e1d4c93ca683f5303a80e06124abaa6f3bf56f84e135c254d",
+      "page_count": 17,
+      "validation_evidence": "PDF 17页；首页题名与公布施行日期（2008-02-01施行）；第一条至第五十四条连续无缺号；交通运输部信息公开页列为现行部颁规章。",
+      "license_or_access_note": "法律法规官方文本，依《著作权法》第五条不适用著作权保护；政府/官方媒体网页匿名访问（交通运输部政府信息公开PDF）",
+      "manuals": [
+        "14"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "GB 9660-1988",
+      "title": "机场周围飞机噪声环境标准",
+      "target_file": "docs/standards/GB9660-1988_机场周围飞机噪声环境标准.pdf",
+      "source_url": "https://www.mee.gov.cn/image20010518/4559.pdf",
+      "source_page_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/wlhj/shjzlbz/200610/t20061016_94653.shtml",
+      "format": "pdf",
+      "bytes": 42846,
+      "sha256": "1fb02ebb8d8de6a8802de836157e623b6b50c4a4172595f17b09d6d192c01c7c",
+      "page_count": 1,
+      "validation_evidence": "渲染核对：1页即全文（标准号GB 9660-88、第1-5章、附加说明、1988-08-11批准、1988-11-01实施）。全国标准信息公共服务平台列为现行强制性标准（2016复审结论“修订”，修订计划20160108-Q-467已终止，2013/2017征求意见稿未发布）。",
+      "license_or_access_note": "生态环境部标准页公开PDF（扫描件，无文本层）",
+      "manuals": [
+        "14",
+        "09"
+      ],
+      "status": "full",
+      "ocr": {
+        "status": "complete",
+        "source_sha256": "1fb02ebb8d8de6a8802de836157e623b6b50c4a4172595f17b09d6d192c01c7c",
+        "method": "RapidOCR (PP-OCRv3 det/rec + cls), PyMuPDF render, physical-page and part orientation (upright early exit or four angles), projection deskew",
+        "dpi": 200,
+        "layout": "none",
+        "physical_pages": 1,
+        "logical_pages": 1,
+        "nonblank_pages": 1,
+        "total_substantive_chars": 505,
+        "mean_confidence_weighted": 0.8581,
+        "min_page_confidence": 0.8581,
+        "low_confidence_pages": [],
+        "rotated_page_count": 0,
+        "deskewed_page_count": 1,
+        "output_dir": "docs/standards/_ocr/GB9660-1988_机场周围飞机噪声环境标准",
+        "manifest": "docs/standards/_ocr/GB9660-1988_机场周围飞机噪声环境标准/manifest.json",
+        "auto_verified": false,
+        "spot_check_verified": false
+      }
+    },
+    {
+      "standard_id": "国卫医发〔2020〕19号",
+      "title": "关于印发进一步完善院前医疗急救服务指导意见的通知（九部门）",
+      "target_file": "docs/standards/国卫医发2020-19号_进一步完善院前医疗急救服务的指导意见.html",
+      "source_url": "https://www.gov.cn/gongbao/content/2021/content_5581081.htm",
+      "source_page_url": "https://www.gov.cn/gongbao/content/2021/content_5581081.htm",
+      "format": "html",
+      "bytes": 46883,
+      "sha256": "64c4e3547084115878674a50bbca15c8b28d6c723cadcd3eb514b629c8ebd2b9",
+      "validation_evidence": "页内发文字号、成文日期2020-09-17、指导意见正文一至六部分、（一）至（二十二）条项齐全。",
+      "license_or_access_note": "国务院公报2021年第2号，中国政府网匿名访问",
+      "manuals": [
+        "13",
+        "08"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "FAA AC 150/5190-4B",
+      "title": "Airport Land Use Compatibility Planning",
+      "target_file": "docs/standards/FAA_AC150-5190-4B_Airport_Land_Use_Compatibility_Planning_2022.pdf",
+      "source_url": "https://www.faa.gov/documentLibrary/media/Advisory_Circular/150_5190_4b_Land_Use_Compatibility.pdf",
+      "source_page_url": "https://www.faa.gov/airports/resources/advisory_circulars/index.cfm/go/document.current/documentNumber/150_5190-4",
+      "format": "pdf",
+      "bytes": 3064625,
+      "sha256": "064a79be54b8b324974f4753edfc9c0cf137fcd64634016037359f04ccba0705",
+      "page_count": 127,
+      "validation_evidence": "PDF 127页；首页题名、日期2022-09-16、AC号；末页为反馈表。FAA AC页面状态 Active。",
+      "license_or_access_note": "美国联邦政府出版物，公有领域",
+      "manuals": [
+        "14",
+        "09"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "TD/B/C.4/175/Rev.1",
+      "title": "Port development: a handbook for planners in developing countries (2nd ed.)",
+      "target_file": "docs/standards/UNCTAD_TD-B-C4-175-Rev1_Port_Development_Handbook_1985.pdf",
+      "source_url": "https://repository.tudelft.nl/file/File_d44a8c70-71fc-4524-8f0d-8f53c40ce500",
+      "source_page_url": "https://repository.tudelft.nl/record/uuid:b3511e5e-7630-45dd-8461-dae7c8165643",
+      "format": "pdf",
+      "bytes": 4890797,
+      "sha256": "6690c0184926196612b0f13ed8778bc6bf098365e7a798fea2a02de24b28e680",
+      "page_count": 243,
+      "validation_evidence": "PDF 243页扫描件带OCR层；封面/书名页（UN, New York, 1985, 第二版）、目录、末页参考书目（印刷页227）及版权页销售号E.84.II.D.1。年代较早，只作规划逻辑参考。",
+      "license_or_access_note": "联合国出版物扫描件，代尔夫特理工大学机构库公开获取；unctad.org 返回403未从该处下载",
+      "manuals": [
+        "14",
+        "04"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "建标100-2007",
+      "title": "公安派出所建设标准（建标100-2007；另有2016修订版）",
+      "target_file": null,
+      "source_page_url": "https://zjj.sz.gov.cn/attachment/1/1619/1619667/7386617.pdf",
+      "validation_evidence": "未找到发布机关的公开完整原文。检索到的地方文件称2017年1月起施行2016修订版（二手信息，未核实公告）；商业文库、付费站未采用；深圳附件PDF下载过慢且无法确认是该标准本身。",
+      "status": "gap"
+    },
+    {
+      "standard_id": "OECD: The Competitiveness of Global Port-Cities (Merk, 2013 synthesis report)",
+      "title": "OECD: The Competitiveness of Global Port-Cities (Merk, 2013 synthesis report)",
+      "target_file": null,
+      "source_page_url": "https://www.oecd.org/en/publications/the-competitiveness-of-global-port-cities-synthesis-report_5k40hdhp6t8s-en.html",
+      "validation_evidence": "oecd.org 返回403机器人拦截，未绕过。",
+      "status": "gap"
+    },
+    {
+      "standard_id": "中华人民共和国旅游法（2018修正）",
+      "title": "中华人民共和国旅游法",
+      "target_file": "docs/standards/中华人民共和国旅游法_2018修正.html",
+      "source_url": "https://zwgk.mct.gov.cn/zfxxgkml/zcfg/fl/202105/t20210526_924763.html",
+      "source_page_url": "https://zwgk.mct.gov.cn/zfxxgkml/zcfg/fl/202105/t20210526_924763.html",
+      "format": "html",
+      "bytes": 92361,
+      "sha256": "613f869bea679e68adcc69b61359f3e7653ee85303dd26411229b23ea7ba3b28",
+      "validation_evidence": "页首题注：2013-04-25通过，2016-11-07第一次修正，2018-10-26第二次修正；第一条至第一百一十二条齐全（末条施行日期2013-10-01）。现行状态：2026-12-23检索只见2026年旅游法执法检查与修法列入立法规划的报道（news.cn/20260525），未见第三次修正通过。",
+      "license_or_access_note": "政府网站公开页面，无需登录；法律法规规章属官方文件。文化和旅游部政府信息公开页。",
+      "manuals": [
+        "12"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "中华人民共和国义务教育法（2018修正）",
+      "title": "中华人民共和国义务教育法",
+      "target_file": "docs/standards/中华人民共和国义务教育法_2018修正.html",
+      "source_url": "https://www.gov.cn/guoqing/2021-10/29/content_5647617.htm",
+      "source_page_url": "https://www.gov.cn/guoqing/2021-10/29/content_5647617.htm",
+      "format": "html",
+      "bytes": 52515,
+      "sha256": "d2b0703d6ccc802210b8504dcd532bfa2e504f0a99d563ec8d217a665750bc55",
+      "validation_evidence": "题注：1986通过，2006修订，2015、2018两次修正；第一条至第六十三条齐全。2026-12-23检索未见新的修订或修正通过。",
+      "license_or_access_note": "政府网站公开页面，无需登录；法律法规规章属官方文件。",
+      "manuals": [
+        "08"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "中华人民共和国基本医疗卫生与健康促进法（2019）",
+      "title": "中华人民共和国基本医疗卫生与健康促进法",
+      "target_file": "docs/standards/中华人民共和国基本医疗卫生与健康促进法_2019.html",
+      "source_url": "https://wjw.beijing.gov.cn/zwgk_20040/zcwj2022/flfg/202304/t20230407_2992800.html",
+      "source_page_url": "https://wjw.beijing.gov.cn/zwgk_20040/zcwj2022/flfg/202304/t20230407_2992800.html",
+      "format": "html",
+      "bytes": 62156,
+      "sha256": "5db91ffda6bcb89a8e7f337d521bc97fae538096ca63b746e992488932f826c8",
+      "validation_evidence": "2019-12-28通过，2020-06-01施行；第一条至第一百一十条齐全。未检索到修改或废止。",
+      "license_or_access_note": "政府网站公开页面，无需登录；法律法规规章属官方文件。北京市卫健委转载的官方全文；中国人大网原页面下载时返回502。",
+      "manuals": [
+        "08"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "国务院令第824号",
+      "title": "殡葬管理条例（2025年修订）",
+      "target_file": "docs/standards/国务院令第824号_殡葬管理条例_2025修订.html",
+      "source_url": "https://www.gov.cn/gongbao/2026/issue_12506/202601/content_7055203.html",
+      "source_page_url": "https://www.gov.cn/gongbao/2026/issue_12506/202601/content_7055203.html",
+      "format": "html",
+      "bytes": 60794,
+      "sha256": "7feb9a6538bf3542f852615b600791faddbfdabeacd1c0052ea1020c1db8ac49",
+      "validation_evidence": "公报载令第824号（2025-12-12签署，2025-11-14国务院常务会议修订通过），自2026-03-30施行；第一条至第七十三条齐全，8章。",
+      "license_or_access_note": "政府网站公开页面，无需登录；法律法规规章属官方文件。中国政府网国务院公报页。",
+      "manuals": [
+        "08",
+        "09"
+      ],
+      "replaces": "国务院令第225号《殡葬管理条例》（1997发布，2012第一次修订）",
+      "status": "full"
+    },
+    {
+      "standard_id": "住房和城乡建设部令第59号",
+      "title": "城市公园管理办法",
+      "target_file": "docs/standards/住房和城乡建设部令第59号_城市公园管理办法_2024.html",
+      "source_url": "https://www.gov.cn/zhengce/202503/content_7014398.htm",
+      "source_page_url": "https://www.gov.cn/zhengce/202503/content_7014398.htm",
+      "format": "html",
+      "bytes": 45103,
+      "sha256": "0e43c861678c5ed6573cc4921f9a7ede17c3d25d81bafecc810f7b79cd6c4654",
+      "validation_evidence": "题注：2024-09-30公布，自2024-12-01施行；第一条至第三十三条齐全。未检索到废止或修订。",
+      "license_or_access_note": "政府网站公开页面，无需登录；法律法规规章属官方文件。中国政府网国家规章库页。",
+      "manuals": [
+        "08",
+        "12"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "国务院令第474号",
+      "title": "风景名胜区条例（2026年第二次修订）",
+      "target_file": "docs/standards/国务院令第474号_风景名胜区条例_2026修订.txt",
+      "source_url": "https://www.forestry.gov.cn/lyj/1/gkxzfg/20260130/659976.html",
+      "source_page_url": "https://www.forestry.gov.cn/lyj/1/gkxzfg/20260130/659976.html",
+      "format": "txt",
+      "bytes": 19536,
+      "sha256": "9d85530330b0b3c803d1accd7d6128710a242d9692a146549cc9f5b47028ed7d",
+      "validation_evidence": "题注：2006公布，2016第一次修订，2026-01-30国务院决定第二次修订，2026-03-20施行；7章，第一条至第五十二条连续齐全，末条为施行与废止条款。修改决定（国务院令第829号）见 https://www.gov.cn/gongbao/2026/issue_12566/202602/content_7057937.html 。",
+      "license_or_access_note": "政府网站公开页面，无需登录；法律法规规章属官方文件。国家林业和草原局政府网；TXT为网页正文提取（原网页下载到页脚处中断，正文完整）。",
+      "manuals": [
+        "12",
+        "09"
+      ],
+      "replaces": "2016年修订版《风景名胜区条例》",
+      "status": "full"
+    },
+    {
+      "standard_id": "建科规〔2020〕7号",
+      "title": "完整居住社区建设标准（试行）（《关于开展城市居住社区建设补短板行动的意见》附件）",
+      "target_file": "docs/standards/建科规2020-7号_完整居住社区建设标准试行_附件.txt",
+      "source_url": "https://www.gov.cn/zhengce/zhengceku/2020-09/05/5540862/files/5ea1c388c519461cafeed3491ff790e6.doc",
+      "source_page_url": "https://www.gov.cn/zhengce/zhengceku/2020-09/05/content_5540862.htm",
+      "format": "txt",
+      "bytes": 10123,
+      "sha256": "5894cdad09090c96e7d80b2e83d1fe014524ed1142fe53994dbc1bfa7411ea4e",
+      "validation_evidence": "antiword读取：附件标题、20项建设内容（序号1—20）与末尾说明齐全；意见成文日期2020-08-18。2021年《完整居住社区建设指南》（建办科〔2021〕55号，公开版标注有删减，未下载）为配套指南，未见本标准废止。 归档的是由官方 .doc 附件转出的文本，原 .doc SHA-256 9944a08de08b38515ba657ffda5ecd9411ad343cf8077eab793c71d28c97c2dc。",
+      "license_or_access_note": "政府网站公开页面，无需登录；法律法规规章属官方文件。",
+      "manuals": [
+        "08"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "建标163-2013",
+      "title": "社区卫生服务中心、站建设标准",
+      "target_file": "docs/standards/建标163-2013_社区卫生服务中心站建设标准.pdf",
+      "source_url": "https://zrzyt.xinjiang.gov.cn/xjgtzy/tzgg/202311/f1bc95ce98e74f90bd91b78d8a354461/files/57-%E3%80%8A%E7%A4%BE%E5%8C%BA%E5%8D%AB%E7%94%9F%E6%9C%8D%E5%8A%A1%E4%B8%AD%E5%BF%83%E7%AB%99%E5%BB%BA%E8%AE%BE%E6%A0%87%E5%87%86%E3%80%8B%EF%BC%88%E5%BB%BA%E6%A0%87163-2013%EF%BC%89.pdf",
+      "source_page_url": "https://zrzyt.xinjiang.gov.cn/xjgtzy/tzgg/202311/f1bc95ce98e74f90bd91b78d8a354461.shtml",
+      "format": "pdf",
+      "bytes": 498393,
+      "sha256": "861444199afe91a92f2a779d801975d3278caab853187f272bbaaee5135c18cd",
+      "page_count": 17,
+      "validation_evidence": "17页，全部有文字层；封面含主编/批准部门与2013-07-01施行日期，附批准通知建标[2013]62号；正文第一至四十二条、用词说明、条文说明第一至四十二条齐全。现行状态：该厅2023年标准检索清单收录，2021年深圳政策解读仍引用；未检索到替代版本，住建部官方废止清单未核。",
+      "license_or_access_note": "新疆维吾尔自治区自然资源厅公开的标准附件（非住建部原发布页）。",
+      "manuals": [
+        "08"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "WHO/EURO:2016-3352-43111-60341",
+      "title": "Urban green spaces and health: a review of evidence",
+      "target_file": "docs/standards/WHO-EURO-2016-3352_城市绿地与健康证据综述_2016.pdf",
+      "source_url": "https://iris.who.int/server/api/core/bitstreams/74006ead-650d-4fca-815a-f1ff53c1eea1/content",
+      "source_page_url": "https://www.who.int/europe/publications/i/item/who-euro-2016-3352-43111-60341",
+      "format": "pdf",
+      "bytes": 4326133,
+      "sha256": "9798c64653195e363ae6cc07d190c7f715f4acee58375c99695b06190c979bfd",
+      "page_count": 91,
+      "validation_evidence": "91页：扉页题名、摘要、编者页、正文、附录A.3工具包（末页码80）与封底齐全。",
+      "license_or_access_note": "WHO欧洲区域办事处开放出版物（IRIS）。",
+      "manuals": [
+        "08",
+        "12"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "European Parliament PE 629.184",
+      "title": "Research for TRAN Committee – Overtourism: impact and possible policy responses",
+      "target_file": "docs/standards/欧洲议会PE629-184_过度旅游影响与政策应对_2018.pdf",
+      "source_url": "https://researchdata.brighton.ac.uk/id/eprint/149/1/IPOL_STU(2018)629184_EN.pdf",
+      "source_page_url": "https://www.europarl.europa.eu/thinktank/en/document/IPOL_STU(2018)629184",
+      "format": "pdf",
+      "bytes": 8283424,
+      "sha256": "88940a68782ab249997c8b2a6d8e044265e31f8709a3f30ddb8c26679679073d",
+      "page_count": 260,
+      "validation_evidence": "260页：封面、目录（6章、参考文献、附件含41个案例）、PE 629.184封底齐全。",
+      "license_or_access_note": "欧洲议会政策研究报告；europarl官网下载返回202（脚本访问受限），取作者单位布莱顿大学机构库副本。",
+      "manuals": [
+        "12"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "GB 50099-2011",
+      "title": "中小学校设计规范",
+      "target_file": null,
+      "source_page_url": "https://www.gd.gov.cn/attachment/0/389/389286/2938613.pdf",
+      "validation_evidence": "广东省政府附件多次TLS握手失败，广州市教育局与深圳住建局等附件超时或握手失败；只见非政府站点副本，未取。现行状态与局部修订未核实。",
+      "status": "gap"
+    },
+    {
+      "standard_id": "建标110-2021",
+      "title": "综合医院建设标准",
+      "target_file": null,
+      "source_page_url": "https://zrzyt.xinjiang.gov.cn/xjgtzy/tzgg/202311/f1bc95ce98e74f90bd91b78d8a354461.shtml",
+      "validation_evidence": "深圳卫健委链接404；新疆自然资源厅附件（约4.7MB）传输极慢且反复超时，仅得约170KB残件。批准发布：建标〔2021〕36号，2021-07-01施行（搜索摘要，未读原文）。",
+      "status": "gap"
+    },
+    {
+      "standard_id": "中华人民共和国国务院令第793号（2024）",
+      "title": "城市公共交通条例",
+      "target_file": "docs/standards/城市公共交通条例_国令793号_2024.html",
+      "source_url": "https://www.gov.cn/zhengce/zhengceku/202410/content_6982322.htm",
+      "source_page_url": "https://www.gov.cn/zhengce/zhengceku/202410/content_6982322.htm",
+      "format": "html",
+      "bytes": 58738,
+      "sha256": "39841bb5abbd9a0c66700d54fa57fb6efbfaa7842f195488a009fad216ec8ae4",
+      "validation_evidence": "页面载明国令第793号，2024-10-17 签署、2024-10-23 发布、2024-12-01 施行；正文自第一章总则至第五十五条（施行日期）完整。",
+      "license_or_access_note": "发布机关政府网站公开页面，保存原始 HTML，无登录、无付费。",
+      "manuals": [
+        "02"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "国发〔2012〕64号",
+      "title": "国务院关于城市优先发展公共交通的指导意见",
+      "target_file": "docs/standards/国发2012-64号_城市优先发展公共交通指导意见.html",
+      "source_url": "https://www.gov.cn/gongbao/content/2013/content_2313182.htm",
+      "source_page_url": "https://www.gov.cn/gongbao/content/2013/content_2313182.htm",
+      "format": "html",
+      "bytes": 34834,
+      "sha256": "7df3c739f92122cc17d20f01e75a4322e23e8d48afc5cf571ef53ffc55f92de5",
+      "validation_evidence": "2013 年第 2 号国务院公报页面，文号国发〔2012〕64号，成文 2012-12-29，正文到落款完整。本次检索未见废止公告（检索结果仍被部委文件引用），现行状态无官方“有效”声明。",
+      "license_or_access_note": "发布机关政府网站公开页面，保存原始 HTML，无登录、无付费。",
+      "manuals": [
+        "02"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "国办发〔2018〕52号",
+      "title": "国务院办公厅关于进一步加强城市轨道交通规划建设管理的意见",
+      "target_file": "docs/standards/国办发2018-52号_城市轨道交通规划建设管理意见.html",
+      "source_url": "https://www.gov.cn/zhengce/zhengceku/2018-07/13/content_5306202.htm",
+      "source_page_url": "https://www.gov.cn/zhengce/zhengceku/2018-07/13/content_5306202.htm",
+      "format": "html",
+      "bytes": 41844,
+      "sha256": "87b7fab6906112936bdb6f12172293c09494cb44a49eb79f6949700d31cafd79",
+      "validation_evidence": "中国政府网政策文件库页面，成文 2018-06-28、发布 2018-07-13，含“此件公开发布”及全文。本次检索未见废止公告。",
+      "license_or_access_note": "发布机关政府网站公开页面，保存原始 HTML，无登录、无付费。",
+      "manuals": [
+        "02",
+        "06"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "交通运输部令2026年第18号",
+      "title": "城市轨道交通运营管理规定",
+      "target_file": "docs/standards/交通运输部令2026-18号_城市轨道交通运营管理规定.html",
+      "source_url": "https://xxgk.mot.gov.cn/2020/jigou/fgs/202611/t20261116_4227791.html",
+      "source_page_url": "https://xxgk.mot.gov.cn/2020/jigou/fgs/202611/t20261116_4227791.html",
+      "format": "html",
+      "bytes": 58849,
+      "sha256": "9e76982894eaf7ec476a0392cec23f677a819aa8fec96379bc96be539b38d187",
+      "validation_evidence": "交通运输部政府信息公开页面，2026-10-23 部务会议通过、2026-11-16 公开，2027-03-01 施行；正文至第七十二条完整。截至 2026-12-23 尚未施行，2018 年第 8 号令仍有效至 2027-02-28。",
+      "license_or_access_note": "发布机关政府网站公开页面，保存原始 HTML，无登录、无付费。",
+      "manuals": [
+        "02"
+      ],
+      "replaces": "交通运输部令2018年第8号《城市轨道交通运营管理规定》（2027-03-01 起废止）",
+      "status": "full"
+    },
+    {
+      "standard_id": "交通运输部令2017年第5号",
+      "title": "城市公共汽车和电车客运管理规定",
+      "target_file": "docs/standards/交通运输部令2017-5号_城市公共汽车和电车客运管理规定.html",
+      "source_url": "http://www.gov.cn/gongbao/content/2017/content_5217749.htm",
+      "source_page_url": "http://www.gov.cn/gongbao/content/2017/content_5217749.htm",
+      "format": "html",
+      "bytes": 69546,
+      "sha256": "411247b830624a55ecc692bf454f3038a3d5c714080fa87c0f0975d465c72f41",
+      "validation_evidence": "2017 年第 23 号国务院公报页面，2017-05-01 施行，正文至第七十一条完整。现行：交通运输部 2025-10/12 发布修订征求意见稿（mot.gov.cn），本次检索未见新版正式公布。",
+      "license_or_access_note": "发布机关政府网站公开页面，保存原始 HTML，无登录、无付费。",
+      "manuals": [
+        "02"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "GB 48334-2026",
+      "title": "城市轨道交通噪声排放标准（第一阶段）",
+      "target_file": "docs/standards/GB48334-2026_城市轨道交通噪声排放标准第一阶段.pdf",
+      "source_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/wlhj/hjzspfbz/202610/W020261009352269638548.pdf",
+      "source_page_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/wlhj/hjzspfbz/202610/t20261009_1175821.shtml",
+      "format": "pdf",
+      "bytes": 731423,
+      "sha256": "54955da91ea87e5f2ff1f89e1de51cec4ca539d2b220317dca121bf943f17705",
+      "page_count": 9,
+      "validation_evidence": "共 9 页：封面（2026-09-18 发布、2027-01-01 实施，生态环境部与市场监管总局发布）、目次、前言（首次发布）、正文 1-6 章及表、图完整。尚未实施。",
+      "license_or_access_note": "生态环境部标准文本公开下载；封面声明本电子版为正式标准文件。",
+      "manuals": [
+        "02",
+        "09"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "交运发〔2013〕138号",
+      "title": "交通运输部等七部门关于加强和改进城市配送管理工作的意见",
+      "target_file": "docs/standards/交运发2013-138号_加强和改进城市配送管理工作意见.html",
+      "source_url": "https://www.gov.cn/zwgk/2013-02/26/content_2340179.htm",
+      "source_page_url": "https://www.gov.cn/zwgk/2013-02/26/content_2340179.htm",
+      "format": "html",
+      "bytes": 31499,
+      "sha256": "6374cfcaaed7a4f4059843641b3f0ec4e3d754515037207b228b8cc665bf4153",
+      "validation_evidence": "中国政府网页面，文号交运发〔2013〕138号，发布日期 2013-02-06，全文至落款。本次检索未见废止公告，2014 年后续通知仍引用；无官方“现行有效”声明。",
+      "license_or_access_note": "发布机关政府网站公开页面，保存原始 HTML，无登录、无付费。",
+      "manuals": [
+        "04"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "交运发〔2026〕124号",
+      "title": "交通运输部等十二部门关于印发《推动多式联运高质量发展 优化调整运输结构攻坚行动方案（2026－2030年）》的通知",
+      "target_file": "docs/standards/交运发2026-124号_多式联运高质量发展攻坚行动方案.html",
+      "source_url": "https://xxgk.mot.gov.cn/jigou/ysfws/202610/t20261009_4225580.html",
+      "source_page_url": "https://xxgk.mot.gov.cn/jigou/ysfws/202610/t20261009_4225580.html",
+      "format": "html",
+      "bytes": 40969,
+      "sha256": "e453ee6e0f389a56c8773f8acaa8f319b17aa9440f9cf5f91d21a672d4596d4a",
+      "validation_evidence": "交通运输部政府信息公开页面，2026-09-28 成文、2026-10-09 公开，“此件公开发布”；正文一至（二十）项完整。",
+      "license_or_access_note": "发布机关政府网站公开页面，保存原始 HTML，无登录、无付费。",
+      "manuals": [
+        "04",
+        "14"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "EU SUMP Topic Guide: Sustainable Urban Logistics Planning (2019)",
+      "title": "Topic Guide: Sustainable Urban Logistics Planning",
+      "target_file": "docs/standards/EU_SUMP_可持续城市物流规划专题指南_2019.pdf",
+      "source_url": "https://urban-mobility-observatory.transport.ec.europa.eu/system/files/2023-11/sustainable_urban_logistics_planning.pdf",
+      "source_page_url": "https://urban-mobility-observatory.transport.ec.europa.eu/sustainable-urban-mobility-plans/expert-corner-sump-reference-materials_en",
+      "format": "pdf",
+      "bytes": 6800996,
+      "sha256": "6d0fe86012de8599b0561fcec339fb23559cc1e582ce846fb87abf119224ba3c",
+      "page_count": 52,
+      "validation_evidence": "52 页，含版权页（June 2019，NOVELOG/Horizon 2020）、目录、正文至封底（eltis.org）。",
+      "license_or_access_note": "欧盟委员会 Urban Mobility Observatory 公开下载；版权页写明内容可复制和在其基础上再创作（图片版权归原权利人）。",
+      "manuals": [
+        "04"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "World Bank (2019), ISBN 978-1-4648-1381-8",
+      "title": "The Rail Freight Challenge for Emerging Economies: How to Regain Modal Share",
+      "target_file": "docs/standards/WorldBank_铁路货运份额挑战_2019.pdf",
+      "source_url": "https://openknowledge.worldbank.org/server/api/core/bitstreams/ab8121b0-8d85-58d4-91a1-82632038f8de/content",
+      "source_page_url": "https://openknowledge.worldbank.org/entities/publication/12957f03-7221-543b-beef-b2046b610252",
+      "format": "pdf",
+      "bytes": 3145852,
+      "sha256": "6a0db175ed7548554d9fdf4e9375dcec5627366b2326c3e5baca867df6fe4483",
+      "page_count": 65,
+      "validation_evidence": "65 页，含版权页、目录、5 章正文与结语；文件大小 3145852 字节与仓储库登记一致。",
+      "license_or_access_note": "World Bank Open Knowledge Repository，CC BY 3.0 IGO。",
+      "manuals": [
+        "04"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "TCRP Report 262（TCQSM 第4版，2026）",
+      "title": "Transit Capacity and Quality of Service Manual, Fourth Edition",
+      "target_file": null,
+      "source_page_url": "https://www.nationalacademies.org/publications/29449",
+      "validation_evidence": "nationalacademies.org 与 nap.edu 返回 403，PDF 下载需账户；onlinepubs.trb.org、trb.org 在本网络 TLS 握手失败。未绕过。建议用户在浏览器中自行免费下载。",
+      "status": "gap"
+    },
+    {
+      "standard_id": "TCRP Report 165（TCQSM 第3版，2013）",
+      "title": "Transit Capacity and Quality of Service Manual, Third Edition",
+      "target_file": null,
+      "source_page_url": "https://onlinepubs.trb.org/onlinepubs/tcrp/tcrp_rpt_165fm.pdf",
+      "validation_evidence": "onlinepubs.trb.org 分章 PDF 存在（检索可见），但本网络 TLS 握手失败，多次重试无果。",
+      "status": "gap"
+    },
+    {
+      "standard_id": "NCFRP Report 33",
+      "title": "Improving Freight System Performance in Metropolitan Areas: A Planning Guide",
+      "target_file": null,
+      "source_page_url": "https://onlinepubs.trb.org/onlinepubs/ncfrp/ncfrp_rpt_033.pdf",
+      "validation_evidence": "onlinepubs.trb.org TLS 握手失败；NAP 403。报告编号和网址为按 TRB 命名规则推定，未能核实页面。",
+      "status": "gap"
+    },
+    {
+      "standard_id": "公安部交管局指导意见（约2020-12至2021-01，文号未核实）",
+      "title": "关于优化和改进城市配送货车通行管理工作的指导意见",
+      "target_file": null,
+      "source_page_url": "https://www.mps.gov.cn/",
+      "validation_evidence": "未找到官方全文：mps.gov.cn 返回 521，gov.cn 政策库检索无结果，仅见行业网站转载，不采用。",
+      "status": "gap"
+    },
+    {
+      "standard_id": "国务院令第641号（2026年修订）",
+      "title": "城镇排水与污水处理条例（2013公布，2026修订）",
+      "target_file": "docs/standards/城镇排水与污水处理条例2026修订.html",
+      "source_url": "https://www.mee.gov.cn/zcwj/gwywj/202610/t20261009_1175944.shtml",
+      "source_page_url": "https://www.mee.gov.cn/zcwj/gwywj/202610/t20261009_1175944.shtml",
+      "format": "html",
+      "bytes": 73575,
+      "sha256": "345407a349db815ff8226301c3fb8878d9129425822627f2c15d3a66294c3c6d",
+      "validation_evidence": "题下注明2013-10-02国务院令第641号公布、根据2026-08-08修改决定修订；条号至第五十九条完整。修改决定为国务院令第843号(2026-08-15施行)，对本条例第24条第2款、第30条、第53条第2款有改动",
+      "license_or_access_note": "政府网站公开的法规文本，可免费查阅下载",
+      "manuals": [
+        "07"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "国务院令第831号",
+      "title": "供水条例（2025）",
+      "target_file": "docs/standards/供水条例2025_国务院令831号.html",
+      "source_url": "https://www.gov.cn/zhengce/content/202602/content_7058028.htm",
+      "source_page_url": "https://www.gov.cn/zhengce/content/202602/content_7058028.htm",
+      "format": "html",
+      "bytes": 60874,
+      "sha256": "1082857bb8682afea171924c245eb600a48345117280f604f6a08505344a12fc",
+      "validation_evidence": "中国政府网；2025-12-31国务院常务会议通过，2026-06-01施行；第一条至第五十条完整；第五十条写明《城市供水条例》同时废止",
+      "license_or_access_note": "政府网站公开的法规文本，可免费查阅下载",
+      "manuals": [
+        "07"
+      ],
+      "replaces": "城市供水条例（1994公布，2018、2020修订）",
+      "status": "full"
+    },
+    {
+      "standard_id": "国务院令第239号（1998修订，2011第二次修订）",
+      "title": "电力设施保护条例（2011修订）",
+      "target_file": "docs/standards/电力设施保护条例2011修订.pdf",
+      "source_url": "https://pds.gov.cn/upload/files/2022/11/3/%E3%80%8A%E7%94%B5%E5%8A%9B%E8%AE%BE%E6%96%BD%E4%BF%9D%E6%8A%A4%E6%9D%A1%E4%BE%8B%E3%80%8B%E4%B8%AD%E5%8D%8E%E4%BA%BA%E6%B0%91%E5%85%B1%E5%92%8C%E5%9B%BD%E5%9B%BD%E5%8A%A1%E9%99%A2%E4%BB%A4%20%E7%AC%AC239%E5%8F%B7.pdf",
+      "source_page_url": "https://pds.gov.cn/",
+      "format": "pdf",
+      "bytes": 131595,
+      "sha256": "71372363c73f10e37892f1de1abf464d920ca6889dfe5074702b748f8901b362",
+      "page_count": 9,
+      "validation_evidence": "9页；第一条至第三十二条完整，题注含1998-01-07与2011-01-08两次修订；第十条架空线路保护区距离表可提取。现行状态：未查到之后的修订或废止公告，2026年国务院令第843号修改清单未涉及；司法部行政法规库因证书问题未能复核",
+      "license_or_access_note": "政府网站公开的法规文本，可免费查阅下载（平顶山市政府附件）",
+      "manuals": [
+        "07"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "GB 16889-2024",
+      "title": "生活垃圾填埋场污染控制标准",
+      "target_file": "docs/standards/GB16889-2024_生活垃圾填埋场污染控制标准.pdf",
+      "source_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/gthw/gtfwwrkzbz/202408/W020250401566109623212.pdf",
+      "source_page_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/gthw/gtfwwrkzbz/202408/t20240809_1083681.shtml",
+      "format": "pdf",
+      "bytes": 533347,
+      "sha256": "cf51592ecf40de466b7e811f49afa3fe84ee313a59ad47acc3044fa42f2c7879",
+      "page_count": 17,
+      "validation_evidence": "封面GB 16889-2024，2024-07-23发布；17页，末页到第14页正文结束线；生态环境部列表标注代替GB 16889-2008，2024-09-01实施；标注为正式标准电子版",
+      "license_or_access_note": "生态环境部官网公开的标准电子版，免费下载",
+      "manuals": [
+        "07",
+        "09"
+      ],
+      "replaces": "GB 16889-2008",
+      "status": "full"
+    },
+    {
+      "standard_id": "GB 18485-2014",
+      "title": "生活垃圾焚烧污染控制标准",
+      "target_file": "docs/standards/GB18485-2014_生活垃圾焚烧污染控制标准.pdf",
+      "source_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/gthw/gtfwwrkzbz/201405/W020140530531389708182.pdf",
+      "source_page_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/gthw/gtfwwrkzbz/201405/t20140530_276307.shtml",
+      "format": "pdf",
+      "bytes": 341460,
+      "sha256": "f7a8f14433748001b9992fabf5cfb39c165b9fe87cf18f6f2f258d44bf8a670d",
+      "page_count": 13,
+      "validation_evidence": "封面GB 18485-2014代替GB 18485-2001；13页含排放限值表至附表末；2014-07-01实施；生态环境部页面同列2019修改单。发布稿电子版，未见废止或新版",
+      "license_or_access_note": "生态环境部官网公开的标准电子版，免费下载（页面注明为发布稿，以出版社正式版为准）",
+      "manuals": [
+        "07",
+        "09"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "GB 18485-2014修改单（2019）",
+      "title": "生活垃圾焚烧污染控制标准修改单",
+      "target_file": "docs/standards/GB18485-2014修改单2019_生活垃圾焚烧污染控制标准修改单.pdf",
+      "source_url": "http://www.mee.gov.cn/xxgk2018/xxgk/xxgk01/201912/W020191230564563052735.pdf",
+      "source_page_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/gthw/gtfwwrkzbz/201405/t20140530_276307.shtml",
+      "format": "pdf",
+      "bytes": 496872,
+      "sha256": "3da731255a2366a0ca10c405f1b0d4a0c70e0abb9be0b2eaf37c43cf63e1c3ce",
+      "page_count": 5,
+      "validation_evidence": "5页，题为《生活垃圾焚烧污染控制标准》(GB 18485-2014)修改单附件，末页为监测方法标准表",
+      "license_or_access_note": "生态环境部官网公开的标准电子版，免费下载",
+      "manuals": [
+        "07"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "GB 18918-2002（含2006年、2025年修改单）",
+      "title": "城镇污水处理厂污染物排放标准",
+      "target_file": "docs/standards/GB18918-2002_城镇污水处理厂污染物排放标准_含2006与2025修改单.pdf",
+      "source_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/shjbh/swrwpfbz/200307/W020260206765128897192.pdf",
+      "source_page_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/shjbh/swrwpfbz/200307/t20030701_66529.htm",
+      "format": "pdf",
+      "bytes": 1437922,
+      "sha256": "a86f8fa1cb22a8a23451b71296546d311993095df653710579055063d372cfdf",
+      "page_count": 12,
+      "validation_evidence": "封面注明含2006年、2025年修改单及正式标准文件；12页缩略图逐页核看完整，正文至6.3；PyMuPDF报少量xref告警但全部页面可渲染提取。2025年修改单2026-03-01实施（搜索结果，未逐条核对公告）",
+      "license_or_access_note": "生态环境部官网公开的标准电子版，免费下载",
+      "manuals": [
+        "07",
+        "09"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "环办环评〔2018〕20号",
+      "title": "生活垃圾焚烧发电建设项目环境准入条件（试行）",
+      "target_file": "docs/standards/环办环评2018-20号_生活垃圾焚烧发电建设项目环境准入条件试行.html",
+      "source_url": "https://www.mee.gov.cn/gkml/hbb/bgt/201803/t20180323_432980.htm",
+      "source_page_url": "https://www.mee.gov.cn/gkml/hbb/bgt/201803/t20180323_432980.htm",
+      "format": "html",
+      "bytes": 58848,
+      "sha256": "f39931e2f3699c9d1ee5d28afb5cdf2b5128724d2d26706df9af7164f206892d",
+      "validation_evidence": "通知及附件全文，第一条至第二十条完整，2018-03-04印发；第十三条厂界外设置不小于300米环境防护距离且范围内不应规划居民区、学校、医院。未查到废止公告（未单独核实清理目录）",
+      "license_or_access_note": "政府网站公开的法规文本，可免费查阅下载",
+      "manuals": [
+        "07",
+        "09"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "NREL/TP-6A20-65023",
+      "title": "Overgeneration from Solar Energy in California: A Field Guide to the Duck Chart (2015)",
+      "target_file": "docs/standards/NREL_TP-6A20-65023_Duck_Chart_Field_Guide_2015.pdf",
+      "source_url": "https://docs.nlr.gov/docs/fy16osti/65023.pdf",
+      "source_page_url": "https://docs.nlr.gov/docs/fy16osti/65023.pdf",
+      "format": "pdf",
+      "bytes": 1027801,
+      "sha256": "3696181d5c4de3700960c0d4051aebd6ff2b50def7e6d831d0311148f65a0840",
+      "page_count": 46,
+      "validation_evidence": "46页；首页为NREL报告可免费获取声明，末页参考文献至TP-6A20-60047完整；Denholm等，2015",
+      "license_or_access_note": "美国能源部国家实验室公开报告，免费下载",
+      "manuals": [
+        "07"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "YZ/T 0129-2016",
+      "title": "邮政普遍服务",
+      "target_file": null,
+      "source_page_url": "https://hbba.sacinfo.org.cn/stdDetail/e14a60675f4810d4bfc8d70a9d6fe133",
+      "validation_evidence": "仅取得非官方转录文本。官方正文: hbba.sacinfo.org.cn 显示该标准文本未公开，spb.gov.cn 各站点连接超时。引用数值前应对照官方版本。",
+      "status": "gap"
+    },
+    {
+      "standard_id": "GB 51222-2017",
+      "title": "城镇内涝防治技术规范",
+      "target_file": null,
+      "source_page_url": "",
+      "validation_evidence": "只找到第三方转载站PDF(不采用)与北京市标准摘录(非全文)；住建部官网未提供全文附件。2017-07-01实施的现行状态仅有第三方目录佐证",
+      "status": "gap"
+    },
+    {
+      "standard_id": "GB/T 50853-2013",
+      "title": "城市通信工程规划规范",
+      "target_file": null,
+      "source_page_url": "",
+      "validation_evidence": "推荐性工程建设国标，未找到政府网站发布的全文；只见第三方站点与地方规划引用",
+      "status": "gap"
+    },
+    {
+      "standard_id": "GB 38755-2019",
+      "title": "电力系统安全稳定导则",
+      "target_file": null,
+      "source_page_url": "",
+      "validation_evidence": "国家标准全文公开平台下载需验证码且本次连接超时，国家能源局未找到全文附件；全国标准平台检索结果显示现行(未直接打开页面)",
+      "status": "gap"
     }
   ],
   "supplemental_files": [

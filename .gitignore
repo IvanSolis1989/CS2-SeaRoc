@@ -1,5 +1,8 @@
 # ---- Large offline reference archives (keep indexes/manifests only) ----
 docs/papers/*.pdf
+docs/papers/*.html
+docs/papers/*.xml
+docs/papers/*.txt
 docs/standards/*.pdf
 docs/standards/*.html
 docs/standards/*.txt

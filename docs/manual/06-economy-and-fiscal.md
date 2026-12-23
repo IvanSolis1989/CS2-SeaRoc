@@ -3,16 +3,16 @@
 > 状态：**DRAFT / 五维复核及离线回归通过，待实机验收**。2026-12-20 的封板记录适用于当时版本，本轮修订按 `AGENTS.md` §7 重新验收。
 > 主责边界：本册负责预算、建设费和维护费、贷款、分类税率与服务费、线路票价的财政影响、公司经营、需求和就业。产业资源与供应链归 11，公园经营与旅游归 12，住房、租金和地价诊断归 05。现实地价税研究见 §6 的档案。
 > 前置：先锁定 `finite`/`unlimited` 经济模式并绑定 `save_id`/`run_id`/`synthetic`/`revision`；模式画像按 `save_id`+`synthetic` 跨 revision 复用，`profile.revision` 仅记录最近一次确认；current 审计/地图/时序/决策必须同 revision，旧 revision 产物失效。 [工具: detect_game_mode.py][工具: run_audit.py]
-> 定性标签：`[机制: cities2-kb]` 游戏真实机制；`[工具:T4]` 脚本/项目常量（不得冒充国标）；`[论文概念]` 仅核心思想/转换后概念；`[人工接管]` 人类市长或面板确认；`[规划纪律]` 项目双轨/分期规则。
-> 标准原文与阅读证据：`docs/standards/sources.json`、`docs/standards/CS2_CONVERSION_MAP.md`、`docs/standards/TAXONOMY_REVIEW.md`、`docs/research/cs2-simulation-inventory.md`；论文阅读笔记见 `docs/papers/reading-notes/06-industry-tourism-economy.md`、`docs/papers/reading-notes/05-landuse-housing-commuting.md`、`docs/papers/reading-notes/04-transit-active-tod.md`。本册财政/经济阈值均为游戏机制或脚本 T4，不来自 GB 国标原文。 [工具: source_contract.py]
+> 定性标签：`[机制: cities2-kb]` 游戏真实机制；`[工具:T4]` 脚本/项目常量（不得冒充国标）；`[论文概念]` 仅核心思想/转换后概念，注明作者和年份；`[标准参考]` 法规与指南的做法或数值，只作复核线，不替换脚本常量；`[人工接管]` 人类市长或面板确认；`[规划纪律]` 项目双轨/分期规则。
+> 标准原文与阅读证据：`docs/standards/sources.json`、`docs/standards/CS2_CONVERSION_MAP.md`、`docs/standards/TAXONOMY_REVIEW.md`、`docs/research/cs2-simulation-inventory.md`；论文阅读笔记见 `docs/papers/reading-notes/06-industry-tourism-economy.md`、`docs/papers/reading-notes/05-landuse-housing-commuting.md`、`docs/papers/reading-notes/04-transit-active-tod.md`，新增法规、指南和论文见两个 `reading-notes` 目录下的 `2026-12-economy-industry.md`。本册的告警和冻结阈值来自游戏机制或脚本 T4；法规与指南数值只标 `[标准参考]`。 [工具: source_contract.py]
 > 版本依据：本机 Steam Build 26983845（1.7.0f1）本地百科、[1.7.0f1 更新公告](https://store.steampowered.com/news/app/949230/view/704412002724873322)和当前锁定 CS2MCP 源码。以下按免费更新与付费内容说明；当前存档未进行实机验收。
 
 ## 0. 核心思想
 
-- **双轨财政（T3）**：`finite` 以正现金流、OPEX/CAPEX 可负担和税基可持续为先，现金储备、OPEX 与维护费红线优先于扩张；`unlimited` 解除国库破产拦截、走骨架先行，但**不解除** T0 人类审批、T1 生命线/污染红线、T2 强制条文与微观告警（高租金/地价失衡、进口依赖、失业/技能错配、公用容量、公交满载）。未锁定模式前不得给财政/分区结论。 [机制: cities2-kb][工具: detect_game_mode.py][工具: city_growth_check.py]
+- **双轨财政（T3）**：`finite` 以正现金流、OPEX/CAPEX 可负担和税基可持续为先，现金储备、OPEX 与维护费红线优先于扩张；`unlimited` 解除国库破产拦截、走骨架先行，但**不解除** T0 人类审批、T1 生命线/污染红线、T2 已转换的国标规则与微观告警（高租金/地价失衡、进口依赖、失业/技能错配、公用容量、公交满载）。未锁定模式前不得给财政/分区结论。 [机制: cities2-kb][工具: detect_game_mode.py][工具: city_growth_check.py]
 - **公共品与使用者付费**：公共服务由税基（住宅按工资、商业/工业/办公按利润）与使用者付费（电、水、医疗、垃圾、教育、道路停车、交通票价等）共同支撑；服务预算百分比影响效率与容量，不能靠击穿水/电/医疗/消防/垃圾最低预算换盈余。 [机制: cities2-kb][工具: run_audit.py]
 - **地价和财政**：按 §5 对照同一片区的地价图层、租金告警与分区税收变化，市政资产项目同时核 OPEX 和居民供给。
-- **财政可持续与税基多元**：1.1.5 起自动政府补贴移除，市政收入更依赖多元税基、服务费与就业；财政激励应投交通可达性、供应链与教育等共享条件，避免长期补贴低效产能或依赖单一资源税基；贷款只能量力借还，不得当作续命工具。 [机制: cities2-kb v1.1.5][论文概念: 产业集聚 2008][工具: city_growth_check.py]
+- **财政可持续与税基多元**：1.1.5 起自动政府补贴移除，市政收入更依赖多元税基、服务费与就业。按项目口径，财政激励优先投交通可达性、供应链与教育等共享条件，不长期补贴低效产能，不依赖单一资源税基。中国制造业研究只说明投入品共享和知识溢出有利于集聚、地方保护不利于集聚，没有论证上述投向。贷款量力借还，用途见 §3.3。 [机制: cities2-kb v1.1.5][规划纪律][论文概念: Lu & Tao 2008 MPRA 工作稿][工具: city_growth_check.py]
 - **交通干预预算**：道路扩容与轨交方案同步核当前公交班次、客流、票价、月度成本和通行表现。将收益与财政成本放在同一基线和复测期比较。
 
 ## 1. CS2 实际机制与字段
@@ -66,10 +66,11 @@
 
 - **模式锁定**：`/state` 无 `economy_mode/unlimited_money/unlock_all`，必须由 `detect_game_mode.py`/`logs/save-profile.json` 锁定；无法确认时输出 `UNOBSERVABLE_MANUAL_CHECK`，请人类市长查看游戏内『选项/难度』面板后 `--confirm finite|unlimited --save`；模式未知时不得给财政/分区放行结论、不得派建设类工单。 [工具: detect_game_mode.py][人工接管]
 - **finite 国库与跑道**：默认现金储备为 **100,000**（`--reserve` 可调）。`money<0` → `CASH_NEGATIVE`（critical），停非必要 CAPEX 并核查现金缺口与支出。`money<reserve` → `CASH_RESERVE_LOW`（high），冻结高维护费新项目。月结余为负且现金为正时，源对齐预算采用 `weeks_to_bankruptcy = cash / |monthly balance| × 4.345`，两项审计的源对齐输入回退计算使用同一换算。`city_growth_check.py` 的 `weekly_balance` 为月结余 ÷ 4.345。旧版独立输入仍按周率解释，手抄月率须先转换为周率，或明确提供 `weeks_to_bankruptcy`。按未舍入跑道判档，报告显示值接近阈值时仍以实际值为准。跑道 **<4 周** 触发 `BANKRUPTCY_RISK`（critical），**4 至不足 8 周** 触发 `CASH_RUNWAY_LOW`（high）。[工具: source_contract.py / city_growth_check.py / audit_city_systems.py]
-- **cash_ok 与扩张条件**：`cash_ok(money,reserve,runway,balance)` 要求 `money≥reserve`、`runway≥8`（若存在）、且当 `balance<0` 时 `money≥2×reserve`；只有 `cash_ok` 且无 utility critical 时，RCI 单项 ≥60 才可作“小批量分区”候选，先按实际方案判定 TIA 类型。高密住宅核街坊、人口与逐路口 v/c，地标、枢纽和商业加密核逐路口 v/c，其余普通方案记录 `NOT_APPLICABLE`。需求读数仅用于选候选。 [工具: city_growth_check.py][05 分册]
+- **cash_ok 与扩张条件**：`cash_ok(money,reserve,runway,balance)` 要求 `money≥reserve`、`runway≥8`（若存在）、且当 `balance<0` 时 `money≥2×reserve`；只有 `cash_ok` 且无 utility critical 时，RCI 单项 ≥60 才可作“小批量分区”候选，先按实际方案判定 TIA 类型。高密住宅核街坊、人口与逐路口证据，地标、枢纽和商业加密核逐路口证据（v/c ≤0.85 或市长签字的路口通畅核实），其余普通方案记录 `NOT_APPLICABLE`。需求读数仅用于选候选。 [工具: city_growth_check.py][05 分册]
 - **T1 民生例外**：现金低于红线或跑道 <8 周时只冻结高维护费项目；供水/供电/垃圾/医疗等 T1 生命线扩容不冻结，但须在提案卡写明例外依据；现金 <100,000 但供水负载 92% 时先保 T1 供水扩容、同时冻结地铁/地标/大学大医院等高维护费项目。 [工具: city_growth_check.py][机制: 本手册 T1]
+- **储备先补后用（finite）**：有盈余时先把现金补到脚本储备线 100,000，再谈扩张。灾害、停电等突发支出先动用储备，不够再调整其他项目，并在提案卡写明理由。编支出预算时可按支出额另留 1%–3% 作预备额；游戏没有单列科目，只能人工记账，也不能替代储备线。 [标准参考: 预算法（2018）第四十条、第六十六条、第六十九条][工具: city_growth_check.py]
 - **unlimited 骨架先行**：仅解除国库现金与 OPEX 破产拦截；`city_growth_check.py` 骨架清单为：外环/绕城高速 → 地下/高架主干（全立交立体主干） → 高压环网 + ≥2 处变电站 → 轨交骨架 → P+R 预埋；骨架字段属 `infrastructure_skeleton_flags` blind（source-aligned 的 `rail_skeleton` 亦按 unknown），须人工/面板确认，不得把“线路存在”当骨架完成。不得把骨架先行套用到 finite。 [工具: city_growth_check.py][工具: source_contract.py]
-- **unlimited 仍保留的微观纪律**：T0 人类审批、T1 生命线/污染红线、T2 强制条文全部保留；高租金/地价失衡、进口依赖、失业≥10% 或技能错配、公用负载、公交满载 >90% 仍告警；政策工具限于按可核实类别评估税率、公交低票价/免票 + 加密班次、地价/租金税收调控（概念）、保障房供给（05），**禁止全城零税率或放弃服务预算绩效**。 [工具: city_growth_check.py][工具: audit_city_systems.py]
+- **unlimited 仍保留的微观纪律**：T0 人类审批、T1 生命线/污染红线、T2 已转换的国标规则全部保留；高租金/地价失衡、进口依赖、失业≥10% 或技能错配、公用负载、公交满载 >90% 仍告警；政策工具限于按可核实类别评估税率、公交低票价/免票 + 加密班次、地价/租金税收调控（概念）、保障房供给（05），**禁止全城零税率或放弃服务预算绩效**。 [工具: city_growth_check.py][工具: audit_city_systems.py]
 - **存档与 revision**：切换存档须重新匹配 `save_id`+`synthetic` 画像；同一 `save_id`+`synthetic` 的 `economy_mode` 跨 revision 复用，`profile.revision` 仅最近确认、不因与 summary revision 不同而阻断；current snapshot/audit_summary/map/timeseries/decisions 必须同当前 revision，跨 revision 改动须新 run 全量重扫并归档旧 revision 时序，旧 revision 产物作废不得接力。 [工具: run_audit.py][人工接管]
 
 ### 3.2 OPEX、维护费与服务预算红线
@@ -84,9 +85,15 @@
 
 ### 3.3 CAPEX、贷款与地图格
 
-- **先算 OPEX 再谈 CAPEX**：维护费/收入 >35% 不得新增高 OPEX 设施；优先诊所/小学/小游园/中型公用设施，避免早期大医院/大体育场/地标（08/07/12 主责）；大型地标/体育场/机场/港口/新片区属 T0，须先出 2 个备选方案、基准槽/回滚槽，人类市长批准后才可出施工单。 [工具: city_growth_check.py][人工接管]
+- **先算 OPEX 再谈 CAPEX**：维护费/收入 >35% 时，新增设施先算 OPEX 并分期，>50% 先精简低效设施再谈新增（§3.2）；优先诊所/小学/小游园/中型公用设施，避免早期大医院/大体育场/地标（08/07/12 主责）；大型地标/体育场/机场/港口/新片区属 T0，须先出 2 个备选方案、基准槽/回滚槽，人类市长批准后才可出施工单。 [工具: city_growth_check.py][人工接管]
 - **贷款**：借款额度随里程碑变化，月利息持续计入支出。贷款本金维持至主动归还，借款与归还本金按一次性资金变化记录。用 `cs2_get_loan` 核日口径与本金，用贷款面板核实际月利息与可借额度，按同一月率计入扩张评估。现金低于储备或跑道不足 8 周时按项目纪律冻结以借款支撑的高维护费项目。
+- **借款用途与归还计划**：借款只用于建设，不用来填月结余亏空。提案卡写清建什么、每月利息由哪项经常性收入承担、本金何时用哪笔钱归还；游戏每月只收利息，本金不会自动归还。月结余为负时先治经常性亏损，T1 生命线例外按 §3.1。 [标准参考: 预算法（2018）第三十五条、第四十八条（七）][机制: cities2-kb loans]
+- **借款投向次序**：先保证已开工的分期完工，再投供排水、电网、垃圾处理、货运枢纽等能收费或能扩大税基的设施。地标、雕塑、景观亮化和主题公园用盈余建，不借钱建。学校、医院不在原文禁止清单内，但仍要过 §3.2 的 OPEX 门槛。游戏不限制贷款用途，这是项目纪律。 [标准参考: 国办发〔2024〕52号 一（一）、四（九）、附件1][规划纪律]
+- **借款上限复核**：借款后月利息超过月收入的 15% 时，提案卡单列提醒，由市长决定是否加借。原文的 15% 是还本付息占净收入的比例，游戏里只有利息，同样的数值更宽松，低于 15% 不等于安全，仍按现金跑道和 OPEX 判断。 [标准参考: World Bank 88878（2014）Table 7.6][工具: city_growth_check.py]
+- **造价偏差重新报批**：要换址，或明显改变规模和内容时，先重新报批再施工。实际造价比批准的估算高出 10% 以上时，先报告市长，说明原因和资金来源，由市长决定继续、缩减还是重新报批。T1 生命线抢修可以边报告边施工。工具没有返回造价时，用资产面板单价估算并注明。原文的 10% 比较的是初步设计概算与可研估算，这里借作复核线。 [标准参考: 国务院令第712号 第十二条、第十三条（四）、第二十一条、第二十三条][规划纪律]
+- **按全寿命费用比选**：同类设施比较“建造费 + 月维护费 × 预计使用月数”，不只看建造费。累计维护费很快超过建造费的设施，先审长期负担。维护费随服务预算变化，用面板当期值。原书华盛顿特区样例中，50 年运维费为重置成本的 338%–1,117%，只说明量级。 [标准参考: World Bank 88878（2014）Table 6.8]
 - **地图格维护费（Tile Upkeep）**：购买前用地图格面板核相连地块、资金、扩张许可和维护成本，按本地 `upkeepEnabled/upkeepCostMultiplier` 与同周期预算评估。资源型开拓由 11 对照自然资源图层与生产链，结合已明确的开发和运输时序购地。项目财政门槛按 §3.2。
+- **开新片区前先看存量**：购地或开下一期前，由 `snapshot-analyst` 用 `cs2_zoning` 的 `x/z/radius` 查上一期范围内的 `occupied/empty`；快照里的 `zoning.byZone` 和 `labor` 是全城合计，只作背景，不能当作片区数。上一期大部分空格还没长成建筑，或全城人口和岗位没有跟上，就不开下一期；工业区按 11 册 §3.3 的 50% 占用复核线。地价上涨不能单独证明新区成功：17 个国家级新区（2007–2020 年地块出让数据）的地价溢价集中在商住用地，土地开发超过实际需求时出现与资本、人口的错配，多见于区位弱、经济基础差、政府干预强的地区。 [论文概念: 曹友斌、郭峰 2025 中国工业经济][规划纪律][工具: cs2_zoning]
 - **预算与服务费/补贴边界**：服务预算百分比与税费/服务费调整必须留痕；存在 `stalenessWarning` 的税率/费用快照不得用于新提案；任何超出现有机制的“自动政府补贴/财政转移支付”不得写进方案。 [工具: source_contract.py]
 
 ### 3.4 每期财政复核顺序（操作速查）
@@ -97,26 +104,29 @@
 4. 税率与服务费核对：查 `cs2_get_taxes` 的 `allowedRange/stalenessWarning` 与 `cs2_get_fees` 的 `sliderRange`，越界/过期先人工复核面板。 [工具: source_contract.py]
 5. 市政余量与土地：查水/电/污水/垃圾负载、地图格 `ownedTiles/permitsRemaining/upkeepEnabled/upkeepCostMultiplier` 与已购未开发时序。 [工具: city_growth_check.py][工具: cs2_tiles_info]
 6. 公司/就业与需求：区分 source_direct 与盲区，查失业、技能错配、高租金/低利润企业（缺实测则人工面板），先记录风险并核实类别及净财政影响，再判断是否提出分类税率方案。 [工具: audit_city_systems.py][人工接管]
-7. 冷却与时序：把调税/票价、轨交/立交、学校等干预写入 `timeseries.jsonl` 的 `interventions` 并记录基准槽；按 `forecast_trends.py` 判 `IN_COOLDOWN`/T1 覆盖。 [工具: forecast_trends.py]
+7. 冷却与时序：把调税/票价、轨交/立交、学校等干预写入 `timeseries.jsonl` 的 `interventions` 并记录基准槽；按 `forecast_trends.py` 判 `IN_COOLDOWN`/T1 覆盖。扩张或调税后，用同口径月率逐项比对预计值与实际值，偏差超过 ±10% 的项目写明原因再推进下一期；冷却期内只记录，不反向调整。 [工具: forecast_trends.py][标准参考: World Bank 88878（2014）第5章 Variance Analysis]
 8. 提案卡：按 §7 输出 ≤20 行提案卡，必附模式、UNOBSERVABLE 清单、人工审批项与基准/回滚槽。 [工具: render_dashboard.py]
 
 ## 4. 税费 / 服务费 / 补贴 / 票价、冷却与公司经济
 
 - **税率可改范围**：大类及游戏面板列出的教育等级/产品类适用于该分类全部符合对象。自动化仅按 §1.1 列出的已确认能力执行。工业资源工具处理工业资源类税率，其他面板细类需要人工复核和操作。
 - **税率方案核对**：受高租金冲击的小企业、低利润集群和失业是查因线索。先核租金、需求、岗位、供应与可达性，按症结转 05/11 处理。若提出分类税率方案，须写明调整入口、完整受影响分类与当前税率，说明该类所有符合对象都受影响，列出预计净财政影响和估算依据。上线前由人类核对游戏税收面板的类目、量程与收支预览，并走工单审批。没有这些证据时只报告风险。
+- **企业税分两类估算**：外销为主、容易搬迁、用工多的行业，比主要做本地生意的商业更容易因加税流失场所和岗位，两类分开估算、分开调整。每次小步调，冷却期满再看就业和税收；大幅调税的影响约一半在当年出现、其余在次年，不按调税当月读数下结论。游戏的外部城市不参与税率竞争，这里只取方向，不套用论文弹性。 [论文概念: Giroud & Rauh 2019 JPE，2017 年工作稿，美国 1977–2011 年跨州企业][工具: forecast_trends.py]
+- **调高住宅高教育档税率**：把居民迁出列为观察项，先改善服务、环境和岗位再动高档税率，并按同一教育等级复测入住和税收。欧美综述中，反应强的是高收入者、发明家等特定人群和外来人口，本地居民小得多，普通人群还缺系统证据。游戏按教育等级分档，不按收入分档，只能近似对应。 [论文概念: Kleven 等 2020 JEP 接受稿][机制: cities2-kb taxation]
 - **1.1.5 补贴口径**：自动“政府补贴”已随 Economy 2.0 移除，不得再写为当前兜底机制；现存支持手段是适用类别的负税率与预算内服务/线路投入。 [机制: cities2-kb v1.1.5]
 - **服务费使用**：电/水/医疗/垃圾/教育等服务费按 `cs2_get_fees` 已返回项目查看 `sliderRange` 与 `estimatedMonthlyIncome`，停车费看对应政策面板，票价查线路面板。调整前核服务容量、公司效率和财政影响；不能靠把服务费拉满或削减水/电/医疗/消防/垃圾最低预算来凑盈余；先精简低效重复设施与空置高 OPEX 资产，再评估收费与预算百分比（预算 50%–150% 影响效率/容量）。 [机制: cities2-kb services/economy][工具: source_contract.py]
+- **供水亏损先看产能利用**：实际供水量低于产能的 65% 时，先查是否设施超建，比较停用多余设施、下调服务预算和调水费三种做法；停用前保留备用水源和增长余量。达到 65% 仍亏，再评估水费。65% 是国内核定水价的折算线，不改变 07 册的 80%/85%/95% 扩容线。 [标准参考: 国家发展改革委、住房城乡建设部令第46号（2021）第十一条]
 - **线路票价与公交补贴**：按线路面板逐线降价或设为免费，逐线核可用选项和收支；本版可用票价动作按线路执行，换乘优惠与联票无原生可配置项。`finite` 低票价或免票须以财政可承受为前提（`money<reserve`/跑道 <8 周冻结高维护费新增；周跑道 <4 周脚本 `BANKRUPTCY_RISK` 直接阻断 `build_toll_free_transit`，不得新增免费线路；`OPEX/收入 >85%` 停止新增高维护费设施）；`unlimited` 可低票价/零票价，但满载 >90% 必须先加车/扩站，低票价不是无限运能；冷门接驳线仅按 02/既有 T4 口径处理。 [工具: city_growth_check.py][02 分册]
-- **D-T 联审概念**：新增/扩建道路容量、立交或轨道时，01/02/06 必须把道路扩容与公交服务、票价、补贴、预算作为一个干预包评估；禁止“公路扩容后公交客流下降就顺势减车/提价保盈亏”的反射操作；若扩容后小汽车拥堵（`traffic`）未改善且公交使用/服务双降，判 D-T 式反噬风险，优先回滚道路方案或补公交运力、补贴与路权。成本补贴（补运营者、概念上需覆盖固定运营成本）与乘客补贴（降票价）须区分；CS2 不作 B>F 精确计算，也不模拟 Vickrey 时变路桥收费专款。 [论文概念: Zhang et al. 2014; Wang et al. 2016][01/02 分册]
+- **D-T 联审概念**：新增/扩建道路容量、立交或轨道时，01/02/06 必须把道路扩容与公交服务、票价、补贴、预算作为一个干预包评估；禁止“公路扩容后公交客流下降就顺势减车/提价保盈亏”的反射操作；若扩容后小汽车拥堵（`traffic`）未改善且公交使用/服务双降，判 D-T 式反噬风险，优先回滚道路方案或补公交运力、补贴与路权。两篇论文都是单走廊理论模型：要求收支平衡的公交运营者会出现反噬，追求利润的运营者会主动改善服务，反噬不出现；补贴给运营者或给乘客都可以，政府出资时要超过公交的固定成本（含设施建设、车辆和固定维护）才有效。CS2 不作这项计算，也不模拟时变路桥收费专款。 [论文概念: Zhang 2014 TR-A；Wang 2017 TR-A，均为作者接受稿][01/02 分册]
 - **冷却与防震荡（`forecast_trends.py`）**：干预事件写入时序 `interventions`（或 `--timeseries` 每行含 `interventions`）；冷却窗口：`tax_fare` **2 月**（冻结影响域 `cash/land_value_index/high_rent_pct`）、`transit_grade` **3 月**（`land_value_index/high_rent_pct`）、`school` **6 月**（`elementary_saturation_pct`）；冷却期内受影响指标输出 `status:"IN_COOLDOWN"`、`rollback_blocked=true`，禁止因短期阵痛反向微调；`cooldown_months` 可覆盖默认窗口。 [工具: forecast_trends.py]
-- **前馈击穿阈值（T4 默认）**：`land_value_index >150`、`high_rent_pct >35`、`cash <0`、`elementary_saturation_pct >100`、`power_reserve_pct/water_reserve_pct <20`、`garbage_load_pct >95`；预测到击穿进入前馈清单。T1 存亡红线（`power_reserve_pct/water_reserve_pct/electricity_reserve_pct/cash/garbage_load_pct/garbage_overflow_pct/pollution_index/air_pollution/water_pollution/ground_pollution/noise_pollution`）击穿时输出 `T1_REDLINE_OVERRIDE` 立即处置，优先于冷却限制。 [工具: forecast_trends.py]
+- **前馈击穿阈值（T4 默认）**：`land_value_index ≥150`、`high_rent_pct ≥35`、`cash ≤0`、`elementary_saturation_pct ≥100`、`power_reserve_pct/water_reserve_pct ≤20`、`garbage_load_pct ≥95`；预测到击穿进入前馈清单。T1 存亡红线（`power_reserve_pct/water_reserve_pct/electricity_reserve_pct/cash/garbage_load_pct/garbage_overflow_pct/pollution_index/air_pollution/water_pollution/ground_pollution/noise_pollution`）击穿时输出 `T1_REDLINE_OVERRIDE` 立即处置，优先于冷却限制。 [工具: forecast_trends.py]
 - **公司经济与就业信号**：公司效率受员工幸福/数量、电价、水费、邮递、教育匹配、签名建筑等影响，故服务费与市政可靠性也是营商环境；本地销售优先、出口利润随距离衰减（细节归 11）；`company_rent_profit_complaints` 为 blind，不得编造企业利润/租金精确值。 [机制: cities2-kb Economy][工具: source_contract.py]
 - **高租金/低利润集群与失业 T4**：`audit_city_systems.py` 对单企业按租金负担 ≥40% 或利润率 ≤0 计入风险，同片区 ≥3 家为 `high`、否则 `medium`，只输出最严重前 4 个片区（`company_rent_profit_complaints` 缺失时只能基于人工/代理输入预警）；`city_growth_check.py` 另以 `rent_burden_pct`/`high_rent_pct ≥35%` 或高租金投诉 ≥5 判 `MICRO_HIGH_RENT_RISK`；两套输入口径分别保留、不得混改阈值。失业率 ≥10% 或 `education_mismatch=true` → 高优先级，先查教育/技能匹配（08）并匹配岗位结构；高学历不足先补中学/大学与技能链路，不得先堆高端办公再补教育。 [工具: audit_city_systems.py][工具: city_growth_check.py][08 分册]
 - **需求与税收/就业联动**：1.7.0f1 修正大城市家庭购买结构造成的商业需求下滑，商店更均匀分摊客源，线上购物在大城的性能也有调整。补丁为可放置的非签名建筑增加承载公司的支持，具体资产按面板核查，商业休闲场所仍受库存和当前来客影响。核商业时单看 `demand.commercial` 不足以判定商铺盈利。将需求、商业休闲图层、商家库存、生产平衡及岗位数据按同一时段比较。[1.7.0f1 免费更新](https://store.steampowered.com/news/app/949230/view/704412002724873322)
 
 ### 4.1 财政与企业问题的诊断顺序
 
-1. **先确认现金压力的来源**。用同存档、同 revision 的 `city_overview.money` 和同一游戏月率的收入、支出、余额与分项。现金下降而月率仍盈余时，先对齐建设、购地图格、偿还本金或借款等一次性变动的时点。经常亏损则定位税基下降、服务/进口支出上升、贷款利息或 DLC 公园净支出，分别报周跑道与必要服务成本。
+1. **先确认现金压力的来源**。用同存档、同 revision 的 `city_overview.money` 和同一游戏月率的收入、支出、余额与分项。现金下降而月率仍盈余时，先对齐建设、购地图格、偿还本金或借款等一次性变动的时点。经常亏损则定位税基下降、服务/进口支出上升、贷款利息或 DLC 公园净支出，分别报周跑道与必要服务成本。每期分两行报：经常性结余（税费收入减服务、维护和利息）和一次性变动（借款、里程碑奖励、建造、购地）。经常性结余为负时，现金上涨不算好转；先压低效支出，再评估加税。 [标准参考: World Bank 88878（2014）第5章、Box 4.21]
 2. **把税基、税率和经营条件分开**。工业生产和销售受投入物资、运输距离及员工匹配影响；商业还要查现有客源和库存。`production.resources[]` 用 `balance` 找供需缺口，并看 `tradable`、`importExport` 与 `stored`，缺量时保留贸易未知。岗位总空缺与分教育等级的空缺同时高时，不能仅凭总体失业低推断技能充足。住宅高租金通知首先反映收入负担，不能从地价格网直接反推出企业租金或利润。[Paradox：Economy & Production](https://www.paradoxinteractive.com/games/cities-skylines-ii/features/economy-production) · [Economy 2.0](https://www.paradoxinteractive.com/games/cities-skylines-ii/news/dev-diary-economy-part-two)
 3. **先对可逆动作做对照**。有欠供、堵车或明示库存短缺，且分类税率未明显变化，先与 07/04/11 修服务或供应条件。某类费率改变后同类别的净收支和就业都恶化，核面板量程与整类暴露，再评审单一小步税率候选。一次性现金下跌而经常盈余的场景先查付款时点和储备，不因余额一项调高税。
 4. **验收时点**。动作后先确认目标类别与实际税率/服务费，记录产生一次性支出的项目和回执；在同口径预算更新后复核实收、月结余、维护费与周跑道。税率/票价干预按本册与脚本冷却，仅在对应观察周期内检查就业、需求、企业告警与相关服务负荷，后置长期结构调整。分项或面板缺证时列待核与阻断范围。
@@ -125,12 +135,12 @@
 
 - 使用地价栅格、租金告警、住宅供应和无家可归数据核对财政措施对片区的影响。地价、租金报表与实际出现的企业成本或居民缴款分开记录；当前合同无独立土地税、短租税或企业租金利润明细。
 - 1.7.0f1 修复土地价值图层里平均地价与地图不一致的问题。复测使用同版本、同片区和同单位，城市平均值与片区网格值分开比较。
-- 公园或旅游项目扩建时，由 05 核住宅供给与高租金受体，由 12 核游客、酒店和分区运营，由 06 核城市预算与财政负担。现实 LVT/ELVT 模型与旅游外溢研究回查 §6 和转换卡。
+- 公园或旅游项目扩建时，由 05 核住宅供给与高租金受体，由 12 核游客、酒店和分区运营，由 06 核城市预算与财政负担。现实 LVT/ELVT 模型与旅游购房研究回查 §6 和转换卡。
 
 ## 6. 离线来源与适用边界
 
-- 实际可用的财政证据是游戏预算、税费、贷款、企业经营面板及当前审计摘要。LVT/ELVT、产业集聚、旅游住房和公交财政研究用于解释因果假设与选择复测指标。
-- 原始税率、模型系数、弹性、回归样本及不同版本的面板数值保存在 [论文阅读笔记](../papers/reading-notes/06-industry-tourism-economy.md) 和 [转换卡](../standards/CS2_CONVERSION_MAP.md)。实操只使用当前工具量程、预算实读和游戏面板。
+- 实际可用的财政证据是游戏预算、税费、贷款、企业经营面板及当前审计摘要。LVT/ELVT、产业集聚、旅游住房、企业税和公交财政研究只用于提出假设、选择复测指标。财政法规和指南提供流程与复核线，不改变脚本判定。
+- 原始税率、模型系数、弹性、回归样本及不同版本的面板数值保存在 [论文阅读笔记](../papers/reading-notes/06-industry-tourism-economy.md)、[2026-12 论文笔记](../papers/reading-notes/2026-12-economy-industry.md)、[2026-12 法规笔记](../standards/reading-notes/2026-12-economy-industry.md) 和 [转换卡](../standards/CS2_CONVERSION_MAP.md)。实操只使用当前工具量程、预算实读和游戏面板。
 
 ## 7. 提案卡字段与跨局联动
 
@@ -138,9 +148,9 @@
 
 - `[依据]` 本分册条款与工具脚本（含 identity：`save_id`/`run_id`/`synthetic`/`revision`）；引用摘要与脚本输出，不粘贴原始大 JSON。 [工具: run_audit.py]
 - `[模式]` 当前模式（`finite`/`unlimited`）与来源（`logs/save-profile.json`/人工确认）；未锁定标 `UNOBSERVABLE_MANUAL_CHECK` 不出财政建议。 [工具: detect_game_mode.py]
-- `[财政诊断]` `money`、月收入/支出/结余、OPEX%、维护费%（注明 `maintenance_known`/blind）、周跑道、贷款本金、日利息与额度（`dailyPayment`/`creditworthiness`）、游戏面板月利息（缺失标 `UNOBSERVABLE_MANUAL_CHECK`）、服务预算高预算低效率项、地图格 `ownedTiles/permitsRemaining/upkeepEnabled`。 [工具: city_growth_check.py][工具: audit_city_systems.py]
+- `[财政诊断]` `money`、月收入/支出/结余、OPEX%、维护费%（注明 `maintenance_known`/blind）、周跑道、贷款本金、日利息与额度（`dailyPayment`/`creditworthiness`）、游戏面板月利息（缺失标 `UNOBSERVABLE_MANUAL_CHECK`）、服务预算高预算低效率项、地图格 `ownedTiles/permitsRemaining/upkeepEnabled`；经常性结余与一次性变动分两行。拟借款时另列用途、利息来源、还本时点和月利息占月收入比例。 [工具: city_growth_check.py][工具: audit_city_systems.py]
 - `[税费/费用]` 当前税率、`allowedRange`/`stalenessWarning`、拟调整入口、完整受影响类别、净财政估算、数据时点及人工复核状态。高租金、企业利润或失业作为观测线索单独记录。服务费如属提案范围，另列当前面板及 `sliderRange`。
-- `[补贴/票价]` 负税率/服务预算/线路票价与频次方案；是否涉及 D-T 联审（道路扩容与公交服务/票价/补贴/预算同包）；是否属 2 月冷却范围。 [论文概念: D-T 2014/2016][工具: forecast_trends.py]
+- `[补贴/票价]` 负税率/服务预算/线路票价与频次方案；是否涉及 D-T 联审（道路扩容与公交服务/票价/补贴/预算同包）；是否属 2 月冷却范围。 [论文概念: Zhang 2014; Wang 2017][工具: forecast_trends.py]
 - `[冷却与回滚]` 拟写入 `timeseries.interventions` 的类型/月份、基准槽与回滚槽、受影响指标（`cash`/`land_value_index`/`high_rent_pct`/`elementary_saturation_pct`）与复测时点。 [工具: forecast_trends.py]
 - `[冲突仲裁]` 冲突 T 级（T0–T5 裁决依据）与受影响分册；`[风险/审批]` T0 人类审批项、`[人工接管]` 项、`UNOBSERVABLE_MANUAL_CHECK` 项与面板读数/截图留存；未批不出施工单。 [人工接管]
 - `[施工/回执]` 批复后仅由主控派 `builder-ops` 持 `work-order.lock` 施工；回执 ≤15 行含 `wo_id`、`revision`、实际税率/预算/费用/票价或购格动作、现金/OPEX/服务预算变化、失败/熔断与已更新 `logs/city-log.md`/`logs/spatial-registry.json`；主控复测，不把提案目标当交付。 [工具: work_order_lock.py][人工接管]
@@ -149,16 +159,16 @@
 
 | 联动局 | 触发条件（06 侧） | 06 输出/联审要求 | 溯源 |
 |---|---|---|---|
-| 01 路网 | 新增/改线主干路、外环高速、立交，或提出道路扩容影响公交客流/地价 | 先交财政余量、OPEX 与公交补贴/票价/预算同包评估（D-T 概念）；01 做路网容量/交通体检/TIA，v/c 盲区标 UNOBSERVABLE 人工查道路面板；扩容后复测 `traffic` 与公交使用/服务，恶化则回滚或补运力 | [论文概念: D-T 2014/2016][工具: city_growth_check.py][人工接管] |
-| 02 轨交/公交 | 票价调整、零票价/低票价、补贴、满载 >90%、冷门线缩编、新地铁/轻轨/有轨预算 | 移交票价/补贴方案与 OPEX 影响；`finite` 轨道纪律按 02 册人口/OPEX 门槛，`OPEX/收入 >85%` 不新建地铁/有轨；调票价 2 月、新轨交 3 月冷却；低票价/免票须同步加车扩站，低票价不当无限运能 | [工具: forecast_trends.py][02 分册] |
+| 01 路网 | 新增/改线主干路、外环高速、立交，或提出道路扩容影响公交客流/地价 | 先交财政余量、OPEX 与公交补贴/票价/预算同包评估（D-T 概念）；01 做路网容量/交通体检/TIA，v/c 盲区标 UNOBSERVABLE 人工查道路面板；扩容后复测 `traffic` 与公交使用/服务，恶化则回滚或补运力 | [论文概念: Zhang 2014; Wang 2017][工具: city_growth_check.py][人工接管] |
+| 02 轨交/公交 | 票价调整、零票价/低票价、补贴、满载 >90%、冷门线缩编、新地铁/轻轨/有轨预算 | 移交票价/补贴方案与 OPEX 影响；`finite` 轨道纪律按 02 §4.2（客流与候车证据、OPEX 和现金，没有人口门槛），`OPEX/收入 >85%` 不新建地铁/有轨；调票价 2 月、新轨交 3 月冷却；低票价/免票须同步加车扩站，低票价不当无限运能 | [工具: forecast_trends.py][02 分册] |
 | 04 货运/港口陆侧 | 进口依赖 >50%/>75%、资源枯竭后重构货运走廊、仓储/货运铁路/货运站投资 | 06 交进口依赖风险（精确或代理状态）、财政补贴/税基影响与货运走廊预算；货运路由/重卡禁行/站场选址由 04 与 11 主导；外部运价梯度/仓储细节归 04/11，不写成精确费率阈值 | [工具: audit_city_systems.py][11/04 分册] |
-| 05 用地/住房 | 高租金/地价预警、`HIGH_RENT_LOW_PROFIT_CLUSTER`、无家可归上升、拟调土地/住房相关税费或补贴 | 05 主责住房供给/小地块/地价防火墙/TIA；06 提供允许范围内税率/服务费/补贴组合与冷却提醒；分类税率方案先核对受影响类别及净财政影响；政策后复测 `land_value_index`/`high_rent_pct`/无家可归 | [论文概念: LVT 2024; Tourism 2024][工具: forecast_trends.py][05 分册] |
+| 05 用地/住房 | 高租金/地价预警、`HIGH_RENT_LOW_PROFIT_CLUSTER`、无家可归上升、拟调土地/住房相关税费或补贴 | 05 主责住房供给/小地块/地价与租金监测/TIA；06 提供允许范围内税率/服务费/补贴组合与冷却提醒；分类税率方案先核对受影响类别及净财政影响；政策后复测 `land_value_index`/`high_rent_pct`/无家可归 | [论文概念: Walker 2024 Land 模拟模型][规划纪律][工具: forecast_trends.py][05 分册] |
 | 07 市政生命线 | 水/电/污水/垃圾负载 80%/85%/95%、utility critical、拟调电/水/垃圾服务费或服务预算 | 07 主责容量与 T1；06 核 OPEX/服务预算与费用 `sliderRange`；utility critical 时冻结新增住宅/工业分区；T1 民生扩容不因现金红线冻结；不得削减水/电/医疗/消防/垃圾最低服务预算凑盈余 | [工具: city_growth_check.py][07 分册] |
 | 08 教育/医疗/福祉 | 拟调教育/医疗/福祉预算、学校干预、办公需求与高学历不足、失业/技能错配、无家可归福利兜底 | 08 主责教育/医疗/福祉容量与覆盖；06 核 OPEX 与服务预算绩效（不替 08 判学位绿灯）；学校干预 6 月冷却（`elementary_saturation_pct`）；高学历不足先补教育链路再扩办公 | [工具: forecast_trends.py][08 分册] |
 | 09 生态/污染 | 拟上高污染产业/高级工业污染治理、生态价值保护/修复补贴、污染 T1 红线 | 09 主责污染/生态/噪声缓冲；高级工业污染治理须先核垃圾处理余量（07/11）；06 只核财政成本与生态价值概念（ELVT 不作税率公式）；污染 T1 指标出 `T1_REDLINE_OVERRIDE` 立即处置 | [机制: cities2-kb Policies][论文概念: ELVT 2024][09 分册] |
 | 10 设计/政策/大项目 | `gridmaps.landValue` 片区诊断、分类财政政策联审、大型地标、滨水与天际线项目 | 10 根据 `aesthetic_redlines` 复核风貌并组织 T0 审批；06 核分类政策的影响范围与净财政影响，以及项目建造费、维护费与现金流。地价栅格用于方案比较。大型项目保留基准档和 2D 视觉复核。 | [工具: source_contract.py][10 分册] |
 | 11 产业/资源/供应链 | 产业扩区、进口依赖、资源枯竭 <25%/<10%、工业资源分类和住宅教育等级税率复核、产业税基与转型预算 | 11 主责资源/生产链/供应链/布局；06 主责税率、负税补贴、预算与 OPEX；枯竭预警触发财政转型与税基多元化；工业资源税率作用于该资源类别的符合企业；复核分类净收支与就业 | [工具: audit_city_systems.py][11 分册] |
-| 12 旅游/休闲 | 旅游/酒店/景点扩张、Park Adventures 门票/公园经营、旅游地价/租金外溢、旅游补贴/票价、大型旅游项目 | 12 主责旅游/酒店/景点/营收与承载；06 核预算/OPEX/补贴/服务费与冷却，不长期补贴空置设施；旅游升温伴随地价/租金/无家可归恶化时联 05/06 控地价、增住宅供给；Park Adventures 门票/员工/维护细节归 12 | [论文概念: Tourism 2024][工具: forecast_trends.py][12 分册] |
+| 12 旅游/休闲 | 旅游/酒店/景点扩张、Park Adventures 门票/公园经营、旅游地价/租金外溢、旅游补贴/票价、大型旅游项目 | 12 主责旅游/酒店/景点/营收与承载；06 核预算/OPEX/补贴/服务费与冷却，不长期补贴空置设施；旅游升温伴随地价、租金或无家可归恶化时，与 05 联动控地价、增住宅供给（项目口径；克罗地亚市镇研究只涉及购房购地，没有检验租金和无家可归）；Park Adventures 门票/员工/维护细节归 12 | [论文概念: Barbić 2024 Economies][规划纪律][工具: forecast_trends.py][12 分册] |
 | 14 航空/水运 | 机场/港口/轮渡 CAPEX/OPEX、外部服务进口、进出口与旅游/货运对税基影响 | 14 主责选址/岸线/航道/噪声/集疏运；06 核大型项目建造/维护费、现金跑道与 OPEX 余量，T0 未批不出方案；`Import City Services` 等外部服务费用按人口规模计，不写精确外部运价/服务贸易价 | [机制: cities2-kb v1.1.5][人工接管][14 分册] |
 
 ## 8. Anti-Patterns（严禁 → 连锁后果 → 正确替代）
@@ -168,10 +178,11 @@
 | 未锁定 `finite`/`unlimited` 就做财政或分区放行 | finite 误用骨架先行导致 OPEX >100% 与破产；unlimited 误用冻结错失骨架窗口 | 先锁定模式画像；未知标 `UNOBSERVABLE_MANUAL_CHECK` 并请人类查选项/难度面板后再分流。 [工具: detect_game_mode.py][人工接管] |
 | 现金 <100,000 或跑道 <8 周仍上地铁/地标/大学大医院 | 维护费/收入 >35%–50%、跑道 <4 周触发破产倒计时 | 冻结高 OPEX 大项目，只做 T1 水/电/垃圾/医疗扩容与低成本分期；T1 例外须写明。 [工具: city_growth_check.py] |
 | `OPEX/收入 >85%` 仍买新地图格或飞地跳建 | 地图格维护费与贷款月利息吞噬预算、未开发购地空转 | 只买与已建区相邻且 1–2 期内可开发地块并附时序；`OPEX/收入 >85%` 禁止购新地；先核 `upkeepCostMultiplier` 与许可。 [机制: cities2-kb Map tiles][规划纪律] |
+| 借款填补月结余亏空，或借钱建地标、景观和主题公园 | 月利息长期占用预算，本金没有归还来源 | 按 §3.3 写明用途、利息来源和还本时点；先压低效支出，地标和景观用盈余建。 [标准参考: 预算法（2018）第三十五条][规划纪律] |
 | 把缺失维护费/企业利润/进口占比/税率快照当 0 或绿灯 | 误判预算健康与本地闭环、拒绝必要补贴或掩盖高价进口/过期税率 | 标 `UNOBSERVABLE_MANUAL_CHECK` + 面板提示（预算/服务预算、经济/企业、生产/进口、税率面板）；代理只作预警；带 `stalenessWarning` 先人工复核。 [工具: source_contract.py][人工接管] |
 | 把企业规模、租金或单店经营状况当成税率筛选项 | 误把全类税率调整估成少数企业受益，漏算净财政影响 | 企业风险单列。拟调税须核游戏面板可用类别、整类影响、预计净收支和回检指标，再进入审批。 |
-| 把 LVT/ELVT 当成游戏可直接设定的税种或对全部住房/改良普加税 | 抑制改良与供给、误解机制；忽略绿色绅士化与地价上涨挤出原住民 | 只作概念：税土地非改良、抑投机促内填；与增加住房/商业用地供给、小地块/紧凑分区、05 地价防火墙/保障房、08 福利兜底联动；政策后复测地价/租金/无家可归。 [论文概念: Walker et al. 2024][05/08 分册] |
-| 把“修路”孤立评价，或公路扩容后顺势给公交减车/提价保盈亏 | D-T 式双输：小汽车更堵、公交客流与服务双降、财政支出效益恶化 | 01/02/06 把道路扩容与公交服务/票价/补贴/预算同包评估；保留/加密公交、必要时补贴兜底；低票价+高频+路权组合；扩容后复测，恶化回滚或补运力。 [论文概念: D-T 2014/2016] |
+| 把 LVT/ELVT 当成游戏可直接设定的税种或对全部住房/改良普加税 | 抑制改良与供给、误解机制；忽略绿色绅士化与地价上涨挤出原住民 | 只作概念：税土地非改良、抑投机促内填；与增加住房/商业用地供给、小地块/紧凑分区、05 可负担住房供给与地价监测、08 福利兜底联动；政策后复测地价/租金/无家可归。 [论文概念: Walker 2024 Land 模拟模型][规划纪律][05/08 分册] |
+| 把“修路”孤立评价，或公路扩容后顺势给公交减车/提价保盈亏 | D-T 式双输：小汽车更堵、公交客流与服务双降、财政支出效益恶化 | 01/02/06 把道路扩容与公交服务/票价/补贴/预算同包评估；保留/加密公交、必要时补贴兜底；低票价+高频+路权组合；扩容后复测，恶化回滚或补运力。 [论文概念: Zhang 2014; Wang 2017] |
 | 为凑盈余拉满服务费或削减水/电/医疗/消防/垃圾最低预算 | 居民福祉/健康下降、公司效率下降、T1 风险上升，长期税基受损 | 先精简/合并低效重复设施与空置高 OPEX 资产，按服务预算绩效与 `sliderRange`/`allowedRange` 适度调整；T1 生命线预算不击穿。 [机制: cities2-kb services][工具: source_contract.py] |
 | 冷却期内因短期波动反复调税/改票价/撤线或加税减税震荡 | 政策震荡、预测失真、不可逆回滚、企业/居民预期受损 | 把干预写入 `timeseries.interventions`，冷却期标 `IN_COOLDOWN`/`rollback_blocked=true` 不反向微调；仅 T1 红线允许 `T1_REDLINE_OVERRIDE` 立即处置。 [工具: forecast_trends.py] |
 | 用无限金钱放任高租金、失业、进口依赖与公交满载 | 微观失衡累积成绅士化、技能错配、站台爆满与税基空心化 | unlimited 仍保留微观告警：按可核实类别评估税率 + 住房/商业用地供给 + 低票价/免票且满载 >90% 先加车；不放弃服务预算绩效。 [工具: audit_city_systems.py][工具: city_growth_check.py] |
@@ -192,13 +203,11 @@
 
 ## 10. 来源与复核记录
 
-- **来源与阅读状态**：本册依据 `AGENTS.md` §7、`docs/manual/INDEX.md`、`docs/standards/COLLATION_RULES.md`、`docs/standards/CS2_CONVERSION_MAP.md`、`docs/standards/TAXONOMY_REVIEW.md`、`docs/research/cs2-simulation-inventory.md`、`docs/capability-truth-matrix.md`；论文阅读笔记为 `docs/papers/reading-notes/06-industry-tourism-economy.md`（选题 08/20/27/51/56，笔记记录 121/121 页覆盖）、`docs/papers/reading-notes/05-landuse-housing-commuting.md`（用地/地价/住房接口）、`docs/papers/reading-notes/04-transit-active-tod.md`（#10/#35 D-T 与公交补贴，186/186 页覆盖）；标准阅读笔记 `docs/standards/reading-notes/05-landuse-housing-tia.md`。本册不直接引用 GB 国标税率条文。
-- **机制/工具依据**：`scripts/source_contract.py`、`scripts/detect_game_mode.py`、`scripts/city_growth_check.py`、`scripts/audit_city_systems.py`、`scripts/forecast_trends.py`、`scripts/run_audit.py`、`scripts/validate_snapshot_schema.py`、`scripts/work_order_lock.py`、`scripts/render_dashboard.py`；所有阈值、阻断码与字段名以当前脚本为准，不一致立即回写本册并重跑回归。
-- **台账与转换卡**：`READING_LEDGER.json` 论文 #27/#51/#56/#20 与 D-T #10/#35 等 `full_read=complete`；转换卡已登记于 `docs/standards/CS2_CONVERSION_MAP.md` §3.3/§6（LVT/ELVT、旅游—住房—土地、产业集聚、资源型城市、D-T/补贴概念），不移植模型系数/税率/回归数值。
-- **独立 `redteam-auditor` 五维复核与封板记录**：
-  1. **溯源防幻觉**：核对每条机制/阈值与 `cities2-kb`、`cs2-simulation-inventory.md`、阅读笔记一致；确认未把旧 Wiki 快照数值（政府补贴、服务费弹性、贷款利息/上限、City Hall/Central Bank 百分比、地图格 5%→25%）写成当前硬规则；确认 LVT/ELVT/旅游/D-T/集聚/资源城市仅作概念且数值已列入 §6。
-  2. **引擎/MCP 能力边界**：核对字段名（`cs2_budget`、`cs2_get_taxes`、`cs2_get_fees`、`cs2_get_loan`、`cs2_tiles_info`、`cs2_service_budgets`、`cs2_demand`、`cs2_labor`、`cs2_production`）与盲区分类；确认无 CS2 原生 LVT/ELVT/空置税/短租税/分离税率/自动政府补贴被写成游戏机制；确认盲区全部 `UNOBSERVABLE_MANUAL_CHECK`、无按 0 报正常。
-  3. **跨分册冲突压测**：检查本册与 05（住房/租金/无家可归/地价防火墙/TIA）、11（供应链/资源/枯竭）、12（旅游/酒店/Park Adventures/承载）、02（轨道财政/票价）、07（市政容量/服务费）、08（教育/医疗/福祉 OPEX）、01/04/09/10/14 的边界是否一致；确认高租金两套阈值（≥40%/利润≤0 集群 vs ≥35%/投诉≥5）未混改、D-T 未越界写成 02 服务硬阈值。
-  4. **Doc-Code Parity**：逐项比对 `city_growth_check.py`（reserve=100000、cash_ok、OPEX 70/85/100、维护费 35/50、RCI ≥60、utility 80/85/95、高租金 ≥35% 或投诉 ≥5、失业 ≥10%）、`audit_city_systems.py`（OPEX >85/>100、维护费 >35、进口 >50/>75、高租金集群 ≥40%/利润≤0/同片区 ≥3 家/前 4 片区）、`forecast_trends.py`（DEFAULT_TH: land_value_index>150、high_rent_pct>35、cash<0 等；冷却 2/3/6 月与 `IN_COOLDOWN`/`T1_REDLINE_OVERRIDE`）以及 `source_contract.py` 盲区 id/字段名，任何漂移须回写手册并重测。
-  5. **轻量模型可执行性**：验证 20 行提案卡字段、§3.4 复核顺序、§7.2 联动表、§8 Anti-Patterns、§9 冷启动表在只读摘要下可执行且无歧义；确认日常无需通读 `docs/standards/`/`docs/papers/` 原文即可依据静态分册与 `cities2-kb` 单次精准查询工作。
-- **复核状态**：2026-12-20 的版本通过独立五维复核并封板。本次财政口径修订待独立验收。
+阅读程度按 `docs/standards/READING_LEDGER.json`：全读指有关章节读完，选读指只读了支撑本册的章节。
+
+- **法规与指南**：预算法（2018）、国务院令第712号《政府投资条例》、国办发〔2024〕52号、国家发展改革委与住房城乡建设部令第46号（2021）全读；World Bank 88878（2014）《Municipal Finances》选读，本册只用第 4 至第 7 章的相关段落。本册不引用 GB 国标条文。
+- **论文，全读**：Kleven 等 2020 JEP（接受稿）；曹友斌、郭峰 2025 中国工业经济。参考文献和英文摘要为扫读。
+- **论文，选读**：Giroud & Rauh 2019 JPE（2017 年 12 月工作稿）；Lu & Tao 2008 MPRA 工作稿第 6597 号；Barbić 2024 Economies；Walker 2024 Land；Zhang 2014 TR-A 与 Wang 2017 TR-A（均为作者接受稿）。后五篇读的主要是结论部分，只用来说明方向，不支撑数值规则。
+- **机制与工具**：本机百科 `loans`、`taxation`、`maptiles`、`milestones` 等条目；`scripts/source_contract.py`、`detect_game_mode.py`、`city_growth_check.py`、`audit_city_systems.py`、`forecast_trends.py`、`run_audit.py`、`validate_snapshot_schema.py`、`work_order_lock.py`、`render_dashboard.py`。阈值、阻断码与字段名以当前脚本为准，不一致时回写本册并重跑回归。
+- **转换登记**：`docs/standards/CS2_CONVERSION_MAP.md`；机制清单见 `docs/research/cs2-simulation-inventory.md` 和 `docs/capability-truth-matrix.md`。模型系数、弹性和回归数值不作游戏参数。
+- **复核状态**：2026-12-20 的版本通过独立五维复核并封板；其后的财政口径和来源修订须按 `AGENTS.md` §7 重新验收。

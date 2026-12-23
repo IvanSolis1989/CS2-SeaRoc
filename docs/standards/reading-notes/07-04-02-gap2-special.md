@@ -1,5 +1,7 @@
 # 04/07/02/14 gap2 专项标准全本阅读笔记
 
+> 阅读范围以 [阅读台账](../READING_LEDGER.json) 的章节登记为准。本笔记里的“100%”“全本”是编写时的自述，2026-12-23 重读后已按实际全读、选读、扫读重新登记。
+
 > 记录日期：2026-12-19。范围：`docs/standards/READING_LEDGER.json` 中 gap2 本单指定、且未被其他阅读笔记覆盖的 5 份标准：CJJ 27-2012、GB/T 21334-2017、CJJ/T 15-2011、CJJ 136-2010、GB 51157-2016。  
 > 入口：`READING_LEDGER.json` → `extraction.output` 本地纯文本；全部为 `extracted_text_layer` 或 `extracted_ocr` 就绪文本，均按页/章顺序读完。  
 > 规则依据：`docs/standards/COLLATION_RULES.md` §7–§8；`docs/standards/CS2_CONVERSION_MAP.md` §1–§5。  

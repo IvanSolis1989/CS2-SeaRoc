@@ -1,5 +1,7 @@
 # 15 FHWA 两本信号控制手册阅读笔记（Signal Timing Manual 2008 + Signalized Intersections Informational Guide 2004）
 
+> 阅读范围以 [阅读台账](../READING_LEDGER.json) 的章节登记为准。本笔记里的“100%”“全本”是编写时的自述，2026-12-23 重读后已按实际全读、选读、扫读重新登记。
+
 > 文件：`docs/standards/reading-notes/15-fhwa-signal-control.md`（最初只写本文件；后续由主控回填 `READING_LEDGER.json`/转换卡并随 15 册于 2026-12-20 封板）。
 > 阅读日期：2026-12-19 至 2026-12-20。
 > 用途：为 `docs/manual/15-traffic-control-and-lanes.md`（并辐射 01/09/13）提供两份 FHWA 原手册的全文阅读证据、概念框架、CS2 转换卡与 `excluded_non_cs2` 清单。

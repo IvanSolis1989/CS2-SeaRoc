@@ -1,5 +1,7 @@
 # 用地 / 住房 / TIA 标准阅读笔记（05 分册资料包）
 
+> 阅读范围以 [阅读台账](../READING_LEDGER.json) 的章节登记为准。本笔记里的“100%”“全本”是编写时的自述，2026-12-23 重读后已按实际全读、选读、扫读重新登记。
+
 > 任务：通读用地/住房/TIA 相关标准并写派生笔记；仅写入本文件，未改动 `docs/manual/`、`READING_LEDGER.json`、`scripts/`、配置或 git。
 > 日期：2026-12-19（补读更新：`READING_LEDGER.json` 刷新后，TD/T 1065-2021 已为 `extracted_ocr`，本次完成 13/13 页补读并追加 §5）。范围：GB 50137-2011、GB 50180-2018（OCR）、GB/T 51328-2018（OCR）、CJJ/T 141-2010、TD/T 1065-2021（OCR，已补读）、自然资发〔2023〕234号。
 > 入口：`docs/standards/READING_LEDGER.json` → `extraction.output`（`docs/standards/_extracted/*.txt`）。规则依据：`COLLATION_RULES.md`、`CS2_CONVERSION_MAP.md`。

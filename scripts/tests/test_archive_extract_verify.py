@@ -59,6 +59,17 @@ class ArchiveVerifyTests(unittest.TestCase):
             with patch.multiple(archive, ROOT=root, STD_DIR=root, LEDGER=ledger), \
                     patch.object(sys, "argv", ["archive_extract", "--verify"]):
                 self.assertEqual(archive.main(), 0)
+                rows = json.loads(ledger.read_text(encoding="utf-8"))
+                read = rows["standards"]["sample"]["full_read"]
+                for change, code in (
+                    ({"status": "selective"}, 1),  # 选读却没写哪些章没读
+                    ({"status": "selective", "not_full": ["附录"]}, 0),
+                    ({"status": "pending"}, 1),
+                    ({"status": "complete"}, 0),
+                ):
+                    rows["standards"]["sample"]["full_read"] = {"note_files": read["note_files"], **change}
+                    ledger.write_text(json.dumps(rows), encoding="utf-8")
+                    self.assertEqual(archive.main(), code, change)
                 source.write_bytes(b"abd")
                 self.assertEqual(archive.main(), 1)
                 source.unlink()

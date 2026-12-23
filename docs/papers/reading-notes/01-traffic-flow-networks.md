@@ -1,5 +1,7 @@
 # 01 交通流、网络均衡与路网韧性论文阅读笔记
 
+> 阅读范围以 [阅读台账](../../standards/READING_LEDGER.json) 的章节登记为准。本笔记里的“100%”“全本”是编写时的自述，2026-12-23 重读后已按实际全读、选读、扫读重新登记。
+
 > 范围：`docs/papers/sources.json` 顺序编号 **01、07、14、15、22、30、34、38**，共 8 篇。
 > 入口：按 `sources.json` 的 `target_file` 取 stem，顺序读取 `docs/papers/_extracted/<stem>.txt` 的 `[PAGE n/N]` 分段文本；8 篇提取文本均存在，无缺失、无 OCR pending。
 > 口径：**1 格 = 8 m**；只记录概念、机制映射、反模式与旧手册纠偏建议，**不改**手册、台账、脚本、配置或 git。本笔记中的数字均为论文情景参数或实证统计，**严禁直接写成 CS2 游戏硬指标/阈值/公式字段**；入册前仍须按 `docs/standards/COLLATION_RULES.md` 完成转换卡并过独立红队审计。

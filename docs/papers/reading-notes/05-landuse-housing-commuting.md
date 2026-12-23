@@ -1,5 +1,7 @@
 # 05 用地、住房与通勤：论文概念阅读笔记（5 篇）
 
+> 阅读范围以 [阅读台账](../../standards/READING_LEDGER.json) 的章节登记为准。本笔记里的“100%”“全本”是编写时的自述，2026-12-23 重读后已按实际全读、选读、扫读重新登记。
+
 > 范围：本文件是 `docs/papers/reading-notes/05-landuse-housing-commuting.md` 的阅读笔记。按任务边界，**未修改** `docs/manual/`、`docs/standards/READING_LEDGER.json`、`docs/standards/CS2_CONVERSION_MAP.md`、`scripts/`、配置或 git。
 > 入口与证据：`docs/papers/sources.json`（1-based 顺序）→ `docs/papers/_extracted/<stem>.txt`。5 篇均从头到尾逐页顺序通读（含封面/目录、正文、结论、参考文献、图表页与空白背页）；文内页号均为 `_extracted` 中的 **PDF 顺序页**，括号内附期刊/报告页码。
 > 定性标签：`[机制]` = 以 `cities2-kb`/快照字段为准的 CS2 实际模拟机制；`[工具:T4]` = 项目脚本/手册常量（不是论文或国标）；`[空间换算]` = 按 1 格 = 8 m 的尺度换算；`[概念参考]` = 仅作概念/规划原则，**不可当硬阈值**；`[排除]` = `excluded_non_cs2`，不进入手册正文或脚本规则。

@@ -7,6 +7,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 
+import archive_extract  # noqa: E402
 import sync_agents  # noqa: E402
 
 
@@ -28,8 +29,10 @@ class DocsParityTests(unittest.TestCase):
                 if ex.get("status") in ("needs_ocr", "error", "missing_file", "pending", "unsupported"):
                     bad.append(f"{key}: extraction status {ex.get('status')}")
                 fr = row.get("full_read") or {}
-                if fr.get("status") != "complete" or fr.get("percent") != 100:
+                if fr.get("status") not in archive_extract.READ_STATUSES or not 0 <= fr.get("percent", -1) <= 100:
                     bad.append(f"{key}: full_read={fr.get('status')} pct={fr.get('percent')}")
+                elif fr["status"] != "complete" and not fr.get("not_full"):
+                    bad.append(f"{key}: {fr['status']} without the chapters not read in full")
                 for nf in fr.get("note_files") or []:
                     if not (REPO / nf).is_file():
                         bad.append(f"{key}: missing note {nf}")
@@ -68,13 +71,13 @@ class DocsParityTests(unittest.TestCase):
     def test_paper_manifest_misfiled_archive_cleaned_and_gap_recorded(self):
         pman = json.loads((REPO / "docs/papers/sources.json").read_text(encoding="utf-8"))
         papers = pman.get("papers") or []
-        self.assertEqual(len(papers), 66)
+        self.assertGreaterEqual(len(papers), 66)
         self.assertFalse(any("Freight_Macroscopic_Fundamental_Diagram_1" in str(e.get("target_file") or "") for e in papers))
         self.assertFalse(any(e.get("mismatch_note") for e in papers))
         self.assertTrue(any(e.get("target_file") == "docs/papers/Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf" for e in papers))
         self.assertTrue(any("Freight" in str(g.get("topic") or "") for g in (pman.get("known_gaps") or [])))
         ledger = json.loads((REPO / "docs/standards/READING_LEDGER.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(ledger.get("papers") or {}), 66)
+        self.assertEqual(set(ledger.get("papers") or {}), {p["target_file"] for p in papers})
         self.assertFalse(any("Freight_Macroscopic_Fundamental_Diagram_1" in k for k in (ledger.get("papers") or {})))
         law = [p for p in papers if p.get("doi") == "10.1109/WSC60868.2023.10407847"]
         self.assertEqual(len(law), 1)

@@ -1,9 +1,9 @@
 # 规划院手册总路由 INDEX
 
 > 当前审核状态：**DRAFT / 五维复核及离线回归通过，待实机验收**。范围为本机 Steam build `26983845`（1.7.0f1）。见 [逐册五维复核与实机清单](../../logs/manual-audit-report.md#build-26983845-five-dimension-audit)、[本机版本证据](../research/cs2-build-26983845.md) 和 [原文档案复核](../standards/ARCHIVE_REVIEW.md)。实机验收及封板由市长另行裁定。
-> 历史审核状态：**AUDITED / 已封板**。2026-12-20 人类市长批准上一离线版本，独立 `redteam-auditor` 当时报告 P0=0、P1=0。原批准和剩余披露见 `logs/manual-audit-report.md`。全本阅读台账和转换卡仍在 `docs/standards/`。
+> 历史审核状态：**AUDITED / 已封板**。2026-12-20 人类市长批准上一离线版本，独立 `redteam-auditor` 当时报告 P0=0、P1=0。原批准和剩余披露见 `logs/manual-audit-report.md`。阅读台账和转换卡在 `docs/standards/`。
 > 加载纪律：严禁通读全部分册；先查本页，按工种仅加载 1–2 本对应分册。1 格 = 8 m，最大可生长地块 6×6 格。[机制: cities2-kb]
-> **CS2 适配铁律（固化）**：手册只写 CS2 真正模拟、能对应游戏面板/快照字段/`scripts/` 工具的机制、规则与概念；CS2 不模拟的现实工程/施工/设备/无字段指标（管道埋深、配筋、压实度、消防水压、dB(A) 直判、L/(人·d) 等）**不得写入手册**。标准/论文入册前必须先按 `docs/standards/COLLATION_RULES.md` 完成全本阅读台账（`READING_LEDGER.json`）与转换卡（`CS2_CONVERSION_MAP.md`）；无法转换的标 `excluded_non_cs2` / `参考概念`。
+> **CS2 适配铁律（固化）**：手册只写 CS2 真正模拟、能对应游戏面板/快照字段/`scripts/` 工具的机制、规则与概念；CS2 不模拟的现实工程/施工/设备/无字段指标（管道埋深、配筋、压实度、消防水压、dB(A) 直判、L/(人·d) 等）**不得写入手册**。标准/论文入册前必须先按 `docs/standards/COLLATION_RULES.md` 读完条款所在章节并登记阅读台账（`READING_LEDGER.json`），再完成转换卡（`CS2_CONVERSION_MAP.md`）；无法转换的标 `excluded_non_cs2` / `参考概念`。
 > 行限政策（软区间）：分册建议 **200–500 行**，仅作编写建议、不是硬门禁；**严禁为凑行数截断句子或砍关键阈值**，内容与阈值完整性优先于篇幅。
 > 档案库定位：`docs/standards/` 与 `docs/papers/` 是离线编纂与红队溯源档案库，仅用于离线编纂、红队复核或人类市长明确要求溯源时查证；日常建城 15 个规划局**默认直接依据各自静态缓存分册（01–15）决策**，不主动 Grep/Glob/通读原文标准或论文，避免延迟与上下文污染。
 
@@ -41,7 +41,7 @@
 |---|---|---|
 | T0 | 人类市长审批的安全/红线/美学命令 | 拆改、滨水留白、水坝/海岸 `[人工审定]` 一票否决 |
 | T1 | 硬性安全与生命线底线 | 40 MW/冬季电力/给排流向/防灾/污染红线优先于任何开发 |
-| T2 | 上位国标强制条文（经 CS2 转换卡） | CJJ 37/GB 50647 交叉口组织、GB 50180 公共设施、GB 3096 声环境退界概念 |
+| T2 | 已转换的国标与行标规则（经 CS2 转换卡，数值只作标准参考） | CJJ 37/GB 50647 交叉口组织、GB 50180 公共设施、GB 3096 声环境退界概念 |
 | T3 | 双轨模式纪律 | finite 现金流/OPEX；unlimited 骨架先行+微观健康 |
 | T4 | 本手册分册专项阈值/工具常量/论文结论 | 脚本常量与转换后的游戏内阈值（不一致以脚本常量为准并回写手册） |
 | T5 | 效率与体验优化 | 舒适度/美观/成本优化建议，冲突时让位 T0–T4 |
@@ -64,6 +64,6 @@
 - 几何保真：道路中心线仅端点时标 `road_centerline_geometry=ENDPOINTS_ONLY/UNOBSERVABLE`，弦线不得用于曲线几何/噪声/穿区/视觉绿灯，必须人工截图复核；人工改动后按新 revision 全量重扫并作废旧空间项。
 - 施工后必须更新 `logs/spatial-registry.json` 与 `logs/work-order-state.json`，并出 `logs/maps/` 2D 审计图。
 
-## 资料整理与全本阅读入口
+## 资料整理与阅读登记入口
 - 资料整理规则：`docs/standards/COLLATION_RULES.md`；完整原文清单/哈希：`docs/standards/sources.json` 与 `docs/standards/README.md`；扫描件旋转/纠偏/OCR 与 HTML 内嵌图表转写：`scripts/archive_ocr.py`、`docs/standards/_ocr/`、`docs/standards/_html_assets/`（本地派生，Git 忽略）。
-- 分类复核：`docs/standards/TAXONOMY_REVIEW.md`；转换卡：`docs/standards/CS2_CONVERSION_MAP.md`；全本阅读台账：`docs/standards/READING_LEDGER.json`（80 条非缺口标准条目 + 65 篇论文 `full_read=complete`）。
+- 分类复核：`docs/standards/TAXONOMY_REVIEW.md`；转换卡：`docs/standards/CS2_CONVERSION_MAP.md`；阅读台账：`docs/standards/READING_LEDGER.json`（按章节登记全读、选读、扫读，并列出没有全读的章节）。手册条款的来源分三类：标准和法规、论文、游戏机制与项目脚本；国标数值只作标准参考，不是游戏硬红线。

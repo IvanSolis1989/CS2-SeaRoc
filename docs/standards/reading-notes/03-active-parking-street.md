@@ -1,5 +1,7 @@
 # 慢行 / 停车 / 街道设计阅读笔记（03-active-parking-agent）
 
+> 阅读范围以 [阅读台账](../READING_LEDGER.json) 的章节登记为准。本笔记里的“100%”“全本”是编写时的自述，2026-12-23 重读后已按实际全读、选读、扫读重新登记。
+
 > 日期：2026-12-19　依据：`docs/standards/READING_LEDGER.json`（generated_at `2026-12-19T14:11:06Z`）→ `extraction.output` 纯文本。
 > 范围：GB/T 51439-2021 城市步行和自行车交通系统规划标准、GB/T 51149-2016 城市停车规划规范、NACTO Urban Street Design Guide 官方网页全文 TXT（89 页）、NACTO Transit Street Design Guide 官方网页全文 TXT（122 页）。
 > 边界：本文件只写阅读笔记与转换建议，**未改** `docs/manual/`、`READING_LEDGER.json`、`scripts/`、配置或 git；任何条款进入手册前须由主控先回填台账、追加 `CS2_CONVERSION_MAP.md` 并通过红队审计。

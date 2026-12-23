@@ -1,5 +1,7 @@
 # 09 交通信号、车道、标线/视认与宁静化论文阅读笔记
 
+> 阅读范围以 [阅读台账](../../standards/READING_LEDGER.json) 的章节登记为准。本笔记里的“100%”“全本”是编写时的自述，2026-12-23 重读后已按实际全读、选读、扫读重新登记。
+
 > 范围：`docs/papers/sources.json` 新增 traffic 组 **`gap_traffic-01`–`gap_traffic-06`**，共 6 篇（sources.json 第 60–65 条，`papers` 数组索引 59–64）。
 > 入口：按 `target_file` 取 stem，顺序读取 `docs/papers/_extracted/<stem>.txt` 的页码分段文本（`===== [PAGE n/N] =====`）；6 篇提取文本均存在，页标 1–N 连续，无缺失页。
 > 口径：**1 格 = 8 m**。转换必须结合 `docs/research/cs2-traffic-mechanics.md`：锁定 CS2MCP 的节点控制接受 `lights/nolights/stop/default` 四模式，无相位/配时/绿波/公交或应急信号优先 UI；限速按道路资产档位（20/30/40/50/60/80/100/120 km/h）+ 政策；无逐车道手绘箭头/任意限速/拥堵费；可映射的是道路类型/单行/环岛/禁转标志/斑马线/公交车道/自行车道/停车费/宁静化区政策 `Speed Bumps`。论文算法、系数、秒数、图纸、反应时间阈值、容量阈值等一律标 `excluded_non_cs2` 或 `参考概念`，不写成 CS2 硬阈值。

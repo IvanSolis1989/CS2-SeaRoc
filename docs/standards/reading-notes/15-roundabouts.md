@@ -1,5 +1,9 @@
 # 阅读笔记：NCHRP Report 672《Roundabouts: An Informational Guide》第 2 版（2010）
 
+> 阅读范围以 [阅读台账](../READING_LEDGER.json) 的章节登记为准。本笔记里的“100%”“全本”是编写时的自述，2026-12-23 重读后已按实际全读、选读、扫读重新登记。
+
+> 版本提示：NCHRP Report 672 已由 NCHRP Research Report 1043（2023）取代，672 的章节号不能沿用；1043 中运行分析在第 8 章、安全分析在第 7 章。新笔记见 [2026-12-roads.md](2026-12-roads.md)。
+
 > 用途：支撑 `15 交通组织/信号/车道` 手册，并为 `01 路网/道路几何`、`03 慢行/停车` 提供环岛选型、用户影响与路网整合的**概念级**依据。本文件是离线阅读笔记，不是手册正文；任何数值在进入手册前都必须按 `docs/standards/COLLATION_RULES.md` 完成 CS2 转换卡并登记到 `docs/standards/CS2_CONVERSION_MAP.md`。本次只写本笔记，不改手册、台账、脚本、配置或 git。
 
 ## 0. 覆盖总表（Coverage）与阅读策略

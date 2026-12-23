@@ -109,7 +109,7 @@
 - **TIA 准入**：按 §2 和 [TIA 准入](docs/tia-admission.md) 核对适用类型。高密住宅的 10% 警戒、15% 上限和零人口上限属于施工前规则；搬家潮 max(1200,20%)／max(2400,35%) 是有本轮人口增量证据时的事后告警。适用方案逐路口核对同一时段、同口径的实际 v/c 或路口通畅核实，缺证维持 DENY。
 
 ## 7. 工具、复核与交付纪律
-- **CS2 适配铁律（固化）**：`docs/manual/` 只写 CS2 真正模拟、能对应游戏面板/快照字段/`scripts/` 工具的机制、规则与概念；CS2 不模拟的现实工程/施工/设备/无字段指标（管道埋深、配筋、压实度、消防水压、dB(A) 直判、L/(人·d) 等）**不得写入手册**。标准/论文入册前必须先按 `docs/standards/COLLATION_RULES.md` 完成“原文→CS2 机制/字段→游戏内阈值或概念”的转换卡，登记到 `docs/standards/CS2_CONVERSION_MAP.md`；无法转换的条目标 `excluded_non_cs2` 或 `参考概念`，不得冒充游戏硬判据。全文先读完（阅读台账见 `docs/standards/READING_LEDGER.json`），提炼概念思想+规则数据后再改写对应分册。
+- **CS2 适配铁律（固化）**：`docs/manual/` 只写 CS2 真正模拟、能对应游戏面板/快照字段/`scripts/` 工具的机制、规则与概念；CS2 不模拟的现实工程/施工/设备/无字段指标（管道埋深、配筋、压实度、消防水压、dB(A) 直判、L/(人·d) 等）**不得写入手册**。标准/论文入册前必须先按 `docs/standards/COLLATION_RULES.md` 完成“原文→CS2 机制/字段→游戏内阈值或概念”的转换卡，登记到 `docs/standards/CS2_CONVERSION_MAP.md`；无法转换的条目标 `excluded_non_cs2` 或 `参考概念`，不得冒充游戏硬判据。入册条款所在的章节必须先读完并在 `docs/standards/READING_LEDGER.json` 如实登记（全读／选读／扫读，写明没读的章节），提炼概念思想+规则数据后再改写对应分册。
 - 底层机制（寻路/租金/政策/unlock/污染/税率等）先单次精准查 `cities2-kb`，禁凭记忆猜或混用 1 代规则；禁批量灌入长文档。
 - 选址坡度/污染距离/路口间距/15 分钟盲区/电网/供应链/教育/噪声必须先跑 `scripts/` 对应工具再决策，严禁对原始栅格心算。
 - 任何新增/更新国标论文、升级上游 CS2MCP、游戏大版本更新后修订 01–15 分册或脚本常量，必须触发 `redteam-auditor` 五维审计：① 溯源防幻觉；② 引擎/MCP 能力边界；③ 跨分册冲突压力测试；④ Doc-Code Parity；⑤ 轻量模型可执行性。报告写入 `logs/manual-audit-report.md`（P0/P1/P2）；P0 未清零时 `docs/manual/INDEX.md` 保持 `DRAFT`，清零并重跑测试与 `sync_agents.py` 后方可 `AUDITED`。

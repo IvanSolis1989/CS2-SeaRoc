@@ -1,5 +1,7 @@
 # 15 FHWA 高速公路管理与运营 + 匝道管理与控制手册 阅读笔记
 
+> 阅读范围以 [阅读台账](../READING_LEDGER.json) 的章节登记为准。本笔记里的“100%”“全本”是编写时的自述，2026-12-23 重读后已按实际全读、选读、扫读重新登记。
+
 > 文件：`docs/standards/reading-notes/15-fhwa-freeway-ramp.md`（仅本文件；未改 manual / READING_LEDGER / scripts / 配置 / git）
 > 用途：两份 FHWA 原手册的全文阅读证据、概念框架、CS2 可映射概念与 `excluded_non_cs2` 清单，以及对 01、15 分册的精炼建议。
 > 定位声明：FHWA 出版物是美国联邦公路局的**参考性指南（非标准、非规范）**，不是中国国标，也不自动等于 CS2 机制；进入手册前仍必须按 `CS2_CONVERSION_MAP.md` 完成转换卡并标注“概念参考/机制/脚本 T4”。本笔记不代替台账回填。

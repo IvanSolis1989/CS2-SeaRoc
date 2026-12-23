@@ -29,6 +29,8 @@ PAPER_MANIFEST = PAPER_DIR / "sources.json"
 STD_OUT = STD_DIR / "_extracted"
 PAPER_OUT = PAPER_DIR / "_extracted"
 LEDGER = STD_DIR / "READING_LEDGER.json"
+# complete=有关章节全读；selective=选读；scan=只扫读。后两种必须列出没有全读的章节。
+READ_STATUSES = ("complete", "selective", "scan")
 
 
 def now() -> str:
@@ -101,7 +103,7 @@ def extract_pdf_ocr(path: Path, out: Path) -> dict[str, Any] | None:
 def extract_html(path: Path, out: Path) -> dict[str, Any]:
     from bs4 import BeautifulSoup
 
-    soup = BeautifulSoup(path.read_text(encoding="utf-8", errors="replace"), "lxml")
+    soup = BeautifulSoup(path.read_text(encoding="utf-8", errors="replace"), "html.parser")  # lxml 会把中国政府网的页面截断
     for tag in soup(["script", "style", "noscript"]):
         tag.decompose()
     headings = [re.sub(r"\s+", " ", h.get_text(" ", strip=True)).strip() for h in soup.find_all(["h1", "h2", "h3", "h4"])]
@@ -192,7 +194,7 @@ def process_entry(e: dict[str, Any], out_dir: Path) -> dict[str, Any]:
                     ex["status"] = "needs_ocr"
                 else:
                     ex["status"] = "extracted_text_layer"
-        elif fmt in ("html", "htm"):
+        elif fmt in ("html", "htm", "xml"):
             ex = extract_html(p, out)
             ex["status"] = "extracted_html"
         elif fmt == "txt":
@@ -235,8 +237,10 @@ def main() -> int:
                 if ex.get("status") in ("needs_ocr", "error", "missing_file", "unsupported", "pending"):
                     bad.append(f"{k}: extraction status {ex.get('status')}")
                 fr = row.get("full_read") or {}
-                if fr.get("status") != "complete":
-                    bad.append(f"{k}: full_read status={fr.get('status')} (must be complete before manual citation)")
+                if fr.get("status") not in READ_STATUSES:
+                    bad.append(f"{k}: full_read status={fr.get('status')} (reading must be registered before manual citation)")
+                elif fr["status"] != "complete" and not fr.get("not_full"):
+                    bad.append(f"{k}: full_read status={fr['status']} without the list of chapters not read in full")
                 for nf in fr.get("note_files") or []:
                     if not (ROOT / nf).is_file():
                         bad.append(f"{k}: missing reading note {nf}")
@@ -308,7 +312,7 @@ def main() -> int:
         "schema_version": 1,
         "generated_at": now(),
         "rules": {
-            "full_read_required": "每份标准/论文必须完成全文/全章节阅读并写派生笔记，覆盖 100% 单元后 full_read.status=complete；未完成不得改入手册。",
+            "full_read_required": "full_read 按章节如实登记：complete=有关章节全读，selective=选读，scan=扫读；percent 是全读字数占比，not_full 列出没有全读的章节，cited_extra 是手册引用前另外核对过的段落。没读过的章节不得用来支撑手册条款。",
             "notes_dir": "docs/standards/reading-notes/ 与 docs/papers/reading-notes/",
             "conversion_map": "docs/standards/CS2_CONVERSION_MAP.md",
             "collation_rules": "docs/standards/COLLATION_RULES.md",

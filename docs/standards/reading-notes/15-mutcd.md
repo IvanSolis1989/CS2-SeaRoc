@@ -1,5 +1,9 @@
 # 15 FHWA MUTCD 11th Edition（December 2023）阅读笔记
 
+> 阅读范围以 [阅读台账](../READING_LEDGER.json) 的章节登记为准。本笔记里的“100%”“全本”是编写时的自述，2026-12-23 重读后已按实际全读、选读、扫读重新登记。
+
+> 版本提示：第 11 版第 1 次修订（2025-12，2026-03-05 生效）已入库，与本项目有关的差异见 [2026-12-roads.md](2026-12-roads.md)。
+
 > 文件：`docs/standards/reading-notes/15-mutcd.md`（仅写本文件；未修改 manual / READING_LEDGER / scripts / 配置 / git）。
 > 用途：为 `docs/manual/15-traffic-control-and-lanes.md` 提供全本覆盖证据、概念框架、CS2 转换卡、`excluded_non_cs2` 清单，以及对 15 / 01 / 03 / 13 / 14 分册的精炼建议。
 > 来源：`docs/standards/READING_LEDGER.json` → `FHWA MUTCD 11th Edition (December 2023)`；原件 `docs/standards/FHWA_MUTCD_11th_Edition_Dec2023.pdf`（24,096,072 bytes，SHA-256 `a3fd296d8fe2e4747085b4fb758da9794e089c74cf7144416927aed36b40684b`）；提取文本 `docs/standards/_extracted/FHWA_MUTCD_11th_Edition_Dec2023.txt`（`pymupdf_text_layer`，1161 pages，实质 1157，约 277 万字符）。

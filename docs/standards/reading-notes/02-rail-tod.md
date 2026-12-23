@@ -1,5 +1,7 @@
 # 02 轨交/TOD 标准全本阅读笔记（reading-notes）
 
+> 阅读范围以 [阅读台账](../READING_LEDGER.json) 的章节登记为准。本笔记里的“100%”“全本”是编写时的自述，2026-12-23 重读后已按实际全读、选读、扫读重新登记。
+
 > 范围：GB/T 50546-2018、GB 55033-2022、GB/T 51263-2017、GB 50157-2013、ITDP TOD Standard 3.0 (2017)、补读 GB/T 51150-2016、CJJ/T 114-2007、GB/T 51402-2021。
 > 读取唯一入口：`docs/standards/READING_LEDGER.json` → `extraction.output` 的本地纯文本/OCR；未改 `docs/manual/`、`READING_LEDGER.json`、`scripts/`、配置或 git。
 > 规则基线：1 格 = 8 m；1 格² = 64 m²；1 hm² = 156.25 格²；最大可生长地块 6×6 格（48 m×48 m）。m→格 = m ÷ 8。凡本笔记标“参考概念/工具 T4/待视觉复核”的数值，不得直接写成 CS2 硬判据；工程构造细节统一列入各文档 `excluded_non_cs2`。

@@ -1,5 +1,7 @@
 # 11/12/14 产业—旅游—航空水运相关标准全本阅读笔记
 
+> 阅读范围以 [阅读台账](../READING_LEDGER.json) 的章节登记为准。本笔记里的“100%”“全本”是编写时的自述，2026-12-23 重读后已按实际全读、选读、扫读重新登记。
+
 > 记录日期：2026-12-19。范围：`docs/standards/READING_LEDGER.json` 本单指定 10 份标准。  
 > 依据：`docs/standards/READING_LEDGER.json` → `extraction.output` 的最新刷新结果；大文件按页/章分段核读。  
 > 写入边界：本文件仅记录阅读覆盖、概念提炼、CS2 转换建议与分册修订建议；**未修改** `READING_LEDGER.json`、`CS2_CONVERSION_MAP.md`、`docs/manual/`、`scripts/` 或 git。主控/分册局复核后再决定是否回填台账、转换卡和分册。
