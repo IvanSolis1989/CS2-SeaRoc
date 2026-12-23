@@ -15,7 +15,7 @@ description: 立体治堵闭环：先体检定位拥堵，按客货分离→立�
    - full 体检因路网红灯不放行时，看摘要的 `traffic_fix`：它列出红灯、位置和处理方向。`traffic_fix_allowed=true` 时，会诊出方案后由市长逐单批准，可以在红灯下施工，不必等 `build_allowed=true`。市长在面板上认定的堵点，用 `--manual-check-abnormal traffic_v_c_queue_lanes_speed` 登记后同样进清单。其他门禁（身份、模式、盲区、TIA）照旧要过，不得划区，财政红灯时暂缓。总规里要修的路排在后面分期时，把它加进已完成的一期再报批；拆路、改路和路口控制走零散治堵单。
    - 盲区（v/c、排队米数、日客流等）只能人工逐项查看游戏面板后，才可精确传 `--manual-check-confirm METRIC`（可重复、禁止 `all`/通配、`synthetic` 不自动豁免）；不得为凑绿灯批量清空，且不可覆盖 T1/breached/身份阻断/TIA 拒绝。若 `road_centerline_geometry=ENDPOINTS_ONLY`，必须人工截图复核后单独 `--manual-check-confirm road_centerline_geometry`，不能由其它指标清单替代。
 2. 按优先级逐层排查，禁止无脑拓宽或盲加匝道：
-   客货分离 → 立体人车分流/三维分层（`z_layer` 为**相对地形抬升米数**，非绝对海拔；`cs2_road_graph` start/end 含 x,y,z，按地形高差容差判定，跨层/超差/缺数据标 `AMBIGUOUS_LAYER`/`OUT_OF_TOLERANCE`/`UNKNOWN`，不硬贴标签：+20m/+10m 跨水桥与高架、0m 地面超街区/轻轨、-10m 地下连廊/环道、-20m 常规地铁、-30m 快轨/货运隧道）→ 停车/P+R 拦截 → 轨交与接驳分流 → 路口渠化与立交优化。
+   客货分离 → 立体人车分流/三维分层（`z_layer` 为**相对地形抬升米数**，非绝对海拔；`cs2_road_graph` start/end 含 x,y,z，按地形高差容差判定，跨层/超差/缺数据标 `AMBIGUOUS_LAYER`/`OUT_OF_TOLERANCE`/`UNKNOWN`，不硬贴标签：+20m/+10m 跨水桥与高架、0m 地面超街区/轻轨、-10m 地下连廊/环道、-20m 常规地铁、-30m 快轨/货运隧道）→ 停车/P+R 拦截 → 轨交与接驳分流 → 路口渠化与立交优化。新建或改线的干路、匝道和跨线桥同样按 `docs/manual/01-highway-and-grid.md` §3.2、§3.3 成形：弧线顺接，不画折线，不直拉一条匝道接通了事。
 3. 涉及既有主干路/立交/滨水/拆改/新总规，主控先暂停并给人类市长 2 个备选；无拆迁、无既有主干路/立交/滨水/绿地改动的低风险微调走 System 1 快反射直达施工；新增/改造轨交、立交、跨河桥隧、主干路或高密住宅/大型公建走 System 2 稀疏会诊（road-network + transit-rail + active-parking，按需 freight）。
 4. 时序上记录本次干预（`transit_grade` 冷却 3 月 / `tax_fare` 2 月），冷却期内只观察，不因短期阵痛反复回滚；T1 存亡红线输出 `T1_REDLINE_OVERRIDE` 立即处置。
    - 交通改造合并高密住宅、地标、枢纽或商业加密时，按 `docs/tia-admission.md` 在审批前取得同一方案的 TIA 回执，由 `builder-ops` 在接单时核对。
