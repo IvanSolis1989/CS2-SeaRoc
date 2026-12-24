@@ -81,7 +81,7 @@ TRAFFIC: dict[str, str] = {
     "LOCAL_DIRECTLY_CONNECTS_EXPRESSWAY": "取消支路与快速路的直接接口，改经集散路或匝道接入",
     "SHORT_LINK_SPILLBACK_RISK": "延长路段、减少紧邻信号路口，或改单行、右进右出",
     "SINGLE_POINT_OF_FAILURE_BRIDGE": "修第二条跨河或跨线通道",
-    "manual:traffic_v_c_queue_lanes_speed": "按治堵会诊结论处理市长认定的堵点",
+    "manual:traffic_v_c_queue_lanes_speed": "处理体检读数超线或市长认定的堵点",
 }
 
 

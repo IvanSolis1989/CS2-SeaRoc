@@ -8,8 +8,11 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import audit_city_systems
+import record_metrics
 from healthy_fixture import build_healthy_snapshot, load_base_sample
 import run_audit
+import source_contract as sc
 import validate_snapshot_schema as schema
 
 
@@ -21,6 +24,71 @@ LIFELINE_FIELDS = {
               "freshImport", "freshExport", "sewageExport"),
     "garbage": ("accumulationRate",),
 }
+
+
+class DestroyedSupplyTests(unittest.TestCase):
+    @staticmethod
+    def wrecked(*, capacity=80_000):
+        """旧桥：只有图标指出泵站已毁，读不到它占多少能力（图标行的形状取自实机快照）。"""
+        data = build_healthy_snapshot()
+        data["services"]["water"]["freshCapacity"] = capacity
+        data["notifications"]["notifications"].append(
+            {"type": "Water Destroyed", "priority": 250, "location": {"x": -153.0, "y": 327.7, "z": 317.5},
+             "target": {"index": 61849, "version": 35, "prefab": "WaterPumpingStation01"}})
+        return data
+
+    def test_unreadable_loss_gives_no_water_margin(self):
+        intact = record_metrics.metrics_of(build_healthy_snapshot())[0]
+        self.assertIn("water_reserve_pct", intact)
+        metrics, skipped = record_metrics.metrics_of(self.wrecked())
+        self.assertNotIn("water_reserve_pct", metrics)
+        self.assertIn("不可信", skipped["water_reserve_pct"])
+        self.assertEqual(metrics["cash"], intact["cash"])
+        view = sc.normalize_snapshot(self.wrecked())
+        self.assertNotIn("water", view["utilities"])
+        self.assertIn("sewage", view["utilities"])
+
+    def test_a_shortage_already_visible_in_the_panel_total_is_still_reported(self):
+        # 面板合计是上限：上限都不够用时保留读数，缺口照报。
+        for capacity in (60_000, 0):
+            with self.subTest(capacity=capacity):
+                view = sc.normalize_snapshot(self.wrecked(capacity=capacity))
+                self.assertEqual(view["utilities"]["water"]["capacity"], capacity)
+
+    def test_a_tight_upper_bound_is_only_a_hint_and_a_short_one_stays_critical(self):
+        use = build_healthy_snapshot()["services"]["water"]["freshConsumption"]
+        # 上限偏紧（约 89%）判不出在役够不够；上限本身接不住（约 97%、0）照旧报严重项。两种都不登记余量。
+        for capacity, short in ((int(use * 1.12), False), (int(use * 1.03), True), (0, True)):
+            with self.subTest(capacity=capacity):
+                data = self.wrecked(capacity=capacity)
+                metrics, skipped = record_metrics.metrics_of(data)
+                self.assertNotIn("water_reserve_pct", metrics)
+                self.assertIn("不可信", skipped["water_reserve_pct"])
+                result = audit_city_systems.audit(data, mode="unlimited", city_log=Path("no-city-log"))
+                codes = [i["code"] for i in result["issues"] if i["severity"] == "critical"]
+                self.assertEqual("UTILITY_WATER_CRITICAL" in codes, short, codes)
+
+    def test_unreadable_loss_gives_no_power_margin(self):
+        data = build_healthy_snapshot()
+        data["notifications"]["notifications"].append(
+            {"type": "Destroyed", "priority": 250, "location": {"x": 0, "y": 0, "z": 0},
+             "target": {"index": 902, "version": 1, "prefab": "CoalPowerPlant01"}})
+        result = audit_city_systems.audit(sc.normalize_snapshot(data), mode="unlimited",
+                                          city_log=Path("no-city-log"))
+        power = result["summary"]["electricity"]
+        self.assertIsNone(power["capacity_mw"])
+        self.assertIsNone(power["estimated_winter_reserve_pct"])
+        self.assertIn("UTILITY_CAPACITY_UNTRUSTED", [a["code"] for a in result["advisories"]])
+
+    def test_a_city_without_residents_is_still_in_its_first_phase(self):
+        data = build_healthy_snapshot()
+        data["notifications"]["notifications"].append(
+            {"type": "Water Notification", "priority": 2, "location": {"x": 0, "y": 0, "z": 0},
+             "target": {"index": 901, "version": 1, "prefab": "SmallCoalPowerPlant01"}})
+        codes = lambda d: [f["code"] for f in sc.normalize_snapshot(d).get("bridge_findings") or []]
+        self.assertIn("WATER_SERVICE_GAP", codes(data))
+        data["city_overview"].update(population=0, populationWithMoveIn=0)
+        self.assertNotIn("WATER_SERVICE_GAP", codes(data))
 
 
 class LifelineSourceSchemaTests(unittest.TestCase):

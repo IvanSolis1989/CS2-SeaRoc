@@ -5,9 +5,12 @@
   python scripts/run_audit.py --input raw.json --profile full --save-id <id> --revision <revision> [--run-id <id>] [--synthetic]
   python scripts/run_audit.py --input raw.json --profile traffic|economy|utility|probe --save-id <id>
   python scripts/run_audit.py --bridge-offline --save-id <id> --run-id <id>
+  python scripts/run_audit.py --manual-check-template check.json [--out audit_summary.json]
 参数：
   --profile 体检套餐（full / traffic / economy / utility / probe）
   --manual-check-abnormal METRIC 人已看过面板、结论是异常的盲区指标（可重复）：不再算未确认，但仍拦正常施工
+  --manual-check-file 逐项结论表（JSON），每条含指标、结论、依据、核对人、revision、是否代核
+  --manual-check-template 从 --out 指向的本轮体检结果生成待填核对表（结论一律“未核”），不做体检；目标表里已有结论时不覆盖
   --mode finite|unlimited 显式模式（否则读 --state-profile 中同一 save_id 的已确认画像）
   --save-id 存档唯一 ID（必填；画像/时序/快照身份主键）
   --run-id 本次运行 ID（缺省采用快照的 run_id；full 要求当前 run_id）。显式提供时严格筛选单轮历史；
@@ -29,6 +32,8 @@
   traffic_fix_allowed 同样的门禁都过、且有要靠修路改路消除的红灯；
                   只说明哪些设施补得上，不改上面几项，每单仍要市长批准，不放行划区
   ok              总门禁 = build_allowed（禁止把 T1/breached/盲区包装成绿灯）
+快照不完整或结构不合格时，city_health_ok 等健康结论为 null（未评估），只报采数类阻断。
+快照里有瓶颈、死锁或低流畅长排队时，交通盲区项直接记 MANUAL_ABNORMAL，不接受“已确认”。
 """
 from __future__ import annotations
 import argparse, json, sys, time, traceback, uuid
@@ -337,6 +342,156 @@ def _metric_tokens(raw: Any) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(tokens)), errors
 
 
+# 交通读数超线：瓶颈、死锁有一处就算；低流畅路段要同时排着长队才算。
+TRAFFIC_METRIC = "traffic_v_c_queue_lanes_speed"
+JAM_FLOW_PERCENT = 25   # 流畅度低于此值
+JAM_QUEUE_VEHICLES = 10  # 排队不少于此数
+
+
+def _traffic_readings(data: Any) -> dict[str, Any]:
+    """游戏自己报的瓶颈、死锁和长排队。没读到的项记 None，不当 0；abnormal 只凭读到的数。"""
+    def block(holder: Any, name: str) -> dict[str, Any]:
+        value = holder.get(name) if isinstance(holder, dict) else None
+        return value if isinstance(value, dict) else {}
+
+    def rows(value: Any) -> list[dict[str, Any]]:
+        return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+
+    def number(value: Any) -> Any:
+        return value if source_contract._finite_num(value) else None
+
+    def entity_id(entity: Any) -> tuple[Any, Any] | None:
+        return (entity.get("index"), entity.get("version")) if isinstance(entity, dict) else None
+
+    traffic, vehicles = block(data, "traffic"), block(data, "vehicles")
+    bottlenecks, deadlocks = block(traffic, "bottlenecks"), block(vehicles, "deadlocks")
+    places: list[dict[str, Any]] = []
+    marked: set[tuple[Any, Any]] = set()
+    for item in rows(bottlenecks.get("items")):
+        marked.add(entity_id(item.get("owner")))
+        places.append({"source": "bottleneck", "entity": item.get("owner"),
+                       **{k: item.get(k) for k in ("kind", "prefab", "position", "lanes", "flowPercent")}})
+    places += [{"source": "deadlock", **{k: item.get(k) for k in ("vehiclesInLoop", "vehiclesQueued", "locations")}}
+               for item in rows(deadlocks.get("items"))]
+    flows: dict[Any, Any] = {}
+    node_flows: dict[Any, Any] = {}  # 路口节点号 -> 接入路段里最低的流畅度
+    graph_roads = rows(block(data, "road_graph").get("roads"))
+    for road in graph_roads + rows(traffic.get("worstRoads")):
+        if number(road.get("flowPercent")) is not None:
+            flows.setdefault(entity_id(road.get("road")), road["flowPercent"])
+    for road in graph_roads:  # worstRoads 不带两端节点，路口只能从 road_graph 查
+        flow = number(road.get("flowPercent"))
+        if flow is None:
+            continue
+        for node in (road.get("startNode"), road.get("endNode")):
+            if isinstance(node, int):
+                node_flows[node] = min(flow, node_flows.get(node, flow))
+    long_queues: list[dict[str, Any]] = []
+    low_flow: int | None = None
+    unread = False  # 有长队查不到流畅度
+    if isinstance(vehicles.get("queueHeads"), list):
+        low_flow = 0
+        for head in rows(vehicles["queueHeads"]):
+            queued = number(head.get("vehiclesQueued"))
+            if queued is None or queued < JAM_QUEUE_VEHICLES:
+                continue
+            where = block(head, "location")
+            key = entity_id(where.get("entity"))
+            kind, flow = where.get("kind"), None
+            if kind == "road":
+                flow = flows.get(key)
+            elif kind == "junction" and key is not None:  # 节点表只记实体号，不带版本
+                flow = node_flows.get(key[0])
+            unread = unread or (flow is None and kind in ("road", "junction"))
+            row = {**{k: where.get(k) for k in ("kind", "entity", "prefab", "position")},
+                   "vehiclesQueued": queued, "flowPercent": flow}
+            jammed = flow is not None and flow < JAM_FLOW_PERCENT
+            low_flow += jammed
+            if key is None or key not in marked:  # 瓶颈表里没有的长排队单独列出
+                long_queues.append(row)
+                if jammed:
+                    places.append({"source": "low_flow_queue", **row})
+        if unread and not low_flow:  # 一条超线的都没认出来，又有长队没读到流畅度：不能报 0
+            low_flow = None
+    counts = {"bottlenecks": number(bottlenecks.get("count")), "deadlocks": number(deadlocks.get("count")),
+              "low_flow_queues": low_flow}
+    return {"abnormal": any(counts.values()), **counts, "places": places,
+            "long_queues_outside_bottlenecks": long_queues}
+
+
+# 核对表里的结论 -> 处理方式；没写结论与“未核”相同。
+MANUAL_CONCLUSIONS = {"已确认": "confirm", "异常": "abnormal", "未核": None, "": None}
+
+
+def _manual_file(doc: Any, *, save_id: str, revision: str | None) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """解析逐项核对表，返回（指标 -> 记录，错误）。被拒的条目不进记录，对应指标保持盲区。"""
+    if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
+        return {}, ["MANUAL_FILE_INVALID"]
+    if clean_id(doc.get("save_id")) != save_id:  # 不同存档的 revision 会重号，缺存档号也无法核对
+        return {}, ["MANUAL_FILE_SAVE_ID_MISMATCH"]
+    records: dict[str, dict[str, Any]] = {}
+    errors: list[str] = []
+    for number, item in enumerate(doc["items"], start=1):
+        token = str(item.get("metric") or "").strip() if isinstance(item, dict) else ""
+        metric = token.partition(":")[0].strip()
+        if not metric:
+            errors.append(f"MANUAL_FILE_INVALID_ITEM:{number}")
+            continue
+        conclusion = str(item.get("conclusion") or "").strip()
+        if conclusion not in MANUAL_CONCLUSIONS:
+            errors.append(f"MANUAL_FILE_INVALID_CONCLUSION:{metric}:{conclusion}")
+            continue
+        verdict = MANUAL_CONCLUSIONS[conclusion]
+        record = {"verdict": verdict, "tokens": [token]}
+        if verdict:
+            if revision is None or clean_id(item.get("revision")) != revision:
+                errors.append(f"MANUAL_FILE_REVISION_MISMATCH:{metric}:file={item.get('revision')}:current={revision}")
+                continue
+            missing = [key for key in ("basis", "checked_by") if not str(item.get(key) or "").strip()]
+            if type(item.get("proxy")) is not bool:
+                missing.append("proxy")
+            if missing:
+                errors.append(f"MANUAL_FILE_MISSING_FIELD:{metric}:{','.join(missing)}")
+                continue
+            record.update(basis=str(item["basis"]).strip(), checked_by=str(item["checked_by"]).strip(),
+                          proxy=item["proxy"])
+        kept = records.setdefault(metric, record)
+        if kept is not record:  # 同一指标可按缺口类别写多行，结论必须一致
+            if kept["verdict"] != verdict:
+                errors.append(f"MANUAL_FILE_CONFLICT:{metric}")
+            else:
+                kept["tokens"].append(token)
+                if record.get("proxy"):
+                    kept["proxy"] = True
+    return records, errors
+
+
+def _manual_file_filled(path: Path) -> bool:
+    """目标文件里是否有填过的结论。认不出是空核对表的一律当有，宁可让人换文件名。"""
+    if not path.exists():
+        return False
+    try:
+        return any(str(item.get("conclusion") or "").strip() not in ("", "未核") for item in load_json(path)["items"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return True
+
+
+def manual_check_template(summary: Any) -> dict[str, Any]:
+    """从本轮体检结果列出仍盲的项；结论一律“未核”，依据、核对人和是否代核留给核对的人填。"""
+    if not isinstance(summary, dict) or summary.get("pipeline_ok") is not True:
+        raise ValueError("体检结果没有跑完整（pipeline_ok 不为 true），先解决采数问题再生成核对表")
+    revision = summary.get("revision")
+    return {
+        "save_id": summary.get("save_id"), "revision": revision,
+        "note": "conclusion 填 已确认/异常/未核；填了结论就要写 basis、checked_by，proxy 填 true（代核）或 false。"
+                "异常项要指明缺哪类服务时，metric 写成 METRIC:类别。",
+        "items": [{"metric": o.get("metric"), "domain": o.get("domain"),
+                   "manual_check_hint": o.get("manual_check_hint"), "conclusion": "未核", "basis": "",
+                   "checked_by": "", "revision": revision, "proxy": None}
+                  for o in summary.get("observability") or [] if o.get("status") == source_contract.UNOBSERVABLE],
+    }
+
+
 def _count_items(res: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if "issues" in res and isinstance(res["issues"], list):
@@ -400,7 +555,7 @@ def _base_result(*, suite: str, input_label: str, identity: dict[str, Any], city
         "needs_user_confirmation": needs_user_confirmation,
         "ok": bool(ok),
         "pipeline_ok": bool(pipeline_ok),
-        "city_health_ok": bool(city_health_ok),
+        "city_health_ok": None if city_health_ok is None else bool(city_health_ok),
         "build_allowed": bool(build_allowed),
         "status": status,
         "health_blockers": health_blockers or [],
@@ -422,7 +577,7 @@ def _base_result(*, suite: str, input_label: str, identity: dict[str, Any], city
         "unobservable_metrics": len(out["observability"]),
         "matrix": source_contract.matrix_summary(),
         "pipeline_ok": bool(pipeline_ok),
-        "city_health_ok": bool(city_health_ok),
+        "city_health_ok": out["city_health_ok"],
         "build_allowed": bool(build_allowed),
         "gap_fill_allowed": out["gap_fill_allowed"],
         "traffic_fix_allowed": out["traffic_fix_allowed"],
@@ -481,7 +636,7 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
         input_label: str = "stdin", save_id: str | None = None, run_id: str | None = None,
         synthetic: bool | str | None = False, bridge_offline: bool = False,
         manual_confirmed_metrics: Any = None, manual_abnormal_metrics: Any = None,
-        revision: str | None = None) -> dict[str, Any]:
+        manual_check_file: Any = None, revision: str | None = None) -> dict[str, Any]:
     if suite not in SUITES:
         raise ValueError(f"unknown suite/profile '{suite}'; choices {list(SUITES)}")
 
@@ -544,26 +699,6 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                 error=f"{status}: 正式全城体检要求原快照保存有效的 save_id/run_id/synthetic/revision。",
                 health_blockers=[status], build_blockers=[status, *errors])
 
-    # Explicit per-metric manual clearances (never implicit for synthetic data and never
-    # a wildcard). Unknown / non-blind IDs are recorded and fail closed later.
-    manual_tokens, manual_errors_pre = _metric_tokens(manual_confirmed_metrics)
-    manual_set = set(manual_tokens)
-    abnormal: dict[str, list[str]] = {}  # 指标 -> 登记的缺口类别，没写类别的为空串
-    abnormal_raw, abnormal_errors = _metric_tokens(manual_abnormal_metrics)
-    for tok in abnormal_raw:
-        metric, colon, category = (part.strip() for part in tok.partition(":"))
-        if colon and not category:
-            abnormal_errors.append(f"INVALID_BLIND_METRIC:{tok}")
-        else:
-            abnormal.setdefault(metric, []).append(category)
-    abnormal_tokens = list(abnormal)
-    manual_errors_pre += abnormal_errors
-    manual_errors_pre += [f"CONFIRMED_AND_ABNORMAL:{tok}" for tok in abnormal_tokens if tok in manual_set]
-    if "game_economy_mode_unlock_all" in abnormal_tokens:  # 经济模式没有“异常”一说，只能锁定
-        abnormal_tokens.remove("game_economy_mode_unlock_all")
-        manual_errors_pre.append("MODE_MUST_BE_LOCKED:game_economy_mode_unlock_all")
-    manual_confirmed_at = now_iso()
-
     # Input snapshot top-level / identity metadata must agree with CLI arguments.
     input_errors: list[str] = []
     input_details: list[str] = []
@@ -623,6 +758,45 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
             build_allowed=False, identity_ok=False, identity_errors=codes,
             error="IDENTITY_MISMATCH: " + "; ".join(input_details),
             health_blockers=["IDENTITY_MISMATCH"], build_blockers=["IDENTITY_MISMATCH"])
+
+    # Explicit per-metric manual clearances (never implicit for synthetic data and never
+    # a wildcard). Unknown / non-blind IDs are recorded and fail closed later.
+    manual_tokens, manual_errors_pre = _metric_tokens(manual_confirmed_metrics)
+    abnormal_raw, abnormal_errors = _metric_tokens(manual_abnormal_metrics)
+    records: dict[str, dict[str, Any]] = {}
+    if manual_check_file is not None:
+        records, file_errors = _manual_file(manual_check_file, save_id=eff_save_id, revision=eff_revision)
+        cli_confirmed = set(manual_tokens)
+        cli_abnormal = {tok.partition(":")[0].strip() for tok in abnormal_raw}
+        for metric, record in records.items():
+            verdict = record["verdict"]
+            if (metric in cli_confirmed and verdict != "confirm") or (metric in cli_abnormal and verdict != "abnormal"):
+                file_errors.append(f"MANUAL_FILE_CLI_CONFLICT:{metric}")
+            if verdict == "confirm":
+                manual_tokens = list(dict.fromkeys([*manual_tokens, metric]))
+            elif verdict == "abnormal":
+                abnormal_raw = list(dict.fromkeys([*abnormal_raw, *record["tokens"]]))
+        manual_errors_pre += file_errors
+    manual_set = set(manual_tokens)
+    abnormal: dict[str, list[str]] = {}  # 指标 -> 登记的缺口类别，没写类别的为空串
+    for tok in abnormal_raw:
+        metric, colon, category = (part.strip() for part in tok.partition(":"))
+        if colon and not category:
+            abnormal_errors.append(f"INVALID_BLIND_METRIC:{tok}")
+        else:
+            abnormal.setdefault(metric, []).append(category)
+    abnormal_tokens = list(abnormal)
+    manual_errors_pre += abnormal_errors
+    manual_errors_pre += [f"CONFIRMED_AND_ABNORMAL:{tok}" for tok in abnormal_tokens if tok in manual_set]
+    if "game_economy_mode_unlock_all" in abnormal_tokens:  # 经济模式没有“异常”一说，只能锁定
+        abnormal_tokens.remove("game_economy_mode_unlock_all")
+        manual_errors_pre.append("MODE_MUST_BE_LOCKED:game_economy_mode_unlock_all")
+    manual_confirmed_at = now_iso()
+    jam = _traffic_readings(data)
+    jam_text = "快照读数超线（" + "，".join(
+        f"{name} {'未读到' if jam[key] is None else jam[key]}" for key, name in (
+            ("bottlenecks", "瓶颈"), ("deadlocks", "死锁"),
+            ("low_flow_queues", f"流畅度低于 {JAM_FLOW_PERCENT}% 且排队不少于 {JAM_QUEUE_VEHICLES} 辆的路段"))) + "）"
 
     # BRIDGE_OFFLINE is evaluated before any old profile/timeseries/snapshot is consumed.
     if offline:
@@ -715,14 +889,27 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
     road_geometry_input = data
 
     def maybe_manual_clear(e: dict[str, Any]) -> dict[str, Any]:
-        if (e.get("metric") in manual_set
-                and e.get("status") == source_contract.UNOBSERVABLE):
-            e["status"] = "MANUAL_CONFIRMED"
-            e["confirmed_by"] = "cli_manual"
-            e["confirmed_at"] = manual_confirmed_at
-            e["manual_cleared_from"] = source_contract.UNOBSERVABLE
-        elif e.get("metric") in abnormal_tokens and e.get("status") == source_contract.UNOBSERVABLE:
+        metric = e.get("metric")
+        if e.get("status") != source_contract.UNOBSERVABLE:
+            return e
+        if metric == TRAFFIC_METRIC and jam["abnormal"] and metric not in abnormal_tokens:
+            # 快照已经说明在堵，人工“已确认”盖不过读数。
+            e.update(status="MANUAL_ABNORMAL", confirmed_by="snapshot_reading", confirmed_at=manual_confirmed_at,
+                     detail=jam_text)
+            return e
+        if metric in manual_set:
+            verdict = "confirm"
+            e.update(status="MANUAL_CONFIRMED", confirmed_by="cli_manual", confirmed_at=manual_confirmed_at,
+                     manual_cleared_from=source_contract.UNOBSERVABLE)
+        elif metric in abnormal_tokens:
+            verdict = "abnormal"
             e.update(status="MANUAL_ABNORMAL", confirmed_by="cli_manual", confirmed_at=manual_confirmed_at)
+        else:
+            return e
+        record = records.get(str(metric))
+        if record and record["verdict"] == verdict:
+            e.update(confirmed_by="manual_file",
+                     **{key: record[key] for key in ("basis", "checked_by", "proxy")})
         return e
 
     bridge_readings = city_facts.observe(data)
@@ -1051,8 +1238,10 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
     pipeline_ok = bool(schema_ok and not fatal_step_status and not identity_errors
                        and len(steps) == len(steps_plan))
 
+    # 快照不完整或结构不合格时各步骤都没跑：只报采数问题，健康结论记未评估，不能说成城市不健康。
+    assessed = schema_ok
     fc_step = steps.get("forecast")
-    if isinstance(fc_step, dict):
+    if isinstance(fc_step, dict) and assessed:
         fc_sum = {}
         fc_path = fc_step.get("output")
         # counts are already on the step entry; fall back safely
@@ -1073,9 +1262,10 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
         }
     else:
         breached = critical = warning = t1_override = in_cooldown = 0
-        forecast_health_ok = True
+        forecast_health_ok = True if assessed else None
         forecast_health = {
-            "pipeline_ok": pipeline_ok, "health_ok": True, "status": "NOT_RUN",
+            "pipeline_ok": pipeline_ok, "health_ok": forecast_health_ok,
+            "status": "NOT_RUN" if assessed else "NOT_EVALUATED",
             "samples": 0, "breached": 0, "critical": 0, "warning": 0,
             "in_cooldown": 0, "t1_redline_override": 0, "series_stats": {},
         }
@@ -1103,7 +1293,7 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
 
     non_forecast_health_fail = sorted(
         name for name, st in steps.items()
-        if name != "forecast" and isinstance(st, dict)
+        if assessed and name != "forecast" and isinstance(st, dict)
         and (not st.get("ok") or st.get("health_ok") is False))
     critical_steps = sorted(
         name for name, st in steps.items()
@@ -1130,27 +1320,36 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                        if isinstance(st, dict) and str(st.get("status", "")).upper() == "BOOTSTRAP"]
     manual_clearance_errors = list(manual_errors_pre)
     manual_confirmed_valid: list[str] = []
-    for tok in manual_tokens:
+    manual_by_person = ("cli_manual", "manual_file")
+    for tok in manual_tokens if assessed else []:  # 步骤没跑时无从判断某项是不是盲区
         if tok not in all_obs:
             manual_clearance_errors.append(f"UNKNOWN_BLIND_METRIC:{tok}")
             continue
         obs_rec = all_obs[tok]
         if (isinstance(obs_rec, dict) and obs_rec.get("status") == "MANUAL_CONFIRMED"
-                and obs_rec.get("confirmed_by") == "cli_manual"):
+                and obs_rec.get("confirmed_by") in manual_by_person):
             manual_confirmed_valid.append(tok)
+        elif tok == TRAFFIC_METRIC and jam["abnormal"] and obs_rec.get("status") == "MANUAL_ABNORMAL":
+            manual_clearance_errors.append("TRAFFIC_CONFIRM_REJECTED:" + ",".join(
+                f"{key}={'unread' if jam[key] is None else jam[key]}"
+                for key in ("bottlenecks", "deadlocks", "low_flow_queues")))
         else:
             manual_clearance_errors.append(f"NOT_BLIND_METRIC:{tok}")
     manual_abnormal_valid = [tok for tok in abnormal_tokens
                              if all_obs.get(tok, {}).get("status") == "MANUAL_ABNORMAL"]
     manual_clearance_errors += [f"{'NOT' if tok in all_obs else 'UNKNOWN'}_BLIND_METRIC:{tok}"
-                                for tok in abnormal_tokens if tok not in manual_abnormal_valid]
+                                for tok in abnormal_tokens if assessed and tok not in manual_abnormal_valid]
+    if all_obs.get(TRAFFIC_METRIC, {}).get("status") == "MANUAL_ABNORMAL" and TRAFFIC_METRIC not in abnormal_tokens:
+        manual_abnormal_valid.append(TRAFFIC_METRIC)  # 快照读数认定的异常，和人工认定走同一条治堵通道
+        abnormal[TRAFFIC_METRIC] = [""]
     manual_clearance_errors = list(dict.fromkeys(manual_clearance_errors))
     manual_clearance_ok = not manual_clearance_errors
     unobservable_items = [m for m, o in all_obs.items()
                           if isinstance(o, dict) and o.get("status") == source_contract.UNOBSERVABLE]
     manual_confirmed_items = [m for m, o in all_obs.items()
                               if isinstance(o, dict) and o.get("status") == "MANUAL_CONFIRMED"
-                              and o.get("confirmed_by") == "cli_manual"]
+                              and o.get("confirmed_by") in manual_by_person]
+    manual_proxy_items = sorted(m for m, o in all_obs.items() if o.get("proxy") is True)
     bridge_observed_items = [m for m, o in all_obs.items()
                              if isinstance(o, dict) and o.get("status") == city_facts.OBSERVED]
     bridge_unconfirmed = sorted({name for o in all_obs.values() if isinstance(o, dict)
@@ -1163,6 +1362,8 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
     )
     city_health_ok = bool(pipeline_ok and forecast_health_ok and not non_forecast_health_fail
                           and specialty_health_ok and not identity_errors)
+    if not assessed:
+        specialty_health_ok = city_health_ok = None
 
     audit_scope = suite
     full_scope_ok = bool(suite == "full" and full_coverage)
@@ -1183,7 +1384,7 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
         health_blockers.append("FORECAST_BREACHED")
     if critical > 0:
         health_blockers.append("FORECAST_CRITICAL")
-    if isinstance(fc_step, dict) and not forecast_health_ok and not any(
+    if isinstance(fc_step, dict) and assessed and not forecast_health_ok and not any(
             b.startswith("FORECAST_") for b in health_blockers):
         health_blockers.append("FORECAST_NOT_HEALTHY")
     health_blockers = list(dict.fromkeys(health_blockers))
@@ -1215,6 +1416,10 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
     if unobservable_blocking:
         build_blockers.append("UNOBSERVABLE_MANUAL_CHECK")
     build_blockers.extend(f"MANUAL_ABNORMAL:{tok}" for tok in manual_abnormal_valid)
+    if not assessed:
+        scope_blockers = ["AUDIT_SCOPE_NOT_FULL"] if suite != "full" else ["COVERAGE_NOT_FULL", coverage_status]
+        build_blockers = [*(["IDENTITY_BLOCKED", *identity_errors] if identity_errors else []),
+                          "PIPELINE_NOT_OK", *scope_blockers, "HEALTH_NOT_EVALUATED"]
     build_blockers = list(dict.fromkeys(build_blockers))
     # 健康以外的门禁，正常施工和补缺口都要过。
     gates_ok = bool(full_scope_ok and pipeline_ok and identity_ok
@@ -1224,12 +1429,15 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
     ok = build_allowed
 
     gap_sources += [{"step": "manual", "code": tok, "key": f"manual:{tok}:{category}".rstrip(":"),
-                     "detail": "人工看面板认定异常"} for tok in manual_abnormal_valid for category in abnormal[tok]]
+                     **({"detail": jam_text, "places": jam["places"]} if tok == TRAFFIC_METRIC and jam["abnormal"]
+                        else {"detail": "人工看面板认定异常"})}
+                    for tok in manual_abnormal_valid for category in abnormal[tok]]
     if not gates_ok:
         gap_blockers.insert(0, "GATES_NOT_OK")
     # 不健康却说不出是哪一项，属于证据不足，不能按缺口处理。
     explained = {src["step"] for src in gap_sources}
-    unhealthy = [*non_forecast_health_fail, *([] if forecast_health_ok or nothing_to_forecast else ["forecast"])]
+    unhealthy = [*non_forecast_health_fail,
+                 *([] if not assessed or forecast_health_ok or nothing_to_forecast else ["forecast"])]
     gap_blockers += [f"GAP_FILL_EVIDENCE:{name}:{steps[name].get('status')}"
                      for name in unhealthy if name not in explained]
     gap = gap_fill.review(gap_sources, build_allowed=build_allowed, mode=mode, cash=gap_cash, blockers=gap_blockers)
@@ -1286,6 +1494,9 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
             "unobservable_blocking": unobservable_blocking,
             "manual_confirmed_metrics": manual_confirmed_valid,
             "manual_confirmed_items": manual_confirmed_items,
+            "manual_proxy_items": manual_proxy_items,
+            "health_evaluated": assessed,
+            "traffic_readings": {k: v for k, v in jam.items() if k != "places"},  # 堵点位置在 traffic_fix 里
             "build_scope": "LIFELINES_FIRST" if bootstrap_requirements else "NORMAL",
             "bootstrap_requirements": bootstrap_requirements,
             **gap,
@@ -1318,6 +1529,8 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
                 "unobservable_metrics": len(unobservable_items),
                 "observability_total": len(all_obs),
                 "manual_confirmed_metrics": len(manual_confirmed_valid),
+                "manual_proxy_items": manual_proxy_items,
+                "health_evaluated": assessed,
                 "build_scope": "LIFELINES_FIRST" if bootstrap_requirements else "NORMAL",
                 "bootstrap_requirements": bootstrap_requirements,
                 "bridge_observed_metrics": len(bridge_observed_items),
@@ -1384,10 +1597,28 @@ def main(argv: list[str] | None = None) -> int:
                     help="可重复：人已看过面板、结论是异常的盲区指标（标 MANUAL_ABNORMAL）；"
                          "仍拦正常施工，能靠补建解决的进 gap_fill 清单。service_actual_coverage_capacity 须写明缺哪类服务，"
                          f"可补的类别：{', '.join(gap_fill.COVERAGE_SERVICES)}")
+    ap.add_argument("--manual-check-file", default=None, metavar="JSON",
+                    help="逐项结论表：items[] 含 metric、conclusion(已确认|异常|未核)、basis、checked_by、revision、proxy")
+    ap.add_argument("--manual-check-template", default=None, metavar="JSON",
+                    help="从 --out 指向的本轮体检结果生成待填核对表后退出，不做体检")
     ap.add_argument("--timeseries", default=str(DEFAULT_TIMESERIES), help="logs/metrics/timeseries.jsonl 路径")
     ap.add_argument("--out", "-o", default=str(DEFAULT_SUMMARY), help="总索引 JSON 输出路径")
     ap.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR), help="单项体检 JSON 输出目录")
     args = ap.parse_args(argv)
+    if args.manual_check_template:
+        try:
+            table = manual_check_template(load_json(args.out))
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        path = Path(args.manual_check_template)
+        if _manual_file_filled(path):
+            print(f"ERROR: {path} 里已有填过的结论（或读不出内容），不覆盖；请换一个文件名", file=sys.stderr)
+            return 1
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(table, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")  # 要人手填
+        print(f"待核 {len(table['items'])} 项 -> {path}")
+        return 0
     if args.bridge_offline:
         data: dict[str, Any] = {}
         input_label = "bridge_offline"
@@ -1399,7 +1630,8 @@ def main(argv: list[str] | None = None) -> int:
               input_label=input_label, save_id=args.save_id, run_id=args.run_id,
               synthetic=args.synthetic, bridge_offline=args.bridge_offline,
               manual_confirmed_metrics=args.manual_check_confirm,
-              manual_abnormal_metrics=args.manual_check_abnormal, revision=args.revision)
+              manual_abnormal_metrics=args.manual_check_abnormal, revision=args.revision,
+              manual_check_file=load_json(args.manual_check_file) if args.manual_check_file else None)
     dump_json(res, args.out)
     if res.get("ok"):
         return 0

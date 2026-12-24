@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bridge_guard  # noqa: E402
 import record_metrics  # noqa: E402
 import rollback_slots as rs  # noqa: E402
+import sim_hold  # noqa: E402
 import work_order_lock  # noqa: E402
 
 SAVE_ID, MAYOR = "save-1", {"approved_by": "市长", "evidence": "12-22 对话"}
@@ -47,6 +48,9 @@ class FakeGame:
         self.world = {"frame": 1000, "population": 5000, "money": 90}
         self.city, self.options, self.loaded, self.paused, self.loading = "guid-A", dict(OPTIONS), True, True, False
         self.city_name = "新港"
+        self.speed, self.stop_frame = 1.0, 0  # 没暂停时的倍速；定时运行没到期的停止帧
+        self.forced: str | None = None  # forcedPause："popup" / "unfocused"
+        self.ticking = False  # 没暂停时帧号跟着查询往前走
         self.edits: int | None = 0  # 上次存档或读档以来桥受理的写操作；None 表示桥还没有这个读数
         self.generation, self.loaded_frame, self.instigator = 1, 1000, "start"
         self.last_save, self.last_load = None, None
@@ -71,6 +75,8 @@ class FakeGame:
         return self.files[name]
 
     def tick(self) -> None:
+        if self.ticking and self.loaded and not self.loading and not self.paused:
+            self.world["frame"] += 1
         if self.last_save and self.last_save["status"] in ("queued", "running") and self.save_ticks is not None:
             self.save_ticks -= 1
             if self.save_ticks <= 0:
@@ -99,8 +105,9 @@ class FakeGame:
             raise bridge_guard.BridgeTransportError("BRIDGE_UNREACHABLE", "down")
         if method == "POST":
             self.posts.append((parts.path, query))
-            reply = self.save(query) if parts.path == "/game/save" else self.load(query)
-            if self.lose_reply:
+            reply = {"/game/save": self.save, "/game/load": self.load, "/sim/control": self.control,
+                     "/sim/run": self.run}[parts.path](query)
+            if self.lose_reply and parts.path.startswith("/game/"):
                 self.lose_reply = False
                 raise bridge_guard.BridgeTransportError("BRIDGE_TIMEOUT", "lost")
         else:
@@ -119,7 +126,8 @@ class FakeGame:
                        "sessionGuid": self.city, "options": self.options, "lastSave": self.last_save, "lastLoad": self.last_load,
                        **({} if self.edits is None else {"editsSinceCheckpoint": self.edits})}
             return {"cityLoaded": self.loaded, "isLoading": self.loading, "cityName": self.city_name,
-                    "simulation": {"paused": self.paused, "frameIndex": self.world["frame"]} if self.loaded else None,
+                    "simulation": {"paused": self.paused, "selectedSpeed": 0 if self.paused else self.speed,
+                                   "frameIndex": self.world["frame"], "forcedPause": self.forced} if self.loaded else None,
                     **({} if self.old_bridge else {"session": copy.deepcopy(session)})}
         if path == "/city/overview":
             return {"population": self.world["population"], "money": self.world["money"]}
@@ -139,9 +147,24 @@ class FakeGame:
         if (q["expectSavedAt"], q["expectSession"]) != (file["lastModified"], file["sessionGuid"]) or (
                 self.loaded and (q.get("expectFrame"), q.get("expectEdits")) != (str(self.world["frame"]), str(self.edits))):
             return 409, {"error": "expectation failed"}
+        if self.loaded and (not self.paused or self.stop_frame):
+            return 409, {"error": "loading needs a paused city and no timed run; nothing was loaded"}
         self.loading = True
         self.last_load = {"slot": q["slot"], "guid": file["guid"], "startedGeneration": self.generation}
         return {"loading": True, "slot": q["slot"], "savedAt": file["lastModified"], "fromFrame": 0, "loadGeneration": self.generation}
+
+    def control(self, q: dict):
+        """只改倍速，停止帧原样留着。"""
+        if "speed" in q:
+            self.speed = float(q["speed"])
+        self.paused = q.get("paused", "").lower() == "true" or "speed" in q and self.speed <= 0
+        return {"paused": self.paused, "selectedSpeed": 0 if self.paused else self.speed}
+
+    def run(self, q: dict):
+        if q.get("cancel", "").lower() != "true":
+            raise AssertionError(q)
+        self.stop_frame, self.paused = 0, True
+        return {"cancelled": True, "paused": True}
 
 
 class RollbackCase(unittest.TestCase):
@@ -370,6 +393,117 @@ class SaveTests(RollbackCase):
         self.assertEqual(self.ledger(), before)
         self.game.old_bridge = False  # 换回新桥后，被旧桥写过的槽不再是登记的那份
         self.refused("SLOT_CHANGED", 2, self.job("restore", S2, execute=True, **MAYOR))
+
+
+class BriefTests(RollbackCase):
+    """短暂停：save --brief 自己停下和恢复；restore 读档前清掉停止帧。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = patch.object(sim_hold, "time", self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def running(self) -> None:
+        self.game.paused, self.game.speed, self.game.ticking = False, 2.0, True
+
+    def paths(self, since: int = 0) -> list[str]:
+        return [path for path, _ in self.game.posts[since:]]
+
+    def test_save_brief_resumes_only_after_the_slot_is_registered(self):
+        self.running()
+        control, seen = self.game.control, []
+
+        def spy(query):
+            seen.append((sorted(self.ledger().get("slots", {})), self.ledger().get("pending")))
+            return control(query)
+
+        with patch.object(self.game, "control", spy):
+            result = self.job("save", brief=True)
+        self.assertEqual((result["code"], result["exit_code"]), ("SAVED", 0), result)
+        self.assertEqual(self.paths(), ["/sim/control", "/game/save", "/sim/control"])
+        self.assertEqual(seen[-1], ([S1], None))  # 恢复时已经存完、登记完
+        self.assertEqual((self.game.paused, self.game.speed), (False, 2.0))
+        self.assertEqual((result["simulation"]["paused"], result["simulation"]["speed"]), (False, 2.0))
+        self.assertIn("paused_seconds", result["simulation"])
+
+    def test_save_brief_resumes_when_the_save_clearly_failed(self):
+        self.running()
+        self.game.save_error = True
+        result = self.job("save", brief=True)
+        self.refused("SAVE_FAILED", 4, result)
+        self.assertEqual((self.game.paused, result["simulation"]["paused"]), (False, False))
+
+    def test_save_brief_stays_paused_while_the_result_is_unknown(self):
+        for old_bridge, code in ((False, "SAVE_PENDING"), (True, "SAVE_UNCONFIRMED")):
+            with self.subTest(code):
+                self.setUp()
+                self.running()
+                self.game.old_bridge, self.game.save_ticks = old_bridge, None
+                result = self.job("save", brief=True)
+                self.refused(code, 3, result)
+                self.assertEqual((self.game.paused, result["simulation"]["paused"]), (True, True))
+                self.assertEqual(self.paths(), ["/sim/control", "/game/save"])
+
+    def test_only_brief_touches_the_speed_and_a_paused_game_stays_paused(self):
+        self.assertEqual(self.job("save", brief=True)["simulation"]["paused"], True)
+        self.assertEqual((self.game.paused, self.paths()), (True, ["/game/save"]))
+        self.running()
+        self.refused("GAME_NOT_PAUSED", 2, self.job("save"))
+        self.assertEqual((self.game.paused, self.paths()), (False, ["/game/save"]))
+
+    def test_save_brief_does_not_claim_a_forced_pause_stays_once_lifted(self):
+        self.game.forced, save = "unfocused", self.game.save
+
+        def lifted(query):
+            reply = save(query)
+            self.game.forced = None  # 切回窗口，界面恢复原速度
+            self.running()
+            return reply
+
+        with patch.object(self.game, "save", lifted):
+            result = self.job("save", brief=True)
+        self.refused("SAVE_MISMATCH", 4, result)
+        self.assertEqual((self.paths(), result["simulation"]["paused"]), (["/game/save"], False))
+        self.assertIn("unfocused", result["simulation"]["note"])
+
+    def test_wait_says_the_game_stopped_by_save_brief_was_not_released(self):
+        self.running()
+        self.game.save_ticks = None
+        self.refused("SAVE_PENDING", 3, self.job("save", brief=True))
+        self.game.save_ticks = 1
+        result = self.job("wait")
+        self.assertEqual((result["code"], self.game.paused), ("SAVED", True), result)
+        self.assertIn("2.0 倍速", result["simulation"]["note"])
+
+    def test_interrupting_the_old_bridge_save_request_keeps_the_game_paused(self):
+        self.running()
+        self.game.old_bridge, save = True, self.game.save
+
+        def interrupted(query):
+            save(query)  # 请求已经到了桥，回音还没回来
+            raise KeyboardInterrupt
+
+        with patch.object(self.game, "save", interrupted), self.assertRaises(KeyboardInterrupt):
+            self.job("save", brief=True)
+        self.assertEqual((self.game.paused, self.paths()), (True, ["/sim/control", "/game/save"]))
+        # 桥明确拒绝时确定没有存，照常恢复。
+        self.running()
+        with patch.object(self.game, "save", lambda query: (409, {"error": "busy"})):
+            result = self.job("save", brief=True)
+        self.refused("BRIDGE_REFUSED", 2, result)
+        self.assertEqual((self.game.paused, result["simulation"]["paused"]), (False, False))
+
+    def test_restore_clears_the_unexpired_stop_frame_only_when_executing(self):
+        self.built()
+        self.game.stop_frame = 99999
+        sent = len(self.game.posts)
+        self.assertEqual(self.job("restore", S1, revision=8)["code"], "PREVIEW")
+        self.assertEqual((self.paths(sent), self.game.stop_frame), ([], 99999))
+        result = self.job("restore", S1, revision=8, execute=True)
+        self.assertEqual(result["code"], "RESTORED", result)
+        self.assertEqual(self.game.posts[sent], ("/sim/run", {"cancel": "true"}))
+        self.assertEqual(self.paths(sent), ["/sim/run", "/game/save", "/game/load"])
 
 
 class BindingTests(RollbackCase):

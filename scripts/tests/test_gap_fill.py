@@ -115,6 +115,39 @@ class GapFillTests(CityFactsCase):
         self.assertEqual(result["summary"]["gap_fill_allowed"], result["gap_fill_allowed"])
         return result
 
+    def test_dry_and_backed_up_buildings_turn_health_red_but_stay_fillable(self):
+        def icons(kind):
+            data = city()
+            block = data["notifications"]
+            block["notifications"].append(
+                {"type": kind, "priority": 2, "location": {"x": 0, "y": 0, "z": 0},
+                 "target": {"index": 900, "version": 1, "prefab": "EU_ResidentialLow01_L1_2x2"}})
+            block["total"] = block["returned"] = len(block["notifications"])
+            return data
+
+        for data, code, facility in (
+                (city(facts=facts_block(water=water(buildingsWithoutWater=1))), "WATER_SERVICE_GAP", "water"),
+                (icons("Sewage Notification"), "SEWAGE_BACKUP", "sewage")):  # 旧桥只有告警图标
+            with self.subTest(code=code):
+                result = self.run_city(data)
+                self.assertFalse(result["build_allowed"], result["build_blockers"])
+                self.assertIn("CITY_HEALTH_NOT_OK", result["build_blockers"])
+                self.assertIn(facility, facilities(result), result["gap_fill_blockers"])
+                self.assertTrue(result["gap_fill_allowed"], result["gap_fill_blockers"])
+        self.assertTrue(self.run_city(city(facts=facts_block(water=water())))["build_allowed"])
+
+    def test_destroyed_pumps_no_longer_count_as_supply(self):
+        # 面板合计 80000、用水 65000；毁掉的泵占 15000 后供不应求，毁 0 座则照常放行。
+        def lost(capacity):
+            return city(facts=facts_block(water=water(
+                pumps={"count": 1, "capacity": 80_000 - capacity, "polluted": 0,
+                       "destroyed": {"count": int(capacity > 0), "capacity": capacity}})))
+
+        result = self.run_city(lost(15_000))
+        self.assertFalse(result["build_allowed"], result["build_blockers"])
+        self.assertIn("water", facilities(result), result["gap_fill_blockers"])
+        self.assertTrue(self.run_city(lost(0))["build_allowed"])
+
     def test_missing_school_can_be_filled_while_the_build_gate_stays_shut(self):
         healthy = self.run_city(city())
         self.assertEqual((healthy["build_allowed"], healthy["gap_fill_allowed"], healthy["gap_fill"]), (True, False, []))

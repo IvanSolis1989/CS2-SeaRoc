@@ -50,6 +50,7 @@ class FakeCity:
         self.cells = [[x, z, -1, 0] for x in range(4, 480, 8) for z in range(4, 480, 8)]
         self.zone_names: list[str] = []
         self.frame, self.speed, self.auto_pause, self.forced = 1000, 0, 0, None
+        self.stride = 200_000  # 游戏在跑时，每读一次状态走这么多帧
         self.busy = False
         self.preview = {"verdict": "pass"}
         self.has_preview = True
@@ -61,6 +62,13 @@ class FakeCity:
         self.houses: list[dict] = []  # 路从 10 m 内经过就会拆掉
         self.stop_shift, self.one_stop, self.depots = 0, False, 1  # 公交预演：站牌偏移、所有站认成同一个、车辆段数
         self.next: list = []  # 下一次正式请求的特殊应答：函数(建造动作) -> 应答
+        # 推进中读的数。人口按每游戏小时 per_hour 增加；facts 为 None 即旧桥，没有 /city/facts。
+        self.population, self.per_hour, self.bottlenecks, self.deadlocks = 5000, 0, 0, 0
+        self.facts: dict | None = None
+        self.icons: list[dict] = []  # /city/notifications 的条目
+        self.queue_heads: list[dict] = []
+        self.outside = 1
+        self.unknown_prefabs: set[str] = set()
         self.posts: list[tuple[str, dict]] = []
 
     def formal(self) -> list[tuple[str, dict]]:
@@ -71,12 +79,13 @@ class FakeCity:
         b, c = points[1:3] if len(points) == 4 else (points[0], points[-1])
         index = len(self.nets) + 1
         self.nets.append({"road": {"index": index, "version": 1}, "prefab": prefab, "startNode": 2 * index, "endNode": 2 * index + 1,
-                          "start": xz(ax, az), "end": xz(dx, dz), "partOfBuilding": False,
+                          "start": xz(ax, az), "end": xz(dx, dz), "partOfBuilding": False, "length": math.dist((ax, az), (dx, dz)),
                           "flowPercent": 0, "curve": [b[0], 100, b[1], c[0], 100, c[1]], **extra})
 
     def snapshot(self, revision: int) -> dict:
         data = snapshot()
         data["revision"], data["run_id"] = revision, f"snap-{revision}"
+        data["state"] = {**data["state"], "simulation": {"frameIndex": self.frame}}
         for net in self.nets:
             data["road_graph"]["roads"].append({**{k: v for k, v in net.items() if k != "curve"}, "controls": net["curve"]})
         return data
@@ -120,6 +129,13 @@ class FakeCity:
         whole = math.dist((n["start"]["x"], n["start"]["z"]), (n["end"]["x"], n["end"]["z"]))
         return 1 if min(ends) < 0.5 else 2 if sum(ends) < whole + 0.01 else 0
 
+    def run_for(self, frames: int) -> None:
+        """游戏在跑时往前走；到了定时运行的停止帧就停下并清掉它（0 为没有停止帧）。"""
+        if self.speed:
+            self.frame += frames
+            if self.auto_pause and self.frame >= self.auto_pause:
+                self.frame, self.speed, self.auto_pause = self.auto_pause, 0, 0
+
     # -- 传输层
 
     def __call__(self, *, method: str, url: str, body: bytes | None = None, **_) -> dict:
@@ -132,11 +148,9 @@ class FakeCity:
     def get(self, path: str, q: dict):
         x, z, radius = (float(q.get(k, 0)) for k in ("x", "z", "radius"))
         if path == "/state":
-            if self.speed:
-                self.frame = min(self.auto_pause, self.frame + 200_000)
-                self.speed = 0 if self.frame >= self.auto_pause else self.speed
+            self.run_for(self.stride)
             return {"cityLoaded": True, "isLoading": False, "cityName": "新港", "simulation": {
-                "paused": self.speed == 0, "frameIndex": self.frame, "forcedPause": self.forced},
+                "paused": self.speed == 0, "selectedSpeed": self.speed, "frameIndex": self.frame, "forcedPause": self.forced},
                 **({"session": self.session} if self.session else {})}
         if path == "/game/saves":
             return {"saves": [{"lastModified": now(), **save} for save in self.saves]}
@@ -157,7 +171,27 @@ class FakeCity:
             return {"stops": [s for s in self.stops if s["type"] == q["type"]
                               and math.dist((x, z), (s["position"]["x"], s["position"]["z"])) <= radius]}
         if path == "/transit/lines":
-            return {"lines": [line for line in self.lines if q["query"] in line["name"]]}
+            return {"lines": [line for line in self.lines if q.get("query", "") in line["name"]]}
+        if path == "/city/overview":
+            grown = int((self.frame - 1000) / pe.FRAMES_PER_HOUR * self.per_hour)
+            return {"population": self.population + grown, "populationWithMoveIn": self.population + grown,
+                    "gameDateTime": "2027-01-03 12:00"}
+        if path == "/city/traffic":
+            count = self.bottlenecks() if callable(self.bottlenecks) else self.bottlenecks
+            return {"cityTrafficFlowPercent": 71, "bottlenecks": {"count": count, "lanes": 0, "items": []}}
+        if path == "/city/vehicles":
+            return {"stoppedVehicles": 4, "queueHeads": self.queue_heads, "deadlocks": {"count": self.deadlocks, "items": []}}
+        if path == "/city/facts":
+            if self.facts is None:
+                return 404, {"error": "unknown endpoint: /city/facts"}
+            return {"schemaVersion": 1, "stalenessWarning": None,
+                    "sections": {name: {"ok": True, "data": data} for name, data in self.facts.items()}}
+        if path == "/city/notifications":
+            return {"total": len(self.icons), "returned": len(self.icons), "notifications": self.icons}
+        if path == "/prefabs/info":
+            return (404, {"error": "no building prefab"}) if q["name"] in self.unknown_prefabs else {"name": q["name"]}
+        if path == "/city/outside-connections":
+            return {"count": self.outside, "items": [{"types": ["Road"]} for _ in range(self.outside)]}
         if path == "/districts":
             return {"districts": [{"entity": d["entity"], "polygonNodes": len(d["nodes"])} for d in self.districts]}
         if path in ("/districts/detail", "/district/policies"):
@@ -168,7 +202,19 @@ class FakeCity:
 
     def post(self, path: str, q: dict):
         self.posts.append((path, q))
+        if path == "/sim/control":
+            self.speed = 0 if q.get("paused") == "true" else float(q["speed"])
+            return {"paused": self.speed == 0, "selectedSpeed": self.speed}
+        if path == "/sim/run":
+            if q.get("cancel"):
+                self.speed = self.auto_pause = 0
+                return {"cancelled": True, "paused": True}
+            self.auto_pause = self.frame + int(float(q["hours"]) * pe.FRAMES_PER_HOUR)
+            self.speed = 0 if self.forced == "popup" else float(q.get("speed", 4))
+            return {"running": True, "targetFrame": self.auto_pause, "forcedPause": self.forced}
         if path.startswith("/build/preview/"):
+            if self.speed:  # 真预演要求游戏停着
+                return 409, {"error": "simulation is running; pause it before previewing"}
             if not self.has_preview or path.endswith("/network") and not self.has_network:
                 return 404, {"error": f"unknown endpoint: {path}; available: /ping"}
             if path in self.unlisted:
@@ -239,7 +285,8 @@ class FakeCity:
             self.nets = before
         if preview:
             verdict = "blocked" if steep or unjoined else "needs_approval" if any(doomed.values()) else self.preview["verdict"]
-            return {"verdict": verdict, "batchErrors": [], "cost": {"total": 9}, "segments": pieces}
+            return {"verdict": verdict, "batchErrors": [], "cost": {"total": 9}, "segments": pieces,
+                    **{k: self.preview[k] for k in ("warnings", "result") if k in self.preview}}
         if steep:
             return 409, {"error": "network_blocked", "applied": False, "segments": pieces}
         if unjoined:
@@ -266,7 +313,8 @@ class FakeCity:
             return {"placed": True, "newNetEnds": [xz(*end) for end in ends]}
         elif path in ("/build/place", "/build/place/shoreline"):
             spot = xz(n["x"] + (self.drift if path.endswith("shoreline") else 0), n["z"])
-            self.buildings.append({"prefab": q["prefab"], "position": spot})
+            self.buildings.append({"entity": {"index": 900 + len(self.buildings), "version": 1},
+                                   "prefab": q["prefab"], "position": spot})
             return {"placed": True, "position": spot}
         elif path == "/transit/stops/place":
             self.stops.append({"type": q["type"], "position": xz(n["x"], n["z"])})
@@ -284,10 +332,6 @@ class FakeCity:
             for cell in self.cells:
                 if n["x1"] <= cell[0] <= n["x2"] and n["z1"] <= cell[1] <= n["z2"]:
                     cell[2] = self.zone_names.index(q["zone"])
-        elif path == "/sim/run":
-            self.speed = 0 if q.get("cancel") else 4
-            if not q.get("cancel"):
-                self.auto_pause = self.frame + int(n["hours"] * pe.FRAMES_PER_HOUR)
         else:
             raise AssertionError(path)
         return {"built": True}
@@ -425,8 +469,10 @@ class WholePlanTests(ExecutorCase):
         second = self.run_order()
         self.assertEqual(second["code"], "PHASE_DONE", second)
         # 已建的 32 项不重发，只补学校、划区和推进模拟。
-        self.assertEqual([path for path, _ in self.city.formal()[sent:]], ["/build/place", "/build/zone", "/sim/run"])
-        self.assertEqual((self.city.speed, self.city.frame), (0, 1000 + 72 * 262144 // 24))
+        self.assertEqual(list(dict.fromkeys(path for path, _ in self.city.formal()[sent:])),
+                         ["/build/place", "/build/zone", "/sim/run"])
+        self.assertEqual(self.city.speed, 0)
+        self.assertLessEqual(abs(self.city.frame - 1000 - 72 * 262144 // 24), pe.SIM_SLACK_FRAMES)  # 每段换算各舍一次零头
         self.assertTrue(self.verify(baseline=before)["complete"])
 
         self.revision = 3
@@ -794,8 +840,11 @@ class PreviewTests(ExecutorCase):
         for bad in ({**approval, "items": [a]}, {**approval, "items": [a, c]}, {**approval, "items": [a, a]},
                     {"approved_by": "市长", "items": [a, b]}, {"approved_by": "市长", "evidence": "对话", "count": 2}):
             stops(preview, bad)
-        stops({**preview, "willDemolish": {"count": 21, "items": [a, b]}}, approval)  # 清单被截断
-        stops({**preview, "willDemolish": {"count": 2, "items": [{**a, "position": None}, b]}}, approval)
+        for broken, code in (({"count": 21, "items": [a, b]}, "DEMOLISH_TRUNCATED"),  # 清单被截断
+                             ({"count": 2, "items": [{**a, "position": None}, b]}, "DEMOLISH_UNREADABLE")):
+            self.city.preview = {**preview, "willDemolish": broken}
+            self.assertEqual(self.run_order()["code"], code)
+            self.assertEqual(self.city.formal(), [])
         stops({**preview, "zoning": {"occupiedCells": 1}}, approval)
         stops({**preview, "result": {"deleted": [{**c, "building": True}], "deletedCount": 1}}, approval)
         self.city.preview = preview
@@ -1504,19 +1553,14 @@ class BatchTests(NewBridgeCase):
             self.assertEqual(self.run_order()["code"], "PHASE_DONE")
         self.assertEqual((self.batches(), self.singles()), ([], len(ops)))
 
-    def test_only_the_step_approved_for_demolition_is_built_alone(self):
+    def test_only_the_step_that_demolishes_a_house_is_built_alone(self):
         ops = self.start_grid()
         self.city.houses = [{"prefab": "House A", "position": xz(160, 80), "building": True}]
-        house = self.city.houses[0]
-        stopped = self.run_order()
-        self.assertEqual((stopped["code"], len(stopped["reason"]["by_step"])), ("NEEDS_APPROVAL", 1))
-        (op, listed), = stopped["reason"]["by_step"].items()
-        self.assertEqual((listed, self.city.formal()), ({"count": 1, "items": [house]}, []))
-        self.edit_order(lambda order: next(s for s in order["steps"] if s["op_id"] == op).update(
-            demolish_approval={"approved_by": "市长", "evidence": "对话", "items": listed["items"]}))
-        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        done = self.run_order()
+        self.assertEqual(done["code"], "PHASE_DONE", done)
+        (booked,) = done["demolished"]
         self.assertEqual([q["allowDemolish"] for path, q in self.city.formal() if path == "/build/road/connect"], ["true"])
-        self.assertEqual(sorted(sum(self.batches(), [])), sorted(o for o in ops if o != op))
+        self.assertEqual(sorted(sum(self.batches(), [])), sorted(o for o in ops if o != booked["op"]))
         self.assertEqual(self.city.houses, [])
 
     def test_formal_refusal_to_demolish_costs_no_attempt(self):
@@ -1871,6 +1915,419 @@ class InterchangeGapTests(ExecutorCase):
         self.assertTrue(self.verify()["complete"])
 
 
+class DemolitionTests(ExecutorCase):
+    """市长 2026-12-24 的拆除规则：拆了记账，恢复运行前还回去。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.city.has_network = False
+
+    def growing(self, hours: float = 0) -> None:
+        plan = self.small_plan()
+        plan["phases"][0]["growth_window_hours"] = hours
+        self.start(plan)
+
+    def highway(self, points=((2000, -200), (2000, 200))) -> dict:
+        self.city.add_net("Highway Oneway - 2 lanes", list(points))
+        return self.city.nets[-1]
+
+    def cut(self, road: dict) -> None:
+        """预演说要删掉这段高速（回执里另带一个合并临时段的 null）。"""
+        self.city.preview = {"verdict": "pass", "result": {"deletedCount": 2, "deleted": [
+            {**road["road"], "prefab": road["prefab"], "position": xz(2000, 0), "building": False}, None]}}
+
+    def then(self, change) -> None:
+        def reply(build):
+            body = build()
+            change()
+            return body
+        self.city.next = [reply]
+
+    def test_cut_highway_rejoined_in_the_same_pause_passes(self):
+        self.growing()
+        self.cut(self.highway())
+        done = self.run_order()
+        self.assertEqual(done["code"], "PHASE_DONE", done)
+        self.assertEqual([(r["kind"], r["prefab"]) for r in done["demolished"]], [("expressway", "Highway Oneway - 2 lanes")])
+        self.assertEqual([r["ok"] for r in self.order()["restore"]], [True])
+        self.assertEqual(self.order()["steps"][0]["result"]["preview"]["deleted_temp"], 1)
+
+    def test_highway_left_open_blocks_the_simulation(self):
+        self.growing(1)
+        road = self.highway()
+        self.cut(road)
+        self.then(lambda: self.city.nets.remove(road))
+        stopped = self.run_order()
+        self.assertEqual(stopped["code"], "RESTORE_PENDING", stopped)
+        self.assertEqual(stopped["reason"]["missing"][0]["problem"], "快速路主线没有贯通")
+        self.highway(((2000, 200), (2000, -200)))  # 反向车道不能顶替
+        self.assertEqual(self.run_order()["code"], "RESTORE_PENDING")
+        self.highway()
+        self.assertEqual(self.run_order()["code"], "CHECKPOINT")
+        self.next_revision()
+        self.city.nets = [n for n in self.city.nets if n["prefab"] != "Highway Oneway - 2 lanes"]
+        self.assertEqual(self.run_order()["code"], "RESTORE_PENDING")
+        self.assertEqual([path for path, _ in self.city.formal() if path == "/sim/run"], [])
+
+    def test_rejoined_but_level_junction_with_a_street_is_refused(self):
+        self.growing()
+        self.cut(self.highway())
+        self.then(lambda: self.city.add_net("Small Road", [(2000, 0), (2100, 0)]))
+        stopped = self.run_order()
+        self.assertEqual(stopped["code"], "RESTORE_PENDING", stopped)
+        self.assertIn("平交", stopped["reason"]["missing"][0]["problem"])
+
+    def test_lost_outside_connection_or_bus_stop_is_not_restored(self):
+        self.growing()
+        self.cut(self.highway())
+        self.city.lines = [{"name": "环线", "type": "bus", "stops": 4}]
+        self.then(lambda: (setattr(self.city, "outside", 0), self.city.lines[0].update(stops=3)))
+        problems = [gap["problem"] for gap in self.run_order()["reason"]["missing"]]
+        self.assertEqual(len(problems), 2, problems)
+
+    def house(self, prefab: str, kind: str = "residential") -> None:
+        item = {"index": 7, "version": 1, "prefab": prefab, "position": xz(-300, 5), "building": True}
+        self.city.houses = [item]
+        self.city.buildings = [{**item, "kind": kind, "facingDegrees": 90.0}]
+
+    def test_house_along_the_road_is_demolished_and_booked(self):
+        self.growing()
+        self.house("EU_ResidentialLow01_L1_2x2")
+        done = self.run_order()
+        self.assertEqual(done["code"], "PHASE_DONE", done)
+        self.assertEqual([r["kind"] for r in done["demolished"]], ["growable"])
+        self.assertEqual(self.city.formal()[0][1]["allowDemolish"], "true")
+        self.assertEqual(self.order()["restore"][0]["rotation"], 90.0)
+
+    def test_line_change_after_everything_was_restored_is_not_held(self):
+        self.growing()
+        self.cut(self.highway())
+        self.city.lines = [{"name": "环线", "type": "bus", "stops": 4}]
+        self.then(lambda: self.city.add_net("Highway Oneway - 2 lanes", [(2000, -200), (2000, 200)]))
+        self.assertNotEqual(self.run_order()["code"], "RESTORE_PENDING")
+        self.city.lines[0]["stops"] = 3  # 还清之后市长自己撤站
+        self.next_revision()
+        self.assertNotEqual(self.run_order()["code"], "RESTORE_PENDING")
+
+    def test_relic_and_unreplayable_facility_stop_before_building(self):
+        self.growing()
+        self.house("RuinsCastle01", "service/other")
+        self.assertEqual(self.run_order()["code"], "DEMOLISH_PROTECTED")
+        self.house("WaterPumpingStation01", "service/other")
+        self.city.unknown_prefabs = {"WaterPumpingStation01"}
+        self.assertEqual(self.run_order()["code"], "DEMOLISH_UNREPLAYABLE")
+        self.city.preview = {"verdict": "pass", "result": {"deleted": [], "deletedCount": 21}}
+        self.city.houses = []
+        self.assertEqual(self.run_order()["code"], "DEMOLISH_TRUNCATED")
+        self.assertEqual(self.city.formal(), [])
+
+    def test_pump_must_be_put_back_before_going_on(self):
+        self.growing()
+        self.house("WaterPumpingStation01", "service/other")
+        pump = self.city.buildings[0]
+        self.then(self.city.buildings.clear)
+        stopped = self.run_order()
+        self.assertEqual(stopped["code"], "RESTORE_PENDING", stopped)
+        self.assertEqual(stopped["reason"]["missing"][0]["problem"], "关键设施没有重放")
+        self.city.buildings.append(pump)
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+
+
+class WarningTests(ExecutorCase):
+    def warn(self, kind: str, at=(240, 0)) -> None:
+        self.city.preview = {"verdict": "pass", "warnings": [{"type": kind, "position": xz(*at)}]}
+
+    def test_connection_warning_stops_unless_the_step_accepts_it(self):
+        self.city.has_network = False
+        self.start()
+        self.warn("NoRoadAccess")
+        stopped = self.run_order()
+        self.assertEqual(stopped["code"], "PREVIEW_WARNING", stopped)
+        self.assertEqual(self.city.formal(), [])
+        self.edit_order(lambda order: [s.update(accept_warnings=["NoRoadAccess"]) for s in order["steps"]])
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+
+    def test_other_warnings_are_only_recorded(self):
+        self.city.has_network = False
+        self.start()
+        self.warn("TightCurve")
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        self.assertEqual(self.order()["steps"][0]["result"]["preview"]["warnings"][0]["type"], "TightCurve")
+
+
+class BatchRuleTests(NewBridgeCase):
+    def test_batch_warning_needs_acceptance_on_the_step_it_sits_on(self):
+        self.start(self.small_plan())
+        self.city.preview = {"verdict": "pass", "warnings": [{"type": "NoRoadAccess", "position": xz(240, 0)}]}  # 落在 L2 上
+        self.edit_order(lambda order: order["steps"][0].update(accept_warnings=["NoRoadAccess"]))
+        stopped = self.run_order()
+        self.assertEqual((stopped["code"], list(stopped["reason"]["by_step"])), ("PREVIEW_WARNING", ["L2#1"]), stopped)
+        self.assertEqual(self.city.formal(), [])
+        self.edit_order(lambda order: order["steps"][1].update(accept_warnings=["NoRoadAccess"]))
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        self.assertEqual([path for path, _ in self.city.formal()], ["/build/network"])
+
+    def test_batch_that_passes_is_still_checked_for_deletions(self):
+        self.start(self.small_plan())
+        relic = {"index": 5, "version": 1, "prefab": "RuinsOldMill01", "position": xz(240, 0), "building": True}
+        self.city.preview = {"verdict": "pass", "result": {"deleted": [relic], "deletedCount": 1}}
+        self.assertEqual(self.run_order()["code"], "DEMOLISH_PROTECTED")
+        self.assertEqual(self.city.formal(), [])
+
+
+class DriftTests(ExecutorCase):
+    def test_frames_moving_between_steps_stop_the_run(self):
+        self.city.has_network = False
+        self.start()
+
+        def reply(build):
+            body = build()
+            self.city.frame += 2645
+            return body
+        self.city.next = [reply]
+        stopped = self.run_order()
+        self.assertEqual((stopped["code"], stopped["op_id"], len(self.city.formal())), ("SIM_ADVANCED", "L2#1", 1), stopped)
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+
+
+class SkipTests(ExecutorCase):
+    def test_named_zone_and_facility_steps_stay_pending(self):
+        self.start(sample())
+        self.assertEqual(self.run_order()["code"], "CHECKPOINT")
+        self.next_revision()
+        sha = self.order()["plan_sha256"]
+        for bad in ({"skip": ["Z1"]}, {"skip": ["L1#1"], "skip_reason": "测试"}, {"skip": ["无此步骤"], "skip_reason": "测试"}):
+            self.assertEqual(self.run_order(**bad)["code"], "SKIP_INVALID", bad)
+        done = self.run_order(skip=["Z1"], skip_reason="办公需求不足")
+        self.assertEqual((done["code"], done["skipped"], self.states()["Z1"]), ("PHASE_DONE", ["Z1"], "pending"), done)
+        self.assertNotIn("/build/zone", [path for path, _ in self.city.formal()])
+        step = next(s for s in self.order()["steps"] if s["op_id"] == "Z1")
+        self.assertEqual((step["result"]["skipped"]["reason"], self.order()["plan_sha256"]), ("办公需求不足", sha))
+
+    def test_stop_used_by_a_line_cannot_be_skipped(self):
+        plan = sample()
+        order = {"steps": [{"op_id": "F6", "state": "pending", "route": "/transit/stops/place",
+                            "expect": {"kind": "transit_stop"}}]}
+        with self.assertRaises(pe.Halt):
+            pe._check_skip(order, plan, {"F6"}, "测试")
+        pe._check_skip(order, {**plan, "transit": []}, {"F6"}, "测试")
+
+
+class StopLineTests(ExecutorCase):
+    def ready(self, hours: float = 6) -> None:
+        plan = self.small_plan()
+        plan["phases"][0]["growth_window_hours"] = hours
+        self.start(plan)
+        self.run_order()
+        self.next_revision()
+
+    def sims(self) -> list:
+        return [float(q["hours"]) for path, q in self.city.formal() if path == "/sim/run" and not q.get("cancel")]
+
+    def test_growth_runs_in_one_hour_segments(self):
+        self.ready(3.5)
+        self.city.bottlenecks = 1
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        self.assertTrue(all(h <= 1 for h in self.sims()) and len(self.sims()) == 4, self.sims())
+
+    def test_population_at_80_percent_of_the_cap_stops(self):
+        self.ready()
+        self.city.per_hour = 201  # 上限 500，增加到 400 就停
+        self.edit_order(lambda order: [s.pop("stop_lines", None) for s in order["steps"]])  # 旧工单没有停手线
+        stopped = self.run_order()
+        self.assertEqual((stopped["code"], len(self.sims()), self.city.speed), ("STOP_LINE", 2, 0), stopped)
+        self.assertEqual(self.states()["growth#1"], "sent")
+
+    def test_deadlock_or_outage_stops_before_advancing(self):
+        self.ready()
+        for change in ({"deadlocks": 1}, {"icons": [{"type": "Water Notification", "target": {"index": 3, "version": 1}}]},
+                       {"facts": {"water": {"buildingsWithoutWater": 0, "buildingsWithSewageBackup": 2},
+                                  "electricity": {"buildingsWithoutPower": 0}}}):
+            with self.subTest(change=change):
+                self.city.deadlocks, self.city.icons, self.city.facts = 0, [], None
+                for key, value in change.items():
+                    setattr(self.city, key, value)
+                stopped = self.run_order()
+                self.assertEqual((stopped["code"], self.sims()), ("STOP_LINE", []), stopped)
+
+    def observe(self, out: str = "watch.json", hours: float = 2, **options) -> dict:
+        order = self.order()
+        record = work_order_lock.acquire(**{key: order[key] for key in ("save_id", "run_id", "wo_id", "synthetic", "revision")},
+                                         lock_path=self.lock_path)
+        try:
+            return pe.observe(self.dir / "work-orders" / "plan-a-p1.json", record["token"], self.dir / out, hours=hours,
+                              transport=self.city, **{"max_seconds": 600, **options})
+        finally:
+            work_order_lock.release(record["token"], lock_path=self.lock_path)
+
+    def test_observe_reads_queues_without_entity_and_stops_on_line(self):
+        self.ready()
+        built = len(self.city.formal())
+        self.city.queue_heads = [{"vehiclesQueued": 5, "location": {"kind": "road", "prefab": "Medium Road"}}]
+        done = self.observe()
+        self.assertEqual((done["code"], done["readings"]), ("OBSERVE_DONE", 3), done)
+        saved = json.loads((self.dir / "watch.json").read_text(encoding="utf-8"))
+        self.assertIsNone(saved["readings"][0]["queues"][0]["entity"])
+        self.assertEqual({path for path, _ in self.city.formal()[built:]}, {"/sim/run"})
+        self.city.deadlocks = 1
+        frame = self.city.frame
+        self.assertEqual((self.observe("stop.json")["code"], self.city.frame), ("STOP_LINE", frame))
+
+    def test_brief_observe_pauses_itself_and_releases_only_when_done(self):
+        self.ready()
+        self.city.speed = 2  # 游戏在跑
+        done = self.observe(brief=True)
+        self.assertEqual((done["code"], done["simulation"]["released"], self.city.speed), ("OBSERVE_DONE", True, 2.0), done)
+        self.city.deadlocks = 1
+        stopped = self.observe("stop.json", brief=True)
+        self.assertEqual((stopped["code"], stopped["simulation"]["released"], self.city.speed), ("STOP_LINE", False, 0), stopped)
+
+    def test_brief_observe_cut_short_goes_on_for_one_segment(self):
+        self.ready()
+        self.city.speed, self.city.stride = 2, 100
+        with patch.object(pe.time, "monotonic", side_effect=iter(range(0, 10 ** 6, 300)).__next__):  # 每看一次表过 300 秒
+            half = self.observe(brief=True)
+        self.assertEqual((half["code"], half["simulation"]["released"]), ("LIMIT_REACHED", True), half)
+        self.assertLessEqual(half["simulation"]["auto_pause_frame"] - self.city.frame, pe.GROWTH_SEGMENT_H * pe.FRAMES_PER_HOUR + 1)
+
+    def test_brief_observe_cut_short_reports_a_crossed_line_as_a_stop(self):
+        self.ready()
+        self.city.speed, self.city.stride, self.city.deadlocks = 2, 100, 1
+        stopped = self.observe(brief=True, max_seconds=0)
+        self.assertEqual((stopped["code"], stopped["ok"], stopped["simulation"]["released"]), ("STOP_LINE", False, False), stopped)
+
+    def hourly(self, *counts: int) -> None:
+        """瓶颈数按推进开始后的第几个游戏小时取值。"""
+        start = self.city.frame
+        self.city.bottlenecks = lambda: counts[min(round((self.city.frame - start) / pe.FRAMES_PER_HOUR), len(counts) - 1)]
+
+    def test_move_in_bottleneck_spike_that_settles_does_not_stop(self):
+        self.ready(10)
+        # 先冲到 14 一小时就回落；再冲一次，满 4 小时都不少于 8 处但在减少（14 到 9）。
+        self.hourly(0, 3, 14, 3, 14, 13, 12, 10, 9, 3)
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+
+    def test_bottlenecks_stuck_for_four_hours_stop(self):
+        self.ready()
+        self.city.bottlenecks = 9
+        stopped = self.run_order()
+        self.assertEqual((stopped["code"], len(self.sims()), self.city.speed), ("STOP_LINE", 4, 0), stopped)
+        self.assertIn("瓶颈 9 处", stopped["reason"]["reasons"][0])
+
+    def test_short_observes_add_up_to_the_bottleneck_window(self):
+        self.ready()
+        self.city.bottlenecks = 8
+        self.assertEqual(self.observe()["code"], "OBSERVE_DONE")
+        self.assertEqual(self.observe()["code"], "STOP_LINE")  # 同一个读数文件接着数，第 4 小时停
+
+    def test_game_left_running_is_paused_and_read_before_going_on(self):
+        self.ready(5)
+        self.city.deadlocks = 1
+        self.assertEqual(self.run_order()["code"], "STOP_LINE")
+        self.city.speed, self.city.auto_pause, self.city.per_hour = 4, 10 ** 9, 2000  # 市长手动取消了暂停
+        self.city.stride, frame = 1000, self.city.frame
+        stopped = self.run_order()
+        self.assertEqual((stopped["code"], self.city.speed, self.sims()), ("STOP_LINE", 0, []), stopped)
+        self.assertLess(self.city.frame - frame, pe.FRAMES_PER_HOUR)  # 发现在跑就暂停读数，不等目标帧
+
+    def test_raised_cap_replaces_the_old_one_after_recompiling(self):
+        plan = self.small_plan()
+        plan["phases"][0]["growth_window_hours"] = 3
+        self.start(plan)
+        self.run_order()
+        self.next_revision()
+        self.city.per_hour = 201
+        self.assertEqual(self.run_order()["code"], "STOP_LINE")
+        plan["phases"][0]["population_add_max"] = 5000
+        self.write_plan(plan)
+        self.next_revision()
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+
+    def test_one_unread_population_is_not_remembered_as_the_base(self):
+        self.ready(2)
+        self.city.population, self.city.per_hour = 5000, 0
+        original = self.city.get
+        self.city.get = lambda path, q: {} if path == "/city/overview" else original(path, q)
+        self.assertEqual((self.run_order()["code"], self.sims()), ("STOP_LINE", []))
+        self.city.get = original
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+
+    def test_observe_keeps_the_lines_tightened_in_the_work_order(self):
+        self.ready()
+        self.edit_order(lambda order: [s["stop_lines"].update(population_add_max=100)
+                                       for s in order["steps"] if s["expect"]["kind"] == "sim"])
+        self.city.per_hour = 150
+        self.assertEqual(self.observe()["code"], "STOP_LINE")
+
+
+class FunctionTests(ExecutorCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.audit(build_scope="LIFELINES_FIRST")
+        self.start(sample())
+        self.run_order()  # 停在检查点，三座水电污设施已建
+        self.built = {b["prefab"]: b["entity"] for b in self.city.buildings}
+
+    def test_just_built_is_not_yet_judged(self):
+        found = self.verify()
+        self.assertEqual((found["function"], len(found["function_unjudged"]), found["not_working"]), ("unjudged", 3, []))
+        self.city.frame += 11000
+        self.city.facts = self.full_facts()
+        self.assertEqual(self.verify()["function"], "ok")
+
+    def full_facts(self) -> dict:
+        """六个分区齐全，三座水电污设施都有出力读数。"""
+        def entry(prefab: str, **readings) -> dict:
+            return {"items": [{"entity": self.built[prefab], **readings}]}
+
+        return {**{name: {} for name in ("garbage", "education", "healthcare", "safety")},
+                "water": {"pumps": entry("WaterPumpingStation01", capacity=100, lastProduction=50),
+                          "outlets": entry("SewageOutlet01", capacity=100, lastProcessed=50)},
+                "electricity": {"producers": entry("WindTurbine01", capacity=100, lastProduction=50)}}
+
+    def test_unread_output_is_not_reported_as_working(self):
+        self.city.frame += 11000
+        missing_entry = self.full_facts()
+        missing_entry["water"]["pumps"] = {"items": []}
+        missing_section = self.full_facts()
+        del missing_section["safety"]
+        for facts, unjudged in ((None, 3), (missing_section, 3), (missing_entry, 1)):
+            with self.subTest(unjudged=unjudged):
+                self.city.facts = facts
+                found = self.verify()
+                self.assertEqual((found["function"], len(found["function_unjudged"]), found["not_working"]),
+                                 ("unjudged", unjudged, []))
+
+    def test_idle_weather_and_waste_plants_are_not_faults(self):
+        dark = {"capacity": 0, "lastProduction": 0, "efficiencyPercent": 0.0}
+        for prefab, item, broken in (("SolarPowerStation01", dark, False), ("WindTurbine01", dark, False),
+                                     ("IncinerationPlant01", {"type": "garbage", "capacity": 0, "efficiencyPercent": 95.0}, False),
+                                     ("IncinerationPlant01", {"type": "garbage", "capacity": 0, "efficiencyPercent": 0.0}, True),
+                                     ("CoalPowerPlant01", {"type": "fuel", "capacity": 0, "efficiencyPercent": 95.0}, True)):
+            with self.subTest(prefab=prefab, item=item):
+                self.assertEqual(pe._no_output(prefab, "electricity", item, {}) is not None, broken)
+
+    def test_recompiling_keeps_the_frame_the_facility_was_sent_at(self):
+        self.city.facts = self.full_facts()
+        self.city.facts["water"]["pumps"]["items"][0]["lastProduction"] = 0
+        self.next_revision()
+        found = self.verify()  # 帧号没动：重编后仍算刚建完，不能判出力为 0
+        self.assertEqual((found["function"], found["not_working"]), ("unjudged", []))
+
+    def test_unconnected_or_idle_facility_is_not_working(self):
+        self.city.frame += 11000
+        pump, turbine = self.built["WaterPumpingStation01"], self.built["WindTurbine01"]
+        self.city.facts = {"water": {"pumps": {"items": {"items": [
+            {"entity": pump, "capacity": 100, "lastProduction": 0}]}}},
+            "electricity": {"producers": {"items": [{"entity": turbine, "capacity": 0, "lastProduction": 0}]}}}
+        self.city.icons = [{"type": "Pipeline Not Connected", "target": self.built["SewageOutlet01"]},
+                           {"type": "Leveling Building", "target": turbine}]
+        found = self.verify()
+        self.assertEqual({item["prefab"]: item["reasons"] for item in found["not_working"]},
+                         {"WaterPumpingStation01": ["出力为 0"], "SewageOutlet01": ["Pipeline Not Connected"]})
+        self.assertFalse(found["complete"])
+
+
 class GrowthTests(ExecutorCase):
     def test_growth_pauses_on_exit_and_only_runs_what_is_left(self):
         plan = self.small_plan()
@@ -1882,7 +2339,7 @@ class GrowthTests(ExecutorCase):
         self.city.forced = "popup"
         held = self.run_order()
         self.assertEqual(held["code"], "SIM_HELD")
-        for word in ("自行继续", f"第 {target} 帧", "72.0 游戏小时"):
+        for word in ("自行继续", "跑完本段", "72.0 游戏小时"):
             self.assertIn(word, held["reason"])
         self.assertEqual([q for path, q in self.city.formal() if path == "/sim/run"], [])
         self.city.forced = None
@@ -1923,6 +2380,335 @@ class GrowthTests(ExecutorCase):
                     start, target = frame, frame + target - start
                 self.assertLessEqual(abs(self.city.frame - target), 64)
                 self.assertEqual(len(self.city.nets), 2)
+
+
+HIGHWAY_AND_RAMP = ("Highway Oneway - 2 lanes", "Highway Oneway - 1 lane", "Medium Road")  # 快速路、匝道、次干路
+
+
+class BriefTests(ExecutorCase):
+    """短暂停：自己停下，做完放开；有半截工程、停手线、结果对不上时保持暂停。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.city.stride, self.city.has_network = 100, False  # stride：游戏在跑时每读一次状态走的帧数
+
+    def brief(self, speed: float | None = 2, **options) -> dict:
+        """speed：开工时游戏在跑的倍速；None 为保持现状。"""
+        if speed is not None:
+            self.city.speed = speed
+        return self.run_order(brief=True, **options)
+
+    def traffic(self) -> list[str]:
+        """正式请求的顺序：停下、放开、施工。"""
+        names = {"/sim/control": "pause", "/sim/run": "run", "/build/road/connect": "road"}
+        return [names.get(path, path) for path, _ in self.city.formal()]
+
+    def held(self, result: dict, why: str) -> None:
+        self.assertIs(result["simulation"]["released"], False, result)
+        self.assertIn(why, result["simulation"]["why"])
+        self.assertEqual(self.city.speed, 0)
+
+    def three_roads(self, *prefabs: str) -> dict:
+        """首尾相接的三段路；给了预制件名就依次换掉前几段。"""
+        plan = self.small_plan()
+        plan["nodes"].append({"id": "N4", "x": 480, "z": 200})
+        plan["links"].append({"id": "L3", "phase": 1, "net": "road", "prefab": "Small Road", "from": "N3", "to": "N4"})
+        for link, prefab in zip(plan["links"], prefabs):
+            link["prefab"] = prefab
+            plan["prefabs"][prefab] = {"network": {"width": 16, "maxSlope": 0.2}}
+        return plan
+
+    def test_running_game_is_paused_then_released_until_a_stop_frame(self):
+        self.start()
+        self.city.per_hour = 10 ** 6  # 还没推进过，没有开工人口可比，人口上限不查
+        done = self.brief()
+        self.assertEqual(done["code"], "PHASE_DONE", done)
+        self.assertEqual(self.traffic(), ["pause", "road", "road", "run"])  # 停得不久，中途不换气
+        target = 1100 + int(6 * pe.FRAMES_PER_HOUR)
+        self.assertEqual(done["simulation"], {"released": True, "paused": False, "speed": 2.0, "auto_pause_frame": target})
+        self.assertEqual((self.city.speed, self.city.auto_pause), (2.0, target))
+        self.assertEqual(self.order()["last_stop"]["simulation"], done["simulation"])
+        self.assertNotIn("growth_base", self.order())
+
+    def test_snapshot_too_old_rolled_back_or_without_a_frame(self):
+        self.start()  # 快照帧 1000
+        hour = int(pe.FRAMES_PER_HOUR)
+        self.city.frame = 1000 + 13 * hour
+        stale = self.brief()
+        self.assertEqual(stale["code"], "SNAPSHOT_STALE", stale)
+        self.assertEqual(stale["simulation"], {"released": True, "paused": False, "speed": 2.0})  # 恢复成停下前的样子
+        self.assertEqual(self.traffic(), ["pause", "pause"])
+        self.city.frame = 500
+        rolled = self.brief()
+        self.assertEqual(rolled["code"], "SAVE_ROLLED_BACK", rolled)
+        self.held(rolled, "SAVE_ROLLED_BACK")
+        self.city.frame = 1000 + 11 * hour
+        self.assertEqual(self.brief()["code"], "PHASE_DONE")
+        self.edit_order(lambda order: order.pop("snapshot_frame"))
+        self.city.posts.clear()
+        old = self.brief()
+        self.assertEqual((old["code"], self.city.posts, self.city.speed), ("WORK_ORDER_STALE", [], 2), old)
+
+    def test_growth_run_by_this_order_does_not_age_the_snapshot(self):
+        plan = self.small_plan()
+        plan["phases"][0]["growth_window_hours"] = 72
+        self.start(plan)
+        self.run_order()
+        self.next_revision()
+        self.city.stride = 20_000
+        self.assertEqual(self.brief()["code"], "PHASE_DONE")
+        self.assertEqual(self.brief()["code"], "PHASE_DONE")  # 现场比快照晚 72 小时，是自己推进的
+        self.city.auto_pause = 0  # 之后市长自己让游戏走了很久
+        self.city.frame += 13 * int(pe.FRAMES_PER_HOUR)
+        self.assertEqual(self.brief()["code"], "SNAPSHOT_STALE")
+
+    def test_growth_left_half_way_does_not_age_the_snapshot(self):
+        plan = self.small_plan()
+        plan["phases"][0]["growth_window_hours"] = 72
+        self.start(plan)
+        self.run_order()
+        self.next_revision()
+        self.city.stride = 20_000  # 读一次状态就走完一段
+        taken = self.order()["snapshot_frame"]
+
+        def short_run() -> dict:
+            with patch.object(pe._Run, "spent", side_effect=[False] * 9 + [True] * 9):
+                return self.brief(speed=None)
+        for _ in range(3):
+            self.assertEqual(short_run()["code"], "LIMIT_REACHED")
+        self.assertGreater(self.city.frame - taken, pe.SNAPSHOT_STALE_H * pe.FRAMES_PER_HOUR)
+        self.city.auto_pause = 0
+        self.city.frame += 13 * int(pe.FRAMES_PER_HOUR)  # 续办之间市长自己让游戏走了很久
+        self.assertEqual(short_run()["code"], "SNAPSHOT_STALE")
+
+    def test_growth_left_half_way_goes_on_for_one_segment_unless_a_line_is_crossed(self):
+        plan = self.small_plan()
+        plan["phases"][0]["growth_window_hours"] = 72
+        self.start(plan)
+        self.run_order()
+        self.next_revision()
+        for deadlocks in (0, 1):
+            with self.subTest(deadlocks=deadlocks):
+                def spent(job, deadlocks=deadlocks, calls=iter(range(99))) -> bool:
+                    late = next(calls) >= 4
+                    if late:
+                        self.city.deadlocks = deadlocks  # 额度用完时才出事，推进途中没读到
+                    return late
+                with patch.object(pe._Run, "spent", spent):
+                    half = self.brief()
+                self.assertEqual((half["code"], half["op_id"]), ("STOP_LINE" if deadlocks else "LIMIT_REACHED", "growth#1"), half)
+                if deadlocks:
+                    self.held(half, "STOP_LINE")
+                    self.assertIn("死锁", half["reason"]["reasons"][0])
+                else:
+                    self.assertIs(half["simulation"]["released"], True, half)
+                    self.assertLessEqual(half["simulation"]["auto_pause_frame"] - self.city.frame, pe.GROWTH_SEGMENT_H * pe.FRAMES_PER_HOUR + 1)
+
+    def test_bottleneck_hours_add_up_across_half_way_releases(self):
+        plan = self.small_plan()
+        plan["phases"][0]["growth_window_hours"] = 72
+        self.start(plan)
+        self.run_order()
+        self.next_revision()
+        self.city.bottlenecks, codes = 10, []
+        start = self.city.frame
+        for _ in range(6):
+            goal = self.city.frame + 1.8 * pe.FRAMES_PER_HOUR  # 每轮推进约 1.8 游戏小时就用完额度
+            with patch.object(pe._Run, "spent", lambda job, goal=goal: self.city.frame >= goal):
+                codes.append(self.brief()["code"])
+            if codes[-1] != "LIMIT_REACHED":
+                break
+            self.city.run_for(int(pe.FRAMES_PER_HOUR))  # 放开的那一段走完
+        self.assertEqual(codes[-1], "STOP_LINE", codes)
+        self.assertLessEqual(self.city.frame - start, 7 * pe.FRAMES_PER_HOUR)
+
+    def test_an_audit_that_is_merely_unconfirmed_is_not_red_light_work(self):
+        self.audit(build_allowed=False, build_blockers=["UNOBSERVABLE_MANUAL_CHECK"])
+        self.start()
+        self.city.deadlocks = 3
+        stopped = self.brief()
+        self.assertEqual((stopped["code"], stopped["sent"]), ("STOP_LINE", 0), stopped)
+        self.held(stopped, "STOP_LINE")
+        self.city.deadlocks = 0
+        blocked = self.brief()
+        self.assertEqual((blocked["code"], blocked["simulation"]["released"]), ("AUDIT_BLOCKED", True), blocked)
+
+    def test_red_light_work_is_not_stopped_by_what_it_is_there_to_fix(self):
+        red = {"build_allowed": False, "traffic_fix_allowed": True, "traffic_fix": [{"key": "K"}]}
+        self.audit(**red)
+        self.start()
+        allow = {"save_id": "sample-plan-save", "revision": self.revision, "approved_by": "市长", "evidence": "聊天记录",
+                 "codes": ["K"], "steps": ["L1", "L2"]}
+        self.city.deadlocks = 1
+        half = self.brief(gap_fill_approval=allow, max_ops=1)
+        self.assertEqual((half["code"], half["sent"]), ("LIMIT_REACHED", 1), half)
+        self.held(half, "还没做完")
+        self.held(self.brief(speed=None, gap_fill_approval=allow, max_seconds=0), "还没做完")  # 这次什么都没发，单子仍是半截
+        done = self.brief(speed=None, gap_fill_approval=allow)
+        self.assertEqual(done["code"], "PHASE_DONE", done)
+        self.assertEqual(done["simulation"]["auto_pause_frame"], self.city.frame + int(pe.RED_RUN_ON_H * pe.FRAMES_PER_HOUR))
+
+    def test_refused_start_on_a_stopped_game_says_why(self):
+        self.start()
+        self.city.frame = 1000 + 13 * int(pe.FRAMES_PER_HOUR)
+        stale = self.brief(speed=None)
+        self.assertEqual(stale["code"], "SNAPSHOT_STALE", stale)
+        self.held(stale, "开始前游戏就停着")
+
+    def test_a_pause_held_by_the_ui_is_reported(self):
+        self.start(self.three_roads(*HIGHWAY_AND_RAMP))
+        self.city.forced = "unfocused"
+        half = self.brief(speed=None, max_ops=1)
+        self.held(half, "只建了 1/2")
+        self.assertEqual(half["simulation"]["forced_pause"], "unfocused")
+        self.assertIn("没有停止帧", half["simulation"]["note"])
+
+    def test_stop_line_read_after_pausing_keeps_it_paused(self):
+        self.start()
+        self.city.deadlocks = 1
+        stopped = self.brief()
+        self.assertEqual(stopped["code"], "STOP_LINE", stopped)
+        self.held(stopped, "STOP_LINE")
+        self.assertEqual(self.traffic(), ["pause"])
+        self.city.deadlocks = 0
+        self.edit_order(lambda order: order.update(growth_base={"population": 4500}))  # 推进过：人口上限 500 也要查
+        stopped = self.brief()
+        self.assertEqual(stopped["code"], "STOP_LINE", stopped)
+        self.assertIn("人口已增加 500", stopped["reason"]["reasons"][0])
+
+    def test_no_breath_inside_an_expressway_group_but_one_after_it(self):
+        self.start(self.three_roads(*HIGHWAY_AND_RAMP))
+        with patch.object(pe, "HOLD_S", 0):
+            done = self.brief()
+        self.assertEqual(done["code"], "PHASE_DONE", done)
+        self.assertEqual(self.traffic(), ["pause", "road", "road", "run", "pause", "road", "run"])
+
+    def test_half_built_expressway_group_is_not_released(self):
+        self.start(self.three_roads(*HIGHWAY_AND_RAMP))
+        half = self.brief(max_ops=1)
+        self.assertEqual(half["code"], "LIMIT_REACHED", half)
+        self.held(half, "只建了 1/2")
+        self.next_revision()  # 重编后步骤都回到待办，仍要认得这一组动过
+        again = self.brief(max_ops=0)
+        self.assertEqual(again["code"], "LIMIT_REACHED", again)
+        self.held(again, "只建了 0/2")
+        rest = self.brief()
+        self.assertEqual((rest["code"], rest["simulation"]["released"]), ("PHASE_DONE", True), rest)
+
+    def cut_a_highway(self) -> dict:
+        """第一段路施工时拆掉远处的一段高速，预演如实列出。"""
+        self.city.add_net("Highway Oneway - 2 lanes", [(2000, -200), (2000, 200)])
+        road = self.city.nets[-1]
+        self.city.preview = {"verdict": "pass", "result": {"deletedCount": 1, "deleted": [
+            {**road["road"], "prefab": road["prefab"], "position": xz(2000, 0), "building": False}]}}
+
+        def reply(build):
+            body = build()
+            self.city.nets.remove(road)
+            return body
+        self.city.next = [reply]
+        return road
+
+    def test_unrestored_demolition_is_not_released_and_the_records_are_untouched(self):
+        self.start()
+        self.cut_a_highway()
+        self.city.lines = [{"name": "环线", "type": "bus", "stops": 4}]
+        half = self.brief(max_ops=1)
+        self.assertEqual(half["code"], "LIMIT_REACHED", half)
+        self.held(half, "还没还回去")
+        order = self.order()
+        self.assertEqual(("ok" in order["restore"][0], "lines_before" in order), (False, True))  # 放开条件只读
+        self.city.preview = {"verdict": "pass"}
+        self.city.add_net("Highway Oneway - 2 lanes", [(2000, -200), (2000, 200)])
+        done = self.brief()
+        self.assertEqual((done["code"], done["simulation"]["released"]), ("PHASE_DONE", True), done)
+
+    def test_no_breath_while_something_is_not_restored(self):
+        self.start(self.three_roads())
+        self.cut_a_highway()
+        with patch.object(pe, "HOLD_S", 0):
+            stopped = self.brief()
+        self.assertEqual(stopped["code"], "RESTORE_PENDING", stopped)
+        self.held(stopped, "RESTORE_PENDING")
+        self.assertNotIn("run", self.traffic())
+
+    def test_empty_city_is_not_released(self):
+        self.city.population = 0
+        self.start(self.three_roads())
+        with patch.object(pe, "HOLD_S", 0):
+            done = self.brief()
+        self.assertEqual(done["code"], "PHASE_DONE", done)
+        self.held(done, "还没有居民")
+        self.assertNotIn("run", self.traffic())
+
+    def test_refused_preview_releases_but_a_mismatch_stays_paused(self):
+        self.start()
+        self.city.preview = {"verdict": "blocked"}
+        refused = self.brief()
+        self.assertEqual((refused["code"], refused["simulation"]["released"], self.city.speed), ("PREVIEW_BLOCKED", True, 2.0),
+                         refused)
+        self.city.preview = {"verdict": "pass"}
+        self.city.next = [lambda build: {"built": True}]  # 桥说建了，现场没有
+        wrong = self.brief()
+        self.assertEqual(wrong["code"], "READBACK_MISMATCH", wrong)
+        self.held(wrong, "READBACK_MISMATCH")
+
+    def test_city_moving_during_a_breath_is_not_foreign(self):
+        self.start(self.three_roads())
+
+        def breathe(seconds):
+            if seconds == pe.BREATH_S:
+                self.city.run_for(5000)
+        with patch.object(pe, "HOLD_S", 0), patch.object(pe.time, "sleep", side_effect=breathe):
+            done = self.brief()
+        self.assertEqual(done["code"], "PHASE_DONE", done)
+        self.assertEqual(self.traffic(), ["pause", "road", "run", "pause", "road", "run", "pause", "road", "run"])
+        sent = [step["result"]["sent_frame"] for step in self.order()["steps"]]
+        self.assertGreater(sent[2] - sent[0], 10_000)
+
+    def test_unpause_between_two_steps_is_still_caught_and_paused_again(self):
+        self.start()
+
+        def reply(build):
+            body = build()
+            self.city.speed = 1  # 市长在停着的时候取消了暂停
+            return body
+        self.city.next = [reply]
+        stopped = self.brief()
+        self.assertEqual(stopped["code"], "SIM_ADVANCED", stopped)
+        self.held(stopped, "SIM_ADVANCED")
+
+    def test_no_breath_when_the_budget_cannot_cover_it(self):
+        self.start(self.three_roads())
+        with patch.object(pe, "HOLD_S", 0):
+            self.assertEqual(self.brief(max_seconds=10)["code"], "PHASE_DONE")
+        self.assertEqual(self.traffic(), ["pause", "road", "road", "road", "run"])
+
+    def test_failed_release_does_not_hide_the_stop_code(self):
+        self.start()
+        post = self.city.post
+        self.city.post = lambda path, q: (500, {"error": "boom"}) if path == "/sim/run" else post(path, q)
+        for verdict, code in (("blocked", "PREVIEW_BLOCKED"), ("pass", "PHASE_DONE")):
+            with self.subTest(code=code):
+                self.city.preview = {"verdict": verdict}
+                result = self.brief()
+                self.assertEqual((result["code"], result["simulation"]["released"]), (code, False), result)
+                self.assertIn("SIM_CONTROL_FAILED", result["simulation"]["error"])
+                self.assertEqual(self.order()["last_stop"]["code"], code)
+
+    def test_killed_during_a_breath_resumes(self):
+        self.start(self.three_roads())
+
+        def die(seconds):
+            if seconds == pe.BREATH_S:
+                raise KeyboardInterrupt
+        with patch.object(pe, "HOLD_S", 0), patch.object(pe.time, "sleep", side_effect=die):
+            with self.assertRaises(KeyboardInterrupt):
+                self.brief()
+        self.assertEqual((self.city.speed, len(self.city.nets)), (2.0, 1))  # 游戏在跑
+        self.assertGreater(self.city.auto_pause, self.city.frame)  # 到时自己停
+        done = self.brief(speed=None)
+        self.assertEqual((done["code"], len(self.city.nets)), ("PHASE_DONE", 3), done)
 
 
 class VerifyTests(ExecutorCase):

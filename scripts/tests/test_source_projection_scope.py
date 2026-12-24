@@ -86,6 +86,24 @@ class SourceProjectionScopeTest(unittest.TestCase):
         self.assertEqual(view["lines"], lines)
         self.assertEqual(view["supply_chain"]["imports"], imports)
 
+    def test_an_empty_map_lists_stocked_resources_but_has_no_economy_blind_spots(self):
+        def reasons(*rows, population=0, count=None):
+            data = {"city_overview": {"population": population, "populationWithMoveIn": population},
+                    "production": {"count": len(rows) if count is None else count, "resources": list(rows)}}
+            return sc.not_applicable_metrics(data)
+
+        stock = {"resource": "Wood", "production": 0, "consumption": 0, "balance": 0}
+        idle = reasons(stock, {**stock, "resource": "Grain"})
+        for metric in ("company_rent_profit_complaints", "freight_flow_paths", "import_dependence_exact_share"):
+            self.assertIn(metric, idle)
+        for label, kept in (("有产量", reasons(stock, {**stock, "production": 5})),
+                            ("有消费", reasons({**stock, "consumption": 5})),
+                            ("缺字段", reasons({"resource": "Wood", "production": 0})),
+                            ("清单不全", reasons(stock, count=4)),
+                            ("有居民", reasons(stock, population=10))):
+            with self.subTest(label):
+                self.assertNotIn("company_rent_profit_complaints", kept)
+
     def test_traffic_hint_sends_people_to_the_junction_review_sheet(self):
         metric = sc.observability_for(["traffic_v_c_queue_lanes_speed"])[0]
         self.assertEqual(metric["status"], sc.UNOBSERVABLE)

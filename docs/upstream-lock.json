@@ -214,6 +214,31 @@
         "isolated_mcp_tools": 88
       },
       "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
+    },
+    "cs2_acceptance_hardening": {
+      "candidate_base": {
+        "component": "cs2_mcp",
+        "role": "叠加在路网、公交与面板候选之上的隔离宿主",
+        "path": ".local/upstreams/cs2mcp-hardening",
+        "commit": "d035511273b912bf505aece3f31355f8d370f22d",
+        "applies_after": "patches/cs2mcp/cs2-network-transit-panels.patch",
+        "base_source_tree": "ad6d6675ff6d86378c7f123033506877fc63349a"
+      },
+      "patch": "patches/cs2mcp/cs2-acceptance-hardening.patch",
+      "patch_sha256": "fe66469d0e6b6127219aba4a114c3cfe870911a32b0bfafb4d8a26b2416fa486",
+      "candidate_source_tree": "24d2ae8b6e952d1a4091bbb71e0ec391efdd02f3",
+      "bridge_version": "0.9.0-searoc.6",
+      "scope": "实机验收问题修复：缺资产存档逐条容错，预演分列拆除目标、连带拆除与被切开重建的道路，立交端头与站牌信息，接路替换与忽略错误的回执",
+      "offline_validation": {
+        "installed_steam_build_id": "26983845",
+        "game_dll_sha256": "7e90cbafeccca140f70e91fd7f57c5c4bda5c1a7797187eb01bc05f6593b2760",
+        "build": "Release, SkipDeploy=true",
+        "candidate_dll_sha256": "ea4a48c2f562503acf52d42ffa3111f492d735f800f3e9a3e05095f02869108c",
+        "candidate_dll_note": "哈希随编译目录变化；换目录重建时以 candidate_source_tree 为准",
+        "preserved_mcp_tools": 83,
+        "isolated_mcp_tools": 88
+      },
+      "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
     }
   },
   "upstream_observation": {

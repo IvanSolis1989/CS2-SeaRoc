@@ -4,11 +4,14 @@
 城市有居民后，没有时序样本的体检会停在 NO_DATA。本脚本只写快照里直接读到、或由归一化视图
 按体检同口径算出的指标；读不到的写进 skipped 并说明原因，不补值。
 
+另有只看走势的读数写在行的 trend 里（地下水污染量、待收垃圾、道路通行率），没有红线。
+
 时序文件只保留当前 save_id + synthetic + revision 的行：
 - 其他存档或旧 revision 的行移到同目录 archive/，不删除；
 - 读回更早的存档后，帧号更大的行属于已放弃的进度，同样归档；
 - 对表登记后水电等指标改用桥的读数，口径变了；同一 revision 里旧口径的行也归档，不与新行连成趋势；
-- 归档时，仍在冷却期内的干预带原游戏日期转记到新行。
+- 归档时，仍在冷却期内的干预带原游戏日期转记到新行；
+- 最近几次走势读数带进新行的 trend_history（每轮 revision 递增，不带走就永远凑不齐三次）。
 
 用法：python scripts/record_metrics.py --input logs/snapshot/raw_latest.json [--intervention tax_fare:住宅税+2%]
 """
@@ -34,6 +37,8 @@ LIVE = REPO_ROOT / "logs" / "metrics" / "timeseries.jsonl"
 DEMO = REPO_ROOT / "logs" / "demo" / "metrics" / "timeseries.jsonl"
 # 登记后会改变指标口径的分区。
 BASIS_SECTIONS = {"climate", "electricity", "water", "garbage", "education", "housing"}
+# 随新行带走的旧走势读数条数；判连升只需两条，多留几条容忍某轮读不到。
+TREND_CARRY = 5
 
 
 def _num(value: Any) -> bool:
@@ -68,6 +73,11 @@ def metrics_of(snapshot: dict[str, Any]) -> tuple[dict[str, float], dict[str, st
             skipped["water_reserve_pct"] = "正在由外部管道足额供水，本地余量不能代表供水能力"
         else:
             found["water_reserve_pct"] = _reserve(water.get("capacity"), water.get("consumption"))
+    for name, key in (("power_reserve_pct", "electricity"), ("water_reserve_pct", "water")):
+        # 能力读不准时面板合计只是上限（体检可能还留着它判缺口），按它算出的余量偏高，不能进时序。
+        if key in (view.get("capacity_untrusted") or {}):
+            found.pop(name, None)
+            skipped[name] = view["capacity_untrusted"][key]
     garbage, room = util.get("garbage") or {}, (view.get("garbage_backlog") or {}).get("landfill_room_months")
     if _num(garbage.get("capacity")) and garbage["capacity"] > 0:
         found["garbage_load_pct"] = round(garbage["consumption"] / garbage["capacity"] * 100, 1)
@@ -85,6 +95,61 @@ def metrics_of(snapshot: dict[str, Any]) -> tuple[dict[str, float], dict[str, st
         if found.get(name) is None and name not in skipped:
             skipped[name] = "快照没有可用读数，或当前没有对象可算"
     return {name: value for name, value in found.items() if _num(value)}, skipped
+
+
+def _groundwater(snapshot: dict[str, Any]) -> dict[str, float]:
+    """受污染地下水总量，以及其中与地下水泵处在同一连通含水体的量（四邻连通）。"""
+    grids = snapshot.get("gridmaps") or {}
+    water, dirty = grids.get("groundWater") or {}, grids.get("groundWaterPollution") or {}
+    size, origin, cell = water.get("textureSize"), water.get("worldMin"), water.get("cellSize")
+    have, bad = water.get("values"), dirty.get("values")
+    if not (_num(size) and _num(origin) and _num(cell) and cell > 0 and isinstance(have, list)
+            and isinstance(bad, list) and len(have) == len(bad) == size * size):
+        return {}
+    found = {"groundwater_polluted": round(sum(bad), 1)}
+
+    pumps = (city_facts.sections(snapshot).get("water") or {}).get("pumps") or {}
+    items = pumps.get("items") or {}
+    if isinstance(items.get("items"), list) and not items.get("truncated"):
+        places = [p.get("position") for p in items["items"] if p.get("source") in ("ground", "both")]
+    else:
+        rows = (snapshot.get("buildings") or {}).get("buildings")
+        if not isinstance(rows, list):
+            return found
+        places = [b.get("position") for b in rows if "GroundwaterPumpingStation" in str(b.get("prefab"))]
+
+    def around(i: int) -> list[int]:
+        row, col = divmod(i, size)
+        return [r * size + c for r, c in ((row - 1, col), (row + 1, col), (row, col - 1), (row, col + 1))
+                if 0 <= r < size and 0 <= c < size]
+
+    stack = []
+    for at in places:
+        if not isinstance(at, dict) or not (_num(at.get("x")) and _num(at.get("z"))):
+            continue
+        col, row = int((at["x"] - origin) // cell), int((at["z"] - origin) // cell)
+        if 0 <= row < size and 0 <= col < size:
+            here = row * size + col
+            stack += [here] if have[here] > 0 else around(here)
+    reached: set[int] = set()
+    while stack:
+        i = stack.pop()
+        if i not in reached and have[i] > 0:
+            reached.add(i)
+            stack += around(i)
+    found["groundwater_polluted_at_pumps"] = round(sum(bad[i] for i in reached), 1)
+    return found
+
+
+def trend_of(snapshot: dict[str, Any]) -> dict[str, float]:
+    """没有红线、只看走势的读数；读不到就不写。"""
+    found: dict[str, Any] = _groundwater(snapshot)
+    waiting = ((city_facts.sections(snapshot).get("garbage") or {}).get("uncollected") or {}).get("total")
+    found["garbage_uncollected_kg"] = waiting
+    traffic = snapshot.get("traffic") or {}
+    if traffic.get("cityRoadsAveraged"):  # 没有可平均的道路时读数恒为 0
+        found["traffic_flow_pct"] = traffic.get("cityTrafficFlowPercent")
+    return {name: value for name, value in found.items() if _num(value)}
 
 
 def basis_of(snapshot: Any) -> str:
@@ -142,9 +207,17 @@ def record(snapshot: dict[str, Any], path: Path | None = None, interventions: li
     kept: list[dict[str, Any]] = []
     archived: dict[Path, list[dict[str, Any]]] = {}
     carried: list[dict[str, Any]] = []
+    history: dict[float, dict[str, Any]] = {}  # 帧号 -> 旧行里的走势读数
     for row in _read_rows(target):
         owner = identity_of(row)
         same_save = all(owner[k] == identity[k] for k in ("save_id", "synthetic"))
+        if same_save:
+            own = {"t": row.get("t"), "frame": row.get("frame"), **(row.get("trend") or {})}
+            for item in [*(row.get("trend_history") or []), own]:
+                # 读回更早的存档后，帧号更大的读数属于已放弃的进度；没有帧号的判不了，不带。
+                if (isinstance(item, dict) and _num(item.get("frame")) and item["frame"] <= frame
+                        and set(item) - {"t", "frame"}):
+                    history[item["frame"]] = item
         same_revision = same_save and owner["revision"] == identity["revision"]
         abandoned = same_save and _num(row.get("frame")) and row["frame"] > frame
         # 手工补的行没有口径标记，视为可比。
@@ -167,6 +240,11 @@ def record(snapshot: dict[str, Any], path: Path | None = None, interventions: li
     metrics, skipped = metrics_of(snapshot)
     row = {"t": now, **{k: identity[k] for k in ("save_id", "run_id", "synthetic", "revision")}, "frame": frame,
            "basis": basis, "metrics": metrics}
+    trend = trend_of(snapshot)
+    if trend:
+        row["trend"] = trend  # 与 metrics 分开：run_audit 按 metrics 判断“有指标却没登记”
+    if history:
+        row["trend_history"] = [history[k] for k in sorted(history)][-TREND_CARRY:]
     events = carried + [{"t": now, "frame": frame, **e} for e in interventions or []]
     if events:
         row["interventions"] = events

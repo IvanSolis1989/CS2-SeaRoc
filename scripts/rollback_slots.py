@@ -14,8 +14,11 @@
 一个 save_id 第一次存基准时绑定游戏里的城市，城市名与已有采集对不上也要批准；绑错了用 rebind 改。
 旧桥（/state 没有 session）只能存、不能恢复：save 返回 SAVED_UNREGISTERED，不登记；超时返回 3，但没有可接续的记录。
 
+save 要求游戏已暂停；加 --brief 则自己停下，存完、登记完再恢复成原样，结果未定时保持暂停。
+restore --execute 读档前先取消没到期的定时运行，否则桥见到停止帧就拒绝读档。
+
 用法
-  rollback_slots.py save    --lock-token T [--approved-by 市长 --evidence 依据]
+  rollback_slots.py save    --lock-token T [--brief] [--approved-by 市长 --evidence 依据]
   rollback_slots.py restore --slot pre_wo_slot_2 --lock-token T [--approved-by 市长 --evidence 依据] [--skip-hold] [--execute]
   rollback_slots.py wait    --lock-token T
   rollback_slots.py resolve --approved-by 市长 --evidence 依据
@@ -45,6 +48,7 @@ from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bridge_guard  # noqa: E402
+import sim_hold  # noqa: E402
 import work_order_lock  # noqa: E402
 from _common import bind_identity, dump_json, identity_of  # noqa: E402
 
@@ -173,11 +177,18 @@ class Rollback:
         self.file = work_order_lock.ledger_path(self.lock_path)
         self.home = self.file.parent
         self.ledger: dict[str, Any] = {}
+        self.unconfirmed = False  # 旧桥存档已发出、还没看到新档；旧桥不留 pending
+        self.resume_speed: float | None = None  # save --brief 停下前的倍速，记进 pending 供 wait 提示
+        self.simulation: dict[str, Any] | None = None  # save --brief 之后游戏的状态，写进回执
 
     # -------------------------------------------------------------- 命令
 
-    def save(self, approved_by: str | None = None, evidence: str | None = None) -> dict[str, Any]:
-        return self._run(lambda: self._save(_approval(approved_by, evidence)))
+    def save(self, approved_by: str | None = None, evidence: str | None = None, *, brief: bool = False) -> dict[str, Any]:
+        def work() -> dict[str, Any]:
+            approval = _approval(approved_by, evidence)
+            return self._briefly(lambda: self._save(approval)) if brief else self._save(approval)
+
+        return self._run(work)
 
     def restore(self, slot: str, *, execute: bool = False, approved_by: str | None = None, evidence: str | None = None,
                 skip_hold: bool = False) -> dict[str, Any]:
@@ -214,24 +225,63 @@ class Rollback:
         try:
             with _alone(self.home):
                 self.ledger = self._read_ledger()
-                return {"ok": True, "exit_code": 0, **work()}
+                done = work()
+                return {"ok": True, "exit_code": 0, **done, **({"simulation": self.simulation} if self.simulation else {})}
         except Stop as stop:
             result = {"ok": False, "exit_code": stop.exit_code, "code": stop.code, "reason": stop.reason}
+        except sim_hold.HoldError as exc:
+            result = {"ok": False, "exit_code": 2, "code": exc.code, "reason": exc.reason}
         except bridge_guard.BridgeGuardError as exc:
             result = {"ok": False, "exit_code": 2, "code": exc.code, "reason": str(exc)}
         except (OSError, ValueError) as exc:
             result = {"ok": False, "exit_code": 2, "code": "FILE_ERROR", "reason": str(exc)}
+        if self.simulation:
+            result["simulation"] = self.simulation
         # 以盘上的台账为准：只要还有没收尾的操作，就不能说成“没有做成”。
-        try:
-            pending = (work_order_lock.read_ledger(self.file) or {}).get("pending")
-        except work_order_lock.LockError:
-            pending = None
+        pending = self._pending()
         if pending:
             result.update(exit_code=max(3, result["exit_code"]), pending=f"{pending.get('kind')} {pending.get('slot')}",
                           next="写操作已全部拦住。用 wait 接着核对，不要重发；确实卡死时由市长看过游戏现场，批准后 resolve")
         return result
 
+    def _briefly(self, work: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        """短暂停：停下、做完、恢复。存档结果未定时不恢复。"""
+        self._writer()  # 锁和台账不通过时一个写请求也不发
+        if self._state(old_bridge=True).get("cityLoaded") is not True:
+            raise Stop("CITY_NOT_READY", "游戏里没有打开城市")
+        hold, started = sim_hold.Hold(self._call), time.monotonic()
+        try:
+            hold.pause()
+            self.resume_speed = hold.speed if hold.was_running else None
+            return work()
+        finally:
+            if hold.was_running or hold.since is not None:
+                self.simulation = self._let_go(hold, started)
+
+    def _let_go(self, hold: sim_hold.Hold, started: float) -> dict[str, Any]:
+        """恢复失败只记进回执和标准错误，不盖掉正在抛出的原错误。"""
+        if self.unconfirmed or self._pending():
+            if hold.forced_by and not hold.was_running:
+                return {"paused": None, "note": f"存档结果未定；开始时游戏处于强制暂停（{hold.forced_by}），"
+                                                "解除后可能自己继续走，请在游戏里手动暂停"}
+            return {"paused": True, "note": "存档结果未定，游戏保持暂停；核对清楚之后再放开"}
+        try:
+            report = hold.restore()
+        except (sim_hold.HoldError, bridge_guard.BridgeGuardError) as exc:
+            report = {"paused": None, "error": f"恢复没有成功，游戏可能还停着，请在游戏里查看：{exc}"}
+            print(report["error"], file=sys.stderr)
+        if hold.was_running:
+            report["paused_seconds"] = round(time.monotonic() - started, 1)
+        return report
+
     # -------------------------------------------------------------- 台账与锁
+
+    def _pending(self) -> dict[str, Any] | None:
+        """盘上还没收尾的操作。"""
+        try:
+            return (work_order_lock.read_ledger(self.file) or {}).get("pending")
+        except work_order_lock.LockError:
+            return None
 
     def _read_ledger(self) -> dict[str, Any]:
         try:
@@ -293,7 +343,8 @@ class Rollback:
     def _call(self, method: str, path: str, params: dict[str, Any], *, timeout: float = 15.0) -> tuple[int, Any]:
         reply = bridge_guard.guarded_request(
             method, f"{path}?{urlencode(params)}" if params else path, role=bridge_guard.WRITER_ROLE, lock_token=self.token,
-            lock_path=self.lock_path, timeout=timeout, transport=self.transport, return_http_error=True, rollback=method == "POST")
+            lock_path=self.lock_path, timeout=timeout, transport=self.transport, return_http_error=True,
+            rollback=path.startswith("/game/"))  # 守卫的回滚通道只收读档和槽位存档，/sim/* 按普通写请求放行
         body = reply.get("body")
         try:
             body = json.loads(body)
@@ -409,7 +460,12 @@ class Rollback:
             raise Stop("NO_FREE_SLOT", "五个槽都被固定；先 unpin 不再对照的槽")
         slot = min(free, key=lambda n: (n in before, _when(before.get(n, {}).get("lastModified"))))
         old, started = before.get(slot, {}), _now()
-        self._post("/game/save", name=slot)
+        self.unconfirmed = True  # 发出去就算未定：POST 途中被打断时请求可能已经到了桥
+        try:
+            self._post("/game/save", name=slot)
+        except (Stop, bridge_guard.BridgeGuardError):
+            self.unconfirmed = False  # 桥拒绝或守卫没放行，确定没有存
+            raise
 
         def updated() -> dict[str, Any] | None:
             entry = listed().get(slot, {})
@@ -418,6 +474,7 @@ class Rollback:
 
         entry = self._until(updated, "SAVE_UNCONFIRMED", f"存档列表里还没有看到新的 {slot}。旧桥没有完成信号，"
                                                          "请人在游戏的存档列表里看它的时间，确认之前不要施工，也不要重发")
+        self.unconfirmed = False
         return {"code": "SAVED_UNREGISTERED", "slot": slot, "city": state.get("cityName"), "saved_at": entry["lastModified"],
                 "replaced": f"{old.get('cityName')} {old.get('lastModified')}" if old else None,
                 "note": "未登记，不能用脚本恢复，须由市长在游戏界面里读档"}
@@ -491,7 +548,8 @@ class Rollback:
                 record["files"].append(name)
                 self._backup(record, name)  # 登记表已经损坏的话，趁还没存档就停
         self.ledger["pending"] = {"kind": "save", "slot": slot, "started_at": started, "record": record,
-                                  "last_save_before": session.get("lastSave"), "approval": approval if needs else None, "needs": needs}
+                                  "last_save_before": session.get("lastSave"), "approval": approval if needs else None, "needs": needs,
+                                  **({"resume_speed": self.resume_speed} if self.resume_speed else {})}
         self._commit()
         self._post("/game/save", name=slot)
         return self._finish_save()
@@ -590,6 +648,10 @@ class Rollback:
                     "unsaved_edits": edits, "discard_work_of": later, "population": record["population"], "hold": hold,
                     "needs_approval": needs, "note": UNSEEN if loaded else None}
         self._need(needs, approval)
+        if loaded:
+            # 施工放开游戏时留下的停止帧没到期，桥就不肯读档。取消只清停止帧并停住游戏：
+            # 帧号不变，/sim/ 请求也不计入 editsSinceCheckpoint，下面的核对照旧。
+            self._post("/sim/run", cancel="true")
         if hold:
             self._store(HOLD, lock, state, approval, over)
             state = self._state()
@@ -764,6 +826,9 @@ class Rollback:
             raise Stop("LOCK_MISMATCH", "未收尾的操作属于另一座城市，须用那座城市的锁接续")
         if pending["kind"] == "restore":
             return self._finish_restore()
+        if pending.get("resume_speed"):
+            self.simulation = {"note": f"save --brief 停下的游戏没有自动恢复（停下前 {pending['resume_speed']} 倍速），"
+                                       "wait 也不代为放开；仍停着就请在游戏里放开"}
         result = self._finish_save()
         if pending["slot"] == HOLD:
             result["next"] = "保留档已存好，读档还没有发出；重新执行 restore"
@@ -839,6 +904,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="基准档与读档回滚")
     sub = parser.add_subparsers(dest="command", required=True)
     s = sub.add_parser("save", help="存一份本工单的基准档")
+    s.add_argument("--brief", action="store_true", help="短暂停：自己停下游戏，存完恢复原样；结果未定时保持暂停")
     r = sub.add_parser("restore", help="读回一个槽；默认只预检")
     r.add_argument("--slot", required=True, choices=(*SLOTS, HOLD))
     r.add_argument("--execute", action="store_true", help="真正读档")
@@ -867,7 +933,9 @@ def main(argv: list[str] | None = None) -> int:
         result = job.pin(args.slot, args.wo_id)
     elif args.command == "unpin":
         result = job.unpin(args.slot, args.wo_id, args.approved_by, args.evidence)
-    elif args.command in ("save", "rebind", "resolve"):
+    elif args.command == "save":
+        result = job.save(args.approved_by, args.evidence, brief=args.brief)
+    elif args.command in ("rebind", "resolve"):
         result = getattr(job, args.command)(args.approved_by, args.evidence)
     else:
         result = getattr(job, args.command)()

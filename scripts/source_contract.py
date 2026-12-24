@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 import city_facts
@@ -317,7 +318,11 @@ def not_applicable_metrics(data: Any) -> dict[str, str]:
     empty = has_no_residents(data)
     no_buildings = _zero(data, "buildings.totalMatches")
     no_zoning = _zero(data, "zoning.zonedCells")
-    no_economy = empty and _zero(data, "production.count")
+    # 真实空图也列着有库存的资源（count 不为 0）：看各资源的产量和消费；清单缺失或不全仍按盲区。
+    production = data.get("production") if isinstance(data, dict) else None
+    rows = production.get("resources") if isinstance(production, dict) else None
+    no_economy = (empty and isinstance(rows, list) and production.get("count") == len(rows)
+                  and all(_zero(row, "production", "consumption") for row in rows))
     out: dict[str, str] = {}
 
     def skip(condition: bool, reason: str, *metrics: str) -> None:
@@ -585,6 +590,81 @@ def _resample_grid(layer: dict[str, Any], terrain: dict[str, Any]) -> list[list[
 
 def _finite_num(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+
+
+# 面板合计仍按毁前能力计入已毁设施。键 -> (事实分区, 已毁读数位置, 承担该项的预制体名)
+DESTROYED_FACILITIES = {
+    "water": ("water", ("pumps", "destroyed"), r"PumpingStation|WaterTower|WastewaterTreatment"),
+    "sewage": ("water", ("outlets", "destroyed"), r"SewageOutlet|WastewaterTreatment"),
+    "electricity": ("electricity", ("destroyedPlants",), r"PowerPlant|PowerStation|WindTurbine|IncinerationPlant"),
+}
+
+
+def _notification_rows(snapshot: Any) -> list[dict[str, Any]]:
+    block = snapshot.get("notifications") if isinstance(snapshot, dict) else None
+    rows = block.get("notifications") if isinstance(block, dict) else None
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def _destroyed_capacity(snapshot: Any) -> dict[str, float | None]:
+    """各项合计里已毁设施占的能力（原始刻度）；None 表示看到已毁图标但读不到能力。没有毁损的项不出现。
+
+    只会扣减能力，所以分区没对过表也采用。
+    """
+    facts = city_facts.sections(snapshot)
+    wrecked = [str((r.get("target") or {}).get("prefab") or "") for r in _notification_rows(snapshot)
+               if "Destroyed" in str(r.get("type"))]
+    out: dict[str, float | None] = {}
+    for key, (section, path, pattern) in DESTROYED_FACILITIES.items():
+        reading: Any = facts.get(section)
+        for part in (*path, "capacity"):
+            reading = reading.get(part) if isinstance(reading, dict) else None
+        if _finite_num(reading):
+            if reading > 0:
+                out[key] = reading
+        elif any(re.search(pattern, prefab) for prefab in wrecked):
+            out[key] = None
+    return out
+
+
+def _withhold_capacity(view: dict[str, Any], key: str) -> None:
+    """扣不出已毁能力时，面板合计只是上限：上限偏紧就留给体检判缺口，否则撤下能力值；两种情况都不给余量。"""
+    utility = view["utilities"].get(key)
+    if not utility:
+        return
+    electric = key == "electricity"
+    capacity = utility.get("capacity_mw" if electric else "capacity")
+    use = utility.get("consumption_mw" if electric else "consumption")
+    met = utility.get("fulfilled_consumption")
+    short = (_finite_num(capacity) and _finite_num(use)
+             and (capacity <= 0 or (use > 0 and (capacity < use * 1.2 or (_finite_num(met) and met < use)))))
+    view.setdefault("capacity_untrusted", {})[key] = "有已毁设施而读不到它占的能力，余量不可信"
+    if not short:
+        del view["utilities"][key]
+        if electric:
+            view["electricity"].update(capacity_mw=None, generation_mw=None)
+
+
+def _flag_water_outages(view: dict[str, Any], snapshot: Any) -> None:
+    """有居民时只要有楼缺水或污水倒灌就是红灯。零居民时只是水电污还没配齐，仍按首期生命线处理。"""
+    if has_no_residents(snapshot):
+        return
+    water = city_facts.sections(snapshot).get("water") or {}
+    for code, field, icon, what, fix in (
+            ("WATER_SERVICE_GAP", "buildingsWithoutWater", "Water Notification", "缺水", "核对供水能力和管网接通"),
+            ("SEWAGE_BACKUP", "buildingsWithSewageBackup", "Sewage Notification", "污水排不出去", "核对排污能力和管网接通")):
+        count = water.get(field)
+        if not _finite_num(count):  # 旧桥没有城市事实分区，按游戏的告警图标数楼
+            count = len({str(r.get("target")) for r in _notification_rows(snapshot) if r.get("type") == icon})
+        if count <= 0:
+            continue
+        findings = view.setdefault("bridge_findings", [])
+        found = next((f for f in findings if f["code"] == code), None)
+        if found:
+            found["severity"] = "critical"
+        else:
+            findings.append({"code": code, "severity": "critical", "detail": f"{count} 栋建筑{what}",
+                             "entities": {"buildings": count}, "fix": fix})
 
 
 def _terrain_height_at(terrain: dict[str, Any] | None, x: Any, z: Any) -> tuple[float | None, str | None]:
@@ -980,6 +1060,19 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
         utilities["sewage"] = {"capacity": water.get("sewageCapacity"), "consumption": water.get("sewageConsumption"),
                                "sewage_export": water.get("sewageExport")}
     # garbage only has accumulationRate → no utilities.garbage entry (avoid 0-capacity false red / false green)
+    destroyed = _destroyed_capacity(s)
+    for key, lost in destroyed.items():
+        if lost is None:
+            continue
+        if key == "electricity":
+            targets = [(electricity, "capacity_mw"), (electricity, "generation_mw"),
+                       (utilities[key], "capacity_mw"), (utilities[key], "production_mw")]
+            lost /= city_facts.POWER_UNITS_PER_MW
+        else:
+            targets = [(utilities[key], "capacity")] if key in utilities else []
+        for target, field in targets:
+            if _finite_num(target.get(field)):
+                target[field] = max(0, target[field] - lost)
 
     # age structure → demographics cohorts (source direct); births/deaths remain absent
     age = labor.get("ageStructure") if isinstance(labor.get("ageStructure"), dict) else {}
@@ -1328,7 +1421,11 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
                                       "note": "endpoint chord only; do not use as true curve geometry green"})
     if noise_sources:
         view["noise_sources"] = noise_sources
-    city_facts.apply(view, s)
+    city_facts.apply(view, s)  # 对过表的分区改用在役能力，覆盖上面的扣减结果
+    for key, lost in destroyed.items():
+        if lost is None:
+            _withhold_capacity(view, key)
+    _flag_water_outages(view, s)
     return view
 
 

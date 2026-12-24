@@ -173,7 +173,10 @@ class CityFactsCase(unittest.TestCase):
 
 class RegistryTests(CityFactsCase):
     def snapshot(self, **sections):
-        return capture(FakeBridge(30, 30, 3, facts=facts_block(**sections)))[0]
+        snapshot = capture(FakeBridge(30, 30, 3, facts=facts_block(**sections)))[0]
+        # 假桥样本带瓶颈，体检会按读数直接判交通异常；这组只验桥接读数和人工盲区。
+        snapshot["traffic"]["bottlenecks"] = {"count": 0, "lanes": 0, "items": []}
+        return snapshot
 
     def test_readings_clear_blind_spots_only_after_a_human_comparison(self):
         snapshot = self.snapshot()
@@ -726,7 +729,8 @@ class ConfirmBatchTests(ReconcileCase):
         wild = self.city(views={"garbage": {"garbageInfo.storedGarbage": 1, "garbageInfo.capacity": 1, "garbageInfo.processingRate": 0.0}})
         none = {k: v for k, v in self.base.items() if k != "panel_readings"}
         keys = ("observability", "build_blockers", "build_allowed", "gap_fill_allowed")
-        results = [self.audit(snapshot) for snapshot in (self.base, wild, none)]
+        with patch.object(run_audit, "now_iso", lambda: "2026-12-24T12:00:00+09:00"):  # 三次体检可能跨秒
+            results = [self.audit(snapshot) for snapshot in (self.base, wild, none)]
         self.assertEqual([[r[k] for k in keys] for r in results[1:]], [[results[0][k] for k in keys]] * 2)
         self.assertEqual(city_facts.observe(wild), city_facts.observe(none))
 

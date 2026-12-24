@@ -368,7 +368,9 @@ class AuditPipelineAndDashboardTests(unittest.TestCase):
             self.assertEqual(summary["mode"], "finite")
             self.assertEqual(list(summary["steps"].keys()), run_audit.SUITES["full"])
             self.assertTrue(all(st["ok"] for st in summary["steps"].values()))
-            self.assertTrue(all(o["status"] == sc.UNOBSERVABLE for o in summary["observability"]))
+            # 原样本带 2 处瓶颈：只有交通项按快照读数判异常，其余仍是盲区。
+            self.assertEqual({o["metric"]: o["status"] for o in summary["observability"]
+                              if o["status"] != sc.UNOBSERVABLE}, {run_audit.TRAFFIC_METRIC: "MANUAL_ABNORMAL"})
             self.assertGreater(summary["summary"]["unobservable_metrics"], 10)
             self.assertGreater(summary["steps"]["forecast"]["forecasts"], 0)
             self.assertGreater(summary["steps"]["forecast"]["in_cooldown"], 0)

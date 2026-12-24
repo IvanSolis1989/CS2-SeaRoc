@@ -159,6 +159,8 @@ npm --prefix (Join-Path $cs2FactsCheckout 'mcp-server') test
 
 在 §8 的候选之上依次叠加 [规划补丁](../patches/cs2mcp/cs2-planning.patch)、[读档回滚补丁](../patches/cs2mcp/cs2-save-rollback.patch) 和 [路网、公交与面板补丁](../patches/cs2mcp/cs2-network-transit-panels.patch)，桥版本 `0.9.0-searoc.5`，能力见 [真值表 §2.5](capability-truth-matrix.md#25-候选桥的规划与施工能力待实机)。重建方法同 §8，每叠一层执行一次 `git apply --index`，`write-tree` 应依次等于上游锁 `cs2_planning`、`cs2_save_rollback`、`cs2_network_transit_panels` 的 `candidate_source_tree`。本机已重建在 `.local/upstreams/cs2mcp-network`，产物为 `CS2MCP.Bridge/bin/Release/CS2MCP.dll`。
 
+实机验收后又叠加一层 [验收修复补丁](../patches/cs2mcp/cs2-acceptance-hardening.patch)，桥版本 `0.9.0-searoc.6`，`write-tree` 应等于上游锁 `cs2_acceptance_hardening` 的 `candidate_source_tree`，本机在 `.local/upstreams/cs2mcp-hardening`。它不改 searoc.5 的参数和旧字段，只增加字段；换装前先做下面的「searoc.6 补充验收」。
+
 叠加读档回滚补丁后，编译默认不再复制进游戏目录，只有明确加 `-p:DeployToGame=true` 才复制；之前各层仍会默认复制，必须带 `-p:SkipDeploy=true`。
 
 ### 实机验收
@@ -182,6 +184,17 @@ npm --prefix (Join-Path $cs2FactsCheckout 'mcp-server') test
    - 记下 10、30、60、120 段时预演和落地各用多久，用来校准每批 60 段的上限。
 8. **公交预演**：放站、建线前各预演一次，记下线路预演用了多久。预演后地图上不应有残线残站。把两站之间的路断开，预演应指出是哪两站。线路预演中途切换一次工具，看有没有残留。
 9. **面板读数**：暂停、面板全关时采集一次，再打开电力、供水、垃圾、教育、交通面板，屏幕数字应与 `panel_readings` 相同。面板开着再采一次，数字不应翻倍，界面不闪。
+
+### searoc.6 补充验收
+
+换装前由市长退出游戏并备份现用 DLL；换装后用可丢弃的存档副本验证，施工中的城市先不动：
+
+1. **缺资产存档**（期间不要另存，也不要存基准槽）：`cs2_game_state` 的 `missingAssets.missingPrefabs` 应大于 0；建筑清单、通知和 `cs2_city_facts` 全部分区都应成功；核对 `housing.unknownPrefab`、`landUse.unknownPrefabBuildings`。正常存档应为 0。
+2. **拆除清单**：拆一栋派出所的预演，`demolition.target` 恰好 1 项；画一条与高速平面相接的路，高速应在 `rebuiltRoads`、不在 `collateral`；压住宅接路，住宅应在 `collateral`。三种各实建一次，核对结果与清单一致。
+3. **换掉旧路**：在已直接相连的两个路口间换一种路，预演应见 `existingBetweenEnds`，实建回执 `replaced` 列出旧段；全新路段的 `replaced` 应为空。
+4. **忽略错误**：开着游戏的忽略错误做一次违规摆放，`errorsIgnored` 应为 `true`；关掉后应为 `false`，违规仍被拒。
+5. **立交和站牌**：`cs2_prefab_info` 能查站牌；放一座立交，核对 `netEnds` 的道路、朝向和高程。
+6. **出图**：开着信息视图和面板，用 `cs2_screenshot` 的 `clean=true` 截图，图里应没有界面，截完原样恢复。
 
 存档占用：每份约 285 MB，五个基准槽加一份保留档约 1.7 GB。`logs/rollback/abandoned/` 保留被放弃的登记表和时序，不自动清理。读回某个槽后，快速存档会写进那个槽，手动存档请另起名。
 

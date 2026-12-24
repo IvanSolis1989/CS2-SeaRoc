@@ -105,6 +105,27 @@ class RoadHierarchyTests(unittest.TestCase):
         short = [i for i in self.res["issues"] if i["code"] == "ARTERIAL_INTERSECTION_SPACING_LOW"]
         self.assertTrue(any(i["entities"]["edge_id"] == "art_h0_1" for i in short))
 
+    def test_bends_in_a_road_are_not_intersections(self) -> None:
+        def audit(spans: list[int], joints: int = 2) -> list[tuple]:
+            """两个路口之间的主干路拆成几段；joints 是中间接头实际连着的道路数。"""
+            marks = [sum(spans[:n]) for n in range(len(spans) + 1)]
+            last = len(spans)
+            nodes = [{"id": f"p{n}", "x": x, "z": 0, "roadsConnected": 3 if n in (0, last) else joints} for n, x in enumerate(marks)]
+            nodes += [{"id": f"{side}{n}", "x": marks[n], "z": z} for n in (0, last) for side, z in (("n", 600), ("s", -600))]
+            edges = [{"id": f"e{n}", "from": f"p{n}", "to": f"p{n + 1}", "class": "arterial", "length_m": size} for n, size in enumerate(spans)]
+            edges += [{"id": f"{side}{n}", "from": f"p{n}", "to": f"{side}{n}", "class": "arterial", "length_m": 600} for n in (0, last) for side in "ns"]
+            found = audit_road_hierarchy.audit({"nodes": nodes, "edges": edges})["issues"]
+            return sorted((i["code"], i["entities"]["length_m"]) for i in found
+                          if i["code"] in ("ARTERIAL_INTERSECTION_SPACING_LOW", "SHORT_LINK_SPILLBACK_RISK"))
+        low, short = "ARTERIAL_INTERSECTION_SPACING_LOW", "SHORT_LINK_SPILLBACK_RISK"
+        self.assertEqual(audit([315, 70, 315]), [])  # 直路中间加一段弧
+        self.assertEqual(audit([100, 100, 100]), [(low, 300.0)])  # 两个真路口只隔 300 m，拆成几段也要报，只报一次
+        self.assertEqual(audit([30, 30]), [(low, 60.0), (short, 30.0), (short, 30.0)])
+        ring = {"nodes": [{"id": n, "x": x, "z": z} for n, x, z in (("a", 0, 0), ("b", 70, 0), ("c", 70, 70), ("d", 0, 70))],
+                "edges": [{"id": a + b, "from": a, "to": b, "class": "arterial", "length_m": 70} for a, b in ("ab", "bc", "cd", "da")]}
+        self.assertNotIn(low, {i["code"] for i in audit_road_hierarchy.audit(ring)["issues"]})  # 自成一圈，没有路口
+        self.assertEqual(audit([315, 70, 315], joints=3), [(low, 70.0), (low, 315.0), (low, 315.0), (short, 70.0)])  # 图里少采了支路，仍是路口
+
     def test_space_syntax_outputs(self) -> None:
         syn = self.res["space_syntax"]
         self.assertGreaterEqual(len(syn["high_betweenness_arteries"]), 1)

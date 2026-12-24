@@ -31,6 +31,49 @@ def cash_history(*, power=40):
     return rows
 
 
+class ForecastInterventionAndTrendTests(unittest.TestCase):
+    @staticmethod
+    def rows(*, metrics=None, trends=({}, {}, {}), kind=None):
+        base = {"power_reserve_pct": 40, "land_value_index": 100, **(metrics or {})}
+        out = [{"t": f"2027-0{i}", "metrics": dict(base), **({"trend": t} if t else {})}
+               for i, t in enumerate(trends, start=1)]
+        if kind:
+            out[-1]["interventions"] = [{"type": kind, "t": out[-1]["t"]}]
+        return out
+
+    def frozen(self, series):
+        return {row["metric"] for row in forecast_trends.forecast(series)["forecasts"]
+                if row.get("status") == "IN_COOLDOWN"}
+
+    def test_road_and_facility_work_cool_down_their_own_indicators(self):
+        flow = ({"traffic_flow_pct": 70},) * 3
+        for kind in ("road_grade", "立交", "大桥"):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.frozen(self.rows(trends=flow, kind=kind)),
+                                 {"traffic_flow_pct", "land_value_index"})
+        for kind in ("facility", "市政设施"):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.frozen(self.rows(trends=flow, kind=kind)), {"power_reserve_pct"})
+        # 轨交仍是原来的类型，不冻结道路通行率
+        self.assertEqual(self.frozen(self.rows(trends=flow, kind="地铁新线")), {"land_value_index"})
+        redline = forecast_trends.forecast(self.rows(metrics={"power_reserve_pct": 10}, kind="facility"))
+        self.assertEqual(redline["status"], "T1_REDLINE_OVERRIDE")
+
+    def test_steadily_rising_pollution_and_waiting_garbage_warn_without_blocking(self):
+        def report(*values, key="groundwater_polluted"):
+            return forecast_trends.forecast(self.rows(trends=tuple({key: v} for v in values)))
+
+        for key in ("groundwater_polluted", "groundwater_polluted_at_pumps", "garbage_uncollected_kg"):
+            with self.subTest(key=key):
+                rising = report(100, 200, 300, key=key)
+                self.assertEqual((rising["status"], rising["health_ok"]), ("WARNING", True))
+        for values in ((100, 200, 200), (300, 200, 250), (100, 200)):
+            with self.subTest(values=values):
+                self.assertEqual(report(*values)["status"], "OK")
+        # 旧时序行没有 trend，照常读取
+        self.assertEqual(forecast_trends.forecast(self.rows())["status"], "OK")
+
+
 class ForecastEconomyModeTests(unittest.TestCase):
     def test_full_audit_uses_mode_without_weakening_lifelines(self):
         snapshot = healthy_fixture.build_healthy_snapshot()

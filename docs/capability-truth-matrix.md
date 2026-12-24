@@ -220,6 +220,16 @@
 | 存读档状态 | `/state.session`、`/ping.loadGeneration` | `loadGeneration` 每次加载加一；`lastSave`、`lastLoad` 是桥自己发起的那次；`editsSinceCheckpoint` 只数桥受理的写操作，看不到玩家手工改动 |
 | 读档 | `POST /game/load`，仅经 `scripts/rollback_slots.py` | 只读五个基准槽和 `pre_restore_hold`，必须带期望的存档时间与血统号，城市已打开时另带帧数和写操作数，不符返回 409。不提供 MCP 工具，`/game/new` 被守卫拒绝 |
 
+`0.9.0-searoc.6`（未装机，未实机）再加下列字段，旧字段含义不变：
+
+| 能力 | 入口 | 口径与限制 |
+|---|---|---|
+| 缺资产提示与容错 | `/state` 与 `/city/facts` 的 `missingAssets`；各清单和分区的 `unknownPrefabCount` | 认不出的对象标“未知预制件”，其余照常返回；分区计数是尽力统计，0 不代表没有漏计，总量以 `missingAssets` 为准 |
+| 拆除清单分类 | 预演的 `demolition` | `target` 是要拆的目标，`collateral` 是连带拆除，`rebuiltRoads` 是切开后重建的道路；`truncated` 为真时清单不全 |
+| 接路替换 | `/build/road/connect` 的 `existingBetweenEnds`（预演）、`replaced`（回执） | 两个路口间已有路时会被新路换掉，这里列出旧段；网格施工在 `cs2_grid_status` 给计数 |
+| 忽略错误标记 | 施工回执的 `errorsIgnored`、`ignoredErrors`，预演的 `ignoreErrorsEnabled` | 只标明游戏开着“忽略错误”，不改变放行结果 |
+| 立交端头与站牌 | `cs2_prefab_info` 的 `netEnds`（道路、朝向、相对高程）、`transitStop` | 端头坐标仍是未旋转的 |
+
 ## 3. 盲区输出契约与字段对齐规则
 
 1. 所有 `[当前盲区/人工盯面板]` 项必须在体检输出的 `observability[]` 中给出：`{"metric":..., "classification":"blind", "status":"UNOBSERVABLE_MANUAL_CHECK", "manual_check_hint":"..."}`；`run_audit.py` 将其聚合进 `audit_summary.json.observability`。

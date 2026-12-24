@@ -4,12 +4,13 @@
 桥接端点单次返回有上限（建筑与道路 500 条，路网图半径 2000 m / 3000 段），大一点的城市一次
 取不全。本脚本按坐标自适应分块取数，按实体去重合并，再与端点给出的全城总数核对。
 
-- 所有请求只经 ``bridge_guard`` 的只读 GET 白名单，角色固定为 ``snapshot-analyst``。
+- 所有请求只经 ``bridge_guard``。默认只发只读 GET，角色固定为 ``snapshot-analyst``。
+- ``--brief --lock-token T``（短暂停）：以 ``builder-ops`` 持工单锁自己停下游戏，读完马上恢复成原样，校验和写盘在放开之后。
 - 采集首尾各读一次状态和条目总数：城市变了、正在加载、模拟帧推进过或边采边施工，都不声明全城完整。
 - 总数对不上、必需块取数失败时保留原因并标为不完整，由 validate_snapshot_schema / run_audit 阻断。
 - 桥接不可达或没有载入城市时不写任何文件。
 
-用法：python scripts/capture_snapshot.py --save-id <存档ID> --run-id <轮次ID> --revision <正整数>
+用法：python scripts/capture_snapshot.py --save-id <存档ID> --run-id <轮次ID> --revision <正整数> [--brief --lock-token T]
 """
 from __future__ import annotations
 
@@ -22,12 +23,14 @@ import sys
 import tempfile
 import time
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bridge_guard  # noqa: E402
+import sim_hold  # noqa: E402
 import source_contract as sc  # noqa: E402
 import validate_snapshot_schema  # noqa: E402
 from _common import REPO_ROOT, clean_id, now_iso  # noqa: E402
@@ -86,10 +89,12 @@ class BridgeUnavailable(RuntimeError):
     """桥接不可达或当前没有可采集的城市；不写文件。"""
 
 
-def guarded_fetch(path: str, params: dict[str, Any], *, timeout: float = 15.0) -> dict[str, Any]:
+def guarded_fetch(path: str, params: dict[str, Any], *, timeout: float = 15.0, role: str = ROLE,
+                  lock_token: str | None = None) -> dict[str, Any]:
     """经守卫发一次只读 GET，返回解析后的 JSON 对象。"""
     target = f"{path}?{urlencode(params)}" if params else path
-    body = bridge_guard.guarded_request("GET", target, role=ROLE, timeout=timeout)["body"]
+    lock = {"lock_token": lock_token} if lock_token is not None else {}
+    body = bridge_guard.guarded_request("GET", target, role=role, timeout=timeout, **lock)["body"]
     payload = json.loads(body)
     if not isinstance(payload, dict):
         raise CaptureError(f"{path} 返回的不是 JSON 对象")
@@ -152,15 +157,21 @@ class Collector:
 
     def listed(self, path: str, list_key: str, *, limit: int, sweep_path: str | None = None,
                sweep_limit: int | None = None, sweep_matched: str = "totalMatches",
-               max_radius: float | None = None) -> dict[str, Any]:
+               max_radius: float | None = None, outside_query: str | None = None) -> dict[str, Any]:
         """列表块：一次取得全就直接用，否则分块合并。totalMatches 始终是端点报告的全城总数。"""
         block = self.get(path, limit=limit)
         total, items = block.get("totalMatches"), block.get(list_key)
         if not isinstance(total, int) or not isinstance(items, list):
             raise CaptureError(f"{path} 缺少 totalMatches 或 {list_key}")
         if total > len(items):
-            merged = self.sweep(sweep_path or path, list_key, sweep_matched,
-                                limit=sweep_limit or limit, max_radius=max_radius)
+            # 分块只覆盖 ±SWEEP_HALF_M；地图边界外的装饰建筑可能在首页，也可能排到首页之后（读档会改顺序），
+            # 所以先收首页，再用分块结果覆盖，还差的按名字补查。
+            merged = {_entity_key(item, "entity"): item for item in items}
+            merged.update(self.sweep(sweep_path or path, list_key, sweep_matched,
+                                     limit=sweep_limit or limit, max_radius=max_radius))
+            if outside_query and len(merged) < total:
+                for item in self.get(path, query=outside_query, limit=limit).get(list_key) or []:
+                    merged.setdefault(_entity_key(item, "entity"), item)
             for item in merged.values():
                 item.pop("distance", None)  # 到分块圆心的距离，合并后没有意义
             block = {**block, "returned": len(merged), list_key: list(merged.values()),
@@ -229,9 +240,56 @@ def _edits_during_capture(collector: Collector, snapshot: dict[str, Any]) -> lis
     return changed
 
 
+class ShortPause:
+    """--brief：持工单锁自己停下游戏，读完马上恢复；report 是回执里的 simulation。"""
+
+    def __init__(self, lock_token: str, save_id: str) -> None:
+        self.lock_token, self.save_id = lock_token, save_id
+        self.fetch = partial(guarded_fetch, role=bridge_guard.WRITER_ROLE, lock_token=lock_token)
+        self.hold = sim_hold.Hold(self._call)
+        self.since: float | None = None  # 发出暂停的时刻；恢复过了就清掉
+        self.report: dict[str, Any] | None = None
+
+    def _call(self, method: str, path: str, params: dict[str, Any]) -> tuple[int, Any]:
+        reply = bridge_guard.guarded_request(
+            method, f"{path}?{urlencode(params)}" if params else path, role=bridge_guard.WRITER_ROLE,
+            lock_token=self.lock_token, return_http_error=True)
+        body = reply.get("body")
+        try:
+            body = json.loads(body)
+        except (TypeError, ValueError):
+            pass  # 不是 JSON 就原样留给人看
+        return reply["status"], body
+
+    def pause(self) -> None:
+        lock = bridge_guard.validate_work_order_lock(self.lock_token)
+        if lock["save_id"] != self.save_id or lock["synthetic"]:
+            raise sim_hold.HoldError("LOCK_MISMATCH", f"工单锁属于 {lock['save_id']}，不能替 {self.save_id} 停下游戏采集")
+        _live_state(Collector(self.fetch))  # 没有城市、正在加载或桥不通时照旧报离线，一个写请求也不发
+        self.since = time.monotonic()
+        try:
+            self.hold.pause()
+        except bridge_guard.BridgeAuthError:
+            self.since = None  # 守卫没放行，暂停没有发出
+            raise
+
+    def resume(self) -> None:
+        """可以重复调用。恢复失败只记进 report 和标准错误，不盖掉正在抛出的原错误。"""
+        if self.since is None or not (self.hold.was_running or self.hold.since is not None):
+            return
+        try:
+            report = self.hold.restore()
+        except (sim_hold.HoldError, bridge_guard.BridgeGuardError) as exc:
+            report = {"paused": None, "error": f"恢复没有成功，游戏可能还停着，请在游戏里查看：{exc}"}
+            print(report["error"], file=sys.stderr)
+        if self.hold.was_running:
+            report["paused_seconds"] = round(time.monotonic() - self.since, 1)
+        self.since, self.report = None, report
+
+
 def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., dict[str, Any]] = guarded_fetch,
-            ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """返回 (快照, 回执)。桥接不可用时抛 BridgeUnavailable。"""
+            release: Callable[[], None] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """返回 (快照, 回执)。桥接不可用时抛 BridgeUnavailable。release 在最后一次读取之后调用。"""
     started = time.monotonic()
     collector = Collector(fetch)
     state = _live_state(collector)
@@ -243,11 +301,13 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
     }
     problems: list[str] = []
     notes: list[str] = []
+    failed: list[str] = []
 
     def take(name: str, read: Callable[[], Any], *, required: bool = True) -> None:
         try:
             snapshot[name] = read()
         except CaptureError as exc:
+            failed.append(name)
             (problems if required else notes).append(f"{name}: {exc}")
 
     for name, (path, params) in REQUIRED_SIMPLE.items():
@@ -256,7 +316,7 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
     take("roads", lambda: collector.listed("/city/roads", "roads", limit=500))
     take("buildings", lambda: collector.listed(
         "/city/buildings", "buildings", limit=500, sweep_path="/city/buildings/near", sweep_limit=300,
-        sweep_matched="matched", max_radius=1000.0))
+        sweep_matched="matched", max_radius=1000.0, outside_query="Ruins"))
     take("road_graph", collector.road_graph)
     take("transit_stops", lambda: collector.listed("/transit/stops", "stops", limit=500))
     take("transit_lines", collector.transit_lines)
@@ -287,6 +347,8 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
     if changed:
         problems.append(f"采集期间城市被改动（{'；'.join(changed)}），请暂停施工后重采")
     end_state = _live_state(collector)
+    if release:
+        release()  # 施工复核和首尾帧号都读完了，之后只在本地校验和整理，游戏不用停着
     first, last = _frame(state), _frame(end_state)
     if end_state.get("cityName") != state.get("cityName"):
         problems.append("采集中途换了城市，请重新采集")
@@ -297,6 +359,10 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
         "scope": "full", "complete": not problems, "method": "adaptive_tiles",
         "start_frame": first, "end_frame": last, "calls": collector.calls, "problems": problems,
     }
+    def count(name: str, key: str) -> int | None:
+        return len(snapshot[name].get(key) or []) if name in snapshot else None  # 读取失败写 null，不写 0
+
+    sections = (snapshot.get(sc.CITY_FACTS_BLOCK) or {}).get("sections") or {}
     check = validate_snapshot_schema.validate(snapshot, scope="full")
     blockers = list(dict.fromkeys(problems + [str(e) for e in check["errors"]]))
     receipt = {
@@ -306,13 +372,16 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
         "city": state.get("cityName"), "frame": first,
         "game_time": (state.get("simulation") or {}).get("gameDateTime"),
         "counts": {
-            "buildings": len((snapshot.get("buildings") or {}).get("buildings") or []),
-            "roads": len((snapshot.get("roads") or {}).get("roads") or []),
-            "road_graph": len((snapshot.get("road_graph") or {}).get("roads") or []),
-            "rail_graph": len((snapshot.get(sc.RAIL_GRAPH_BLOCK) or {}).get("roads") or []),
-            "transit_stops": len((snapshot.get("transit_stops") or {}).get("stops") or []),
-            "transit_lines": len((snapshot.get("transit_lines") or {}).get("lines") or []),
+            "buildings": count("buildings", "buildings"),
+            "roads": count("roads", "roads"),
+            "road_graph": count("road_graph", "roads"),
+            "rail_graph": count(sc.RAIL_GRAPH_BLOCK, "roads"),
+            "transit_stops": count("transit_stops", "stops"),
+            "transit_lines": count("transit_lines", "lines"),
         },
+        "failed_blocks": failed,
+        "city_facts_failed_sections": sorted(
+            name for name, section in sections.items() if isinstance(section, dict) and section.get("ok") is False),
         "city_facts": sc.CITY_FACTS_BLOCK in snapshot, "panel_readings": sc.PANEL_READINGS_BLOCK in snapshot,
         "calls": collector.calls, "seconds": round(time.monotonic() - started, 1),
         "problems": blockers[:8], "problems_total": len(blockers), "notes": notes[:8],
@@ -344,22 +413,36 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--run-id", required=True, help="本轮采集 ID")
     ap.add_argument("--revision", required=True, help="存档 revision，正整数；道路或地形改动后递增")
     ap.add_argument("--out", "-o", default=str(DEFAULT_OUT), help="快照输出路径")
+    ap.add_argument("--brief", action="store_true", help="短暂停：自己停下游戏，读完马上恢复（须同时给 --lock-token）")
+    ap.add_argument("--lock-token", help="--brief 用的 builder-ops 工单锁 token")
     args = ap.parse_args(argv)
+    if args.brief != (args.lock_token is not None):
+        ap.error("--brief 与 --lock-token 必须一起给")
     save_id, run_id, revision = clean_id(args.save_id), clean_id(args.run_id), clean_id(args.revision)
     if not save_id or not run_id:
         ap.error("--save-id 与 --run-id 不能为空")
     if not revision or not revision.isascii() or not revision.isdecimal() or int(revision) < 1:
         ap.error("--revision 必须是正整数")
+    short = ShortPause(args.lock_token, save_id) if args.brief else None
     try:
-        snapshot, receipt = capture(save_id=save_id, run_id=run_id, revision=revision)
+        try:
+            if short:
+                short.pause()
+            snapshot, receipt = capture(save_id=save_id, run_id=run_id, revision=revision,
+                                        **({"fetch": short.fetch, "release": short.resume} if short else {}))
+        finally:
+            if short:
+                short.resume()  # 采到一半出错、断线、Ctrl+C 也放开
         receipt.update(write_snapshot(snapshot, Path(args.out)))
     except BridgeUnavailable as exc:
         receipt = {"ok": False, "status": "BRIDGE_OFFLINE", "save_id": save_id, "run_id": run_id,
                    "revision": revision, "error": str(exc), "file": None,
                    "next": "确认游戏已载入城市且 CS2MCP 已启用；仍失联时用 run_audit.py --bridge-offline 走截图参谋降级"}
-    except bridge_guard.BridgeGuardError as exc:
+    except (bridge_guard.BridgeGuardError, sim_hold.HoldError) as exc:
         receipt = {"ok": False, "status": exc.code, "save_id": save_id, "run_id": run_id,
                    "revision": revision, "error": str(exc), "file": None}
+    if short and short.report:
+        receipt["simulation"] = short.report
     print(json.dumps(receipt, ensure_ascii=False, indent=1))
     if receipt["ok"]:
         return 0

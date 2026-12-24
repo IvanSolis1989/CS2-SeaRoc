@@ -506,6 +506,82 @@ class ValidateTests(unittest.TestCase):
         short = self.roads({**nodes, "B": (30, 0)}, first, ("S", "Large Road", "A", "B"), ("F", "Medium Road", "A", "B", {"control": [15, 25]}))
         self.assertEqual(self.entry(short, "SAME_ENDS")["ids"], ["F", "S"])  # 太短，断开后两个路口会并到一起
 
+    def test_kinks_sharp_corners_and_narrow_strips_are_pointed_out(self):
+        big, mid, fast, ramp = "Large Road", "Medium Road", "Highway Oneway - 2 lanes", "Highway Oneway - 1 lane"
+        def ray(degrees: float, size: float = 200) -> tuple:
+            return size * math.cos(math.radians(degrees)), size * math.sin(math.radians(degrees))
+        axis = {"N": (-600, 0), "O": (0, 0), "E": ray(0)}
+        east = [("W", big, "N", "O"), ("X", big, "O", "E")]
+        shape = {"ROAD_KINK", "ROAD_SHARP_ANGLE", "ROADS_LEAVE_STRIP"}
+        for name, nodes, links, expected in (
+                ("折线", {**axis, "E": ray(25)}, east, {"ROAD_KINK": 25.0}),
+                ("直角拐弯", {**axis, "E": ray(90)}, east, {"ROAD_KINK": 90.0}),
+                # 半径 200 m、转 45 度：两端到交点 90 m，见 01 册 §3.2 的画法
+                ("直线接相切弧", {**axis, "B": (90 + ray(45, 90)[0], ray(45, 90)[1]), "E": (90 + ray(45, 290)[0], ray(45, 290)[1])},
+                 [("W", big, "N", "O"), ("X", big, "O", "B", {"control": [90, 0]}), ("Y", big, "B", "E")], {}),
+                ("丁字口", {**axis, "S": ray(90)}, [*east, ("side", mid, "O", "S")], {}),
+                ("十字口另一条路折了", {**axis, "S": ray(90), "T": ray(250)}, [*east, ("side", mid, "O", "S"), ("rest", mid, "T", "O")], {"ROAD_KINK": 20.0}),
+                ("支路斜着接", {**axis, "S": ray(50)}, [*east, ("side", mid, "O", "S")], {"ROAD_SHARP_ANGLE": 50.0}),
+                ("匝道顺着分出", {**axis, "S": ray(8)}, [("W", fast, "N", "O"), ("X", fast, "O", "E"), ("R", ramp, "O", "S")], {}),
+                ("匝道斜着甩出", {**axis, "S": ray(40)}, [("W", fast, "N", "O"), ("X", fast, "O", "E"), ("R", ramp, "O", "S")], {"ROAD_KINK": 40.0}),
+                ("匝道掉头甩出", {**axis, "S": ray(172)}, [("W", fast, "N", "O"), ("X", fast, "O", "E"), ("R", ramp, "O", "S")], {"ROAD_KINK": 172.0}),
+                ("双向路分成两幅", {**axis, "A": (300, 100), "B": (300, -100)},
+                 [("W", big, "N", "O"), ("out", "Large Road Oneway", "O", "A", {"control": [150, 0]}), ("in", "Large Road Oneway", "B", "O", {"control": [150, 0]})], {}),
+                ("短段拼成的平行路", {**axis, "K": (-300, 0), "U": (-300, 240), **{f"P{n}": (-500 + 40 * n, 40) for n in range(6)}},
+                 [*east, ("side", mid, "K", "P5"), ("rest", mid, "P5", "U"), *((f"Q{n}", mid, f"P{n}", f"P{n + 1}") for n in range(5))], {"ROADS_LEAVE_STRIP": 40.0}),
+                # 两片格网的边线只隔 40 m，用短斜路补缝
+                ("短斜路补缝", {**axis, "A": (0, 200), "B": (0, 400), "C": (40, 256), "D": (40, 500), "F": (40, 120)},
+                 [*east, ("P", mid, "O", "A"), ("Q", mid, "A", "B"), ("K", mid, "A", "C"), ("U", mid, "F", "C"), ("V", mid, "C", "D")],
+                 {"ROAD_SHARP_ANGLE": 35.5, "ROADS_LEAVE_STRIP": 40.0})):
+            with self.subTest(name):
+                result = self.check(self.roads(nodes, *links))
+                self.assertIsNotNone(result["stats"], result["errors"])
+                found = {w["code"]: w["spots"][0] for w in result["warnings"] if w["code"] in shape}
+                self.assertEqual({code: spot.get("angle_deg", spot.get("gap_m")) for code, spot in found.items()}, expected)
+
+    def test_ramps_that_split_in_height_at_the_throat_are_pointed_out(self):
+        # 特拉普 2026-12-24 的预演：同一平面，从接点起就一高一低的被拒，先并排走 44 m 同高同坡的通过。
+        two, one = "Highway Oneway - 2 lanes", "Highway Oneway - 1 lane"
+        nodes = {"L": (-120, 0, 1.1), "O": (0, 0, 1.1), "J": (44, 0, 2.6), "X": (150, 0, 8.7), "Y": (56, 14, 3.0), "Z": (120, 60, 3.0)}
+        for merge in (False, True):
+            def link(name: str, prefab: str, a: str, b: str, **extra) -> tuple:
+                return (name, prefab, b, a, extra) if merge else (name, prefab, a, b, extra)
+            low = [link("trunk", two, "L", "O"), link("A", one, "O", "Y", control=[28, 0]), link("A2", one, "Y", "Z")]
+            for name, high, height, count in (("一开始就爬升", [link("C", one, "O", "X")], 3.0, 1),
+                                              ("先并排再爬升", [link("C", one, "O", "J"), link("C2", one, "J", "X")], 3.0, 0),
+                                              ("并排但离地太高", [link("C", one, "O", "J"), link("C2", one, "J", "X")], 6.0, 1)):
+                with self.subTest(name, merge=merge):
+                    moved = {**nodes, "Y": (56, 14, height), "J": (44, 0, 1.1 + (height - 1.1) * 0.77)}
+                    result = self.check(self.roads(moved, *low, *high))
+                    self.assertIsNotNone(result["stats"], result["errors"])
+                    found = [w for w in result["warnings"] if w["code"] == "RAMP_THROAT"]
+                    self.assertEqual([(w["count"], w["spots"][0]["at"]) for w in found], [(1, [0.0, 0.0])] * count)
+
+    def test_ramps_that_only_share_an_end_are_not_a_throat(self):
+        one = "Highway Oneway - 1 lane"
+        for name, nodes, links in (
+                ("两条下匝道对着落到同一路口", {"O": (0, 0), "A": (-110, 0, 6), "B": (110, 0, 6)}, [("R1", one, "A", "O"), ("R2", one, "B", "O")]),
+                ("高架上同高并排合流", {"O": (0, 0, 8), "A": (-110, 0, 8), "B": (-110, 24, 8), "E": (110, 0, 8)},
+                 [("R1", one, "A", "O"), ("R2", one, "B", "O"), ("T", "Highway Oneway - 2 lanes", "O", "E")])):
+            with self.subTest(name):
+                result = self.check(self.roads(nodes, *links))
+                self.assertIsNotNone(result["stats"], result["errors"])
+                self.assertEqual([w for w in result["warnings"] if w["code"] == "RAMP_THROAT"], [])
+
+    def test_kink_against_a_built_road_needs_its_curve(self):
+        # 现有道路是弯的：弦线朝东，末端实际朝东北。新路顺着末端接出不算折角；快照没有控制点就不判。
+        nodes = {"A": (0, 0), "B": (200, 200)}
+        for name, controls, end, kinks in (("顺着弯出去", [-400, 100, -200, -200, 100, -200], (200, 200), 0),
+                                           ("沿弦线方向", [-400, 100, -200, -200, 100, -200], (300, 0), 1), ("没有控制点", None, (300, 0), 0),
+                                           ("控制点坏了", [None] * 6, (300, 0), 0), ("控制点与端点重合", [-600, 100, 0, 0, 100, 0], (300, 0), 0)):
+            data = copy.deepcopy(self.snapshot)
+            data["road_graph"]["roads"].append(
+                {"road": {"index": 9, "version": 1}, "prefab": "Large Road", "startNode": 2, "endNode": 3, "length": 700, "controls": controls,
+                 "start": {"x": -600, "y": 100, "z": 0}, "end": {"x": 0, "y": 100, "z": 0}})
+            result = self.check(self.roads({**nodes, "B": end}, ("L", "Large Road", "A", "B")), data)
+            with self.subTest(name):
+                self.assertEqual(sum(w["code"] == "ROAD_KINK" for w in result["warnings"]), kinks)
+
     @staticmethod
     def once_built(data: dict, *roads: tuple) -> dict:
         """在快照里加上建成的路：(预制件, 起点, 终点)，点为 (x, y, z)。"""
@@ -1289,6 +1365,229 @@ class PhaseStepTests(unittest.TestCase):
         self.assertLess(step["params"]["snap"], 6)  # 默认 8 m 会把两端吸到同一路口
         plan["nodes"][-1]["x"] = 2003
         self.assertIn("SEGMENT_TOO_SHORT", codes(city_plan.validate(plan, snapshot())))
+
+
+class SiteCheckTests(unittest.TestCase):
+    """设施占地、地下水、现有建筑、地图遗迹、污染退界和职住估算。每项都有放行和拦截两边。"""
+
+    @staticmethod
+    def plan(*facilities: dict, zones: tuple = (), links: tuple = (), nodes: dict | None = None) -> dict:
+        """一条东西向主干从接入点通出去，其余只放本条要查的东西。"""
+        plan = ValidateTests.roads(nodes or {"N": (-600, 0), "E": (600, 0)}, *(links or (("L", "Large Road", "N", "E"),)))
+        plan["prefabs"] |= {
+            "Park": {"building": {"lotMeters": {"width": 32, "depth": 32}}, "service": {"maxWorkers": 2}},
+            "Pump": {"building": {"lotMeters": {"width": 48, "depth": 48}}, "placement": {"flags": "OnGround"},
+                     "service": {"waterCapacity": 75000, "maxWorkers": 16}},
+            "CoalPowerPlant01": {"building": {"lotMeters": {"width": 40, "depth": 40}},
+                                 "service": {"electricityMw": 40, "groundPollutionRaw": 3000, "airPollutionRaw": 3000}}}
+        plan.update(facilities=[{"phase": 1, "service": "park", "place": "free", "prefab": "Park", "rotation": 0, **f} for f in facilities],
+                    zones=[{"phase": 1, "zone": "Residential Medium", "density": "medium", **z} for z in zones])
+        return plan
+
+    @staticmethod
+    def built(*buildings: tuple, **blocks: object) -> dict:
+        """快照加建筑清单：(预制件, kind, x, z, 宽, 深[, 朝向])。"""
+        data = copy.deepcopy(FLAT)
+        items = [{"entity": {"index": 500 + i, "version": 1}, "prefab": prefab, "kind": kind, "position": {"x": x, "z": z},
+                  "facingDegrees": face[0] if face else 0.0, "lotMeters": {"width": wide, "depth": deep}}
+                 for i, (prefab, kind, x, z, wide, deep, *face) in enumerate(buildings)]
+        data["buildings"] = {"totalMatches": len(items), "returned": len(items), "buildings": items}
+        data.update(blocks)
+        return data
+
+    @staticmethod
+    def found(result: dict, *wanted: str) -> dict[str, str]:
+        return {entry["code"]: level for level in ("errors", "warnings") for entry in result[level] if entry["code"] in wanted}
+
+    def test_zone_keeps_one_cell_clear_of_facilities(self):
+        park = {"id": "P", "x": 100, "z": 100}  # 占地 x、z 都是 84..116
+        for name, rect, level in (("隔一格", [124, 84, 204, 164], None), ("贴着占地", [116, 84, 196, 164], "warnings"),
+                                  ("隔 4 m", [120, 84, 200, 164], "warnings"), ("压住占地", [60, 60, 180, 180], "errors"),
+                                  ("整块在占地里", [88, 88, 112, 112], "errors")):
+            with self.subTest(name):
+                result = city_plan.validate(self.plan(park, zones=({"id": "Z", "rect": rect},)), self.built())
+                self.assertEqual(self.found(result, "ZONE_ON_FACILITY"), {"ZONE_ON_FACILITY": level} if level else {})
+                for entry in (e for e in result[level or "errors"] if e["code"] == "ZONE_ON_FACILITY"):
+                    for x0, z0, x1, z1 in entry["rects"]:
+                        self.assertTrue(x1 <= 76 or x0 >= 124 or z1 <= 76 or z0 >= 124, (x0, z0, x1, z1))
+                    if not entry["rects"]:
+                        self.assertIn("移走或删掉该分区", entry["message"])
+        # 公园以外的设施实测有照常放行的，只提醒。
+        school = self.plan({**park, "service": "education"}, zones=({"id": "Z", "rect": [60, 60, 180, 180]},))
+        self.assertEqual(self.found(city_plan.validate(school, self.built()), "ZONE_ON_FACILITY"), {"ZONE_ON_FACILITY": "warnings"})
+        # 后期才建的设施另有 FACILITY_ON_ZONED_LAND；已经划过的更早分期只提醒。
+        later = self.plan({**park, "phase": 2}, zones=({"id": "Z", "rect": [60, 60, 180, 180]},))
+        self.assertEqual(self.found(city_plan.validate(later, self.built()), "ZONE_ON_FACILITY"), {})
+        done = self.plan(park, zones=({"id": "Z", "rect": [60, 60, 180, 180]},))
+        self.assertEqual(self.found(city_plan.validate(done, self.built(), 2), "ZONE_ON_FACILITY"), {"ZONE_ON_FACILITY": "warnings"})
+
+    def test_shoreline_front_far_from_road_is_warned(self):
+        # 水站深 40、路半宽 8；(160, -470) 是支路末端。已建成的按快照里的实际落点和朝向量。
+        for name, z, own, warned in (("请求点贴路", -494, None, False), ("请求点离路远", -512, None, True),
+                                     ("实际落点贴路", -512, (168, -490), False), ("实际落点离路远", -494, (176, -520), True)):
+            with self.subTest(name):
+                plan = sample()
+                by_id(plan["facilities"], "F2")["z"] = z
+                data = self.built(*([("WaterPumpingStation01", "service/other", *own, 32, 40)] if own else []))
+                flagged = [w["ids"] for w in city_plan.validate(plan, data)["warnings"] if w["code"] == "SHORELINE_ROAD_GAP"]
+                self.assertEqual(["F2"] in flagged, warned)  # 样例的排污口本来就离路远
+
+    def test_groundwater_under_an_unbuilt_pump(self):
+        pump = {"id": "G", "service": "water", "prefab": "Pump", "x": 100, "z": 100}
+
+        def layer(value) -> dict:
+            return {"textureSize": 64, "worldMin": -3584.0, "cellSize": 112.0,
+                    "values": [value(-3528.0 + 112 * col, -3528.0 + 112 * row) for row in range(64) for col in range(64)]}
+
+        def data(water, dirty=lambda x, z: 0, *buildings) -> dict:
+            return self.built(*buildings, gridmaps={"groundWater": layer(water), "groundWaterPollution": layer(dirty)})
+
+        pool = lambda amount: lambda x, z: amount if -200 < x < 700 and -200 < z < 400 else 0
+        codes_here = ("NO_GROUNDWATER", "GROUNDWATER_LOW", "GROUNDWATER_POLLUTED", "DATA_MISSING")
+        for name, snap, expected in (
+                ("脚下没水", data(pool(0)), {"NO_GROUNDWATER": "errors"}),
+                ("水少", data(pool(600)), {"GROUNDWATER_LOW": "warnings"}),
+                ("水足", data(pool(8000)), {}),
+                ("连通水体别处已污染", data(pool(8000), lambda x, z: 5 if 500 < x < 700 and 0 < z < 200 else 0),
+                 {"GROUNDWATER_POLLUTED": "warnings"}),
+                ("污染在另一处水体", data(lambda x, z: 8000 if pool(1)(x, z) or x > 1200 else 0, lambda x, z: 5 if x > 1200 else 0), {}),
+                ("已经建成的不再查", data(pool(0), lambda x, z: 0, ("Pump", "service/other", 100, 100, 48, 48)), {}),
+                ("缺污染层照查干地", self.built(gridmaps={"groundWater": layer(pool(0))}),
+                 {"NO_GROUNDWATER": "errors", "DATA_MISSING": "warnings"}),
+                ("缺图层", self.built(), {"DATA_MISSING": "warnings"})):
+            with self.subTest(name):
+                self.assertEqual(self.found(city_plan.validate(self.plan(pump), snap), *codes_here), expected)
+        tower = self.plan({**pump, "prefab": "WaterTower01"})
+        tower["prefabs"]["WaterTower01"] = {"building": {"lotMeters": {"width": 16, "depth": 16}},
+                                            "placement": {"flags": "RoadSide, OnGround"}, "service": {"waterCapacity": 30000}}
+        self.assertEqual(self.found(city_plan.validate(tower, data(pool(0))), *codes_here), {})
+
+    def test_facility_on_an_existing_building(self):
+        codes_here = ("FACILITY_ON_BUILDING", "FACILITY_REPLACES_BUILDING")
+        for name, building, expected in (
+                ("市政设施", ("School", "service/other", 120, 100, 48, 48), {"FACILITY_ON_BUILDING": "errors"}),
+                ("长出的房屋", ("House", "residential", 120, 100, 16, 16), {"FACILITY_REPLACES_BUILDING": "warnings"}),
+                ("旁边", ("School", "service/other", 200, 100, 48, 48), {}),
+                ("就是它自己", ("Park", "park", 100, 100, 32, 32), {})):
+            with self.subTest(name):
+                result = city_plan.validate(self.plan({"id": "P", "x": 100, "z": 100}), self.built(building))
+                self.assertEqual(self.found(result, *codes_here), expected)
+
+    def test_scenery_is_left_alone(self):
+        ruin = lambda x, z: self.built(("RuinsOldMill01", "service/other", x, z, 24, 24))
+        codes_here = ("RUINS_OVERLAP", "RUINS_TOO_CLOSE", "FACILITY_ON_BUILDING")
+        # 主干半宽 16，遗迹半宽 12：中心距 28 时贴边，再远 24 m 以上放行。
+        for name, plan, data, expected in (
+                ("路压上", self.plan(), ruin(100, 10), {"RUINS_OVERLAP": "errors"}),
+                ("路离 12 m", self.plan(), ruin(100, 40), {"RUINS_TOO_CLOSE": "warnings"}),
+                ("路离 30 m", self.plan(), ruin(100, 58), {}),
+                ("隧道从下面过", self.plan(nodes={"N": (-600, 0), "A": (-300, 0), "B": (-100, 0, -15), "C": (300, 0, -15)},
+                                     links=(("L", "Large Road", "N", "A"), ("D", "Large Road", "A", "B"), ("T", "Large Road", "B", "C"))),
+                 ruin(100, 10), {}),
+                ("分区压上", self.plan(zones=({"id": "Z", "rect": [0, 200, 160, 280]},)), ruin(80, 240), {"RUINS_OVERLAP": "errors"}),
+                ("分区离 8 m", self.plan(zones=({"id": "Z", "rect": [0, 200, 160, 280]},)), ruin(180, 240), {"RUINS_TOO_CLOSE": "warnings"}),
+                ("设施压上只报一次", self.plan({"id": "P", "x": 100, "z": 200}), ruin(110, 200), {"RUINS_OVERLAP": "errors"}),
+                ("设施离远", self.plan({"id": "P", "x": 100, "z": 200}), ruin(180, 200), {}),
+                ("别的预制件不算", self.plan(), self.built(("School", "service/other", 100, 40, 24, 24)), {})):
+            with self.subTest(name):
+                self.assertEqual(self.found(city_plan.validate(plan, data), *codes_here), expected)
+        # 缺占地尺寸的遗迹按中心点量，压在路中线上也只提示。
+        unsized = ruin(100, 0)
+        del unsized["buildings"]["buildings"][0]["lotMeters"]
+        self.assertEqual(self.found(city_plan.validate(self.plan(), unsized), *codes_here), {"RUINS_TOO_CLOSE": "warnings"})
+
+    def test_pollution_setbacks_follow_the_city_audit(self):
+        plant = {"id": "C", "service": "electricity", "prefab": "CoalPowerPlant01", "x": 0, "z": 300}
+        pump = {"id": "W", "service": "water", "prefab": "Pump"}
+        codes_here = ("POLLUTION_BUFFER_VIOLATION", "WATER_INTAKE_CONTAMINATION_RISK")
+        for name, plan, expected in (
+                # 风向没对过表：空气污染源按 1000 m 退界
+                ("住宅 600 m", self.plan(plant, zones=({"id": "Z", "rect": [600, 260, 680, 340]},)),
+                 {"POLLUTION_BUFFER_VIOLATION": "warnings"}),
+                ("住宅 1100 m", self.plan(plant, zones=({"id": "Z", "rect": [1100, 260, 1180, 340]},)), {}),
+                ("取水口 300 m", self.plan(plant, {**pump, "x": 300, "z": 300}), {"WATER_INTAKE_CONTAMINATION_RISK": "errors"}),
+                ("取水口 600 m", self.plan(plant, {**pump, "x": 600, "z": 300}), {}),
+                ("公园不算污染源", self.plan({"id": "P", "x": 0, "z": 300}, zones=({"id": "Z", "rect": [100, 260, 180, 340]},)), {})):
+            with self.subTest(name):
+                self.assertEqual(self.found(city_plan.validate(plan, self.built()), *codes_here), expected)
+
+    def test_signal_spacing_on_collectors_and_arterials(self):
+        def crossed(spine: str, gap: int) -> dict:
+            nodes = {"N": (-600, 0), "A": (0, 0), "B": (gap, 0), "E": (900, 0),
+                     "A1": (0, 200), "A2": (0, -200), "B1": (gap, 200), "B2": (gap, -200)}
+            links = [("W", spine, "N", "A"), ("M", spine, "A", "B"), ("X", spine, "B", "E")]
+            links += [(f"S{end}{n}", "Small Road", end, f"{end}{n}") for end in "AB" for n in (1, 2)]
+            return self.plan(nodes=nodes, links=tuple(links))
+
+        codes_here = ("SIGNAL_SPACING_LOW", "ARTERIAL_INTERSECTION_SPACING_LOW")
+        for name, spine, gap, expected in (
+                ("次干路 100 m", "Medium Road", 100, {"SIGNAL_SPACING_LOW": "warnings"}),
+                ("次干路 200 m", "Medium Road", 200, {}),
+                ("支路不装灯", "Small Road", 100, {}),
+                ("主干路由体检查", "Large Road", 200, {"ARTERIAL_INTERSECTION_SPACING_LOW": "warnings"})):
+            with self.subTest(name):
+                self.assertEqual(self.found(city_plan.validate(crossed(spine, gap), self.built()), *codes_here), expected)
+
+    def test_labor_shortage_and_estimate(self):
+        industry = {"id": "I", "zone": "Industrial Manufacturing", "density": "low", "rect": [0, 100, 250, 300]}   # 5 ha
+        for name, hectares, short in (("住宅不够", 1, True), ("住宅先行", 6, False)):
+            home = {"id": "R", "rect": [-500, 100, -300, 100 + hectares * 50]}  # 200 m 宽
+            with self.subTest(name):
+                result = city_plan.validate(self.plan(zones=(industry, home)), self.built())
+                self.assertEqual("LABOR_SHORT" in codes(result, "warnings"), short)
+                estimate = result["stats"]["phases"][0]["estimate"]
+                self.assertEqual(estimate["households"], [181 * hectares, 293 * hectares])
+                self.assertEqual(estimate["jobs"], [550, 630])
+        home = {"id": "R", "rect": [-500, 100, -300, 400]}
+        for name, zones, free, employed, rate, short in (("现状空缺多", (industry, home), 3000, 1000, 0.0, True),
+                                                         ("现状失业多", (industry,), 0, 4000, 50.0, False),
+                                                         ("方案不加岗位", (home,), 3000, 1000, 0.0, False)):
+            labor = {"employed": employed, "unemploymentRate": rate, "jobs": {"total": employed + free, "free": free}}
+            with self.subTest(name):
+                result = city_plan.validate(self.plan(zones=zones), self.built(labor=labor))
+                self.assertEqual("LABOR_SHORT" in codes(result, "warnings"), short)
+        bare = city_plan.validate(self.plan(zones=(industry,)), self.built())
+        self.assertIn("没计现状城市", next(w["message"] for w in bare["warnings"] if w["code"] == "LABOR_SHORT"))
+        other = self.plan(zones=({"id": "H", "zone": "Residential High", "density": "high", "rect": [0, 100, 100, 200]},))
+        self.assertEqual(city_plan.validate(other, self.built())["stats"]["phases"][0]["estimate"]["unestimated_zone_ha"],
+                         {"Residential High": 1.0})
+
+
+class FrozenPhaseTests(unittest.TestCase):
+    def test_built_phases_must_stay_word_for_word(self):
+        base = sample()
+        self.assertEqual(city_plan.frozen_differences(base, copy.deepcopy(base), [1]), [])
+        later = copy.deepcopy(base)
+        by_id(later["zones"], "Z2")["rect"][2] += 8  # 只改未开工的 2 期
+        self.assertEqual(city_plan.frozen_differences(base, later, [1]), [])
+        moved = copy.deepcopy(later)
+        by_id(moved["nodes"], "N2")["x"] += 8  # L1 的端点
+        by_id(moved["facilities"], "F4")["phase"] = 2
+        moved["zones"] = [z for z in moved["zones"] if z["id"] != "Z1"]
+        self.assertEqual([(d["kind"], d["id"], d["change"]) for d in city_plan.frozen_differences(base, moved, [1])],
+                         [("facilities", "F4", "changed"), ("zones", "Z1", "removed"), ("nodes", "N2", "changed")])
+        with self.assertRaisesRegex(ValueError, "UNKNOWN_PHASE"):
+            city_plan.frozen_differences(base, base, [3])
+
+    def test_command_needs_an_approved_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            base, new = folder / "base.json", folder / "new.json"
+            plan = sample()
+            base.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+            by_id(plan["nodes"], "N2")["x"] += 8
+            new.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+            run = EndToEndTests.run_cli
+            refused = run(self, "city_plan.py", "check-built", "--plan", str(new), "--base", str(base), "--phases", "1", code=2)
+            self.assertIn("BASE_NOT_APPROVED", refused["error"])
+            run(self, "city_plan.py", "approve", "--plan", str(base), "--phases", "1", "--approved-by", "市长", "--evidence", "演练")
+            same = run(self, "city_plan.py", "check-built", "--plan", str(base), "--base", str(base), "--phases", "1")
+            self.assertTrue(same["ok"])
+            changed = run(self, "city_plan.py", "check-built", "--plan", str(new), "--base", str(base), "--phases", "1", code=2)
+            self.assertEqual([d["id"] for d in changed["differences"]], ["N2"])
+            unapproved = run(self, "city_plan.py", "check-built", "--plan", str(base), "--base", str(base), "--phases",
+                             "1", "2", code=2)
+            self.assertIn("PHASE_NOT_APPROVED", unapproved["error"])
 
 
 class ApprovalTests(unittest.TestCase):

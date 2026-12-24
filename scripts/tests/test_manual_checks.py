@@ -1,0 +1,231 @@
+"""体检的人工核对与交通读数：快照说在堵就不接受“已确认”；逐项核对表；快照不合格时健康记未评估。"""
+import copy
+import io
+import json
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import healthy_fixture  # noqa: E402
+import run_audit  # noqa: E402
+import source_contract as sc  # noqa: E402
+
+IDENTITY = {"save_id": "check-save", "run_id": "check-run", "synthetic": True, "revision": "1"}
+METRICS = {"cash": 900_000, "power_reserve_pct": 40, "water_reserve_pct": 40, "garbage_load_pct": 30,
+           "elementary_saturation_pct": 60, "high_rent_pct": 20, "land_value_index": 100}
+TRAFFIC = "traffic_v_c_queue_lanes_speed"
+OTHER = "downwind_weather_temperature"
+HEALTHY = healthy_fixture.build_healthy_snapshot()
+
+
+def entity(index):
+    return {"index": index, "version": 3}
+
+
+def queue_head(index, queued, kind="road"):
+    """桥回执 vehicles.queueHeads 的一行。"""
+    return {"location": {"kind": kind, "entity": entity(index), "prefab": "Medium Road", "trafficLights": False,
+                         "position": {"x": float(index), "z": 736.0}},
+            "vehiclesQueued": queued, "headVehicles": 1, "headWaitingFor": {"Continuing": 1},
+            "headVehicleTypes": {"personalCar": 1}}
+
+
+def city(*, bottlenecks=(), queues=(), deadlocks=()):
+    """健康城市上改交通读数。queues 是 (路段号, 排队数, 流畅度)。"""
+    data = copy.deepcopy(HEALTHY)
+    data["traffic"]["bottlenecks"] = {"count": len(bottlenecks), "lanes": len(bottlenecks), "items": [
+        {"owner": entity(i), "kind": "road", "prefab": "Medium Road", "position": {"x": float(i), "z": 131.8},
+         "lanes": 1, "flowPercent": 87.0} for i in bottlenecks]}
+    data["traffic"]["worstRoads"] = [{"road": entity(i), "prefab": "Medium Road", "flowPercent": float(flow)}
+                                     for i, _, flow in queues]
+    data["vehicles"]["queueHeads"] = [queue_head(i, queued) for i, queued, _ in queues]
+    data["vehicles"]["deadlocks"] = {"count": len(deadlocks), "items": list(deadlocks)}
+    return data
+
+
+def statuses(result):
+    return {o["metric"]: o["status"] for o in result["observability"]}
+
+
+def row(metric, conclusion="已确认", **over):
+    return {"metric": metric, "conclusion": conclusion, "basis": "游戏面板读数", "checked_by": "主控",
+            "revision": "1", "proxy": True, **over}
+
+
+class AuditCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        series = self.dir / "series.jsonl"
+        series.write_text(json.dumps({"t": "2027-03", **IDENTITY, "metrics": METRICS, "interventions": []}),
+                          encoding="utf-8")
+        self.options = {"suite": "full", "mode_arg": "unlimited", "state_profile": self.dir / "profile.json",
+                        "timeseries": series, "out_dir": self.dir / "out", **IDENTITY}
+
+    def audit(self, data, **extra):
+        return run_audit.run(data=data, **{**self.options, **extra})
+
+    def blind(self, data, *skip):
+        return sorted(m for m, status in statuses(self.audit(data)).items()
+                      if status == sc.UNOBSERVABLE and m not in skip)
+
+
+class TrafficReadingTests(AuditCase):
+    def test_readings_over_the_line_reject_a_confirmation_and_open_a_traffic_fix(self):
+        data = city(bottlenecks=(11,), queues=((11, 45, 90), (22, 12, 21), (33, 18, 80)))
+        others = self.blind(data, TRAFFIC)
+        refused = self.audit(data, manual_confirmed_metrics=[*others, TRAFFIC])
+        self.assertEqual(statuses(refused)[TRAFFIC], "MANUAL_ABNORMAL")
+        self.assertEqual(refused["manual_clearance_errors"],
+                         ["TRAFFIC_CONFIRM_REJECTED:bottlenecks=1,deadlocks=0,low_flow_queues=1"])
+        self.assertEqual((refused["build_allowed"], refused["traffic_fix_allowed"]), (False, False))
+
+        result = self.audit(data, manual_confirmed_metrics=others)
+        self.assertEqual((result["build_allowed"], result["traffic_fix_allowed"]), (False, True))
+        self.assertIn(f"MANUAL_ABNORMAL:{TRAFFIC}", result["build_blockers"])
+        fix, = result["traffic_fix"]
+        self.assertEqual([(p["source"], p["entity"]["index"]) for p in fix["places"]],
+                         [("bottleneck", 11), ("low_flow_queue", 22)])
+        self.assertIn("瓶颈 1", fix["basis"])
+        # 瓶颈表之外的长排队单列，流畅的也列出；表里已有的那段不重复。
+        outside = result["traffic_readings"]["long_queues_outside_bottlenecks"]
+        self.assertEqual([p["entity"]["index"] for p in outside], [22, 33])
+
+    def test_thresholds(self):
+        loop = {"vehiclesInLoop": 3, "vehiclesQueued": 9, "locations": []}
+        for label, data, abnormal in (
+                ("排队 9 辆", city(queues=((22, 9, 10),)), False),
+                ("流畅度正好 25%", city(queues=((22, 40, 25),)), False),
+                ("排队 10 辆且流畅度 24%", city(queues=((22, 10, 24),)), True),
+                ("只有死锁", city(deadlocks=(loop,)), True)):
+            with self.subTest(label):
+                result = self.audit(data, manual_confirmed_metrics=[TRAFFIC])
+                self.assertEqual(statuses(result)[TRAFFIC], "MANUAL_ABNORMAL" if abnormal else "MANUAL_CONFIRMED")
+                self.assertEqual(result["manual_clearance_ok"], not abnormal)
+
+    def test_a_queue_headed_at_a_junction_uses_the_slowest_connected_road(self):
+        for flow, abnormal in ((10.0, True), (25.0, False)):
+            with self.subTest(flow=flow):
+                data = city()
+                data["vehicles"]["queueHeads"] = [queue_head(7001, 83, "junction")]
+                data["road_graph"]["roads"][0].update(startNode=7001, flowPercent=90.0)
+                data["road_graph"]["roads"][1].update(endNode=7001, flowPercent=flow)
+                readings = run_audit._traffic_readings(data)
+                self.assertEqual((readings["abnormal"], readings["low_flow_queues"]), (abnormal, int(abnormal)))
+
+    def test_a_long_queue_without_a_flow_reading_is_not_counted_as_zero(self):
+        data = city(queues=((22, 83, 10),))
+        data["traffic"]["worstRoads"] = []
+        readings = run_audit._traffic_readings(data)
+        self.assertEqual((readings["low_flow_queues"], readings["abnormal"]), (None, False))
+
+    def test_missing_readings_stay_blind_and_are_not_zero(self):
+        data = city()
+        del data["traffic"]["bottlenecks"], data["vehicles"]["deadlocks"], data["vehicles"]["queueHeads"]
+        readings = run_audit._traffic_readings(data)
+        self.assertEqual((readings["bottlenecks"], readings["deadlocks"], readings["low_flow_queues"]),
+                         (None, None, None))
+        self.assertFalse(readings["abnormal"])
+
+
+class ManualCheckFileTests(AuditCase):
+    def check(self, rows, *, save_id=IDENTITY["save_id"], **extra):
+        return self.audit(city(), manual_check_file={"save_id": save_id, "items": rows}, **extra)
+
+    def test_only_written_conclusions_clear_and_proxy_items_are_listed(self):
+        others = self.blind(city(), OTHER, TRAFFIC)
+        result = self.check([*(row(m, proxy=False) for m in others), row(TRAFFIC), row(OTHER, "未核")])
+        self.assertEqual(result["manual_clearance_errors"], [])
+        self.assertEqual((statuses(result)[TRAFFIC], statuses(result)[OTHER], result["build_allowed"]),
+                         ("MANUAL_CONFIRMED", sc.UNOBSERVABLE, False))
+        self.assertEqual(result["manual_proxy_items"], [TRAFFIC])
+        record = next(o for o in result["observability"] if o["metric"] == TRAFFIC)
+        self.assertEqual((record["confirmed_by"], record["checked_by"], record["basis"]),
+                         ("manual_file", "主控", "游戏面板读数"))
+        done = self.check([row(m) for m in [*others, OTHER, TRAFFIC]], manual_confirmed_metrics=[OTHER])
+        self.assertEqual((done["build_blockers"], done["build_allowed"]), ([], True))
+
+    def test_bad_rows_are_rejected(self):
+        cases = (
+            ("上一版的结论", [row(OTHER, revision="0")], {}, "MANUAL_FILE_REVISION_MISMATCH:"),
+            ("没写依据", [row(OTHER, basis="")], {}, "MANUAL_FILE_MISSING_FIELD:"),
+            ("没写是否代核", [row(OTHER, proxy=None)], {}, "MANUAL_FILE_MISSING_FIELD:"),
+            ("结论写法不认", [row(OTHER, "OK")], {}, "MANUAL_FILE_INVALID_CONCLUSION:"),
+            ("别的存档", [row(OTHER)], {"save_id": "other-save"}, "MANUAL_FILE_SAVE_ID_MISMATCH"),
+            ("没写存档号", [row(OTHER)], {"save_id": None}, "MANUAL_FILE_SAVE_ID_MISMATCH"),
+            ("文件异常而命令行已确认", [row(OTHER, "异常")], {"manual_confirmed_metrics": [OTHER]},
+             "MANUAL_FILE_CLI_CONFLICT:"),
+            ("文件未核而命令行已确认", [row(OTHER, "未核")], {"manual_confirmed_metrics": [OTHER]},
+             "MANUAL_FILE_CLI_CONFLICT:"),
+        )
+        for label, rows, extra, code in cases:
+            with self.subTest(label):
+                result = self.check(rows, **extra)
+                self.assertTrue(any(e.startswith(code) for e in result["manual_clearance_errors"]),
+                                result["manual_clearance_errors"])
+                self.assertIn("MANUAL_CLEARANCE_INVALID", result["build_blockers"])
+                if "manual_confirmed_metrics" not in extra:
+                    self.assertEqual(statuses(result)[OTHER], sc.UNOBSERVABLE)
+
+    def test_template_lists_blind_items_without_prefilling_a_conclusion(self):
+        summary, table = self.dir / "summary.json", self.dir / "check.json"
+        data = city(bottlenecks=(11,))
+        summary.write_text(json.dumps(self.audit(data), ensure_ascii=False), encoding="utf-8")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(run_audit.main(["--manual-check-template", str(table), "--out", str(summary)]), 0)
+        made = json.loads(table.read_text(encoding="utf-8"))
+        self.assertEqual((made["save_id"], made["revision"]), (IDENTITY["save_id"], "1"))
+        self.assertEqual(sorted(i["metric"] for i in made["items"]), self.blind(data))
+        self.assertNotIn(TRAFFIC, [i["metric"] for i in made["items"]])  # 读数已认定异常，不再请人核
+        self.assertEqual({(i["conclusion"], i["basis"], i["proxy"]) for i in made["items"]}, {("未核", "", None)})
+        self.assertTrue(all(i["manual_check_hint"] for i in made["items"]))
+        # 原样交回等于什么都没核。
+        untouched = self.audit(data, manual_check_file=made)
+        self.assertEqual((untouched["manual_clearance_errors"], untouched["manual_confirmed_items"]), ([], []))
+
+        # 填过结论的核对表不能被重新生成盖掉。
+        made["items"][0]["conclusion"] = "已确认"
+        table.write_text(json.dumps(made, ensure_ascii=False), encoding="utf-8")
+        filled = table.read_bytes()
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(run_audit.main(["--manual-check-template", str(table), "--out", str(summary)]), 1)
+        self.assertEqual(table.read_bytes(), filled)
+
+        summary.write_text(json.dumps({"pipeline_ok": False}), encoding="utf-8")
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(run_audit.main(["--manual-check-template", str(self.dir / "new.json"),
+                                             "--out", str(summary)]), 1)
+
+
+class IncompleteSnapshotTests(AuditCase):
+    def test_a_partial_snapshot_reports_only_capture_problems(self):
+        data = city(bottlenecks=(11,))
+        data["coverage"]["complete"] = False
+        result = self.audit(data, manual_confirmed_metrics=[OTHER])
+        self.assertEqual((result["status"], result["build_allowed"], result["health_evaluated"]),
+                         ("SCHEMA_ERROR", False, False))
+        self.assertEqual((result["city_health_ok"], result["summary"]["city_health_ok"], result["health_blockers"]),
+                         (None, None, []))
+        self.assertEqual(result["build_blockers"],
+                         ["PIPELINE_NOT_OK", "COVERAGE_NOT_FULL", "COVERAGE_INCOMPLETE", "HEALTH_NOT_EVALUATED"])
+        self.assertEqual((result["manual_clearance_errors"], result["traffic_fix_allowed"]), ([], False))
+
+        # 快照完整时，健康问题照旧报出来。
+        broken = city()
+        for building in broken["buildings"]["buildings"]:
+            if "elementary" in building["prefab"].lower():
+                building["prefab"] = "EU_OfficeLow01"
+        unhealthy = self.audit(broken)
+        self.assertEqual((unhealthy["health_evaluated"], unhealthy["city_health_ok"]), (True, False))
+        self.assertIn("CITY_HEALTH_NOT_OK", unhealthy["build_blockers"])
+
+
+if __name__ == "__main__":
+    unittest.main()

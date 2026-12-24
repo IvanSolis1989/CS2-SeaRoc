@@ -8,7 +8,9 @@
 身份口径：显式 --run-id 时严格只取该 run 的历史样本；缺省 --run-id 才允许同 save/synthetic/revision
 多 run 历史参与预测。顶层字段与 identity 嵌套字段冲突（含 revision）一律硬阻断。
 严格模式下，干预事件必须位于通过身份校验的时序行；独立 interventions 仅用于 Python 诊断。
-冷却窗口（防 PID 震荡）：tax_fare 2 月、transit_grade 3 月、school 6 月（可用 cooldown_months 覆盖）。
+冷却窗口（防 PID 震荡）：tax_fare 2 月、transit_grade 3 月、school 6 月、road_grade（道路/桥梁/立交）3 月、
+facility（市政设施）2 月（可用 cooldown_months 覆盖）。
+行内 trend 读数没有红线：地下水污染量与待收垃圾连升两次输出 warning，只提醒，不参与健康判定。
 冷却按干预类型与指标域映射；事件可用显式 `metrics` 覆盖作用域；未识别类别不全局冻结。
 冷却期内受影响指标输出 status="IN_COOLDOWN" 且 rollback_blocked=true；T1 存亡红线
 （power_reserve_pct/water_reserve_pct/electricity_reserve_pct/cash/garbage_load_pct 等）
@@ -32,13 +34,18 @@ DEFAULT_TH = {
     "land_value_index": {"limit": 150, "direction": "above"},
     "high_rent_pct": {"limit": 35, "direction": "above"},
 }
-COOLDOWN_DEFAULTS = {"tax_fare": 2, "transit_grade": 3, "school": 6}
+COOLDOWN_DEFAULTS = {"tax_fare": 2, "transit_grade": 3, "school": 6, "road_grade": 3, "facility": 2}
 # Cooldown domain mapping: an intervention only freezes the indicators it can disturb.
 CATEGORY_METRICS = {
     "tax_fare": {"cash", "land_value_index", "high_rent_pct"},
     "transit_grade": {"land_value_index", "high_rent_pct"},
     "school": {"elementary_saturation_pct"},
+    "road_grade": {"traffic_flow_pct", "land_value_index", "high_rent_pct"},
+    "facility": {"power_reserve_pct", "water_reserve_pct", "garbage_load_pct"},
 }
+# 没有红线、只看走势的读数（record_metrics 写在行的 trend 里）。
+TREND_ALERT_METRICS = ("groundwater_polluted", "groundwater_polluted_at_pumps", "garbage_uncollected_kg")
+TREND_METRICS = (*TREND_ALERT_METRICS, "traffic_flow_pct")
 T1_REDLINE_METRICS = {
     "power_reserve_pct", "water_reserve_pct", "electricity_reserve_pct", "cash",
     "garbage_load_pct", "garbage_overflow_pct", "pollution_index", "air_pollution",
@@ -103,9 +110,12 @@ def _cooldown_category(kind: str) -> str | None:
         return "school"
     if any(x in k for x in ("tax", "fare", "ticket", "rate", "税", "票价")):
         return "tax_fare"
-    if any(x in k for x in ("transit", "rail", "metro", "overpass", "interchange", "road", "bridge", "light_rail",
-                            "轨交", "立交", "高架", "桥", "新线")):
+    if any(x in k for x in ("transit", "rail", "metro", "轨交", "新线")):
         return "transit_grade"
+    if any(x in k for x in ("overpass", "interchange", "road", "bridge", "立交", "高架", "桥", "道路")):
+        return "road_grade"
+    if "facility" in k or "设施" in k:
+        return "facility"
     return None
 
 
@@ -340,6 +350,25 @@ def forecast(series, thresholds=None, warn_steps=3, interventions=None, allow_t1
         out.append({"metric": k, "current": r2(cur), "slope_per_step": r2(s), "limit": lim,
                     "direction": direction, "time_to_breach_steps": None if tte is None else r2(tte),
                     "severity": sev})
+    # 归档旧行的读数由 record_metrics 带在 trend_history 里；按帧号合并，同一帧只算一次。
+    points: dict = {}
+    for i, row in enumerate(series):
+        if not isinstance(row, dict):
+            continue
+        own = {"frame": row.get("frame"), **(row.get("trend") or {})}
+        for j, item in enumerate([*(row.get("trend_history") or []), own]):
+            if isinstance(item, dict):
+                frame = item.get("frame")
+                points.setdefault((i, j) if frame is None else frame, {}).update(item)
+    for k in TREND_METRICS:
+        arr = [float(v) for point in points.values() for v in [point.get(k)]
+               if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)]
+        if not arr:
+            continue
+        rising = k in TREND_ALERT_METRICS and len(arr) >= 3 and arr[-3] < arr[-2] < arr[-1]
+        out.append({"metric": k, "current": r2(arr[-1]), "slope_per_step": r2(slope(arr)), "limit": None,
+                    "direction": None, "time_to_breach_steps": None,
+                    "severity": "warning" if rising else "informational"})
     active = _active_cooldowns(series, interventions)
     for x in out:
         metric = x["metric"]

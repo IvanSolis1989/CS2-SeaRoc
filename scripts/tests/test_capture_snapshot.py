@@ -6,7 +6,7 @@ import math
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
@@ -17,6 +17,7 @@ import bridge_guard  # noqa: E402
 import capture_snapshot as cap  # noqa: E402
 import run_audit  # noqa: E402
 import validate_snapshot_schema as schema  # noqa: E402
+import work_order_lock  # noqa: E402
 
 FIXTURE = Path(__file__).parent / "fixtures" / "source_aligned_sample.json"
 WORLD = {"worldMin": -7168, "worldMax": 7168}
@@ -43,6 +44,8 @@ class FakeBridge:
         base = json.loads(FIXTURE.read_text(encoding="utf-8"))
         self.blocks, self.facts, self.frame, self.calls = base, facts, 5000, []
         self.advance_frames, self.hidden_buildings, self.fail = 0, 0, {}
+        self.speed = 0.0  # 倍速；0 是暂停，大于 0 时每读一次状态帧号往前走
+        self.forced = None  # forcedPause："popup" / "unfocused"
         self.planning = planning  # False 模拟旧桥：三个总规输入块一律 404
         # 建筑集中在一小片市中心，外加零散的远郊，逼出多级细分。
         self.buildings = [
@@ -94,11 +97,13 @@ class FakeBridge:
         mid = lambda r: ((r["start"]["x"] + r["end"]["x"]) / 2, r["start"]["z"])  # noqa: E731
         if path == "/state":
             state = json.loads(json.dumps(self.blocks["state"]))
-            state["simulation"]["frameIndex"] = self.frame
-            self.frame += self.advance_frames
+            state["simulation"].update(frameIndex=self.frame, paused=self.speed <= 0, selectedSpeed=self.speed,
+                                       forcedPause=self.forced)
+            self.frame += self.advance_frames + (60 if self.speed > 0 else 0)
             return state
         if path == "/city/buildings":
-            items = self.buildings[:min(limit, 500)]
+            named = [b for b in self.buildings if q.get("query", "") in b["prefab"]]
+            items = named[:min(limit, 500)]
             return {"totalMatches": len(self.buildings) + self.hidden_buildings, "returned": len(items),
                     "buildings": items}
         if path == "/city/buildings/near":
@@ -228,6 +233,36 @@ class CaptureSnapshotTests(unittest.TestCase):
         self.assertTrue(any(p.startswith("labor:") for p in receipt["problems"]))
         self.assertTrue(any(n.startswith("loan:") for n in receipt["notes"]))
         self.assertFalse(any("loan" in p for p in receipt["problems"]))
+
+    def test_the_receipt_names_failed_reads_and_reports_their_counts_as_unknown(self):
+        facts = {"schemaVersion": 1, "frameIndex": 5000,
+                 "sections": {"water": {"ok": True, "data": {}}, "parking": {"ok": False, "error": "boom"}}}
+        snapshot, receipt = run(FakeBridge(20, 20, 5, facts=facts))
+        self.assertEqual(receipt["city_facts_failed_sections"], ["parking"])
+        self.assertNotIn("city_facts", receipt["failed_blocks"])
+        self.assertEqual(receipt["counts"]["buildings"], 20)
+
+        broken = FakeBridge(20, 20, 5)
+        broken.fail = {"/city/buildings": cap.CaptureError("bridge returned HTTP 500")}
+        snapshot, receipt = run(broken)
+        self.assertIn("buildings", receipt["failed_blocks"])
+        self.assertIsNone(receipt["counts"]["buildings"])
+        self.assertEqual(receipt["counts"]["roads"], 20)
+
+    def test_building_beyond_the_swept_area_is_kept_from_the_first_page(self):
+        bridge = FakeBridge()
+        bridge.buildings[0] = {**bridge.buildings[0], "position": {"x": 191.2, "y": 592.5, "z": 17786.8}}
+        snapshot, receipt = run(bridge)
+        self.assertEqual(receipt["status"], "CAPTURED_FULL", receipt["problems"])
+        self.assertIn(bridge.buildings[0]["entity"], [b["entity"] for b in snapshot["buildings"]["buildings"]])
+
+    def test_building_beyond_the_swept_area_and_the_first_page_is_found_by_name(self):
+        bridge = FakeBridge()
+        bridge.buildings[-1] = {**bridge.buildings[-1], "prefab": "RuinsStoneCairns02",
+                                "position": {"x": 191.2, "y": 592.5, "z": 17786.8}}
+        snapshot, receipt = run(bridge)
+        self.assertEqual(receipt["status"], "CAPTURED_FULL", receipt["problems"])
+        self.assertIn(bridge.buildings[-1]["entity"], [b["entity"] for b in snapshot["buildings"]["buildings"]])
 
     def test_a_full_icon_count_is_enough_when_only_the_icon_list_is_cut(self):
         bridge = FakeBridge(20, 20, 5)
@@ -394,6 +429,124 @@ class CaptureCliTests(unittest.TestCase):
             with self.assertRaises(bridge_guard.BridgeTransportError) as caught:
                 bridge_guard.guarded_request("GET", "/state", role="snapshot-analyst", environ={})
         self.assertEqual(caught.exception.code, "BRIDGE_RESPONSE_TOO_LARGE")
+
+
+class BriefCaptureTests(unittest.TestCase):
+    """--brief：持工单锁自己停下游戏，读完马上放开。/sim/control 照桥只改倍速。"""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name)
+        lock_path = self.dir / "work-order.lock"
+        lock = work_order_lock.acquire(save_id="save-1", run_id="run-1", wo_id="WO-1", synthetic=False, revision=1,
+                                       lock_path=lock_path)
+        self.token = lock["token"]
+        patcher = patch.object(bridge_guard, "DEFAULT_LOCK_PATH", lock_path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.out = self.dir / "out" / "raw_latest.json"
+        self.bridge = FakeBridge(900, 600, 30)
+        self.bridge.speed = 2.0
+        self.posts, self.resume_error = [], None
+
+    def transport(self, *, method, url, **_):
+        parts = urlsplit(url)
+        query = dict(parse_qsl(parts.query))
+        if method == "POST":
+            self.assertEqual(parts.path, "/sim/control")
+            self.posts.append(query)
+            if "speed" in query and self.resume_error:
+                raise self.resume_error
+            self.bridge.speed = float(query.get("speed", 0))
+            body = {"paused": self.bridge.speed <= 0}
+        else:
+            body = self.bridge.fetch(parts.path, query)
+        return {"status": 200, "body": json.dumps(body)}
+
+    def cli(self, *extra):
+        text = io.StringIO()
+        with patch.object(bridge_guard, "_urllib_transport", self.transport), redirect_stdout(text), \
+                redirect_stderr(io.StringIO()):
+            code = cap.main([*CaptureCliTests.ARGS, "--out", str(self.out), *extra])
+        return code, json.loads(text.getvalue())
+
+    def brief(self):
+        return self.cli("--brief", "--lock-token", self.token)
+
+    def test_the_game_stops_only_for_the_reads_and_resumes_at_its_speed(self):
+        validate, speeds = schema.validate, []
+
+        def check(*args, **kwargs):
+            speeds.append(self.bridge.speed)
+            return validate(*args, **kwargs)
+
+        with patch.object(cap.validate_snapshot_schema, "validate", check):
+            code, receipt = self.brief()
+        self.assertEqual((code, receipt["status"]), (0, "CAPTURED_FULL"), receipt)
+        self.assertEqual(speeds, [2.0])  # 校验在放开之后
+        self.assertEqual(self.posts, [{"paused": "True"}, {"speed": "2.0"}])
+        self.assertEqual((receipt["simulation"]["paused"], receipt["simulation"]["speed"]), (False, 2.0))
+        self.assertIn("paused_seconds", receipt["simulation"])
+        self.assertEqual(len(json.loads(self.out.read_text(encoding="utf-8"))["buildings"]["buildings"]), 900)
+
+    def test_the_game_resumes_after_a_failed_or_interrupted_capture(self):
+        self.bridge.fail["/city/budget"] = bridge_guard.BridgeTransportError("BRIDGE_UNREACHABLE", "down")
+        code, receipt = self.brief()
+        self.assertEqual((code, receipt["status"], self.bridge.speed), (2, "BRIDGE_OFFLINE", 2.0), receipt)
+        self.assertFalse(receipt["simulation"]["paused"])
+        self.bridge.fail["/city/budget"] = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.brief()
+        self.assertEqual(self.bridge.speed, 2.0)
+        self.assertFalse(self.out.parent.exists())
+
+    def test_a_failed_resume_is_reported_beside_the_original_error(self):
+        self.bridge.fail["/city/budget"] = bridge_guard.BridgeTransportError("BRIDGE_UNREACHABLE", "down")
+        self.resume_error = bridge_guard.BridgeTransportError("BRIDGE_TIMEOUT", "lost")
+        code, receipt = self.brief()
+        self.assertEqual((code, receipt["status"]), (2, "BRIDGE_OFFLINE"), receipt)
+        self.assertIn("lost", receipt["simulation"]["error"])
+
+    def test_a_game_already_paused_stays_paused(self):
+        self.bridge.speed = 0.0
+        code, receipt = self.brief()
+        self.assertEqual((code, self.posts, self.bridge.speed), (0, [], 0.0), receipt)
+        self.assertTrue(receipt["simulation"]["paused"])
+        self.assertNotIn("paused_seconds", receipt["simulation"])
+
+    def test_a_forced_pause_is_not_reported_as_the_game_having_been_stopped(self):
+        # 弹窗按住时暂停是游戏自己的；采到一半弹窗解除，界面恢复原速度。
+        self.bridge.speed, self.bridge.forced = 0.0, "popup"
+        fetch = self.bridge.fetch
+
+        def lifted(path, params):
+            if path == "/city/budget":
+                self.bridge.speed, self.bridge.forced = 2.0, None
+                self.bridge.frame += 60  # 解除后已经走了一段
+            return fetch(path, params)
+
+        self.bridge.fetch = lifted
+        code, receipt = self.brief()
+        self.assertEqual((code, receipt["status"], self.posts), (1, "CAPTURED_INCOMPLETE", []), receipt)
+        self.assertFalse(receipt["simulation"]["paused"])
+        self.assertIn("popup", receipt["simulation"]["note"])
+
+    def test_without_brief_a_running_game_is_only_read(self):
+        code, receipt = self.cli()
+        self.assertEqual((code, receipt["status"], self.posts), (1, "CAPTURED_INCOMPLETE", []), receipt)
+        self.assertNotIn("simulation", receipt)
+
+    def test_a_lock_for_another_city_does_not_stop_the_game(self):
+        code, receipt = self.cli("--brief", "--lock-token", self.token, "--save-id", "save-2")
+        self.assertEqual((code, receipt["status"], self.posts, self.bridge.speed), (2, "LOCK_MISMATCH", [], 2.0), receipt)
+
+    def test_brief_and_lock_token_must_come_together(self):
+        for extra in (["--brief"], ["--lock-token", self.token]):
+            with self.assertRaises(SystemExit) as caught:
+                self.cli(*extra)
+            self.assertEqual(caught.exception.code, 2)
+        self.assertEqual(self.bridge.calls, [])
 
 
 if __name__ == "__main__":

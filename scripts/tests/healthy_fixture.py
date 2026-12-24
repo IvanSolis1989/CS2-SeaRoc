@@ -191,9 +191,12 @@ def build_healthy_snapshot() -> dict:
     _add_healthy_facilities(data)
     electricity = data["services"]["electricity"]
     electricity["fulfilledConsumption"] = electricity["consumption"]
+    # 基准样本带 2 处瓶颈，体检按读数判异常；健康样本须是没有瓶颈的城市。
+    data["traffic"]["bottlenecks"] = {"count": 0, "lanes": 0, "items": []}
     data["source"] = (str(data.get("source", "")) +
                       " | healthy_variant: budget OPEX 69.8% + local road 108 rerouted off ramp node n7"
-                      " + synthetic service facilities (small park/bus stop) + electricity demand met")
+                      " + synthetic service facilities (small park/bus stop) + electricity demand met"
+                      " + no traffic bottlenecks")
     return data
 
 

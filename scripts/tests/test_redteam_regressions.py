@@ -98,6 +98,8 @@ class P001ForecastHealthGateTests(unittest.TestCase):
         cls.td = Path(cls._tmp.name)
         # 负例：原始 source_aligned 样本（schema/coverage 合法，但保留 3 个 critical）
         cls.negative = read_fixture()
+        # 原样本带瓶颈，体检会拒收交通项的确认；本组只验专项 critical 和时序红灯。
+        cls.negative["traffic"]["bottlenecks"] = {"count": 0, "lanes": 0, "items": []}
         # 合法放行用：域内修正后的健康样本（budget OPEX + 支路直连快速路接口）
         cls.healthy = healthy_fixture.build_healthy_snapshot()
         cls.healthy_ts = write_jsonl(cls.td / "healthy.jsonl", healthy_rows())
@@ -441,22 +443,28 @@ class P002IdentityIsolationTests(unittest.TestCase):
         rc, text = render_dashboard("bad-profile", profile=other_prof)
         self.assertEqual(rc, 1, "画像身份冲突必须硬阻断")
 
+    @staticmethod
+    def _committed_text(rel: str) -> str:
+        """仓库里已提交的内容：实机验收时工作区的 logs 本来就会写入城市数据。没有 git 时读文件。"""
+        try:
+            return subprocess.run(["git", "-C", str(REPO), "show", f"HEAD:{rel}"], capture_output=True,
+                                  check=True).stdout.decode("utf-8", errors="replace")
+        except (OSError, subprocess.CalledProcessError):
+            return (REPO / rel).read_text(encoding="utf-8", errors="replace")
+
     def test_p0_02_formal_logs_templates_have_no_legacy_city_residue(self) -> None:
         # 正式 logs 模板必须无“新港”业务残留；证据类文件（红队报告/教训本）单独豁免
         formal = ["logs/save-profile.json", "logs/pending-decisions.json",
                   "logs/metrics/timeseries.jsonl", "logs/agent-sessions.json",
                   "logs/spatial-registry.json", "logs/work-order-state.json", "logs/city-log.md"]
         for rel in formal:
-            p = REPO / rel
-            self.assertTrue(p.is_file(), rel)
-            text = p.read_text(encoding="utf-8", errors="replace")
-            self.assertNotIn("新港", text, f"{rel} 残留离线业务数据")
-        profile = json.loads((REPO / "logs/save-profile.json").read_text(encoding="utf-8"))
+            self.assertTrue((REPO / rel).is_file(), rel)
+            self.assertNotIn("新港", self._committed_text(rel), f"{rel} 残留离线业务数据")
+        profile = json.loads(self._committed_text("logs/save-profile.json"))
         self.assertEqual(profile.get("profiles"), {}, "正式画像模板必须为空模板")
-        ts_lines = [l for l in (REPO / "logs/metrics/timeseries.jsonl").read_text(
-            encoding="utf-8").splitlines() if l.strip()]
+        ts_lines = [l for l in self._committed_text("logs/metrics/timeseries.jsonl").splitlines() if l.strip()]
         self.assertEqual(ts_lines, [], "正式时序模板必须没有历史行")
-        decisions = json.loads((REPO / "logs/pending-decisions.json").read_text(encoding="utf-8"))
+        decisions = json.loads(self._committed_text("logs/pending-decisions.json"))
         self.assertEqual(decisions.get("cards"), [])
         # 证据类文件可以（且必须）保留历史叙述，不参与上述断言
         evidence = (REPO / "logs/manual-audit-report.md").read_text(encoding="utf-8", errors="replace")

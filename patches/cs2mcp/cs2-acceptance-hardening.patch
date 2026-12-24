@@ -1,0 +1,1976 @@
+diff --git a/CS2MCP.Bridge/BridgeAreaToolSystem.Placement.cs b/CS2MCP.Bridge/BridgeAreaToolSystem.Placement.cs
+index 20eada1..0883a20 100644
+--- a/CS2MCP.Bridge/BridgeAreaToolSystem.Placement.cs
++++ b/CS2MCP.Bridge/BridgeAreaToolSystem.Placement.cs
+@@ -60,7 +60,7 @@ namespace CS2MCP
+         private BridgeResponse BuildPlacementResponse()
+         {
+             PrefabSystem prefabSystem = World.GetOrCreateSystemManaged<PrefabSystem>();
+-            PrefabBase attachment = m_PlaceAttachment != Entity.Null ? prefabSystem.GetPrefab<PrefabBase>(m_PlaceAttachment) : null;
++            PrefabBase attachment = m_PlaceAttachment != Entity.Null ? prefabSystem.PrefabOrNull<PrefabBase>(m_PlaceAttachment) : null;
+             return BridgeResponse.Json(new
+             {
+                 placed = true,
+diff --git a/CS2MCP.Bridge/BridgeGridBuilderSystem.cs b/CS2MCP.Bridge/BridgeGridBuilderSystem.cs
+index 00c6e45..0954abb 100644
+--- a/CS2MCP.Bridge/BridgeGridBuilderSystem.cs
++++ b/CS2MCP.Bridge/BridgeGridBuilderSystem.cs
+@@ -1,5 +1,6 @@
+ using System;
+ using System.Collections.Generic;
++using System.Linq;
+ using System.Text;
+ using Colossal.Serialization.Entities;
+ using Game;
+@@ -23,6 +24,10 @@ namespace CS2MCP
+         public string Status = "pending"; // pending | ok | failed | skipped | cancelled
+         public string Message;
+         public int Attempts;
++        // 施工回执里需要让调用方看见的情况，网格状态按它们汇总。
++        public bool ErrorsIgnored;
++        public int Replaced;
++        public int Warnings;
+     }
+ 
+     /// <summary>One zoning rectangle of a grid job.</summary>
+@@ -433,11 +438,31 @@ namespace CS2MCP
+             string text = Encoding.UTF8.GetString(response.Body);
+             string error = null;
+             int segments = 0;
++            // 网格逐段走 connect，回执里的这些情况不记下来，调用方就无从得知游戏放过了错误或改了旧路。
++            var findings = new StringBuilder();
+             try
+             {
+                 JObject body = JObject.Parse(text);
+                 error = body.Value<string>("error");
+                 segments = (body["segments"] as JArray)?.Count ?? 0;
++                piece.ErrorsIgnored = body.Value<bool?>("errorsIgnored") ?? false;
++                if (piece.ErrorsIgnored)
++                {
++                    findings.Append($"; game errors ignored: {IssueTypes(body["ignoredErrors"])}");
++                }
++                var replaced = body["replaced"] as JArray;
++                piece.Replaced = replaced?.Count ?? 0;
++                if (piece.Replaced > 0)
++                {
++                    findings.Append($"; replaced {piece.Replaced} existing segment(s): ").Append(string.Join(", ",
++                        replaced.Select(item => $"{item["road"]?["index"]}:{item["road"]?["version"]}")));
++                }
++                // warnings 数组有长度上限，总数以 warningCount 为准。
++                piece.Warnings = body.Value<int?>("warningCount") ?? 0;
++                if (piece.Warnings > 0)
++                {
++                    findings.Append($"; {piece.Warnings} warning(s): {IssueTypes(body["warnings"])}");
++                }
+             }
+             catch (Exception)
+             {
+@@ -448,7 +473,7 @@ namespace CS2MCP
+             if (response.Status == 200 && error == null)
+             {
+                 piece.Status = "ok";
+-                piece.Message = $"built, {segments} segment(s)";
++                piece.Message = $"built, {segments} segment(s){findings}";
+                 job.NextPiece++;
+                 m_NotBefore = now + job.GapSeconds;
+                 return;
+@@ -468,6 +493,11 @@ namespace CS2MCP
+             m_NotBefore = now + job.GapSeconds;
+         }
+ 
++        private static string IssueTypes(JToken issues)
++            => issues is JArray items
++                ? string.Join(", ", items.Select(item => item["type"]?.ToString()).Distinct())
++                : "unknown";
++
+         private void Finish(GridJob job, string state, string note)
+         {
+             job.State = state;
+diff --git a/CS2MCP.Bridge/BridgePreview.cs b/CS2MCP.Bridge/BridgePreview.cs
+index d258871..cd94d2b 100644
+--- a/CS2MCP.Bridge/BridgePreview.cs
++++ b/CS2MCP.Bridge/BridgePreview.cs
+@@ -36,12 +36,18 @@ namespace CS2MCP
+         private Dictionary<string, object> m_Payload;
+         private List<object> m_ApplyWarnings;
+         private object m_ApplyDemolition;
++        private List<object> m_IgnoredErrors;
+ 
+         private EntityManager EM => m_World.EntityManager;
+ 
+         /// <summary>当前操作是预演：工具只能走 Clear，不能走 Apply。</summary>
+         public bool Active { get; private set; }
+ 
++        /// <summary>拆除操作点名的对象；其他操作为 Entity.Null。</summary>
++        public Entity DemolishTarget { get; set; }
++
++        private bool IgnoreErrors => m_World.GetOrCreateSystemManaged<ToolSystem>().ignoreErrors;
++
+         public BridgePreview(World world)
+         {
+             m_World = world;
+@@ -87,6 +93,8 @@ namespace CS2MCP
+             m_Payload = null;
+             m_ApplyWarnings = null;
+             m_ApplyDemolition = null;
++            m_IgnoredErrors = null;
++            DemolishTarget = Entity.Null;
+         }
+ 
+         /// <summary>记录预演前的基线，在写入定义之前调用。</summary>
+@@ -129,6 +137,8 @@ namespace CS2MCP
+ 
+             var created = new List<object>();
+             var deleted = new List<object>();
++            var removedOriginals = new List<Entity>();
++            var rebuilt = new List<Entity>();
+             int cost = 0, modified = 0, deletedBuildings = 0, changedCells = 0, occupiedCells = 0;
+             using (NativeArray<Entity> entities = m_Temps.ToEntityArray(Allocator.Temp))
+             {
+@@ -137,6 +147,10 @@ namespace CS2MCP
+                     Temp temp = EM.GetComponentData<Temp>(entity);
+                     if ((temp.m_Flags & TempFlags.Cancel) == 0) cost += temp.m_Cost;
+                     if (temp.m_Original != Entity.Null) m_Touched.Add(temp.m_Original);
++                    // 切开路段时路口临时对象带 Replace、指向原路段；换型、合并的路段临时对象同理。
++                    // 游戏应用时删掉原段另建新段，不是拆除。
++                    if ((temp.m_Flags & (TempFlags.Replace | TempFlags.Combine)) != 0
++                        && EM.HasComponent<Game.Net.Edge>(temp.m_Original)) rebuilt.Add(temp.m_Original);
+                     if (EM.HasBuffer<Game.Zones.Cell>(entity))
+                     {
+                         if (EM.HasBuffer<Game.Zones.Cell>(temp.m_Original))
+@@ -151,6 +165,7 @@ namespace CS2MCP
+                     if (remove)
+                     {
+                         deleted.Add(Describe(temp.m_Original));
++                        if (temp.m_Original != Entity.Null) removedOriginals.Add(temp.m_Original);
+                         if (building) deletedBuildings++;
+                     }
+                     else if (temp.m_Original == Entity.Null) created.Add(new { prefab = PrefabName(entity), position = PositionOf(entity) });
+@@ -192,10 +207,14 @@ namespace CS2MCP
+                 ["warnings"] = warnings.Take(kMaxItems),
+                 ["warningCount"] = warnings.Count,
+                 ["willDemolish"] = DescribeDemolition(demolish),
++                ["demolition"] = DescribeSorted(PreviewVerdict.SortDemolition(removedOriginals, demolish, rebuilt, DemolishTarget)),
+                 ["willHide"] = hidden,
+                 ["cost"] = new { total = cost, unlimitedMoney = unlimited, available },
+-                ["result"] = new { created = created.Take(kMaxItems), createdCount = created.Count, modified, deleted = deleted.Take(kMaxItems), deletedCount = deleted.Count },
++                ["result"] = new { created = created.Take(kMaxItems), createdCount = created.Count, createdTruncated = created.Count > kMaxItems,
++                    modified, deleted = deleted.Take(kMaxItems), deletedCount = deleted.Count, deletedTruncated = deleted.Count > kMaxItems },
+                 ["zoning"] = new { changedCells, occupiedCells },
++                // 游戏开着“忽略错误”时，上面的 errors 挡不住正式施工。
++                ["ignoreErrorsEnabled"] = IgnoreErrors,
+             };
+             foreach (KeyValuePair<string, object> item in extra ?? new Dictionary<string, object>()) m_Payload[item.Key] = item.Value;
+         }
+@@ -279,6 +298,18 @@ namespace CS2MCP
+             count = entities.Count,
+             buildings = entities.Count(e => EM.HasComponent<Game.Buildings.Building>(e)),
+             items = entities.Take(kMaxItems).Select(Describe).ToList(),
++            truncated = entities.Count > kMaxItems,
++        };
++
++        private object DescribeSorted(PreviewVerdict.Demolition<Entity> sorted) => new
++        {
++            target = sorted.Target.Select(Describe).ToList(),
++            collateral = sorted.Collateral.Take(kMaxItems).Select(Describe).ToList(),
++            collateralCount = sorted.Collateral.Count,
++            collateralBuildings = sorted.Collateral.Count(e => EM.HasComponent<Game.Buildings.Building>(e)),
++            rebuiltRoads = sorted.Rebuilt.Take(kMaxItems).Select(Describe).ToList(),
++            rebuiltRoadCount = sorted.Rebuilt.Count,
++            truncated = sorted.Collateral.Count > kMaxItems || sorted.Rebuilt.Count > kMaxItems,
+         };
+ 
+         /// <summary>
+@@ -288,7 +319,10 @@ namespace CS2MCP
+         {
+             m_ApplyDemolition = null;
+             m_ApplyWarnings = new List<object>();
+-            CollectIssues(null, m_ApplyWarnings);
++            var errors = new List<object>();
++            CollectIssues(errors, m_ApplyWarnings);
++            // 开着“忽略错误”时 GetAllowApply 照样放行；回执要让调用方看见。
++            m_IgnoredErrors = IgnoreErrors && HasErrors ? errors : null;
+             List<Entity> demolish = Demolished();
+             if (demolish.Count == 0) return null;
+             m_ApplyDemolition = DescribeDemolition(demolish);
+@@ -304,15 +338,28 @@ namespace CS2MCP
+             }, 409);
+         }
+ 
+-        /// <summary>把应用前读到的警告和连带拆除写进成功回执。</summary>
+-        public BridgeResponse WithFindings(BridgeResponse receipt)
++        /// <summary>把应用前读到的忽略掉的错误、警告和连带拆除写进成功回执。</summary>
++        public BridgeResponse WithFindings(BridgeResponse receipt) => SnapshotFindings()(receipt);
++
++        /// <summary>线路回执要等改名后才生成，那时本次记录可能已被下一次操作清掉，所以先留一份。</summary>
++        public Func<BridgeResponse, BridgeResponse> SnapshotFindings()
+         {
+-            if (receipt.Status != 200) return receipt;
+-            if (m_ApplyWarnings != null && m_ApplyWarnings.Count > 0)
++            List<object> ignored = m_IgnoredErrors, warnings = m_ApplyWarnings;
++            object demolition = m_ApplyDemolition;
++            return receipt =>
+             {
+-                receipt = receipt.With("warnings", m_ApplyWarnings.Take(kMaxItems)).With("warningCount", m_ApplyWarnings.Count);
+-            }
+-            return m_ApplyDemolition != null ? receipt.With("alsoDemolished", m_ApplyDemolition) : receipt;
++                if (receipt.Status != 200) return receipt;
++                receipt = receipt.With("errorsIgnored", ignored != null);
++                if (ignored != null)
++                {
++                    receipt = receipt.With("ignoredErrors", ignored.Take(kMaxItems)).With("ignoredErrorCount", ignored.Count);
++                }
++                if (warnings != null && warnings.Count > 0)
++                {
++                    receipt = receipt.With("warnings", warnings.Take(kMaxItems)).With("warningCount", warnings.Count);
++                }
++                return demolition != null ? receipt.With("alsoDemolished", demolition) : receipt;
++            };
+         }
+ 
+         private void CountCells(Entity preview, Entity original, ref int changed, ref int occupied)
+@@ -438,7 +485,8 @@ namespace CS2MCP
+ 
+         private string PrefabName(Entity entity)
+             => EM.HasComponent<PrefabRef>(entity)
+-                && m_World.GetOrCreateSystemManaged<PrefabSystem>().TryGetPrefab(EM.GetComponentData<PrefabRef>(entity), out PrefabBase prefab) ? prefab.name : null;
++                ? m_World.GetOrCreateSystemManaged<PrefabSystem>().NameOrUnknown(EM, EM.GetComponentData<PrefabRef>(entity).m_Prefab)
++                : null;
+ 
+         private object PositionOf(Entity entity)
+         {
+diff --git a/CS2MCP.Bridge/BridgeRoadToolSystem.cs b/CS2MCP.Bridge/BridgeRoadToolSystem.cs
+index a269ed5..c0fd975 100644
+--- a/CS2MCP.Bridge/BridgeRoadToolSystem.cs
++++ b/CS2MCP.Bridge/BridgeRoadToolSystem.cs
+@@ -168,6 +168,7 @@ namespace CS2MCP
+             m_PendingPrefab = prefab;
+             m_PendingInvert = false;
+             m_PendingRequest = request;
++            CaptureSegmentsBetweenEnds();
+             m_Applied = false;
+             m_Preview.Start(request);
+             m_Mode = Mode.Build;
+@@ -438,6 +439,77 @@ namespace CS2MCP
+             };
+         }
+ 
++        /// <summary>直接连着这两个路口的现有路段。任一端不是路口时为空。</summary>
++        public List<Entity> SegmentsBetween(Entity startNode, Entity endNode)
++        {
++            var found = new List<Entity>();
++            if (startNode == Entity.Null || endNode == Entity.Null || !EntityManager.HasBuffer<ConnectedEdge>(startNode)) return found;
++            foreach (ConnectedEdge connected in EntityManager.GetBuffer<ConnectedEdge>(startNode, isReadOnly: true))
++            {
++                Entity edge = connected.m_Edge;
++                if (!EntityManager.HasComponent<Edge>(edge) || EntityManager.HasComponent<Deleted>(edge)
++                    || EntityManager.HasComponent<Temp>(edge)) continue;
++                Edge ends = EntityManager.GetComponentData<Edge>(edge);
++                if (ends.m_Start == startNode && ends.m_End == endNode || ends.m_Start == endNode && ends.m_End == startNode)
++                {
++                    found.Add(edge);
++                }
++            }
++            return found;
++        }
++
++        private struct ExistingSegment
++        {
++            public Entity Edge;
++            public Entity Prefab;
++            public Bezier4x3 Curve;
++        }
++
++        private readonly List<ExistingSegment> m_ExistingSegments = new List<ExistingSegment>();
++
++        /// <summary>游戏在同一对路口上接路会原地改掉旧路，施工前记下来，回执里对照。</summary>
++        private void CaptureSegmentsBetweenEnds()
++        {
++            m_ExistingSegments.Clear();
++            foreach (Entity edge in SegmentsBetween(m_BuildStart.Entity, m_BuildEnd.Entity))
++            {
++                m_ExistingSegments.Add(new ExistingSegment
++                {
++                    Edge = edge,
++                    Prefab = EntityManager.GetComponentData<PrefabRef>(edge).m_Prefab,
++                    Curve = EntityManager.GetComponentData<Curve>(edge).m_Bezier,
++                });
++            }
++        }
++
++        /// <summary>原来两路口之间、施工后没了或被改了型号、走向的路段。</summary>
++        private List<object> ReplacedSegments()
++        {
++            var replaced = new List<object>();
++            PrefabSystem prefabs = World.GetOrCreateSystemManaged<PrefabSystem>();
++            foreach (ExistingSegment old in m_ExistingSegments)
++            {
++                bool removed = !EntityManager.Exists(old.Edge) || EntityManager.HasComponent<Deleted>(old.Edge);
++                Entity current = removed ? Entity.Null : EntityManager.GetComponentData<PrefabRef>(old.Edge).m_Prefab;
++                if (!removed && current == old.Prefab && math.distance(
++                    MathUtils.Position(EntityManager.GetComponentData<Curve>(old.Edge).m_Bezier, 0.5f),
++                    MathUtils.Position(old.Curve, 0.5f)) < 0.5f)
++                {
++                    continue;
++                }
++                float3 middle = MathUtils.Position(old.Curve, 0.5f);
++                replaced.Add(new
++                {
++                    road = new { index = old.Edge.Index, version = old.Edge.Version },
++                    previousPrefab = prefabs.NameOrUnknown(EntityManager, old.Prefab),
++                    currentPrefab = removed ? null : prefabs.NameOrUnknown(EntityManager, current),
++                    removed,
++                    position = new { x = middle.x, z = middle.z },
++                });
++            }
++            return replaced;
++        }
++
+         private BridgeResponse BuildConnectResponse()
+         {
+             // Segments of the new prefab lying along the course (the game may
+@@ -475,11 +547,16 @@ namespace CS2MCP
+                     });
+                 }
+             }
++            List<object> replaced = ReplacedSegments();
+             return BridgeResponse.Json(new
+             {
+                 built = true,
+                 prefab = m_PendingPrefab != null ? m_PendingPrefab.name : null,
+                 segments,
++                // 施工前两端路口之间已有的路段数，以及其中被换掉或改掉的。
++                // 预演里的 existingBetweenEnds 是路段清单；这里只给个数，换个名字免得同名两种类型。
++                existingBetweenEndsCount = m_ExistingSegments.Count,
++                replaced,
+                 start = DescribeBuiltEnd(m_BuildStart, nodes),
+                 end = DescribeBuiltEnd(m_BuildEnd, nodes),
+                 note = "built through the game's road tool pipeline with snapped ends (validated by the game); " +
+diff --git a/CS2MCP.Bridge/BridgeToolSystem.cs b/CS2MCP.Bridge/BridgeToolSystem.cs
+index fac6beb..7397944 100644
+--- a/CS2MCP.Bridge/BridgeToolSystem.cs
++++ b/CS2MCP.Bridge/BridgeToolSystem.cs
+@@ -323,6 +323,7 @@ namespace CS2MCP
+                             // 先定下 Clear：就算读取时抛异常，这一帧也会丢弃预演。
+                             applyMode = ApplyMode.Clear;
+                             inputDeps = DestroyDefinitions(m_DefinitionQuery, m_ToolOutputBarrier, inputDeps);
++                            m_Preview.DemolishTarget = m_PendingKind == OperationKind.Demolish ? m_PendingTarget : Entity.Null;
+                             m_Preview.Inspect(GetAllowApply());
+                             m_Stage = Stage.PreviewVerify;
+                             break;
+@@ -560,7 +561,7 @@ namespace CS2MCP
+                     y = position.y,
+                     z = position.z,
+                     nodeOrEdge = new { index = node.Index, version = node.Version },
+-                    prefab = m_PrefabSystem.TryGetPrefab(prefabRef, out PrefabBase prefab) ? prefab.name : null,
++                    prefab = m_PrefabSystem.NameOrUnknown(EntityManager, prefabRef.m_Prefab),
+                 });
+             }
+             return ends;
+@@ -740,6 +741,11 @@ namespace CS2MCP
+                 Entity original = change.Block;
+                 if (!EntityManager.Exists(original) || EntityManager.HasComponent<Deleted>(original)) continue;
+                 PrefabRef prefab = EntityManager.GetComponentData<PrefabRef>(original);
++                // 缺资产道路的区块明说原因，不静默漏划。ZoneBlockData 是 IEmptySerializable，占位实体上组件
++                // 可能还在，但里面的区块原型没有随存档恢复，所以这里要连资产缺失一起判断。
++                if (EntityManager.IsMissingPrefab(prefab.m_Prefab)
++                    || !EntityManager.HasComponent<ZoneBlockData>(prefab.m_Prefab))
++                    throw new InvalidOperationException("a selected zone block belongs to a road whose asset is not installed");
+                 var data = EntityManager.GetComponentData<ZoneBlockData>(prefab.m_Prefab);
+                 Entity preview = commands.CreateEntity(data.m_Archetype);
+                 commands.SetComponent(preview, prefab);
+diff --git a/CS2MCP.Bridge/BridgeTransitToolSystem.cs b/CS2MCP.Bridge/BridgeTransitToolSystem.cs
+index 4331ec2..ab628a5 100644
+--- a/CS2MCP.Bridge/BridgeTransitToolSystem.cs
++++ b/CS2MCP.Bridge/BridgeTransitToolSystem.cs
+@@ -442,8 +442,7 @@ namespace CS2MCP
+             string prefabName = null;
+             if (EntityManager.HasComponent<PrefabRef>(stop))
+             {
+-                PrefabBase prefab = m_PrefabSystem.GetPrefab<PrefabBase>(EntityManager.GetComponentData<PrefabRef>(stop).m_Prefab);
+-                prefabName = prefab != null ? prefab.name : null;
++                prefabName = m_PrefabSystem.NameOrUnknown(EntityManager, EntityManager.GetComponentData<PrefabRef>(stop).m_Prefab);
+             }
+             return BridgeResponse.Json(new
+             {
+@@ -462,7 +461,9 @@ namespace CS2MCP
+ 
+         private void FinishLine()
+         {
+-            Func<string, BridgeResponse> buildResponse = PrepareLineResponse();
++            Func<string, BridgeResponse> lineResponse = PrepareLineResponse();
++            Func<BridgeResponse, BridgeResponse> findings = m_Preview.SnapshotFindings();
++            Func<string, BridgeResponse> buildResponse = name => findings(lineResponse(name));
+             if (!string.IsNullOrEmpty(m_LineName) && IsCommitted(m_ResultEntity))
+             {
+                 // NameSystem writes through EndFrameBarrier, which refuses new command
+diff --git a/CS2MCP.Bridge/Mod.cs b/CS2MCP.Bridge/Mod.cs
+index 2a9d0e2..06733b6 100644
+--- a/CS2MCP.Bridge/Mod.cs
++++ b/CS2MCP.Bridge/Mod.cs
+@@ -7,7 +7,7 @@ namespace CS2MCP
+     public sealed class Mod : IMod
+     {
+         public const string Name = "CS2MCP";
+-        public const string Version = "0.9.0-searoc.5";
++        public const string Version = "0.9.0-searoc.6";
+ 
+         public static readonly ILog Log = LogManager.GetLogger(Name).SetShowsErrorsInUI(false);
+ 
+diff --git a/CS2MCP.Bridge/PrefabLookup.cs b/CS2MCP.Bridge/PrefabLookup.cs
+new file mode 100644
+index 0000000..861f2f9
+--- /dev/null
++++ b/CS2MCP.Bridge/PrefabLookup.cs
+@@ -0,0 +1,34 @@
++using Game.Prefabs;
++using Unity.Entities;
++
++namespace CS2MCP
++{
++    /// <summary>
++    /// 缺资产存档的容错查找。存档引用了没安装的资产时，游戏保留一个占位预制件实体，把 PrefabData.m_Index
++    /// 记成负数；PrefabSystem.GetPrefab 直接拿它当列表下标，抛 ArgumentOutOfRangeException，整个端点跟着失败。
++    /// 占位实体没有预制件对象，但仍可能带着随存档恢复的组件（实现 ISerializable 的，如 BuildingData、
++    /// BuildingPropertyData、SpawnableBuildingData、SchoolData、RoadData、TransportLineData、TransportStopData）；
++    /// 不随存档的（如 ZonePropertiesData、ResourceData）则没有。所以读数据前按组件在不在来判断，
++    /// 不能只因资产缺失就把整条对象丢掉。
++    /// </summary>
++    internal static class PrefabLookup
++    {
++        public const string Unknown = "未知预制件";
++
++        /// <summary>资产缺失或类型不符时返回 null，不抛异常。</summary>
++        public static T PrefabOrNull<T>(this PrefabSystem prefabs, Entity prefabEntity) where T : PrefabBase
++            => prefabs.TryGetPrefab(prefabEntity, out T prefab) ? prefab : null;
++
++        public static bool IsMissingPrefab(this EntityManager entities, Entity prefabEntity)
++            => entities.HasComponent<PrefabData>(prefabEntity)
++                && entities.GetComponentData<PrefabData>(prefabEntity).m_Index < 0;
++
++        /// <summary>资产缺失时给出“未知预制件”，其余照原来的写法（取不到为 null）。</summary>
++        public static string NameOrUnknown(this PrefabSystem prefabs, EntityManager entities, Entity prefabEntity)
++        {
++            if (entities.IsMissingPrefab(prefabEntity)) return Unknown;
++            PrefabBase prefab = prefabs.PrefabOrNull<PrefabBase>(prefabEntity);
++            return prefab != null ? prefab.name : null;
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/PreviewVerdict.cs b/CS2MCP.Bridge/PreviewVerdict.cs
+index 1ed4dcc..9817794 100644
+--- a/CS2MCP.Bridge/PreviewVerdict.cs
++++ b/CS2MCP.Bridge/PreviewVerdict.cs
+@@ -1,3 +1,5 @@
++using System.Collections.Generic;
++
+ namespace CS2MCP
+ {
+     /// <summary>
+@@ -86,6 +88,37 @@ namespace CS2MCP
+             return willDemolish > 0 && !demolishTool && !allowDemolish;
+         }
+ 
++        /// <summary>会从城里消失的旧对象，按操作目标、连带拆除、只是被切开或换型重建的道路分开。</summary>
++        public sealed class Demolition<T>
++        {
++            public readonly List<T> Target = new List<T>();
++            public readonly List<T> Collateral = new List<T>();
++            public readonly List<T> Rebuilt = new List<T>();
++        }
++
++        /// <param name="deleted">带删除标记的临时对象所指的旧对象。</param>
++        /// <param name="demolished">游戏为让位会静默拆掉的现有对象，一定算拆除。</param>
++        /// <param name="rebuilt">游戏删掉旧的、沿原线建新段的道路。</param>
++        /// <param name="target">拆除操作点名的对象；没有目标时传默认值。</param>
++        public static Demolition<T> SortDemolition<T>(IEnumerable<T> deleted, IEnumerable<T> demolished,
++            IEnumerable<T> rebuilt, T target)
++        {
++            var result = new Demolition<T>();
++            var forced = new HashSet<T>(demolished);
++            var replaced = new HashSet<T>(rebuilt);
++            replaced.ExceptWith(forced);
++            replaced.Remove(target);
++            var removed = new HashSet<T>(deleted);
++            removed.ExceptWith(replaced);
++            removed.UnionWith(forced);
++            foreach (T item in removed)
++            {
++                (EqualityComparer<T>.Default.Equals(item, target) ? result.Target : result.Collateral).Add(item);
++            }
++            result.Rebuilt.AddRange(replaced);
++            return result;
++        }
++
+         /// <summary>游戏对划区没有校验，只能给出格子差异。</summary>
+         public static bool GameValidated(string operation)
+         {
+diff --git a/CS2MCP.Bridge/RequestHandlers.Build.cs b/CS2MCP.Bridge/RequestHandlers.Build.cs
+index d3655aa..4dbbf9c 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Build.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Build.cs
+@@ -185,8 +185,8 @@ namespace CS2MCP
+                         continue;
+                     }
+                     PrefabRef prefabRef = EntityManager.GetComponentData<PrefabRef>(entity);
+-                    PrefabBase prefab = prefabSystem.GetPrefab<PrefabBase>(prefabRef.m_Prefab);
+-                    string name = prefab != null ? prefab.name : "<unknown>";
++                    NoteUnknownPrefab(entity);
++                    string name = prefabSystem.NameOrUnknown(EntityManager, prefabRef.m_Prefab) ?? "<unknown>";
+                     if (!string.IsNullOrEmpty(search)
+                         && name.IndexOf(search, StringComparison.OrdinalIgnoreCase) < 0)
+                     {
+@@ -258,7 +258,7 @@ namespace CS2MCP
+             {
+                 foreach (Entity entity in entities)
+                 {
+-                    PrefabBase prefab = prefabSystem.GetPrefab<PrefabBase>(entity);
++                    PrefabBase prefab = prefabSystem.PrefabOrNull<PrefabBase>(entity);
+                     if (prefab == null)
+                     {
+                         continue;
+@@ -468,8 +468,7 @@ namespace CS2MCP
+             string prefabName = null;
+             if (EntityManager.HasComponent<PrefabRef>(entity))
+             {
+-                PrefabBase prefab = prefabSystem.GetPrefab<PrefabBase>(EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab);
+-                prefabName = prefab != null ? prefab.name : null;
++                prefabName = prefabSystem.NameOrUnknown(EntityManager, EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab);
+             }
+ 
+             BridgeToolSystem tool = World.GetOrCreateSystemManaged<BridgeToolSystem>();
+@@ -498,8 +497,8 @@ namespace CS2MCP
+                 foreach (Entity entity in entities)
+                 {
+                     PrefabRef prefabRef = EntityManager.GetComponentData<PrefabRef>(entity);
+-                    PrefabBase prefab = prefabSystem.GetPrefab<PrefabBase>(prefabRef.m_Prefab);
+-                    string name = prefab != null ? prefab.name : "<unknown>";
++                    NoteUnknownPrefab(entity);
++                    string name = prefabSystem.NameOrUnknown(EntityManager, prefabRef.m_Prefab) ?? "<unknown>";
+                     if (!string.IsNullOrEmpty(search)
+                         && name.IndexOf(search, StringComparison.OrdinalIgnoreCase) < 0)
+                     {
+@@ -529,6 +528,8 @@ namespace CS2MCP
+             {
+                 totalMatches = total,
+                 returned = results.Count,
++                // 全城建筑里资产缺失的个数（不受 query 过滤影响）。
++                unknownPrefabCount = m_UnknownRows.Count,
+                 note = "use entity index+version with /build/demolish",
+                 buildings = results,
+             });
+@@ -573,8 +574,7 @@ namespace CS2MCP
+             string prefabName = null;
+             if (EntityManager.HasComponent<PrefabRef>(entity))
+             {
+-                PrefabBase prefab = prefabSystem.GetPrefab<PrefabBase>(EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab);
+-                prefabName = prefab != null ? prefab.name : null;
++                prefabName = prefabSystem.NameOrUnknown(EntityManager, EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab);
+             }
+ 
+             // Deletion MUST go through the game's bulldoze pipeline. Adding a raw
+@@ -599,7 +599,7 @@ namespace CS2MCP
+             {
+                 foreach (Entity entity in entities)
+                 {
+-                    PrefabBase candidate = prefabSystem.GetPrefab<PrefabBase>(entity);
++                    PrefabBase candidate = prefabSystem.PrefabOrNull<PrefabBase>(entity);
+                     if (candidate != null && string.Equals(candidate.name, name, StringComparison.OrdinalIgnoreCase))
+                     {
+                         prefabEntity = entity;
+diff --git a/CS2MCP.Bridge/RequestHandlers.DistrictEdit.cs b/CS2MCP.Bridge/RequestHandlers.DistrictEdit.cs
+index dfb2eb1..5ee9b69 100644
+--- a/CS2MCP.Bridge/RequestHandlers.DistrictEdit.cs
++++ b/CS2MCP.Bridge/RequestHandlers.DistrictEdit.cs
+@@ -72,7 +72,8 @@ namespace CS2MCP
+             string prefabName = null;
+             if (EntityManager.HasComponent<PrefabRef>(district))
+             {
+-                prefabName = prefabSystem.GetPrefab<PrefabBase>(EntityManager.GetComponentData<PrefabRef>(district).m_Prefab)?.name;
++                NoteUnknownPrefab(district);
++                prefabName = prefabSystem.NameOrUnknown(EntityManager, EntityManager.GetComponentData<PrefabRef>(district).m_Prefab);
+             }
+             var activePolicies = new List<object>();
+             if (EntityManager.HasBuffer<Game.Policies.Policy>(district))
+@@ -84,8 +85,8 @@ namespace CS2MCP
+                     {
+                         continue;
+                     }
+-                    PolicyPrefab policy = prefabSystem.GetPrefab<PolicyPrefab>(policies[i].m_Policy);
+-                    activePolicies.Add(new { name = policy != null ? policy.name : null, adjustment = policies[i].m_Adjustment });
++                    PolicyPrefab policy = prefabSystem.PrefabOrNull<PolicyPrefab>(policies[i].m_Policy);
++                    activePolicies.Add(new { name = policy != null ? policy.name : prefabSystem.NameOrUnknown(EntityManager, policies[i].m_Policy), adjustment = policies[i].m_Adjustment });
+                 }
+             }
+             Geometry geometry = EntityManager.GetComponentData<Geometry>(district);
+@@ -238,7 +239,11 @@ namespace CS2MCP
+                 return error ?? BridgeResponse.Error(409, "another area operation is in progress, retry shortly");
+             }
+             Entity areaPrefab = EntityManager.GetComponentData<PrefabRef>(district).m_Prefab;
+-            PrefabBase prefab = World.GetOrCreateSystemManaged<PrefabSystem>().GetPrefab<PrefabBase>(areaPrefab);
++            PrefabBase prefab = World.GetOrCreateSystemManaged<PrefabSystem>().PrefabOrNull<PrefabBase>(areaPrefab);
++            if (EntityManager.IsMissingPrefab(areaPrefab))
++            {
++                return BridgeResponse.Error(409, "the district's asset is not installed; it cannot be reshaped");
++            }
+ 
+             // The area tool completes this proxy with extractor wording; re-word it for districts.
+             var proxy = new BridgeRequest { Method = "GET", Path = "/build/district/reshape" };
+diff --git a/CS2MCP.Bridge/RequestHandlers.Economy.cs b/CS2MCP.Bridge/RequestHandlers.Economy.cs
+index 068c47c..785b8ad 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Economy.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Economy.cs
+@@ -152,7 +152,7 @@ namespace CS2MCP
+             {
+                 foreach (Entity entity in entities)
+                 {
+-                    ServicePrefab prefab = prefabSystem.GetPrefab<ServicePrefab>(entity);
++                    ServicePrefab prefab = prefabSystem.PrefabOrNull<ServicePrefab>(entity);
+                     if (prefab == null)
+                     {
+                         continue;
+@@ -200,7 +200,7 @@ namespace CS2MCP
+             {
+                 foreach (Entity entity in entities)
+                 {
+-                    ServicePrefab prefab = prefabSystem.GetPrefab<ServicePrefab>(entity);
++                    ServicePrefab prefab = prefabSystem.PrefabOrNull<ServicePrefab>(entity);
+                     if (prefab == null || !string.Equals(prefab.name, serviceName, StringComparison.OrdinalIgnoreCase))
+                     {
+                         continue;
+diff --git a/CS2MCP.Bridge/RequestHandlers.Facts.Economy.cs b/CS2MCP.Bridge/RequestHandlers.Facts.Economy.cs
+index 69cd0a1..4db56f3 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Facts.Economy.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Facts.Economy.cs
+@@ -112,6 +112,7 @@ namespace CS2MCP
+             int highRentBuildings = 0, buildingsThatCanWarn = 0;
+             FactList highRentList = context.NewList();
+             var prefabs = new Dictionary<Entity, HousingPrefab>();
++            int unknownBuildings = 0, unknownHouseholds = 0;
+             using (NativeArray<Entity> buildings = homesQuery.ToEntityArray(Allocator.Temp))
+             {
+                 foreach (Entity building in buildings)
+@@ -122,21 +123,22 @@ namespace CS2MCP
+                         housing = ReadHousingPrefab(prefab);
+                         prefabs.Add(prefab, housing);
+                     }
++                    // 缺资产的都记一笔。占位预制件带着存档里的住房数据、分区数据也读得到时，照常计入。
++                    bool missing = NoteUnknownPrefab(building);
+                     if (!housing.Counted)
+                     {
++                        // 缺资产又读不出住房数据的不进 total；住着的家庭数是实例数据，照实给出。
++                        if (missing)
++                        {
++                            unknownBuildings++;
++                            unknownHouseholds += CountHouseholds(EntityManager.GetBuffer<Renter>(building, isReadOnly: true));
++                        }
+                         continue;
+                     }
+ 
+                     // Mixed buildings also list their companies as renters.
+-                    int households = 0;
+                     DynamicBuffer<Renter> renters = EntityManager.GetBuffer<Renter>(building, isReadOnly: true);
+-                    for (int i = 0; i < renters.Length; i++)
+-                    {
+-                        if (EntityManager.HasComponent<Household>(renters[i].m_Renter))
+-                        {
+-                            households++;
+-                        }
+-                    }
++                    int households = CountHouseholds(renters);
+                     bool onMarket = EntityManager.HasComponent<PropertyOnMarket>(building)
+                         || EntityManager.HasComponent<PropertyToBeOnMarket>(building);
+                     total.Add(housing.Homes, households, onMarket);
+@@ -164,8 +166,10 @@ namespace CS2MCP
+                 }
+             }
+ 
+-            CountZonedBuildings<Abandoned>("economy.abandoned", out int abandonedResidential, out int abandonedOther);
+-            CountZonedBuildings<Condemned>("economy.condemned", out int condemnedResidential, out int condemnedOther);
++            CountZonedBuildings<Abandoned>("economy.abandoned", out int abandonedResidential, out int abandonedOther,
++                out int abandonedUnknown);
++            CountZonedBuildings<Condemned>("economy.condemned", out int condemnedResidential, out int condemnedOther,
++                out int condemnedUnknown);
+             return new
+             {
+                 total = total.ToFact(),
+@@ -176,6 +180,14 @@ namespace CS2MCP
+                     high = byDensity[ZoneDensity.High].ToFact(),
+                 },
+                 mixedUse = mixed.ToFact(),
++                // 资产缺失、没算进上面任何一项的数量。
++                unknownPrefab = new
++                {
++                    buildings = unknownBuildings,
++                    households = unknownHouseholds,
++                    abandonedBuildings = abandonedUnknown,
++                    condemnedBuildings = condemnedUnknown,
++                },
+                 abandonedBuildings = abandonedResidential,
+                 abandonedNonResidentialBuildings = abandonedOther,
+                 condemnedBuildings = condemnedResidential,
+@@ -196,10 +208,25 @@ namespace CS2MCP
+                         "the renters cannot afford the rent. The game raises it only while a building has both tenants and a free " +
+                         "slot, so single-family homes never show it, and it hides it while a company in the building has a warning " +
+                         "of its own: 0 does not prove rents are affordable. buildingsThatCanWarn counts the buildings that are " +
+-                        "partly let now or already warn, and sharePercent is taken of those.",
++                        "partly let now or already warn, and sharePercent is taken of those. A building whose asset is not " +
++                        "installed is still counted when the data saved with it is enough; unknownPrefab counts those left out " +
++                        "of the figures above because it is not (households = families living in those buildings).",
+             };
+         }
+ 
++        private int CountHouseholds(DynamicBuffer<Renter> renters)
++        {
++            int households = 0;
++            for (int i = 0; i < renters.Length; i++)
++            {
++                if (EntityManager.HasComponent<Household>(renters[i].m_Renter))
++                {
++                    households++;
++                }
++            }
++            return households;
++        }
++
+         private HousingPrefab ReadHousingPrefab(Entity prefab)
+         {
+             var housing = default(HousingPrefab);
+@@ -230,19 +257,31 @@ namespace CS2MCP
+                 && (EntityManager.GetComponentData<Building>(building).m_Flags & Game.Buildings.BuildingFlags.HighRentWarning) != 0;
+         }
+ 
+-        private void CountZonedBuildings<T>(string key, out int residential, out int other) where T : struct, IComponentData
++        private void CountZonedBuildings<T>(string key, out int residential, out int other, out int unknown)
++            where T : struct, IComponentData
+         {
+             EntityQuery query = FactQuery(key,
+                 new[] { ComponentType.ReadOnly<Building>(), ComponentType.ReadOnly<PrefabRef>(), ComponentType.ReadOnly<T>() },
+                 new[] { ComponentType.ReadOnly<Destroyed>(), ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() });
+             residential = 0;
+             other = 0;
+-            using (NativeArray<PrefabRef> prefabRefs = query.ToComponentDataArray<PrefabRef>(Allocator.Temp))
++            unknown = 0;
++            using (NativeArray<Entity> buildings = query.ToEntityArray(Allocator.Temp))
+             {
+-                foreach (PrefabRef prefabRef in prefabRefs)
++                foreach (Entity building in buildings)
+                 {
+-                    if (EntityManager.HasComponent<BuildingPropertyData>(prefabRef.m_Prefab)
+-                        && EntityManager.GetComponentData<BuildingPropertyData>(prefabRef.m_Prefab).m_ResidentialProperties > 0)
++                    bool missing = NoteUnknownPrefab(building);
++                    Entity prefab = EntityManager.GetComponentData<PrefabRef>(building).m_Prefab;
++                    bool hasProperty = EntityManager.HasComponent<BuildingPropertyData>(prefab);
++                    // 缺资产建筑的占位预制件带着 BuildingPropertyData 时照常分类，和 housing.total 口径一致；
++                    // 读不到它的认不出是住宅还是非住宅，两边都不算。
++                    if (missing && !hasProperty)
++                    {
++                        unknown++;
++                        continue;
++                    }
++                    if (hasProperty
++                        && EntityManager.GetComponentData<BuildingPropertyData>(prefab).m_ResidentialProperties > 0)
+                     {
+                         residential++;
+                     }
+@@ -415,6 +454,7 @@ namespace CS2MCP
+             {
+                 foreach (Entity company in companies)
+                 {
++                    NoteUnknownPrefab(company);
+                     bool? weightless = MakesWeightlessProduct(
+                         EntityManager.GetComponentData<PrefabRef>(company).m_Prefab, products);
+                     if (weightless.HasValue)
+@@ -597,7 +637,10 @@ namespace CS2MCP
+             {
+                 foreach (Entity entity in entities)
+                 {
+-                    Resource resource = EconomyUtils.GetResource(context.Prefabs.GetPrefab<ResourcePrefab>(entity).m_Resource);
++                    // 缺资产的资源没有预制件对象，跳过这一行。
++                    ResourcePrefab resourcePrefab = context.Prefabs.PrefabOrNull<ResourcePrefab>(entity);
++                    if (resourcePrefab == null) continue;
++                    Resource resource = EconomyUtils.GetResource(resourcePrefab.m_Resource);
+                     ResourceData data = EntityManager.GetComponentData<ResourceData>(entity);
+                     int index = EconomyUtils.GetResourceIndex(resource);
+                     int production = productions[index];
+diff --git a/CS2MCP.Bridge/RequestHandlers.Facts.Environment.cs b/CS2MCP.Bridge/RequestHandlers.Facts.Environment.cs
+index 7e21d34..14f7200 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Facts.Environment.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Facts.Environment.cs
+@@ -108,6 +108,7 @@ namespace CS2MCP
+             {
+                 foreach (Entity building in buildings)
+                 {
++                    NoteUnknownPrefab(building);
+                     Entity prefab = prefabRefs[building].m_Prefab;
+                     renterBuffers.TryGetBuffer(building, out DynamicBuffer<Renter> renters);
+                     upgradeBuffers.TryGetBuffer(building, out DynamicBuffer<InstalledUpgrade> upgrades);
+@@ -269,6 +270,7 @@ namespace CS2MCP
+             {
+                 for (int i = 0; i < edges.Length; i++)
+                 {
++                    NoteUnknownPrefab(edges[i]);
+                     Entity prefab = prefabs[i].m_Prefab;
+                     if (!factorsByPrefab.TryGetValue(prefab, out float2 factors))
+                     {
+@@ -349,9 +351,13 @@ namespace CS2MCP
+ 
+             int total = 0, any = 0, ground = 0, air = 0, noise = 0;
+             var residentialByPrefab = new Dictionary<Entity, bool>();
++            using (NativeArray<Entity> buildings = query.ToEntityArray(Allocator.Temp))
+             using (NativeArray<PrefabRef> prefabs = query.ToComponentDataArray<PrefabRef>(Allocator.Temp))
+             using (NativeArray<BuildingNotifications> notifications = query.ToComponentDataArray<BuildingNotifications>(Allocator.Temp))
+             {
++                // 缺资产的记一笔。占位预制件带着存档里的 SpawnableBuildingData，能顺着它读到分区 ZoneData 的
++                // 照常认出是不是住宅并计入下面的统计；读不到的才不算。
++                foreach (Entity building in buildings) NoteUnknownPrefab(building);
+                 for (int i = 0; i < prefabs.Length; i++)
+                 {
+                     Entity prefab = prefabs[i].m_Prefab;
+@@ -785,6 +791,7 @@ namespace CS2MCP
+                         !EntityManager.TryGetComponent(property, out Game.Objects.Attached attached) ||
+                         !EntityManager.TryGetComponent(propertyPrefab.m_Prefab, out SpawnableBuildingData spawnable))
+                     {
++                        NoteUnknownPrefab(property);
+                         continue;
+                     }
+                     Entity facility = attached.m_Parent;
+@@ -878,7 +885,7 @@ namespace CS2MCP
+                     {
+                         continue;
+                     }
+-                    PrefabBase prefab = context.Prefabs.GetPrefab<PrefabBase>(zonePrefab);
++                    PrefabBase prefab = context.Prefabs.PrefabOrNull<PrefabBase>(zonePrefab);
+                     var tally = new ZoneTally
+                     {
+                         Name = prefab != null ? prefab.name : null,
+@@ -946,6 +953,7 @@ namespace CS2MCP
+                 new[] { ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Deleted>() });
+             var zoneOfBuilding = new Dictionary<Entity, ZoneTally>();
+             var districts = new Dictionary<Entity, DistrictTally>();
++            int unknownPrefabBuildings = 0;
+             using (NativeArray<Entity> buildings = buildingQuery.ToEntityArray(Allocator.Temp))
+             using (NativeArray<PrefabRef> prefabs = buildingQuery.ToComponentDataArray<PrefabRef>(Allocator.Temp))
+             using (NativeArray<CurrentDistrict> currentDistricts = buildingQuery.ToComponentDataArray<CurrentDistrict>(Allocator.Temp))
+@@ -963,6 +971,7 @@ namespace CS2MCP
+                     }
+                     if (zone == null)
+                     {
++                        unknownPrefabBuildings += NoteUnknownPrefab(buildings[i]) ? 1 : 0;
+                         continue;
+                     }
+                     Entity building = buildings[i];
+@@ -1018,6 +1027,8 @@ namespace CS2MCP
+                 unzonedCells = unzoned,
+                 unzonedOccupiedCells = unzonedOccupied,
+                 sharedCellsSkipped = sharedCells,
++                // 资产缺失、认不出分区的建筑：没进 zones 和 districtsSummary。
++                unknownPrefabBuildings,
+                 districtsSummary = DescribeDistrictLandUse(districts),
+                 notes = "One cell is 8 x 8 m. cells are the visible zone cells along roads painted with that zone; ground covered by two " +
+                         "facing blocks is counted once. Occupied means the game will not grow anything there: something stands on the " +
+@@ -1025,7 +1036,10 @@ namespace CS2MCP
+                         "buildings. vacantLots are the game's own growth candidates; facing roads can offer the same ground twice. " +
+                         "Industrial includes warehouses; specialized industry buildings stand mostly outside zone cells. " +
+                         "City services, parks, roads and specialized industry areas are not zoning and are not included. " +
+-                        "districtsSummary counts zoned buildings; district null is outside every district.",
++                        "districtsSummary counts zoned buildings; district null is outside every district. " +
++                        "unknownPrefabBuildings are buildings whose asset is not installed and whose zone cannot be read from the " +
++                        "saved data, left out of zones and districtsSummary; " +
++                        "cells of a missing zone asset load as unzoned and cannot be told apart.",
+             };
+         }
+ 
+diff --git a/CS2MCP.Bridge/RequestHandlers.Facts.Social.cs b/CS2MCP.Bridge/RequestHandlers.Facts.Social.cs
+index 5e50c77..9eaad13 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Facts.Social.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Facts.Social.cs
+@@ -55,6 +55,7 @@ namespace CS2MCP
+         /// <summary>Prefab stats merged with active installed upgrades, before efficiency.</summary>
+         private T SocialCombinedData<T>(Entity building) where T : unmanaged, IComponentData, ICombineData<T>
+         {
++            NoteUnknownPrefab(building);
+             Entity prefab = EntityManager.GetComponentData<PrefabRef>(building).m_Prefab;
+             UpgradeUtils.TryGetCombinedComponent(EntityManager, building, prefab, out T data);
+             return data;
+@@ -726,6 +727,11 @@ namespace CS2MCP
+                     ComponentType.ReadOnly<Game.Buildings.FireStation>(), ComponentType.ReadOnly<Game.Events.OnFire>(),
+                     ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Deleted>(),
+                 });
++            using (NativeArray<Entity> flammable = query.ToEntityArray(Allocator.Temp))
++            {
++                // 缺资产的建筑能否算进平均值，取决于游戏要读的预制件数据是否随存档保留着；记数提示这部分可能不全。
++                foreach (Entity building in flammable) NoteUnknownPrefab(building);
++            }
+             using NativeArray<ArchetypeChunk> chunks = query.ToArchetypeChunkArray(Allocator.Temp);
+             foreach (ArchetypeChunk chunk in chunks)
+             {
+diff --git a/CS2MCP.Bridge/RequestHandlers.Facts.Transport.cs b/CS2MCP.Bridge/RequestHandlers.Facts.Transport.cs
+index 226ce71..83bbe81 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Facts.Transport.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Facts.Transport.cs
+@@ -173,6 +173,7 @@ namespace CS2MCP
+                     Entity prefab = EntityManager.GetComponentData<PrefabRef>(edge).m_Prefab;
+                     if (layout == null || !EntityManager.HasComponent<RoadData>(prefab))
+                     {
++                        NoteUnknownPrefab(edge);
+                         unreadable++;
+                         continue;
+                     }
+@@ -723,8 +724,14 @@ namespace CS2MCP
+                     {
+                         continue;
+                     }
+-                    ParkingLaneData laneData = EntityManager.GetComponentData<ParkingLaneData>(
+-                        EntityManager.GetComponentData<PrefabRef>(lane).m_Prefab);
++                    Entity lanePrefab = EntityManager.GetComponentData<PrefabRef>(lane).m_Prefab;
++                    // ParkingLaneData 随存档保留，缺资产的车道通常照常计算；确实没有车位参数时记数后跳过。
++                    if (!EntityManager.HasComponent<ParkingLaneData>(lanePrefab))
++                    {
++                        NoteUnknownPrefab(lane);
++                        continue;
++                    }
++                    ParkingLaneData laneData = EntityManager.GetComponentData<ParkingLaneData>(lanePrefab);
+                     if (laneData.m_SlotInterval != 0f)
+                     {
+                         slots += NetUtils.GetParkingSlotCount(EntityManager.GetComponentData<Curve>(lane), parkingLane, laneData);
+@@ -785,8 +792,13 @@ namespace CS2MCP
+             {
+                 foreach (Entity line in lines)
+                 {
+-                    TransportLineData data = EntityManager.GetComponentData<TransportLineData>(
+-                        EntityManager.GetComponentData<PrefabRef>(line).m_Prefab);
++                    Entity linePrefab = EntityManager.GetComponentData<PrefabRef>(line).m_Prefab;
++                    // TransportLineData 随存档保留，缺资产线路照常归类；确实没有类型数据的归不到任何方式，只记数。
++                    if (NoteUnknownPrefab(line) && !EntityManager.HasComponent<TransportLineData>(linePrefab))
++                    {
++                        continue;
++                    }
++                    TransportLineData data = EntityManager.GetComponentData<TransportLineData>(linePrefab);
+                     Dictionary<TransportType, LineTotals> byType = data.m_CargoTransport ? cargoLines : passengerLines;
+                     if (!byType.TryGetValue(data.m_TransportType, out LineTotals totals))
+                     {
+diff --git a/CS2MCP.Bridge/RequestHandlers.Facts.Utility.cs b/CS2MCP.Bridge/RequestHandlers.Facts.Utility.cs
+index e82565e..e04662f 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Facts.Utility.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Facts.Utility.cs
+@@ -85,6 +85,7 @@ namespace CS2MCP
+         /// <summary>Prefab data combined with active upgrades, as InfoSectionBase.TryGetComponentWithUpgrades does.</summary>
+         private T UtilityCombined<T>(Entity building) where T : unmanaged, IComponentData, ICombineData<T>
+         {
++            NoteUnknownPrefab(building);
+             Entity prefab = EntityManager.GetComponentData<PrefabRef>(building).m_Prefab;
+             return UpgradeUtils.TryGetCombinedComponent(EntityManager, building, prefab, out T data) ? data : default;
+         }
+diff --git a/CS2MCP.Bridge/RequestHandlers.Facts.cs b/CS2MCP.Bridge/RequestHandlers.Facts.cs
+index b7e2748..a5acbcc 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Facts.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Facts.cs
+@@ -213,14 +213,17 @@ namespace CS2MCP
+             var sections = new Dictionary<string, object>();
+             foreach (FactSection section in selected)
+             {
++                m_UnknownRows.Clear();
+                 try
+                 {
++                    object data = section.Read(context);
+                     sections[section.Name] = new
+                     {
+                         ok = true,
+                         panel = section.Panel,
+                         source = section.Source,
+-                        data = section.Read(context),
++                        unknownPrefabCount = m_UnknownRows.Count,
++                        data,
+                     };
+                 }
+                 catch (Exception e)
+@@ -236,6 +239,8 @@ namespace CS2MCP
+                 }
+             }
+ 
++            // 条数已按分区给出，不再在顶层重复。
++            m_UnknownRows.Clear();
+             SimulationSystem simulation = World.GetOrCreateSystemManaged<SimulationSystem>();
+             uint framesSinceLoad = m_System.SimulationFramesSinceLoad;
+             return BridgeResponse.Json(new
+@@ -255,6 +260,7 @@ namespace CS2MCP
+                 lists = context.Lists,
+                 limit = context.Limit,
+                 availableSections = FactSections.ConvertAll(s => s.Name),
++                missingAssets = DescribeMissingAssets(),
+                 sections,
+             });
+         }
+diff --git a/CS2MCP.Bridge/RequestHandlers.Grid.cs b/CS2MCP.Bridge/RequestHandlers.Grid.cs
+index 29943d0..e331c98 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Grid.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Grid.cs
+@@ -503,6 +503,8 @@ namespace CS2MCP
+                 e2 = piece.E2,
+                 status = piece.Status == "pending" ? "planned" : piece.Status,
+                 result = piece.Status == "ok" ? "OK" : piece.Message,
++                // result 对建成的段一直是 "OK"，忽略错误、改旧路、警告这些写在 message 里。
++                message = piece.Message,
+             };
+         }
+ 
+@@ -558,6 +560,10 @@ namespace CS2MCP
+                     skipped,
+                     pending = job.Pieces.Count - ok - failed - skipped - cancelled,
+                     cancelled,
++                    // 前一项按段数计，后两项是各段回执里的条数之和；明细在对应段的 message 里。
++                    errorsIgnoredPieces = job.Pieces.Count(p => p.ErrorsIgnored),
++                    replacedSegments = job.Pieces.Sum(p => p.Replaced),
++                    warnings = job.Pieces.Sum(p => p.Warnings),
+                 },
+                 cancelRequested = job.CancelRequested,
+                 zoning = job.Zones.Count == 0 ? null : new
+diff --git a/CS2MCP.Bridge/RequestHandlers.LinePolicies.cs b/CS2MCP.Bridge/RequestHandlers.LinePolicies.cs
+index 306b5bc..eb67a4c 100644
+--- a/CS2MCP.Bridge/RequestHandlers.LinePolicies.cs
++++ b/CS2MCP.Bridge/RequestHandlers.LinePolicies.cs
+@@ -63,7 +63,7 @@ namespace CS2MCP
+                 {
+                     // Route policies ("Route Vehicle Count", "Route Ticket Price") are hidden from
+                     // the city policy list but are exactly what the line panel shows, so keep them.
+-                    PolicyPrefab prefab = prefabSystem.GetPrefab<PolicyPrefab>(entity);
++                    PolicyPrefab prefab = prefabSystem.PrefabOrNull<PolicyPrefab>(entity);
+                     if (prefab == null)
+                     {
+                         continue;
+@@ -133,7 +133,7 @@ namespace CS2MCP
+             {
+                 foreach (Entity entity in entities)
+                 {
+-                    PolicyPrefab prefab = prefabSystem.GetPrefab<PolicyPrefab>(entity);
++                    PolicyPrefab prefab = prefabSystem.PrefabOrNull<PolicyPrefab>(entity);
+                     if (prefab == null || !string.Equals(prefab.name, policyName, StringComparison.OrdinalIgnoreCase))
+                     {
+                         continue;
+diff --git a/CS2MCP.Bridge/RequestHandlers.LineVehicles.cs b/CS2MCP.Bridge/RequestHandlers.LineVehicles.cs
+index ee77cf2..93a2c13 100644
+--- a/CS2MCP.Bridge/RequestHandlers.LineVehicles.cs
++++ b/CS2MCP.Bridge/RequestHandlers.LineVehicles.cs
+@@ -249,8 +249,7 @@ namespace CS2MCP
+             {
+                 return null;
+             }
+-            PrefabBase prefabBase = prefabSystem.GetPrefab<PrefabBase>(prefab);
+-            return prefabBase != null ? prefabBase.name : $"{prefab.Index}:{prefab.Version}";
++            return prefabSystem.NameOrUnknown(prefabSystem.EntityManager, prefab) ?? $"{prefab.Index}:{prefab.Version}";
+         }
+     }
+ }
+diff --git a/CS2MCP.Bridge/RequestHandlers.Management.cs b/CS2MCP.Bridge/RequestHandlers.Management.cs
+index 08ada4f..b230dac 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Management.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Management.cs
+@@ -185,8 +185,8 @@ namespace CS2MCP
+                     {
+                         continue;
+                     }
+-                    PrefabBase prefab = prefabSystem.GetPrefab<PrefabBase>(EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab);
+-                    string name = prefab != null ? prefab.name : "<unknown>";
++                    NoteUnknownPrefab(entity);
++                    string name = prefabSystem.NameOrUnknown(EntityManager, EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab) ?? "<unknown>";
+                     if (!string.IsNullOrEmpty(search) && name.IndexOf(search, StringComparison.OrdinalIgnoreCase) < 0)
+                     {
+                         continue;
+diff --git a/CS2MCP.Bridge/RequestHandlers.MapData.cs b/CS2MCP.Bridge/RequestHandlers.MapData.cs
+index 4b0bf39..6167b75 100644
+--- a/CS2MCP.Bridge/RequestHandlers.MapData.cs
++++ b/CS2MCP.Bridge/RequestHandlers.MapData.cs
+@@ -27,10 +27,9 @@ namespace CS2MCP
+             {
+                 if (!index.TryGetValue(prefabEntity, out int i))
+                 {
+-                    PrefabBase prefab = prefabSystem.GetPrefab<PrefabBase>(prefabEntity);
+                     i = names.Count;
+                     index[prefabEntity] = i;
+-                    names.Add(prefab != null ? prefab.name : "<unknown>");
++                    names.Add(prefabSystem.NameOrUnknown(EntityManager, prefabEntity) ?? "<unknown>");
+                 }
+                 return i;
+             }
+@@ -42,6 +41,7 @@ namespace CS2MCP
+                 foreach (Entity entity in entities)
+                 {
+                     var b = EntityManager.GetComponentData<Game.Net.Curve>(entity).m_Bezier;
++                    NoteUnknownPrefab(entity);
+                     int p = PrefabIndex(EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab);
+                     roads.Add(new[] { R(b.a.x), R(b.a.z), R(b.b.x), R(b.b.z), R(b.c.x), R(b.c.z), R(b.d.x), R(b.d.z), p });
+                 }
+@@ -57,6 +57,7 @@ namespace CS2MCP
+                         continue;
+                     }
+                     Transform t = EntityManager.GetComponentData<Transform>(entity);
++                    NoteUnknownPrefab(entity);
+                     int p = PrefabIndex(EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab);
+                     buildings.Add(new[] { R(t.m_Position.x), R(t.m_Position.z), p });
+                 }
+diff --git a/CS2MCP.Bridge/RequestHandlers.Meta.cs b/CS2MCP.Bridge/RequestHandlers.Meta.cs
+index 525fc5a..b33b3fc 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Meta.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Meta.cs
+@@ -374,7 +374,7 @@ namespace CS2MCP
+                     return BridgeResponse.Error(500, "no district prefab found");
+                 }
+                 prefabEntity = prefabs[0];
+-                prefab = World.GetOrCreateSystemManaged<PrefabSystem>().GetPrefab<PrefabBase>(prefabEntity);
++                prefab = World.GetOrCreateSystemManaged<PrefabSystem>().PrefabOrNull<PrefabBase>(prefabEntity);
+             }
+ 
+             BridgeToolSystem tool = World.GetOrCreateSystemManaged<BridgeToolSystem>();
+@@ -403,7 +403,7 @@ namespace CS2MCP
+             {
+                 foreach (Entity entity in entities)
+                 {
+-                    PolicyPrefab prefab = prefabSystem.GetPrefab<PolicyPrefab>(entity);
++                    PolicyPrefab prefab = prefabSystem.PrefabOrNull<PolicyPrefab>(entity);
+                     if (prefab == null || prefab.m_Visibility == PolicyVisibility.HideFromPolicyList)
+                     {
+                         continue;
+@@ -464,7 +464,7 @@ namespace CS2MCP
+             {
+                 foreach (Entity entity in entities)
+                 {
+-                    PolicyPrefab prefab = prefabSystem.GetPrefab<PolicyPrefab>(entity);
++                    PolicyPrefab prefab = prefabSystem.PrefabOrNull<PolicyPrefab>(entity);
+                     if (prefab == null || !string.Equals(prefab.name, policyName, StringComparison.OrdinalIgnoreCase))
+                     {
+                         continue;
+diff --git a/CS2MCP.Bridge/RequestHandlers.MissingAssets.cs b/CS2MCP.Bridge/RequestHandlers.MissingAssets.cs
+new file mode 100644
+index 0000000..0fbadf3
+--- /dev/null
++++ b/CS2MCP.Bridge/RequestHandlers.MissingAssets.cs
+@@ -0,0 +1,86 @@
++using System.Collections.Generic;
++using Game.Common;
++using Game.Prefabs;
++using Game.Tools;
++using Unity.Collections;
++using Unity.Entities;
++
++namespace CS2MCP
++{
++    public sealed partial class RequestHandlers
++    {
++        private const int kMissingSampleIds = 10;
++
++        /// <summary>本次请求（城市事实则是当前分区）碰到的缺资产对象。请求都在主线程上逐个处理。</summary>
++        private readonly HashSet<Entity> m_UnknownRows = new HashSet<Entity>();
++
++        /// <summary>对象引用的资产缺失时记一笔并返回 true，让调用方照常处理这一条而不是整批失败。</summary>
++        private bool NoteUnknownPrefab(Entity instance)
++        {
++            if (!EntityManager.HasComponent<PrefabRef>(instance)
++                || !EntityManager.IsMissingPrefab(EntityManager.GetComponentData<PrefabRef>(instance).m_Prefab))
++            {
++                return false;
++            }
++            m_UnknownRows.Add(instance);
++            return true;
++        }
++
++        /// <summary>全城缺资产总提示，供开局探测：缺了多少种资产、波及多少建筑和路段。</summary>
++        private object DescribeMissingAssets()
++        {
++            PrefabSystem prefabs = World.GetOrCreateSystemManaged<PrefabSystem>();
++            var missing = new HashSet<Entity>();
++            var sampleIds = new List<string>();
++            // 占位实体的 PrefabData 是禁用状态，默认查询看不到。
++            if (!m_FactQueries.TryGetValue("missing.prefabs", out EntityQuery query))
++            {
++                query = EntityManager.CreateEntityQuery(new EntityQueryDesc
++                {
++                    All = new[] { ComponentType.ReadOnly<PrefabData>() },
++                    Options = EntityQueryOptions.IgnoreComponentEnabledState,
++                });
++                m_FactQueries.Add("missing.prefabs", query);
++            }
++            using (NativeArray<Entity> entities = query.ToEntityArray(Allocator.Temp))
++            {
++                foreach (Entity entity in entities)
++                {
++                    if (!EntityManager.IsMissingPrefab(entity)) continue;
++                    missing.Add(entity);
++                    // 游戏对缺失资产返回存档里记的原资产名。
++                    if (sampleIds.Count < kMissingSampleIds) sampleIds.Add(prefabs.GetPrefabName(entity));
++                }
++            }
++            return new
++            {
++                missingPrefabs = missing.Count,
++                buildings = CountUsing<Game.Buildings.Building>("missing.buildings", missing),
++                roadSegments = CountUsing<Game.Net.Edge>("missing.edges", missing),
++                sampleIds,
++                note = missing.Count == 0
++                    ? null
++                    : "this save references assets that are not installed: affected objects read as '" + PrefabLookup.Unknown +
++                      "' and some totals leave them out (see unknownPrefab counts). Zone cells of missing zone assets load as " +
++                      "unzoned. Install the assets and reload before saving over this city",
++            };
++        }
++
++        private int CountUsing<T>(string key, HashSet<Entity> prefabs) where T : struct, IComponentData
++        {
++            if (prefabs.Count == 0) return 0;
++            EntityQuery query = FactQuery(key,
++                new[] { ComponentType.ReadOnly<T>(), ComponentType.ReadOnly<PrefabRef>() },
++                new[] { ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Deleted>() });
++            int count = 0;
++            using (NativeArray<PrefabRef> refs = query.ToComponentDataArray<PrefabRef>(Allocator.Temp))
++            {
++                foreach (PrefabRef prefabRef in refs)
++                {
++                    if (prefabs.Contains(prefabRef.m_Prefab)) count++;
++                }
++            }
++            return count;
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/RequestHandlers.NetReplace.cs b/CS2MCP.Bridge/RequestHandlers.NetReplace.cs
+index 9c7e8be..8eefed2 100644
+--- a/CS2MCP.Bridge/RequestHandlers.NetReplace.cs
++++ b/CS2MCP.Bridge/RequestHandlers.NetReplace.cs
+@@ -105,8 +105,8 @@ namespace CS2MCP
+                 else
+                 {
+                     Entity currentPrefab = EntityManager.GetComponentData<PrefabRef>(edge).m_Prefab;
+-                    PrefabBase current = prefabSystem.GetPrefab<PrefabBase>(currentPrefab);
+-                    currentName = current != null ? current.name : null;
++                    NoteUnknownPrefab(edge);
++                    currentName = prefabSystem.NameOrUnknown(EntityManager, currentPrefab);
+                     if (!EntityManager.HasComponent<NetData>(currentPrefab))
+                     {
+                         problem = "segment has no net prefab";
+diff --git a/CS2MCP.Bridge/RequestHandlers.Panels.cs b/CS2MCP.Bridge/RequestHandlers.Panels.cs
+index fe267f0..edfdcab 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Panels.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Panels.cs
+@@ -161,7 +161,8 @@ namespace CS2MCP
+                 Entity entity = resources[iterator.resource];
+                 if (entity != Entity.Null)
+                 {
+-                    ids[prefabs.GetPrefab<ResourcePrefab>(entity).name] = iterator.resource.ToString();
++                    // GetPrefabName 对缺失资产返回原资产名，不会抛异常。
++                    ids[prefabs.GetPrefabName(entity)] = iterator.resource.ToString();
+                 }
+             }
+             return ids;
+diff --git a/CS2MCP.Bridge/RequestHandlers.Perception.cs b/CS2MCP.Bridge/RequestHandlers.Perception.cs
+index 08b885f..4054f89 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Perception.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Perception.cs
+@@ -343,7 +343,7 @@ namespace CS2MCP
+             {
+                 foreach (Entity entity in zonePrefabs)
+                 {
+-                    PrefabBase prefab = prefabSystem.GetPrefab<PrefabBase>(entity);
++                    PrefabBase prefab = prefabSystem.PrefabOrNull<PrefabBase>(entity);
+                     if (prefab != null)
+                     {
+                         zoneNames[EntityManager.GetComponentData<ZoneData>(entity).m_ZoneType.m_Index] = prefab.name;
+@@ -433,14 +433,24 @@ namespace CS2MCP
+             var counts = new Dictionary<string, int>();
+             var items = new List<object>();
+             int total = 0;
++            int unknownPrefabCount = 0;
+             using (NativeArray<Entity> icons = IconQuery.ToEntityArray(Allocator.Temp))
+             {
+                 foreach (Entity iconEntity in icons)
+                 {
+                     Icon icon = EntityManager.GetComponentData<Icon>(iconEntity);
+-                    PrefabBase prefab = prefabSystem.GetPrefab<PrefabBase>(EntityManager.GetComponentData<PrefabRef>(iconEntity).m_Prefab);
+-                    string type = prefab != null ? prefab.name : "<unknown>";
++                    string type = prefabSystem.NameOrUnknown(EntityManager, EntityManager.GetComponentData<PrefabRef>(iconEntity).m_Prefab) ?? "<unknown>";
+                     total++;
++                    // 按通知条数计：图标本身或它所指对象的资产缺失。超出 limit 的也数。
++                    Entity pointed = EntityManager.HasComponent<Game.Common.Owner>(iconEntity)
++                        ? EntityManager.GetComponentData<Game.Common.Owner>(iconEntity).m_Owner
++                        : Entity.Null;
++                    if (type == PrefabLookup.Unknown
++                        || (EntityManager.HasComponent<PrefabRef>(pointed)
++                            && EntityManager.IsMissingPrefab(EntityManager.GetComponentData<PrefabRef>(pointed).m_Prefab)))
++                    {
++                        unknownPrefabCount++;
++                    }
+                     counts[type] = counts.TryGetValue(type, out int c) ? c + 1 : 1;
+                     if (items.Count < limit)
+                     {
+@@ -451,8 +461,7 @@ namespace CS2MCP
+                             string ownerPrefab = null;
+                             if (EntityManager.HasComponent<PrefabRef>(owner))
+                             {
+-                                PrefabBase op = prefabSystem.GetPrefab<PrefabBase>(EntityManager.GetComponentData<PrefabRef>(owner).m_Prefab);
+-                                ownerPrefab = op != null ? op.name : null;
++                                ownerPrefab = prefabSystem.NameOrUnknown(EntityManager, EntityManager.GetComponentData<PrefabRef>(owner).m_Prefab);
+                             }
+                             target = new { index = owner.Index, version = owner.Version, prefab = ownerPrefab };
+                         }
+@@ -471,6 +480,7 @@ namespace CS2MCP
+             {
+                 total,
+                 returned = items.Count,
++                unknownPrefabCount,
+                 countsByType = counts,
+                 note = "in-world warning icons (no electricity/water, garbage piling, abandoned...); use target with /entity/inspect",
+                 notifications = items,
+@@ -501,8 +511,8 @@ namespace CS2MCP
+ 
+             if (EntityManager.HasComponent<PrefabRef>(entity))
+             {
+-                PrefabBase prefab = prefabSystem.GetPrefab<PrefabBase>(EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab);
+-                result["prefab"] = prefab != null ? prefab.name : null;
++                NoteUnknownPrefab(entity);
++                result["prefab"] = prefabSystem.NameOrUnknown(EntityManager, EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab);
+             }
+             if (EntityManager.HasComponent<Game.Objects.Transform>(entity))
+             {
+@@ -529,8 +539,8 @@ namespace CS2MCP
+                     string renterPrefab = null;
+                     if (EntityManager.HasComponent<PrefabRef>(renter))
+                     {
+-                        PrefabBase rp = prefabSystem.GetPrefab<PrefabBase>(EntityManager.GetComponentData<PrefabRef>(renter).m_Prefab);
+-                        renterPrefab = rp != null ? rp.name : null;
++                        NoteUnknownPrefab(renter);
++                        renterPrefab = prefabSystem.NameOrUnknown(EntityManager, EntityManager.GetComponentData<PrefabRef>(renter).m_Prefab);
+                     }
+                     int citizens = EntityManager.HasBuffer<Game.Citizens.HouseholdCitizen>(renter)
+                         ? EntityManager.GetBuffer<Game.Citizens.HouseholdCitizen>(renter, isReadOnly: true).Length
+diff --git a/CS2MCP.Bridge/RequestHandlers.Placement.cs b/CS2MCP.Bridge/RequestHandlers.Placement.cs
+index d607d0f..1416a4b 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Placement.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Placement.cs
+@@ -1,5 +1,6 @@
+ using System.Collections.Generic;
+ using Colossal.Entities;
++using Colossal.Mathematics;
+ using Game.Net;
+ using Game.Objects;
+ using Game.Prefabs;
+@@ -31,9 +32,24 @@ namespace CS2MCP
+             }
+             if (!TryFindPrefabByName(BuildingPrefabQuery, name, out Entity prefabEntity, out PrefabBase prefab)
+                 && !TryFindPrefabByName(NetPrefabQuery, name, out prefabEntity, out prefab)
+-                && !TryFindPrefabByName(InterchangePrefabQuery, name, out prefabEntity, out prefab))
++                && !TryFindPrefabByName(InterchangePrefabQuery, name, out prefabEntity, out prefab)
++                && !TryFindPrefabByName(TransitStopPrefabQuery, name, out prefabEntity, out prefab))
+             {
+-                return BridgeResponse.Error(404, $"no building, network or interchange prefab named '{name}'");
++                return BridgeResponse.Error(404, $"no building, network, interchange or transit stop prefab named '{name}'");
++            }
++            object transitStop = null;
++            if (EntityManager.TryGetComponent(prefabEntity, out TransportStopData stop))
++            {
++                transitStop = new
++                {
++                    type = TransitTypeName(stop.m_TransportType),
++                    passenger = stop.m_PassengerTransport,
++                    cargo = stop.m_CargoTransport,
++                    comfortFactor = stop.m_ComfortFactor,
++                    loadingFactor = stop.m_LoadingFactor,
++                    accessDistance = stop.m_AccessDistance,
++                    boardingTime = stop.m_BoardingTime,
++                };
+             }
+             object building = null;
+             if (EntityManager.HasComponent<BuildingData>(prefabEntity))
+@@ -110,6 +126,7 @@ namespace CS2MCP
+                 geometry,
+                 placement,
+                 network,
++                transitStop,
+                 service = ServiceInfo(prefabEntity),
+                 note = "lot = the building's footprint in 8 m cells (x = width along its front, depth = z); " +
+                        "placement flags tell where it can go (Shoreline = on the water's edge, use cs2_place_shoreline). " +
+@@ -119,7 +136,10 @@ namespace CS2MCP
+                        "area), garbageProcessing in kg/month; coverageRange in meters along roads; upkeep in money/month at the " +
+                        "current service budget, without fuel and materials. Raw = the game's own number, no unit shown to players. " +
+                        "netEnds (interchanges only) = the open road ends in meters from the center, before rotation; placed at " +
+-                       "(X, Z) with rotation r an end is at X + x*cos(r) + z*sin(r), Z - x*sin(r) + z*cos(r).",
++                       "(X, Z) with rotation r an end is at X + x*cos(r) + z*sin(r), Z - x*sin(r) + z*cos(r). y = height " +
++                       "of the end relative to the placement point, prefab = the road that ends there, direction = unit vector " +
++                       "pointing out of the interchange (rotate it like x, z). transitStop (stop markers only) gives the raw " +
++                       "stop data.",
+             });
+             return EntityManager.HasComponent<AssetStampData>(prefabEntity) ? info.With("netEnds", StampNetEnds(prefabEntity)) : info;
+         }
+@@ -131,17 +151,42 @@ namespace CS2MCP
+         private List<object> StampNetEnds(Entity prefabEntity)
+         {
+             var ends = new List<object>();
++            PrefabSystem prefabSystem = World.GetOrCreateSystemManaged<PrefabSystem>();
+             if (!EntityManager.HasBuffer<Game.Prefabs.SubNet>(prefabEntity)) return ends;
+             foreach (Game.Prefabs.SubNet net in EntityManager.GetBuffer<Game.Prefabs.SubNet>(prefabEntity, isReadOnly: true))
+             {
+                 // 首尾同号的是单个节点，不是路端。
+                 if (net.m_NodeIndex.x == net.m_NodeIndex.y) continue;
+-                if (net.m_Snapping.x) ends.Add(new { x = net.m_Curve.a.x, z = net.m_Curve.a.z });
+-                if (net.m_Snapping.y) ends.Add(new { x = net.m_Curve.d.x, z = net.m_Curve.d.z });
++                Bezier4x3 curve = net.m_Curve;
++                string road = prefabSystem.NameOrUnknown(EntityManager, net.m_Prefab);
++                // 端头切线退化（控制点与端点重合）时取下一个控制点。
++                if (net.m_Snapping.x) ends.Add(NetEnd(curve.a, road, curve.a - curve.b, curve.a - curve.c, curve.a - curve.d));
++                if (net.m_Snapping.y) ends.Add(NetEnd(curve.d, road, curve.d - curve.c, curve.d - curve.b, curve.d - curve.a));
+             }
+             return ends;
+         }
+ 
++        private static object NetEnd(float3 position, string road, params float3[] outward)
++        {
++            float2 direction = default;
++            foreach (float3 candidate in outward)
++            {
++                if (math.lengthsq(candidate.xz) > 0.01f)
++                {
++                    direction = math.normalize(candidate.xz);
++                    break;
++                }
++            }
++            return new
++            {
++                position.x,
++                position.z,
++                position.y,
++                prefab = road,
++                direction = new { x = direction.x, z = direction.y },
++            };
++        }
++
+ 
+         /// <summary>
+         /// Capacity and running figures of a service building, read from the same prefab components and with the same
+diff --git a/CS2MCP.Bridge/RequestHandlers.Policies.cs b/CS2MCP.Bridge/RequestHandlers.Policies.cs
+index 986ffd2..8d19dfd 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Policies.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Policies.cs
+@@ -56,7 +56,7 @@ namespace CS2MCP
+             {
+                 foreach (Entity entity in entities)
+                 {
+-                    PolicyPrefab prefab = prefabSystem.GetPrefab<PolicyPrefab>(entity);
++                    PolicyPrefab prefab = prefabSystem.PrefabOrNull<PolicyPrefab>(entity);
+                     if (prefab == null || prefab.m_Visibility == PolicyVisibility.HideFromPolicyList)
+                     {
+                         continue;
+@@ -120,7 +120,7 @@ namespace CS2MCP
+             {
+                 foreach (Entity entity in entities)
+                 {
+-                    PolicyPrefab prefab = prefabSystem.GetPrefab<PolicyPrefab>(entity);
++                    PolicyPrefab prefab = prefabSystem.PrefabOrNull<PolicyPrefab>(entity);
+                     if (prefab == null || !string.Equals(prefab.name, policyName, StringComparison.OrdinalIgnoreCase))
+                     {
+                         continue;
+diff --git a/CS2MCP.Bridge/RequestHandlers.Production.cs b/CS2MCP.Bridge/RequestHandlers.Production.cs
+index 3819859..9764827 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Production.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Production.cs
+@@ -102,7 +102,7 @@ namespace CS2MCP
+                 {
+                     continue;
+                 }
+-                ResourcePrefab prefab = prefabSystem.GetPrefab<ResourcePrefab>(resourcePrefabEntity);
++                ResourcePrefab prefab = prefabSystem.PrefabOrNull<ResourcePrefab>(resourcePrefabEntity);
+                 // ProductionUISystem.IterateResources lists leisure, material and produceable resources.
+                 if (prefab == null || !(prefab.m_IsLeisure || prefab.m_IsMaterial || prefab.m_IsProduceable))
+                 {
+diff --git a/CS2MCP.Bridge/RequestHandlers.Roads.cs b/CS2MCP.Bridge/RequestHandlers.Roads.cs
+index 73ebcd0..163bb28 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Roads.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Roads.cs
+@@ -100,6 +100,14 @@ namespace CS2MCP
+ 
+             var startPoint = new { x = start.Position.x, y = start.Position.y, z = start.Position.z };
+             var endPoint = new { x = end.Position.x, y = end.Position.y, z = end.Position.z };
++            BridgeRoadToolSystem tool = World.GetOrCreateSystemManaged<BridgeRoadToolSystem>();
++            // 两端都是路口且已经直接相连时，接路可能原地改掉旧路；施工前就列出来。
++            var existingBetweenEnds = tool.SegmentsBetween(start.Entity, end.Entity).ConvertAll(edge => (object)new
++            {
++                index = edge.Index,
++                version = edge.Version,
++                prefab = PrefabNameOf(edge),
++            });
+             if (request.TryGetBool("dryRun", out bool dryRun) && dryRun)
+             {
+                 return BridgeResponse.Json(new
+@@ -110,6 +118,7 @@ namespace CS2MCP
+                     start = startPoint,
+                     end = endPoint,
+                     length,
++                    existingBetweenEnds,
+                     note = "snapping preview only; nothing was built; game collision validation runs when applied",
+                 });
+             }
+@@ -125,8 +134,8 @@ namespace CS2MCP
+                 startSnappedTo = DescribeSnap(start),
+                 endSnappedTo = DescribeSnap(end),
+                 length,
++                existingBetweenEnds,
+             };
+-            BridgeRoadToolSystem tool = World.GetOrCreateSystemManaged<BridgeRoadToolSystem>();
+             if (!tool.TryQueueBuild(prefabEntity, prefab, start, end, bezier, request))
+             {
+                 return BridgeResponse.Error(409, "another road operation is in progress, retry shortly");
+diff --git a/CS2MCP.Bridge/RequestHandlers.Routes.cs b/CS2MCP.Bridge/RequestHandlers.Routes.cs
+index 2fa8ef3..864024a 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Routes.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Routes.cs
+@@ -156,7 +156,7 @@ namespace CS2MCP
+                     {
+                         continue;
+                     }
+-                    PrefabBase candidate = prefabSystem.GetPrefab<PrefabBase>(entity);
++                    PrefabBase candidate = prefabSystem.PrefabOrNull<PrefabBase>(entity);
+                     if (candidate != null)
+                     {
+                         candidates.Add(new KeyValuePair<Entity, PrefabBase>(entity, candidate));
+diff --git a/CS2MCP.Bridge/RequestHandlers.SpecializedArea.cs b/CS2MCP.Bridge/RequestHandlers.SpecializedArea.cs
+index 90b6042..a477d37 100644
+--- a/CS2MCP.Bridge/RequestHandlers.SpecializedArea.cs
++++ b/CS2MCP.Bridge/RequestHandlers.SpecializedArea.cs
+@@ -125,7 +125,7 @@ namespace CS2MCP
+                     {
+                         continue;
+                     }
+-                    PrefabBase prefab = prefabSystem.GetPrefab<PrefabBase>(entity);
++                    PrefabBase prefab = prefabSystem.PrefabOrNull<PrefabBase>(entity);
+                     if (prefab == null)
+                     {
+                         continue;
+@@ -144,10 +144,10 @@ namespace CS2MCP
+                         for (int i = 0; i < subAreas.Length; i++)
+                         {
+                             Entity areaPrefab = subAreas[i].m_Prefab;
+-                            PrefabBase areaPrefabBase = prefabSystem.GetPrefab<PrefabBase>(areaPrefab);
+-                            if (areaPrefabBase != null)
++                            string areaPrefabName = prefabSystem.NameOrUnknown(EntityManager, areaPrefab);
++                            if (areaPrefabName != null)
+                             {
+-                                info.AreaPrefabs.Add(areaPrefabBase.name);
++                                info.AreaPrefabs.Add(areaPrefabName);
+                             }
+                             if (EntityManager.HasComponent<ExtractorAreaData>(areaPrefab))
+                             {
+@@ -213,7 +213,8 @@ namespace CS2MCP
+                 foreach (Entity entity in entities)
+                 {
+                     Entity areaPrefab = EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab;
+-                    PrefabBase prefab = prefabSystem.GetPrefab<PrefabBase>(areaPrefab);
++                    NoteUnknownPrefab(entity);
++                    string areaName = prefabSystem.NameOrUnknown(EntityManager, areaPrefab);
+                     Geometry geometry = EntityManager.GetComponentData<Geometry>(entity);
+                     Extractor extractor = EntityManager.GetComponentData<Extractor>(entity);
+                     string feature = EntityManager.HasComponent<ExtractorAreaData>(areaPrefab)
+@@ -226,8 +227,8 @@ namespace CS2MCP
+                         string ownerPrefab = null;
+                         if (EntityManager.HasComponent<PrefabRef>(ownerEntity))
+                         {
+-                            PrefabBase op = prefabSystem.GetPrefab<PrefabBase>(EntityManager.GetComponentData<PrefabRef>(ownerEntity).m_Prefab);
+-                            ownerPrefab = op != null ? op.name : null;
++                            NoteUnknownPrefab(ownerEntity);
++                            ownerPrefab = prefabSystem.NameOrUnknown(EntityManager, EntityManager.GetComponentData<PrefabRef>(ownerEntity).m_Prefab);
+                         }
+                         object ownerPosition = null;
+                         if (EntityManager.HasComponent<Game.Objects.Transform>(ownerEntity))
+@@ -238,12 +239,12 @@ namespace CS2MCP
+                         object extractorBuilding = null;
+                         if (attachedByParent.TryGetValue(ownerEntity, out Entity attachedBuilding))
+                         {
+-                            PrefabBase ab = prefabSystem.GetPrefab<PrefabBase>(EntityManager.GetComponentData<PrefabRef>(attachedBuilding).m_Prefab);
++                            NoteUnknownPrefab(attachedBuilding);
+                             extractorBuilding = new
+                             {
+                                 index = attachedBuilding.Index,
+                                 version = attachedBuilding.Version,
+-                                prefab = ab != null ? ab.name : null,
++                                prefab = prefabSystem.NameOrUnknown(EntityManager, EntityManager.GetComponentData<PrefabRef>(attachedBuilding).m_Prefab),
+                                 renters = EntityManager.HasBuffer<Game.Buildings.Renter>(attachedBuilding)
+                                     ? EntityManager.GetBuffer<Game.Buildings.Renter>(attachedBuilding, isReadOnly: true).Length
+                                     : 0,
+@@ -262,7 +263,7 @@ namespace CS2MCP
+                     areas.Add(new
+                     {
+                         entity = new { index = entity.Index, version = entity.Version },
+-                        prefab = prefab != null ? prefab.name : null,
++                        prefab = areaName,
+                         mapFeature = feature,
+                         center = new { x = Math.Round(geometry.m_CenterPosition.x, 1), z = Math.Round(geometry.m_CenterPosition.z, 1) },
+                         surfaceArea = Math.Round(geometry.m_SurfaceArea),
+@@ -394,7 +395,7 @@ namespace CS2MCP
+ 
+             FindAttachmentBuilding(prefabEntity, buildingData, out Entity attachment, out float3 attachmentOffset);
+             PrefabSystem prefabSystem = World.GetOrCreateSystemManaged<PrefabSystem>();
+-            string attachmentName = attachment != Entity.Null ? prefabSystem.GetPrefab<PrefabBase>(attachment)?.name : null;
++            string attachmentName = attachment != Entity.Null ? prefabSystem.PrefabOrNull<PrefabBase>(attachment)?.name : null;
+             if (attachment == Entity.Null)
+             {
+                 return BridgeResponse.Error(409, $"no level-1 extractor building of {placeholder.Name}'s zone fits its lot; nothing placed");
+@@ -419,7 +420,7 @@ namespace CS2MCP
+                 return busy;
+             }
+             BridgeAreaToolSystem tool = World.GetOrCreateSystemManaged<BridgeAreaToolSystem>();
+-            if (!tool.TryQueuePlacement(prefabEntity, prefabSystem.GetPrefab<PrefabBase>(prefabEntity), position, rotation,
++            if (!tool.TryQueuePlacement(prefabEntity, prefabSystem.PrefabOrNull<PrefabBase>(prefabEntity), position, rotation,
+                 attachment, attachmentOffset, request))
+             {
+                 return BridgeResponse.Error(409, "another area operation is in progress, retry shortly");
+@@ -604,7 +605,11 @@ namespace CS2MCP
+                 nodes[i] = position;
+             }
+ 
+-            PrefabBase prefab = World.GetOrCreateSystemManaged<PrefabSystem>().GetPrefab<PrefabBase>(areaPrefab);
++            if (EntityManager.IsMissingPrefab(areaPrefab))
++            {
++                return BridgeResponse.Error(409, "the area's asset is not installed; it cannot be reshaped");
++            }
++            PrefabBase prefab = World.GetOrCreateSystemManaged<PrefabSystem>().PrefabOrNull<PrefabBase>(areaPrefab);
+             BridgeAreaToolSystem tool = World.GetOrCreateSystemManaged<BridgeAreaToolSystem>();
+             if (!tool.TryQueueReshape(area, owner, areaPrefab, prefab, nodes, request))
+             {
+diff --git a/CS2MCP.Bridge/RequestHandlers.Transit.cs b/CS2MCP.Bridge/RequestHandlers.Transit.cs
+index 0d2a560..ca6d6c4 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Transit.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Transit.cs
+@@ -1,6 +1,7 @@
+ using System;
+ using System.Collections.Generic;
+ using System.Globalization;
++using Colossal.Entities;
+ using Colossal.Mathematics;
+ using Game.Prefabs;
+ using Game.Tools;
+@@ -224,6 +225,7 @@ namespace CS2MCP
+                     Entity prefab = EntityManager.GetComponentData<PrefabRef>(stop).m_Prefab;
+                     if (!EntityManager.HasComponent<TransportStopData>(prefab))
+                     {
++                        NoteUnknownPrefab(stop);
+                         continue;
+                     }
+                     if (typeFilter.HasValue && EntityManager.GetComponentData<TransportStopData>(prefab).m_TransportType != typeFilter.Value)
+@@ -345,7 +347,7 @@ namespace CS2MCP
+                     {
+                         continue;
+                     }
+-                    PrefabBase prefab = prefabSystem.GetPrefab<PrefabBase>(entity);
++                    PrefabBase prefab = prefabSystem.PrefabOrNull<PrefabBase>(entity);
+                     if (prefab == null)
+                     {
+                         continue;
+@@ -454,6 +456,34 @@ namespace CS2MCP
+             {
+                 foreach (Entity line in lines)
+                 {
++                    if (NoteUnknownPrefab(line))
++                    {
++                        // 游戏的行构造器要读线路预制件对象，缺失时只给身份和随存档保留的类型，query、type 过滤照样生效。
++                        // 读不到类型又要按类型过滤的，不知道算不算匹配，只留在 unknownPrefabCount 里。
++                        bool hasType = EntityManager.TryGetComponent(
++                            EntityManager.GetComponentData<PrefabRef>(line).m_Prefab, out TransportLineData lineData);
++                        if (typeFilter.HasValue && (!hasType || lineData.m_TransportType != typeFilter.Value))
++                        {
++                            continue;
++                        }
++                        string label = LabelOf(names, line);
++                        if (!string.IsNullOrEmpty(search) && (label == null || label.IndexOf(search, StringComparison.OrdinalIgnoreCase) < 0))
++                        {
++                            continue;
++                        }
++                        total++;
++                        if (results.Count < limit)
++                        {
++                            results.Add(new
++                            {
++                                entity = new { index = line.Index, version = line.Version },
++                                name = label,
++                                type = hasType ? TransitTypeName(lineData.m_TransportType) : null,
++                                prefab = PrefabLookup.Unknown,
++                            });
++                        }
++                        continue;
++                    }
+                     // The transportation overview panel builds its rows with this
+                     // exact helper, so the numbers match the game UI.
+                     Game.UI.InGame.UITransportLineData data = Game.UI.InGame.TransportUIUtils.BuildTransportLine(line, EntityManager, prefabSystem);
+@@ -956,7 +986,7 @@ namespace CS2MCP
+                     {
+                         continue;
+                     }
+-                    PrefabBase candidate = prefabSystem.GetPrefab<PrefabBase>(entity);
++                    PrefabBase candidate = prefabSystem.PrefabOrNull<PrefabBase>(entity);
+                     if (candidate != null)
+                     {
+                         candidates.Add(new KeyValuePair<Entity, PrefabBase>(entity, candidate));
+@@ -1022,7 +1052,7 @@ namespace CS2MCP
+                     {
+                         continue;
+                     }
+-                    PrefabBase candidate = prefabSystem.GetPrefab<PrefabBase>(entity);
++                    PrefabBase candidate = prefabSystem.PrefabOrNull<PrefabBase>(entity);
+                     if (candidate != null)
+                     {
+                         candidates.Add(new KeyValuePair<Entity, PrefabBase>(entity, candidate));
+@@ -1267,7 +1297,11 @@ namespace CS2MCP
+             {
+                 return null;
+             }
+-            PrefabBase prefab = World.GetOrCreateSystemManaged<PrefabSystem>().GetPrefab<PrefabBase>(EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab);
++            if (NoteUnknownPrefab(entity))
++            {
++                return PrefabLookup.Unknown;
++            }
++            PrefabBase prefab = World.GetOrCreateSystemManaged<PrefabSystem>().PrefabOrNull<PrefabBase>(EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab);
+             return prefab != null ? prefab.name : null;
+         }
+ 
+diff --git a/CS2MCP.Bridge/RequestHandlers.ZoneCells.cs b/CS2MCP.Bridge/RequestHandlers.ZoneCells.cs
+index e514d41..285ef6c 100644
+--- a/CS2MCP.Bridge/RequestHandlers.ZoneCells.cs
++++ b/CS2MCP.Bridge/RequestHandlers.ZoneCells.cs
+@@ -28,7 +28,7 @@ namespace CS2MCP
+             {
+                 foreach (Entity entity in zonePrefabs)
+                 {
+-                    PrefabBase prefab = prefabSystem.GetPrefab<PrefabBase>(entity);
++                    PrefabBase prefab = prefabSystem.PrefabOrNull<PrefabBase>(entity);
+                     if (prefab != null)
+                     {
+                         zoneNames[EntityManager.GetComponentData<ZoneData>(entity).m_ZoneType.m_Index] = prefab.name;
+diff --git a/CS2MCP.Bridge/RequestHandlers.Zoning.cs b/CS2MCP.Bridge/RequestHandlers.Zoning.cs
+index 516ef1f..f995855 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Zoning.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Zoning.cs
+@@ -77,7 +77,7 @@ namespace CS2MCP
+             {
+                 foreach (Entity entity in entities)
+                 {
+-                    PrefabBase prefab = prefabSystem.GetPrefab<PrefabBase>(entity);
++                    PrefabBase prefab = prefabSystem.PrefabOrNull<PrefabBase>(entity);
+                     if (prefab == null)
+                     {
+                         continue;
+@@ -110,7 +110,7 @@ namespace CS2MCP
+             {
+                 foreach (Entity e in zones)
+                 {
+-                    PrefabBase p = prefabSystem.GetPrefab<PrefabBase>(e);
++                    PrefabBase p = prefabSystem.PrefabOrNull<PrefabBase>(e);
+                     if (p != null)
+                     {
+                         entity = e;
+diff --git a/CS2MCP.Bridge/RequestHandlers.cs b/CS2MCP.Bridge/RequestHandlers.cs
+index 61c3198..3b01eff 100644
+--- a/CS2MCP.Bridge/RequestHandlers.cs
++++ b/CS2MCP.Bridge/RequestHandlers.cs
+@@ -48,6 +48,16 @@ namespace CS2MCP
+         }
+ 
+         public BridgeResponse Handle(BridgeRequest request)
++        {
++            m_UnknownRows.Clear();
++            BridgeResponse response = Route(request);
++            // 缺资产的条目照常返回，这里补上本次碰到的条数。
++            return response != null && response.Status == 200 && m_UnknownRows.Count > 0
++                ? response.With("unknownPrefabCount", m_UnknownRows.Count)
++                : response;
++        }
++
++        private BridgeResponse Route(BridgeRequest request)
+         {
+             bool mutating = HttpBridgeServer.IsMutatingPath(request.Path);
+             if (TerraformActive && mutating)
+@@ -306,6 +316,7 @@ namespace CS2MCP
+                 cityName,
+                 simulation,
+                 session = DescribeSession(inGame),
++                missingAssets = inGame && !m_System.IsLoading ? DescribeMissingAssets() : null,
+             });
+         }
+ 
+diff --git a/mcp-server/src/index.ts b/mcp-server/src/index.ts
+index f314b9e..f6a803d 100644
+--- a/mcp-server/src/index.ts
++++ b/mcp-server/src/index.ts
+@@ -91,13 +91,19 @@ const previewDryRun = {
+   dryRun: z.boolean().optional().describe(
+     "true = the game generates and validates this, then discards it; nothing is built. Returns verdict (pass, " +
+       "needs_approval, blocked, nothing_generated, inconclusive, failed), errors, warnings, cost and willDemolish. " +
++      "willDemolish = only the existing objects the game would remove without saying so to make room (never the target of a " +
++      "demolition, so it is empty for a plain demolition); result.deleted = the objects the game marked for deletion. " +
++      "Read demolition instead to tell them apart: target (the object you asked to demolish), collateral (everything " +
++      "else that disappears), rebuiltRoads (roads only split or retyped and rebuilt, not demolished); truncated = a list " +
++      "was cut, use the counts. ignoreErrorsEnabled = the game would build even with errors. " +
+       "Obey the verdict, not only ok. The game must be paused",
+   ),
+ };
+ const allowDemolishInput = {
+   allowDemolish: z.boolean().optional().describe(
+     "By default a build that would demolish existing buildings is refused (would_demolish, with the list). " +
+-      "true lets the game demolish them",
++      "true lets the game demolish them. Build receipts carry errorsIgnored; true (with ignoredErrors) means the " +
++      "game's ignore-errors option let a rule-breaking build through",
+   ),
+ };
+ const refusedDryRun = {
+@@ -166,7 +172,9 @@ server.registerTool(
+       "Get the current game state: game mode, whether a city is loaded, city name, " +
+       "simulation pause/speed and the in-game date/time. simulation.forcedPause is 'popup' while a blocking " +
+       "milestone/signature dialog holds the game at speed 0 (close it with cs2_dismiss_popups) and " +
+-      "'unfocused' while the game window lacks focus. session tells which save the city came from: loadGeneration " +
++      "'unfocused' while the game window lacks focus. missingAssets.missingPrefabs above 0 means the save references " +
++      "assets that are not installed (with affected building and road counts and sample asset names); check it before " +
++      "surveying or saving a city. session tells which save the city came from: loadGeneration " +
+       "(goes up with every finished load), loadedFrameIndex, sessionGuid (the same for all saves of one city), options, " +
+       "editsSinceCheckpoint (edits made through this bridge since its last finished save or any load; the player's own changes are not seen), " +
+       "and lastSave/lastLoad as performed by this bridge.",
+@@ -264,7 +272,10 @@ server.registerTool(
+         .max(3840)
+         .optional()
+         .describe("Downscale the image to this width in pixels (default 1280, keeps aspect ratio)"),
+-      clean: z.boolean().optional().describe("Hide the game's UI for this capture"),
++      clean: z.boolean().optional().describe(
++        "Use for pictures shown to the user: capture without panels, toolbars or any open info view; " +
++          "the game is left as it was",
++      ),
+       view: z
+         .string()
+         .min(1)
+@@ -355,8 +366,10 @@ server.registerTool(
+       "companies, happiness, trade: occupancy, profitability, high rent, happiness factors, imports. " +
+       "pollutionSources, leisure, naturalResources, landUse. roadTypes: lanes, speed limit and highway flag per road " +
+       "type. traffic, parking, transit, freight: queues, parking use, monthly passengers and cargo, trucks now on " +
+-      "the road. Each section names the panel to check it against; a section that fails reports ok=false with its " +
+-      "error and the others still answer. null means the game does not expose the value. Do not rely on the numbers " +
++      "the road. missingAssets reports assets the save references but that are not installed; unknownPrefabCount per " +
++      "section counts the affected objects met, and housing.unknownPrefab and landUse.unknownPrefabBuildings say what " +
++      "was left out of their totals. Each section names the panel to check it against; a section that fails reports " +
++      "ok=false with its error and the others still answer. null means the game does not expose the value. Do not rely on the numbers " +
+       "while stalenessWarning is set: the save has not run long enough since loading. Ask only for the sections you " +
+       "need; read-only.",
+     inputSchema: {
+@@ -668,7 +681,8 @@ server.registerTool(
+     title: "List placed buildings",
+     description:
+       "List buildings existing in the city with their prefab name, world position and entity id " +
+-      "(index+version, needed for cs2_demolish). Filter by name substring to find specific buildings.",
++      "(index+version, needed for cs2_demolish). Filter by name substring to find specific buildings. A building whose " +
++      "asset is not installed is listed with prefab '未知预制件'; unknownPrefabCount counts them.",
+     inputSchema: {
+       query: z.string().optional().describe("Case-insensitive prefab-name substring filter"),
+       limit: z.number().int().min(1).max(500).optional().describe("Max results (default 100)"),
+@@ -806,7 +820,8 @@ server.registerTool(
+     title: "Demolish a building or road segment",
+     description:
+       "Demolish (bulldoze) one building (from cs2_list_buildings) or road segment (from cs2_list_roads) " +
+-      "identified by its entity index and version. Irreversible - double-check the target first.",
++      "identified by its entity index and version. Irreversible - double-check the target first. In a dryRun the object " +
++      "itself is in demolition.target and anything that goes with it in demolition.collateral.",
+     inputSchema: {
+       index: z.number().int().describe("Entity index from cs2_list_buildings"),
+       version: z.number().int().describe("Entity version from cs2_list_buildings"),
+@@ -948,7 +963,8 @@ server.registerTool(
+     title: "List warning notifications",
+     description:
+       "All active in-world warning icons (no electricity, no water, garbage piling up, abandoned buildings, " +
+-      "high rent...) with type counts, locations and target entities. The primary way to discover problems.",
++      "high rent...) with type counts, locations and target entities. The primary way to discover problems. " +
++      "unknownPrefabCount counts notifications that involve an asset which is not installed ('未知预制件').",
+     inputSchema: {
+       limit: z.number().int().min(1).max(500).optional().describe("Max detailed items (default 100)"),
+     },
+@@ -1586,7 +1602,9 @@ server.registerTool(
+       "List transit lines with the same numbers the game's transportation panel shows: name, number, type, color, " +
+       "active/visible, day/night schedule, stop count, vehicles, passengers on board, usage (occupancy) and length. " +
+       "includeStops=true adds each stop in order with its waiting passengers. The game keeps no per-line ridership " +
+-      "history; city-wide passenger series are in cs2_statistics (PassengerCountBus, ...).",
++      "history; city-wide passenger series are in cs2_statistics (PassengerCountBus, ...). A line whose asset is not " +
++      "installed only has entity, name, type and prefab '未知预制件' and follows the same type and name filters; when " +
++      "its type cannot be read, type is null and a type filter leaves it out (unknownPrefabCount still counts it).",
+     inputSchema: {
+       type: transitType.optional().describe("Only lines of this transport type"),
+       query: z.string().optional().describe("Case-insensitive line name substring"),
+@@ -1837,7 +1855,10 @@ server.registerTool(
+       "nothing in range start freely on the terrain. Straight, or curved with cx/cz (needed where tracks must " +
+       "leave a junction smoothly): cx/cz is the control point of a quadratic Bezier, so the curve leaves and arrives " +
+       "pointing at it but does not pass through it. Use for new road links and ramps, and for track spurs to station tracks (find " +
+-      "those with cs2_road_graph allNets). Validated by the game; costs money like a player build.",
++      "those with cs2_road_graph allNets). Validated by the game; costs money like a player build. Connecting two " +
++      "junctions that are already directly joined makes the game change the old road in place: a dryRun lists those " +
++      "segments beforehand (input.existingBetweenEnds); in the build receipt existingBetweenEndsCount is how many " +
++      "there were and replaced names the ones removed or changed.",
+     inputSchema: {
+       prefab: z.string().describe("Exact network prefab name (cs2_find_prefabs category road or net)"),
+       x1: z.number().describe("Start X"),
+@@ -1942,8 +1963,10 @@ server.registerTool(
+     description:
+       "Footprint (lot in 8 m cells and meters), size, placement flags (e.g. Shoreline, RoadSide), placement " +
+       "offset and cost of a building prefab, or the width and layers of a network prefab. Prebuilt interchanges " +
+-      "(cs2_find_prefabs category interchange) return geometry.size and netEnds, the open road ends {x, z} in meters " +
+-      "from the center before rotation. For service buildings, " +
++      "(cs2_find_prefabs category interchange) return geometry.size and netEnds, the open road ends in meters " +
++      "from the center before rotation: x, z, y (height relative to the placement point), prefab (the road ending " +
++      "there) and direction (unit vector pointing out). Roadside stop markers (bus, tram) return transitStop. " +
++      "For service buildings, " +
+       "service gives what the build panel shows: power (MW), water and sewage (m3/month), students, patients, garbage, " +
+       "coverage range, workers, pollution and upkeep; only what the building has. Use before placing " +
+       "large buildings such as harbors, stations and cargo terminals.",
+@@ -2371,7 +2394,9 @@ server.registerTool(
+       "with a sample point inside (and their zoning). skipExisting skips edges already covered by a road within 9 m. " +
+       "water=bridge turns water crossings into ramp/bridge/ramp (elevation 5), water=skip (default) leaves them out. " +
+       "zone zones the roadside cells after the roads are built (never touching occupied cells). Always try dryRun " +
+-      "first on a big area. Costs money like player builds; do not save the game while a job runs.",
++      "first on a big area. Costs money like player builds; do not save the game while a job runs. A piece can be " +
++      "built even though game errors were ignored, existing segments were replaced or the game raised warnings: " +
++      "check counts and message in cs2_grid_status.",
+     inputSchema: {
+       x0: z.number().describe("West bound X"),
+       z0: z.number().describe("South bound Z"),
+@@ -2432,8 +2457,11 @@ server.registerTool(
+     title: "Grid build job status",
+     description:
+       "Progress of a cs2_build_grid job: state (queued, running, zoning, done, cancelled, failed), counts " +
+-      "(total, done, ok, failed, skipped, pending), zoning cells submitted/skipped and a per-piece result list (prefab, " +
+-      "endpoints, OK or the error reason). Without id lists the recent jobs.",
++      "(total, done, ok, failed, skipped, pending, cancelled, errorsIgnoredPieces = pieces built with game errors " +
++      "ignored, replacedSegments = existing segments removed or changed, warnings), zoning cells submitted/skipped and " +
++      "a per-piece result list (prefab, endpoints, result = OK or the error reason, message = what the build receipt " +
++      "reported, including ignored errors, replaced segment ids and warning types; these pieces still have result OK, " +
++      "so pieces=problems and pieces=failed do not list them). Without id lists the recent jobs.",
+     inputSchema: {
+       id: z.number().int().optional().describe("Job id from cs2_build_grid"),
+       pieces: z.enum(["all", "problems", "failed", "none"]).optional().describe("Which pieces to list (default all)"),
+diff --git a/tests/PreviewVerdictTests.cs b/tests/PreviewVerdictTests.cs
+index c44d2ab..9b63180 100644
+--- a/tests/PreviewVerdictTests.cs
++++ b/tests/PreviewVerdictTests.cs
+@@ -81,6 +81,26 @@ namespace CS2MCP
+             check(Array.TrueForAll(PreviewVerdict.NotChecked("build_network"), text => !text.Contains("同批"))
+                 && Array.Exists(PreviewVerdict.NotChecked("connect_road"), text => text.Contains("同批")), "only a network batch checks its own segments");
+             check(PreviewVerdict.Scope("build_network") != PreviewVerdict.Scope("connect_road"), "a batch states its scope");
++
++            // 拆除清单分类。用整数代替实体，0 表示没有目标。
++            var none = new int[0];
++            // 拆楼：目标只出现在删除标记里，游戏没有给它警告。
++            var sorted = PreviewVerdict.SortDemolition(new[] { 1 }, none, none, 1);
++            check(sorted.Target.Count == 1 && sorted.Collateral.Count == 0, "the demolish target is listed as the target");
++            sorted = PreviewVerdict.SortDemolition(new[] { 1, 2 }, new[] { 3 }, none, 1);
++            check(sorted.Target.Count == 1 && sorted.Collateral.Count == 2
++                && sorted.Collateral.Contains(2) && sorted.Collateral.Contains(3), "other deletions are collateral");
++            // 切开高速：原段被删掉重建，不是拆除。
++            sorted = PreviewVerdict.SortDemolition(new[] { 4 }, none, new[] { 4, 5 }, 0);
++            check(sorted.Collateral.Count == 0 && sorted.Target.Count == 0 && sorted.Rebuilt.Count == 2,
++                "split roads are rebuilt, not demolished");
++            sorted = PreviewVerdict.SortDemolition(none, new[] { 6 }, new[] { 6 }, 0);
++            check(sorted.Collateral.Count == 1 && sorted.Rebuilt.Count == 0, "a silent demolition wins over rebuilt");
++            sorted = PreviewVerdict.SortDemolition(new[] { 7 }, none, new[] { 7, 8 }, 7);
++            check(sorted.Target.Count == 1 && sorted.Rebuilt.Count == 1 && sorted.Rebuilt[0] == 8,
++                "the demolished road is the target even when its junction is rebuilt");
++            sorted = PreviewVerdict.SortDemolition(new[] { 9 }, new[] { 9 }, none, 0);
++            check(sorted.Collateral.Count == 1, "an object reported twice is listed once");
+             return checks;
+         }
+     }

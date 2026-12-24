@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import city_facts  # noqa: E402
+import forecast_trends  # noqa: E402
 import record_metrics  # noqa: E402
 import run_audit  # noqa: E402
 from test_capture_snapshot import FakeBridge, run as capture  # noqa: E402
@@ -65,6 +66,47 @@ class RecordMetricsTests(unittest.TestCase):
         result = self.record(self.snapshot(run="run-2", frame=6000))
         self.assertNotIn("power_reserve_pct", result["row"]["metrics"])
         self.assertIn("外购电", result["skipped"]["power_reserve_pct"])
+
+    def test_pollution_reaching_a_groundwater_pump_is_recorded_apart_from_the_total(self):
+        # 4x4 含水层分成左右两列（中间两列无水）：泵在左列，污染分别放在右列和左列。
+        def trend(polluted_cell):
+            s = self.snapshot()
+            dirty = [0] * 16
+            dirty[polluted_cell] = 50
+            grid = {"textureSize": 4, "worldMin": 0.0, "cellSize": 10.0}
+            s["gridmaps"].update(groundWater={**grid, "values": [1, 0, 0, 1] * 4},
+                                 groundWaterPollution={**grid, "values": dirty})
+            s["buildings"]["buildings"].append(
+                {"prefab": "GroundwaterPumpingStation01", "position": {"x": 5.0, "y": 0.0, "z": 5.0}})
+            return record_metrics.trend_of(s)
+
+        self.assertEqual((trend(15)["groundwater_polluted"], trend(15)["groundwater_polluted_at_pumps"]), (50, 0))
+        self.assertEqual(trend(12)["groundwater_polluted_at_pumps"], 50)
+
+    def test_waiting_garbage_is_recorded_outside_the_redline_metrics(self):
+        s = self.snapshot()
+        s["city_facts"] = {**facts_block(garbage=garbage(100, 100, over=3)),
+                           "frameIndex": s["state"]["simulation"]["frameIndex"]}
+        row = self.record(s)["row"]
+        self.assertEqual(row["trend"]["garbage_uncollected_kg"], 15_000)
+        self.assertNotIn("garbage_uncollected_kg", row["metrics"])
+
+    def test_rising_readings_are_flagged_across_revisions(self):
+        def severity(revision, over, frame):
+            s = self.snapshot(run=f"run-{revision}", revision=str(revision), frame=frame)
+            s["city_facts"] = {**facts_block(garbage=garbage(100, 100, over=over)), "frameIndex": frame}
+            self.record(s)
+            result = forecast_trends.forecast(self.rows(), save_id="save-1", synthetic=False,
+                                              revision=str(revision), strict_identity=True)
+            return next(x for x in result["forecasts"] if x["metric"] == "garbage_uncollected_kg")["severity"]
+
+        # 实际流程每轮 revision 递增，时序文件里只剩一行；连升两次仍要能提醒。
+        self.assertEqual([severity(1, 1, 5000), severity(2, 2, 6000), severity(3, 3, 7000)],
+                         ["informational", "informational", "warning"])
+        self.assertEqual(len(self.rows()), 1)
+        # 读回更早的存档后，帧号更大的旧读数作废，不能再拼出连升。
+        self.assertEqual(severity(4, 4, 5500), "informational")
+        self.assertEqual([h["frame"] for h in self.rows()[0]["trend_history"]], [5000])
 
     def test_a_new_revision_archives_old_rows_and_keeps_running_cooldowns(self):
         self.record(self.snapshot(date="2027-01-10 08:00"), interventions=[{"type": "tax_fare", "name": "住宅税+2%"}])

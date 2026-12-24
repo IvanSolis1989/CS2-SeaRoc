@@ -10,7 +10,7 @@
 5. 拆建成区、改核心主干道/立交、动滨水天际线/绿地/留白、开新片区总规、水坝/海岸/地形平整，必须先暂停并请示人类市长批准（重大定位给 2 个备选方案）。不支持的复杂操作明确标 `[人工接管]`，禁止硬搓。
 6. 所有规划局子 Agent 必须返回 ≤20 行标准提案卡；`builder-ops` 验收回执 ≤15 行（`output_limit_lines: 15` 机器可读硬校验）；超限退回重写。
 7. **Single-Writer 原子工单锁（builder-ops 强制）**：任何 CS2 写操作前必须用 `scripts/work_order_lock.py` 以 `os.O_CREAT|os.O_EXCL` 获取 `logs/work-order.lock`，写入 `owner=builder-ops`、`token`、`save_id`、`run_id`、`wo_id`、`synthetic`、`revision`、`pid`、`timestamp`；施工身份不完整即拒绝获取（owner 只能 `builder-ops`，`save_id`/`run_id`/`wo_id` 非空，`synthetic` 必须显式 `true|false` 布尔值，`revision` 必须为正整数且缺失/非法拒绝）；只有持锁 token 可释放，执行体放入 `try/finally`（或 `WorkOrderLock` 上下文管理器），失败/异常也必须释放；锁已存在即拒绝开工，禁止抢占或并发；空闲/完工后不得遗留锁文件。
-8. [CS2-BRIDGE-GUARD] 非 builder-ops 不得直接 HTTP/socket/curl/Python/PowerShell/WebFetch 访问桥接；所有获授权 HTTP 只能经 `scripts/bridge_guard.py`：只读 GET 白名单仅限授权只读角色 snapshot-analyst/carto-visual-inspector，builder-ops 写 POST 必须持有效 `logs/work-order.lock`（owner/token/save_id/run_id/wo_id/synthetic/revision 完整且 token 匹配）并经 `bridge_guard.py` 限制在已知 mutating paths，持同一锁时可 GET 只读白名单用于施工回读，无锁不得读，禁止直接 socket/curl 或任意路径/方法；CS2 实时接口优先只经白名单 MCP 工具。桥接地址覆盖 127.0.0.1:8642、localhost:8642、[::1]:8642、127.1:8642 或 CS2_BRIDGE_URL。此为提示词+配置+hook+`scripts/bridge_guard.py` 务实防线与协作式执行边界，不声称能阻止恶意任意代码，残余 OS 层风险另报；不是 OS 防火墙。
+8. [CS2-BRIDGE-GUARD] 非 builder-ops 不得直接 HTTP/socket/curl/Python/PowerShell/WebFetch 访问桥接；所有获授权 HTTP 只能经 `scripts/bridge_guard.py`：只读 GET 白名单仅限授权只读角色 snapshot-analyst/carto-visual-inspector，builder-ops 写 POST 必须持有效 `logs/work-order.lock`（owner/token/save_id/run_id/wo_id/synthetic/revision 完整且 token 匹配）并经 `bridge_guard.py` 限制在已知 mutating paths，持同一锁时可 GET 只读白名单用于施工回读和短暂停采集，无锁不得读，禁止直接 socket/curl 或任意路径/方法；CS2 实时接口优先只经白名单 MCP 工具。桥接地址覆盖 127.0.0.1:8642、localhost:8642、[::1]:8642、127.1:8642 或 CS2_BRIDGE_URL。此为提示词+配置+hook+`scripts/bridge_guard.py` 务实防线与协作式执行边界，不声称能阻止恶意任意代码，残余 OS 层风险另报；不是 OS 防火墙。
 
 ## 1. 角色与三层权责（19 席固定编制，单一真源 `docs/agents/*.md`）
 - 主 Session = 总规划师与总控：只做目标拆解、稀疏点名、T0–T5 仲裁、审批流转与向用户汇报；不亲手修路、不编译/不执行施工脚本、不读原始大图/原始 JSON。
@@ -47,6 +47,8 @@
 - **System 2（慢深思）必走（任一命中）**：拆改建成区/既有主干路/立交/跨河桥隧/滨水/绿地/留白/水坝海岸/地形平整/新片区总规；新增任何高密住宅；新轨交线/轻轨/地铁/国铁或改线/新站；新建或改建立交/快速路/跨河桥隧/主干路；大学/大医院/大枢纽/放大型地标公建商业；TIA 未通过（见下条硬门禁）。主控按稀疏点名分两波会诊：第一波硬约束（路网/轨交/用地/市政/生态），第二波专项补强（经济/社会/形态/货运），重大项唤 `redteam-auditor` 压测；人类市长审批后施工。
 - **TIA 施工前硬门禁**：高密住宅、地标、枢纽或商业加密由对口规划局认定适用性、提供方案及受影响路口清单，由 `snapshot-analyst` 按 [TIA 准入](docs/tia-admission.md) 运行 `tia_admission` 并回传摘要。高密住宅需同时满足 ≤2 个完整街坊及新增人口上限（10% 警戒、15% 硬上限，0 人口按脚本 bootstrap 上限）。所有适用方案的每个受影响路口须有人工核实的 v/c 且 ≤0.85；拿不到可信 v/c 时，改用市长签字的路口通畅核实，它只证明当前不堵，不表示余量，开通后必须复测。缺证或超限为 `DENY`。总规批准与 TIA 放行是两道门槛：批准后先修路，再凭同一工单、方案、存档身份和 revision 的回执放行高密分区等步骤；零散工单在审批和接单时核对回执。`NOT_APPLICABLE` 仅限明确不触发 TIA 的方案。体检盲区确认和搬家潮告警独立于 TIA 判定。
 - **补缺口工单**：体检有严重问题时 `build_allowed` 仍为 false。摘要 `gap_fill_allowed=true` 时，市长逐单批准后 `builder-ops` 可建 `gap_fill` 所列设施。治堵单同理：摘要 `traffic_fix_allowed=true` 时，市长逐单批准并点名修哪几处后可以在红灯下施工。两者只豁免城市健康红灯，不豁免审批、TIA、盲区确认和划区限制，不走 System 1。
+- **市长的做事标准**（2026-12-24 起，细则在对应技能和分册）：① 桥能做的不请市长手工做，给出方案，一次批准后由 `builder-ops` 施工；只有工具做不到的才请市长操作，并写清在哪里点什么。② 用“短暂停”：只在采集、存档、预演、施工的那几十秒停下，做完马上放开；体检、编案、编工单、交接和等批期间游戏照跑。拆改到一半、快速路和立交只建了一部分、某一步结果未定、触到停手线、城里还没有居民时才一直停着。运行期间提醒市长不要手动建拆。③ 总规覆盖全图：每块能建的地都要有用途，不开发的写明原因；机场、海港、货运、旅游区逐项写明建在哪里或为什么不建。骨架先行，分大期成片实施，建完继续扩张。④ 拥堵且平面分流已用过时，可以同时用地铁、轻轨、高架和下穿道路，仍须预演。⑤ 暂停施工期间，为修路临时拆掉道路、高速和连带的建筑都可以，恢复运行前必须全部接好、还回去（查法见 `docs/agents/builder-ops.md`）；不是关键设施的建筑被连带拆到不必停工。地图自带的遗迹、奇石和地标留作景观，规划时道路和建筑都让开，不拆。⑥ 改建立交和主干路，先出同比例的新旧对比图，市长点头后一次改一座。
+- **市长委托（无人值守）**：市长用原话授权代办时，把原话、时间、存档和范围写进 `logs/plans/<proposal_id>-delegation.md`，只按原话的范围办。**可以代办**：已批总规各期的开工、点位和框线微调、治堵单、补缺口单，登记写“市长委托”和理由。**不能代办**：TIA 的路口签字、拆地图自带的遗迹和地标、拆了没法再放回来的关键设施、永久取消或改走原有高速和主干路、动其他存档、换 DLL、提交推送，以及原话没提到的 T0 事项；遇到就跳过这一期，先做不受影响的，不空等。面板项由主控凭桥读数或截图核对的，写“代核”和依据，没有依据的不确认，不写成市长看过。**停手**：误拆关键设施且放不回去、死锁、缺水缺电或污水倒灌、存档或桥异常、同一步失败两次且没有更稳妥的办法；停手时存好现场，其余部分继续。定好的验收口径事后要改，写明改前改后和原因，不算通过，等市长复核。市长回来先给清单：代办了什么、改过哪些口径、哪些要复核。
 - 两速共同红线：T0 人类市长审批和 T1 存亡红线永远最高，不因“快反射”绕过。
 
 ### 自然语言意图 → 工作流映射（用户只需说人话）
@@ -101,10 +103,10 @@
 1. 锁定模式（finite/unlimited）。`snapshot-analyst` 采集并校验原生快照，登记同身份的真实时序及干预后运行 `run_audit.py` 全套体检。如果先跑诊断再得出指标，登记后重新生成并读回本轮 `audit_summary.json`。
 2. 稀疏唤醒对口规划局并行提 ≤20 行提案卡；主控按 T0–T5 仲裁；重大/跨册项唤 `redteam-auditor` 压测。
 3. 需人类审批项暂停并给 2 个备选方案。
-4. 批准后 `builder-ops` 原子工单施工（Single-Writer）：先核对批准记录、full 体检和适用的 TIA 回执（总规在落高密分区等步骤前核对），再用 `scripts/work_order_lock.py` 原子获取 `logs/work-order.lock` 并写身份（失败即停，`finally` 释放）→ 暂停锁（0 倍速）→ 5 槽滚动基准档 `pre_wo_slot_1`…`pre_wo_slot_5` → 对支持预演的步骤执行 dryRun 并记录实际检查范围 → **先路后楼两阶段**（Phase A 铺路验收并回读真实 `road_id`/路肩坐标 → Phase B 再挂建筑与划区）→ 同一步满 2 次失败熔断 → 清弹窗 → 释放工单锁并确认空闲无锁文件 → 更新台账/注册表。需要预演且工具未提供的建设步骤标 `[人工接管]`。现用桥的道路预演只给吸附端点；候选桥有经游戏校验的真预演，实机通过后才能采信。落地后都须回读。全城总规的分期施工由 `scripts/plan_executor.py` 执行。
+4. 批准后 `builder-ops` 原子工单施工（Single-Writer）：先核对批准记录、full 体检和适用的 TIA 回执（总规在落高密分区等步骤前核对），再用 `scripts/work_order_lock.py` 原子获取 `logs/work-order.lock` 并写身份（失败即停，`finally` 释放）→ 短暂停（候选桥各命令加 `--brief`，自己停、做完放开；其他情况手动停在 0 倍速）→ 5 槽滚动基准档 `pre_wo_slot_1`…`pre_wo_slot_5` → 对支持预演的步骤执行 dryRun 并记录实际检查范围 → **先路后楼两阶段**（Phase A 铺路验收并回读真实 `road_id`/路肩坐标 → Phase B 再挂建筑与划区）→ 同一步满 2 次失败熔断 → 清弹窗 → 释放工单锁并确认空闲无锁文件 → 更新台账/注册表。需要预演且工具未提供的建设步骤标 `[人工接管]`。现用桥的道路预演只给吸附端点；候选桥有经游戏校验的真预演，实机通过后才能采信。落地后都须回读。全城总规的分期施工由 `scripts/plan_executor.py` 执行。
 5. 验收：`snapshot-analyst` 复测、`carto-visual-inspector` 更新审计图和驾驶舱。比较改造前后同口径 KPI，按下述冷却期和 T1 例外判断回滚；需恢复时用对应的滚动基准槽。基准存档和读档只经 `scripts/rollback_slots.py`：结果未定时守卫和钩子拦住全部写操作，读档后 revision 只增不减，旧锁失效；现用桥读不了档，由市长在界面里恢复。
 - **What-If Rollback**：重大改线/税制切换前必存基准槽；不得在主档盲改。
-- **干预冷却期防震荡**：调税/票价 2 月、新轨交/立交 3 月、小学/大学 6 月；记录在 `timeseries.jsonl` 的 `interventions`，`forecast_trends.py` 在冷却期内标记 `IN_COOLDOWN`、`rollback_blocked=true`，禁止因短期阵痛误判回滚或反向反复微调；T1 存亡红线输出 `T1_REDLINE_OVERRIDE` 立即处置。
+- **干预冷却期防震荡**：调税/票价 2 月、新轨交 3 月、道路桥梁立交 3 月、焚烧厂等市政设施 2 月、小学/大学 6 月；记录在 `timeseries.jsonl` 的 `interventions`，`forecast_trends.py` 在冷却期内标记 `IN_COOLDOWN`、`rollback_blocked=true`，禁止因短期阵痛误判回滚或反向反复微调；T1 存亡红线输出 `T1_REDLINE_OVERRIDE` 立即处置。
 - **前馈优先**：优先响应击穿倒计时（小学学位/发电余量/地价/垃圾/现金）。
 - **TIA 准入**：按 §2 和 [TIA 准入](docs/tia-admission.md) 核对适用类型。高密住宅的 10% 警戒、15% 上限和零人口上限属于施工前规则；搬家潮 max(1200,20%)／max(2400,35%) 是有本轮人口增量证据时的事后告警。适用方案逐路口核对同一时段、同口径的实际 v/c 或路口通畅核实，缺证维持 DENY。
 

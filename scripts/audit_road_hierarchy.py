@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import (CLASS_CN, clean_id, dump_json, load_json, norm_class, parse_bool, point,  # noqa: E402
+from _common import (CLASS_CN, clean_id, dump_json, load_json, norm_class, num, parse_bool, point,  # noqa: E402
                      polyline_length, polyline_intersects_polygon, r1, r2, raw_identity_values,
                      with_identity)
 import source_contract as sc  # noqa: E402
@@ -655,25 +655,53 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
 
     edges_by_node: dict[str, list[int]] = inc
 
+    def is_bend(n: str) -> bool:
+        """只是一条路中间的接头（弧线与直线相接、长路拆段），没有别的路相交，也没有信号灯，不算路口。"""
+        incs, m = edges_by_node.get(n, []), meta.get(n, {})
+        return (len(incs) == 2 and incs[0] != incs[1] and num(m.get("roadsConnected")) <= 2
+                and not any(m.get(key) for key in ("signalized", "external", "gateway", "roundabout")))
+
+    def stretch(k: int, same_class: bool, enough: float) -> tuple[list[int], str, str]:
+        """从路段 k 往两头越过接头，走到真正的路口：(沿途路段, 起点, 终点)。累计够 enough 米就不再走。"""
+        path, ends, total = [k], [edges[k]["u"], edges[k]["v"]], edges[k]["length_m"]
+        for side in (0, 1):
+            here = k
+            while total < enough and is_bend(ends[side]):
+                a, b = edges_by_node[ends[side]]
+                here = b if a == here else a
+                if here in path or same_class and edges[here]["class"] != edges[k]["class"]:
+                    break
+                path = [here, *path] if side == 0 else [*path, here]
+                total += edges[here]["length_m"]
+                ends[side] = edges[here]["v"] if edges[here]["u"] == ends[side] else edges[here]["u"]
+        return path, ends[0], ends[1]
+
     # 1) arterial spacing
     close_pairs = 0
-    for e in edges:
-        if e["class"] != "arterial":
+    measured: set[int] = set()
+    for k, e in enumerate(edges):
+        if e["class"] != "arterial" or k in measured:
             continue
         if e["length_m"] <= 0:
             continue
-        u, v = e["u"], e["v"]
+        path, u, v = stretch(k, True, min_arterial_spacing)
+        length = sum(edges[i]["length_m"] for i in path)
+        if length < min_arterial_spacing:
+            measured.update(path)
+        if u == v and is_bend(u):
+            continue  # 自成一圈的路，上面没有路口
         def is_junction(n: str) -> bool:
             incs = edges_by_node.get(n, [])
             art = sum(1 for k in incs if edges[k]["class"] == "arterial")
             ramps = sum(1 for k in incs if edges[k]["class"] == "expressway")
             sig = meta.get(n, {}).get("signalized")
             return (art >= 2 or sig is True) and ramps == 0
-        if is_junction(u) and is_junction(v) and e["length_m"] < min_arterial_spacing:
+        if is_junction(u) and is_junction(v) and length < min_arterial_spacing:
             close_pairs += 1
             add("ARTERIAL_INTERSECTION_SPACING_LOW", "high",
-                {"edge_id": e["id"], "from": u, "to": v, "length_m": r1(e["length_m"]), "min_m": min_arterial_spacing},
-                f"主干路交叉口间距 {r1(e['length_m'])} m < {min_arterial_spacing:.0f} m",
+                {"edge_id": e["id"], "from": u, "to": v, "length_m": r1(length), "min_m": min_arterial_spacing,
+                 **({"path_edges": [edges[i]["id"] for i in path]} if len(path) > 1 else {})},
+                f"主干路交叉口间距 {r1(length)} m < {min_arterial_spacing:.0f} m",
                 "合并过密支路接口或迁改主干路交叉口；中心区困难条件不得小于 400 m（50 格）")
 
     # 2) illegal direct connections
@@ -763,14 +791,15 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
     traffic = g["traffic"]
     queue_hint = sc.observability_for(["traffic_v_c_queue_lanes_speed"])[0]["manual_check_hint"]
     node_main = {n for n in coords if any(edges[k]["class"] in ("expressway", "arterial", "collector") for k in edges_by_node.get(n, []))}
-    for e in edges:
+    for k, e in enumerate(edges):
         length = e["length_m"]
         if length <= 0:
             continue
         t = traffic.get(e["id"], {})
         vc = _traffic_measurement(t.get("v_c", t.get("vc", t.get("saturation"))))
         queue_m = _traffic_measurement(t.get("queue_m", t.get("queue")))
-        short = length < short_link_max_m
+        # 能排队的是两个路口之间的全长；弧线接头不把它切短。实测排队和 v/c 仍按本段算。
+        short = length < short_link_max_m and sum(edges[i]["length_m"] for i in stretch(k, False, short_link_max_m)[0]) < short_link_max_m
         queue_over = queue_m is not None and queue_m > length * 0.8
         high_vc = vc is not None and vc >= 0.85
         attaches_major = (e["u"] in node_main) or (e["v"] in node_main) or e["class"] in ("arterial", "expressway")
@@ -778,9 +807,9 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
             spill_risks += 1
             queue_full = queue_m is not None and queue_m >= length
             single_frame = t.get("queue_single_frame") is True
-            sev = "critical" if queue_full and not single_frame else ("high" if short or high_vc or queue_full else "medium")
+            sev = "critical" if queue_full and not single_frame else ("high" if length < short_link_max_m or high_vc or queue_full else "medium")
             entities = {
-                "edge_id": e["id"], "length_m": r1(length), "storage_cells": r2(length / 8.0),
+                "edge_id": e["id"], "from": e["u"], "to": e["v"], "length_m": r1(length), "storage_cells": r2(length / 8.0),
                 "queue_m": None if queue_m is None else r1(queue_m),
                 "queue_status": sc.UNOBSERVABLE if queue_m is None else "SINGLE_FRAME" if single_frame else "OBSERVED",
                 "estimated_queue_m": None,

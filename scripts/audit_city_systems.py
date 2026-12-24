@@ -582,6 +582,26 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
 
     for finding in data.get("bridge_findings") or []:
         add(**{k: finding[k] for k in ("code", "severity", "detail", "entities", "fix")})
+    for key, reason in (data.get("capacity_untrusted") or {}).items():
+        advise("UTILITY_CAPACITY_UNTRUSTED", f"{key}：{reason}", "拆除已毁设施后重采，或人工在面板上核对在役能力")
+    # 能力读不准时时序不登记余量，预测判不了红线；含已毁设施的上限都接不住用量（与增长检查同一条 95% 线）仍按严重项报。
+    for key, suffix, label in (("water", "", "供水"), ("electricity", "_mw", "电力")):
+        ceiling = (data.get("utilities") or {}).get(key)
+        if key not in (data.get("capacity_untrusted") or {}) or not ceiling or ceiling.get("served_by_outside"):
+            continue
+        cap, use = ceiling.get(f"capacity{suffix}"), ceiling.get(f"consumption{suffix}")
+        if not (type(cap) in (int, float) and type(use) in (int, float) and use > 0 and use >= cap * 0.95):
+            continue
+        if key == "electricity":
+            met, bought, sold = (ceiling.get(k) for k in ("fulfilled_consumption", "import", "export"))
+            # 增长检查或下面的欠供项已报过就不重复；足额外购电时本地上限不代表缺电。
+            if not report_current_electricity or (type(met) in (int, float) and (
+                    met < use or (met == use and type(bought) in (int, float) and type(sold) in (int, float)
+                                  and bought > sold))):
+                continue
+        add(f"UTILITY_{key.upper()}_CRITICAL", "critical",
+            f"{label}用量 {use:g} 已达含已毁设施的能力上限 {cap:g} 的 95%，在役能力只会更低",
+            {"capacity_upper_bound": cap, "consumption": use}, "先拆除已毁设施后重采核对在役能力，并扩容")
 
     # ---------------- 1) electricity & winter resilience ----------------
     el = data.get("electricity") or data.get("power") or {}
@@ -631,6 +651,13 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                         "generation_reserve_pct": None if gen_reserve is None else r1(gen_reserve * 100),
                         "winter_peak_estimated": winter_peak_estimated,
                         "winter_peak_status": winter_peak_status}
+    ceiling_tight = False
+    if "electricity" in (data.get("capacity_untrusted") or {}):
+        ceiling_tight = est_reserve is not None and est_reserve < elec_reserve_min
+        est_reserve = None  # 能力读不准时不给任何估算余量
+        elec_summary.update(estimated_winter_reserve_pct=None, estimated_generation_reserve_pct=None)
+        if el.get("capacity_mw") is None:
+            elec_summary.update(capacity_mw=None, generation_mw=None)
     if source_aligned:
         demand = el.get("consumption_mw")
         fulfilled = el.get("fulfilled_consumption_mw")
@@ -653,6 +680,8 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
         risk_note = ""
         if est_reserve is not None and est_reserve < elec_reserve_min:
             risk_note = f"；估算备用 {est_pct}% < {elec_reserve_min*100:.0f}%，立即人工核对游戏内电力面板"
+        elif ceiling_tight:
+            risk_note = "；含已毁设施的能力上限对估算冬季峰值也偏紧，立即人工核对游戏内电力面板"
         advise("ELECTRICITY_WINTER_PEAK_UNOBSERVABLE",
                f"无实测冬季峰值；直接流量峰值 {r1(peak)} MW × {winter_uplift} 估算 {r1(winter_peak_estimated_raw) if winter_peak_estimated_raw is not None else 'N/A'} MW"
                f"（估算备用 {est_pct if est_pct is not None else 'N/A'}%）仅供参考，不得当作实测绿灯{risk_note}",
