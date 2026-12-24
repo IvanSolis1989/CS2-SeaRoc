@@ -151,6 +151,10 @@ class FakeBridge:
             if not self.facts:
                 raise cap.CaptureError("/city/facts: bridge returned HTTP 404")
             return self.facts
+        if path == "/build/specialized-area/list":
+            if not self.planning:
+                raise cap.CaptureError("/build/specialized-area/list: bridge returned HTTP 404")
+            return {"note": "x", "placeholders": [{"name": "Ore Area Placeholder", "type": "ore"}], "existingAreas": []}
         if path == "/city/panels":
             if not self.panels:
                 raise cap.CaptureError("/city/panels: bridge returned HTTP 404")
@@ -170,6 +174,21 @@ def run(bridge):
 
 
 class CaptureSnapshotTests(unittest.TestCase):
+    def test_one_rejected_statistic_does_not_drop_the_others(self):
+        bridge = FakeBridge()
+        real = bridge.fetch
+
+        def fetch(path, params):
+            if params.get("type") == "Money":
+                raise cap.CaptureError("/city/statistics: bridge returned HTTP 400")
+            return real(path, params)
+
+        bridge.fetch = fetch
+        snapshot, receipt = run(bridge)
+        self.assertEqual(receipt["status"], "CAPTURED_FULL")
+        self.assertNotIn("Money", snapshot["statistics"])
+        self.assertIn("LodgingTotal", snapshot["statistics"])
+
     def test_city_beyond_every_endpoint_cap_is_captured_whole(self):
         bridge = FakeBridge()
         snapshot, receipt = run(bridge)
@@ -196,7 +215,7 @@ class CaptureSnapshotTests(unittest.TestCase):
     def test_planning_blocks_are_optional_and_kept_when_the_bridge_has_them(self):
         old, receipt = run(FakeBridge(buildings=20, roads=20, stops=5))
         self.assertEqual(receipt["status"], "CAPTURED_FULL")
-        for name in ("map_tiles", "resource_maps", "outside_connections"):
+        for name in ("map_tiles", "resource_maps", "outside_connections", "specialized_areas"):
             self.assertNotIn(name, old)
             self.assertTrue(any(note.startswith(f"{name}:") for note in receipt["notes"]), name)
         new, receipt = run(FakeBridge(buildings=20, roads=20, stops=5, facts=FACTS, planning=True, panels=PANELS))
@@ -206,7 +225,8 @@ class CaptureSnapshotTests(unittest.TestCase):
         self.assertTrue(schema.validate(new, scope="full")["full_city_coverage"])
         for name, broken in (("map_tiles", {"totalMatches": 1, "returned": 1, "tiles": [{"owned": True}]}),
                              ("resource_maps", {"oil": {"resolution": 2, "values": [0]}}),
-                             ("outside_connections", {"count": 2, "items": []})):
+                             ("outside_connections", {"count": 2, "items": []}),
+                             ("specialized_areas", {"placeholders": {}, "existingAreas": []})):
             errors = schema.validate({**new, name: broken}, scope="full")["errors"]
             self.assertTrue(any(name in str(e) for e in errors), (name, errors))
 

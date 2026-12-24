@@ -43,6 +43,7 @@
 - **季节提示**：温度 ≤0 °C 或 ≥32 °C，或 `season=winter/summer/冬/夏` 时输出 `SEASONAL_PEAK_ALERT`（advisory），提示每周期复查电力负载；不替代实测冬季峰值判定；温度/季节字段本身是盲区，须人工查面板。[工具: audit_city_systems.py]
 - **光伏阴天压力情景（工具估算）**：净装机 = 非光装机 + 光伏×0.75（`solar_capacity_mw` 有值或 `cloudy/weather=cloudy` 时计算 `solar_cloudy_effective_mw`）；有实测冬季峰值才判 `SOLAR_CLOUDY_WINTER_SHORTFALL`（净装机 < 冬季峰值 critical；否则备用 <20% high）；无实测仅出 `SOLAR_CLOUDY_WINTER_ESTIMATE_SHORTFALL` advisory。太阳能铭牌不等于可靠容量。[工具: audit_city_systems.py][机制: cities2-kb v1.7]
 - **季节/峰值边界**：`winter_reserve <0` 或 `generation_reserve_pct <0` → `ELECTRICITY_WINTER_SHORTAGE` critical；实测 `winter_reserve <20%` → `ELECTRICITY_RESERVE_LOW`（<10% high、10%–20% medium）；`winter_peak_status=MEASURED` 仅当 `winter_peak_demand_mw` 为正数值。[工具: audit_city_systems.py]
+- **空转和放空提示**：`POWER_PLANTS_IDLE` 是停掉出力为 0 的燃料电厂仍够冬季峰值加两成，多看几个时段再停用；`BATTERY_EMPTY` 核发电余量和低谷充电；`WATER_PUMP_DRY` 是泵站能力为 0，查水源、断电或停用。读数缺失或清单截断时列在 `CITY_READINGS_UNCHECKED`，是没有查。[工具: city_facts.py]
 
 ### 1.3 给水与污水（water / sewage / gridmaps）
 
@@ -57,13 +58,14 @@
 - **产生与收运**：每栋建筑都会随居住/工作/消费累积垃圾，受建筑/区划类型、建筑等级/规模、市民教育水平影响（高等级建筑与高教育市民产生更少）；垃圾由垃圾车从建筑收集并运回处理设施，垃圾车受道路拥堵影响。[机制: cities2-kb services / service-buildings]
 - **处理设施差异**：[机制] `Landfill` 填埋场：垃圾车收运+缓慢处理，产生地面/空气污染，可升级垃圾车车库/危险废物收集点/废物回收单元（回收单元降低地面/空气污染）；`Incineration Plant` 焚烧厂：焚烧垃圾发电，减少垃圾积压但产生空气污染与地面污染（可升级垃圾车车库/额外焚烧炉/储存扩建）；`Recycling Center` 回收中心：收集分拣可回收物出售获利；`Industrial Waste Processing Site` 工业废物处理场：专门处理工业危险废物，降低全城工业地面污染。[机制: cities2-kb service-buildings]
 - **积压与二次污染**：未清运垃圾长期堆积会使非污染建筑也产生地面/空气污染；垃圾面板显示总处理状态与填埋可用量，覆盖图层按绿-红显示垃圾设施/车辆/覆盖，建筑显示垃圾累积绿-红。脚本侧：`garbage.accumulationRate` source_direct；处理能力/积压/溢流 blind；若提供 `garbage_backlog.overflow=true`、`uncollected_tons > safe_storage_tons`、`garbage_secondary_pollution=true` 或垃圾 `consumption>capacity` → `GARBAGE_OVERFLOW_SECONDARY_POLLUTION`（显式 overflow critical，其余 high）。[机制: cities2-kb info-views / pollution][工具: audit_city_systems.py]
+- **垃圾半径只作提示**：垃圾车按路网全城收运，原生快照上超过 1200 m 直线距离只出 `GARBAGE_RADIUS_SCREEN`，是否缺处理看垃圾读数和告警图标；建筑清单里一座处理设施都没有时仍按覆盖缺口报 medium。[工具: audit_city_systems.py]
 - **T1 前馈**：`forecast_trends.py` 将 `garbage_load_pct`/`garbage_overflow_pct` 列入 `T1_REDLINE_METRICS`（`garbage_load_pct >95%` 红线，冷却期也可 `T1_REDLINE_OVERRIDE` 立即处置）；`utilities.garbage` 有容量数据时按 80%/85%/95% 分级（无容量则保持盲区，不得虚构容量算红绿）。[工具: forecast_trends.py / city_growth_check.py / audit_city_systems.py]
 - **政策耦合**：`高级工业污染治理` 政策减少工业空气/地面污染但**增加垃圾**；垃圾积压/溢流未解除前禁止启用，先扩容垃圾处理与清运、留余量，再由 09/10 评估政策。[机制: cities2-kb Policies/Zoning；11 分册]
 
 ### 1.5 邮政（post / services）
 
 - **三级网络**：[机制] `Mailbox`（信箱，市民投递/邮车收取）→ `Post Office`（处理本地进出邮件，邮车从周边信箱收取，市民也可直接投递；可升级车库/仓储）→ `Post Sorting Facility`（处理并储存本地与城际邮件，城际邮件经外部连接货运；可升级自动分拣以减少卡车、仓储扩建、额外装卸坡道）。[机制: cities2-kb post / service-buildings]
-- **影响链**：邮政服务不足使福祉/幸福度 `Mail` 因子为负（邮件累积在信息视图按绿-红显示、邮政设施/车辆/信箱有覆盖图层）；低福祉叠加高犯罪率会触发 `LOW_WELLBEING_CRIME_LINK`，此时先看 `Mail` 因子和邮政覆盖，证实短缺才补邮政，其余按 13 §3.5 核。[机制: cities2-kb post / info-views][工具: audit_city_systems.py]
+- **影响链**：邮政服务不足使福祉/幸福度 `Mail` 因子为负（邮件累积在信息视图按绿-红显示、邮政设施/车辆/信箱有覆盖图层）；低福祉叠加高犯罪率会触发 `LOW_WELLBEING_CRIME_LINK`，此时先看 `Mail` 因子和邮政覆盖，证实短缺才补邮政，其余按 13 §3.5 核。[机制: cities2-kb post / info-views][工具: audit_city_systems.py]邮政的游戏覆盖读数低时报 `SERVICE_COVERAGE_LOW`（medium），只在 serviceCoverage 分区对表后生效；没对表就是没有查。
 - **布局与盲区**：1.7.0f1 起居民倾向使用更靠近平时路线的信箱。按实际道路和步行路线核信箱、邮局服务范围，并从游戏邮政信息视图查未再改善的邮件积累。分拣能力、派件能力和实际覆盖率继续标 `UNOBSERVABLE_MANUAL_CHECK`，不能用信箱个数或路侧建筑坐标报绿。[1.7.0f1 更新公告 / source_contract.py]
 
 - **休闲设施的市政依赖**：1.7.0f1 的公园养护车辆沿道路运行，养护站可绑定行政分区。该运维覆盖归 08，07 核共享道路通行与水、电、垃圾实际余量。付费公园设施的具体用量和运转状态从当前资产面板读取。编辑器的 Optional Electricity 是特定资产能力，不能外推到所有服务建筑。

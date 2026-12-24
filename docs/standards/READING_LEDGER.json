@@ -5808,6 +5808,371 @@
         "status": "gap"
       }
     },
+    "docs/standards/中华人民共和国耕地保护和质量提升法-2026_农业农村部.html": {
+      "source_id": "中华人民共和国耕地保护和质量提升法（2026）",
+      "target_file": "docs/standards/中华人民共和国耕地保护和质量提升法-2026_农业农村部.html",
+      "status_declared": "full",
+      "bytes": 117360,
+      "sha256": "149887ca7b011824f32b5296ab9effcc023d8cdafa995e0b04ceeef05d6af9ba",
+      "extraction": {
+        "method": "beautifulsoup_html_text+embedded_asset_ocr",
+        "format": "html",
+        "units": 2,
+        "unit_kind": "headings",
+        "substantive_units": 2,
+        "chars": 14126,
+        "headings": [
+          "中华人民共和国耕地保护和质量提升法",
+          "（2026年8月28日第十四届全国人民代表大会常务委员会第二十四次会议通过）"
+        ],
+        "output": "docs/standards/_extracted/中华人民共和国耕地保护和质量提升法-2026_农业农村部.txt",
+        "status": "extracted_html"
+      },
+      "full_read": {
+        "status": "complete",
+        "percent": 100,
+        "chapters": 8,
+        "not_full": [],
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-agri-forest-fishery.md"
+        ],
+        "reviewed_at": "2026-12-24"
+      }
+    },
+    "docs/standards/中华人民共和国土地管理法-2019_中国人大网.html": {
+      "source_id": "中华人民共和国土地管理法（2019修正）",
+      "target_file": "docs/standards/中华人民共和国土地管理法-2019_中国人大网.html",
+      "status_declared": "full",
+      "bytes": 55402,
+      "sha256": "c7b4546acb04d1fb7b28237dea758735829657f76d80bf0aacf7ee93ab6509c5",
+      "extraction": {
+        "method": "beautifulsoup_html_text+embedded_asset_ocr",
+        "format": "html",
+        "units": 4,
+        "unit_kind": "headings",
+        "substantive_units": 4,
+        "chars": 13574,
+        "headings": [
+          "中华人民共和国土地管理法",
+          "相关文章"
+        ],
+        "output": "docs/standards/_extracted/中华人民共和国土地管理法-2019_中国人大网.txt",
+        "status": "extracted_html"
+      },
+      "full_read": {
+        "status": "selective",
+        "percent": 31,
+        "chapters": 2,
+        "not_full": [
+          "第一、二章（未读）",
+          "第五至八章（未读）"
+        ],
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-agri-forest-fishery.md"
+        ],
+        "reviewed_at": "2026-12-24"
+      }
+    },
+    "docs/standards/令17-2025_永久基本农田保护红线管理办法.html": {
+      "source_id": "自然资源部、农业农村部令第17号",
+      "target_file": "docs/standards/令17-2025_永久基本农田保护红线管理办法.html",
+      "status_declared": "full",
+      "bytes": 42888,
+      "sha256": "7d8392a972895fdbf12311e66419682eb3b91673c7d6b94b70f90fa54614f699",
+      "extraction": {
+        "method": "beautifulsoup_html_text+embedded_asset_ocr",
+        "format": "html",
+        "units": 1,
+        "unit_kind": "headings",
+        "substantive_units": 1,
+        "chars": 5756,
+        "headings": [],
+        "output": "docs/standards/_extracted/令17-2025_永久基本农田保护红线管理办法.txt",
+        "status": "extracted_html"
+      },
+      "full_read": {
+        "status": "complete",
+        "percent": 100,
+        "chapters": 1,
+        "not_full": [],
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-agri-forest-fishery.md"
+        ],
+        "reviewed_at": "2026-12-24"
+      }
+    },
+    "docs/standards/国令643-2013_畜禽规模养殖污染防治条例.html": {
+      "source_id": "国务院令第643号",
+      "target_file": "docs/standards/国令643-2013_畜禽规模养殖污染防治条例.html",
+      "status_declared": "full",
+      "bytes": 45675,
+      "sha256": "8dca5704acdbc502684d4893efd081d39cca3f811107d5e7d1356dee7667ddef",
+      "extraction": {
+        "method": "beautifulsoup_html_text+embedded_asset_ocr",
+        "format": "html",
+        "units": 1,
+        "unit_kind": "headings",
+        "substantive_units": 1,
+        "chars": 7165,
+        "headings": [],
+        "output": "docs/standards/_extracted/国令643-2013_畜禽规模养殖污染防治条例.txt",
+        "status": "extracted_html"
+      },
+      "full_read": {
+        "status": "complete",
+        "percent": 100,
+        "chapters": 6,
+        "not_full": [],
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-agri-forest-fishery.md"
+        ],
+        "reviewed_at": "2026-12-24"
+      }
+    },
+    "docs/standards/HJT81-2001_畜禽养殖业污染防治技术规范.pdf": {
+      "source_id": "HJ/T 81-2001",
+      "target_file": "docs/standards/HJT81-2001_畜禽养殖业污染防治技术规范.pdf",
+      "status_declared": "full",
+      "bytes": 1277648,
+      "sha256": "0f9522e2334853efde825282db963d56e2c83db6f9917b30ff90fc17592da1a3",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 6,
+        "unit_kind": "logical_pages",
+        "substantive_units": 6,
+        "chars": 4280,
+        "output": "docs/standards/_extracted/HJT81-2001_畜禽养殖业污染防治技术规范.txt",
+        "ocr_manifest": "docs/standards/_ocr/HJT81-2001_畜禽养殖业污染防治技术规范/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "percent": 100,
+        "chapters": 11,
+        "not_full": [],
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-agri-forest-fishery.md"
+        ],
+        "reviewed_at": "2026-12-24"
+      }
+    },
+    "docs/standards/中华人民共和国森林法-2019_生态环境部.html": {
+      "source_id": "中华人民共和国森林法（2019）",
+      "target_file": "docs/standards/中华人民共和国森林法-2019_生态环境部.html",
+      "status_declared": "full",
+      "bytes": 79465,
+      "sha256": "49cc1b1722ecc99ba252575c646932c88f038d9573ca56977172c25bce166356",
+      "extraction": {
+        "method": "beautifulsoup_html_text+embedded_asset_ocr",
+        "format": "html",
+        "units": 5,
+        "unit_kind": "headings",
+        "substantive_units": 5,
+        "chars": 12377,
+        "headings": [
+          "中华人民共和国森林法",
+          "相关阅读推荐",
+          "您可能对以下文章感兴趣",
+          "您访问的链接即将离开生态环境部门户网站，是否继续？"
+        ],
+        "output": "docs/standards/_extracted/中华人民共和国森林法-2019_生态环境部.txt",
+        "status": "extracted_html"
+      },
+      "full_read": {
+        "status": "selective",
+        "percent": 80,
+        "chapters": 6,
+        "not_full": [
+          "第七章监督检查第70条起、第八章法律责任、第九章附则（未读）"
+        ],
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-agri-forest-fishery.md"
+        ],
+        "reviewed_at": "2026-12-24"
+      }
+    },
+    "docs/standards/全国人大常委会关于修改十五部法律的决定-2026_中国人大网.html": {
+      "source_id": "全国人大常委会决定（2026-11-06）",
+      "target_file": "docs/standards/全国人大常委会关于修改十五部法律的决定-2026_中国人大网.html",
+      "status_declared": "full",
+      "bytes": 18233,
+      "sha256": "b3fc56605d98ae3eb327c51c048684148fd9a4409c21eeac1ce41869e614be04",
+      "extraction": {
+        "method": "beautifulsoup_html_text+embedded_asset_ocr",
+        "format": "html",
+        "units": 4,
+        "unit_kind": "headings",
+        "substantive_units": 4,
+        "chars": 2803,
+        "headings": [
+          "全国人民代表大会常务委员会关于修改 《中华人民共和国突发事件应对法》 等十五部法律的决定",
+          "（2026年11月6日第十四届全国人民代表大会常务委员会第二十五次会议通过）",
+          "相关文章"
+        ],
+        "output": "docs/standards/_extracted/全国人大常委会关于修改十五部法律的决定-2026_中国人大网.txt",
+        "status": "extracted_html"
+      },
+      "full_read": {
+        "status": "selective",
+        "percent": 8,
+        "chapters": 1,
+        "not_full": [
+          "第七项（森林法）和施行条款以外的其他十四部法律部分（未读）"
+        ],
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-agri-forest-fishery.md"
+        ],
+        "reviewed_at": "2026-12-24"
+      }
+    },
+    "docs/standards/国令822-2025_森林草原防灭火条例.html": {
+      "source_id": "国务院令第822号",
+      "target_file": "docs/standards/国令822-2025_森林草原防灭火条例.html",
+      "status_declared": "full",
+      "bytes": 64228,
+      "sha256": "de966e28e58dde890ad7f4edf570c112c5f046364cd49d20ef1d519390277d5c",
+      "extraction": {
+        "method": "beautifulsoup_html_text+embedded_asset_ocr",
+        "format": "html",
+        "units": 1,
+        "unit_kind": "headings",
+        "substantive_units": 1,
+        "chars": 10229,
+        "headings": [],
+        "output": "docs/standards/_extracted/国令822-2025_森林草原防灭火条例.txt",
+        "status": "extracted_html"
+      },
+      "full_read": {
+        "status": "complete",
+        "percent": 100,
+        "chapters": 6,
+        "not_full": [],
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-agri-forest-fishery.md"
+        ],
+        "reviewed_at": "2026-12-24"
+      }
+    },
+    "docs/standards/中华人民共和国渔业法-2025_中国人大网.html": {
+      "source_id": "中华人民共和国渔业法（2025）",
+      "target_file": "docs/standards/中华人民共和国渔业法-2025_中国人大网.html",
+      "status_declared": "full",
+      "bytes": 55340,
+      "sha256": "12d85b94665f0bd531001492a6251391ff48fcbe60873306eb7dc3759cc04c8e",
+      "extraction": {
+        "method": "beautifulsoup_html_text+embedded_asset_ocr",
+        "format": "html",
+        "units": 4,
+        "unit_kind": "headings",
+        "substantive_units": 4,
+        "chars": 13357,
+        "headings": [
+          "中华人民共和国渔业法",
+          "相关文章"
+        ],
+        "output": "docs/standards/_extracted/中华人民共和国渔业法-2025_中国人大网.txt",
+        "status": "extracted_html"
+      },
+      "full_read": {
+        "status": "selective",
+        "percent": 60,
+        "chapters": 5,
+        "not_full": [
+          "第六章法律责任（扫读）",
+          "第七章附则（只读末几条）"
+        ],
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-agri-forest-fishery.md"
+        ],
+        "reviewed_at": "2026-12-24"
+      }
+    },
+    "docs/standards/GB11607-89_渔业水质标准.pdf": {
+      "source_id": "GB 11607-89",
+      "target_file": "docs/standards/GB11607-89_渔业水质标准.pdf",
+      "status_declared": "full",
+      "bytes": 540656,
+      "sha256": "dd0a999d00ffba1e76af6d6e8c238993b03f64af44296057de6d6380ccb1862b",
+      "extraction": {
+        "method": "archive_ocr_pdf",
+        "format": "pdf",
+        "units": 5,
+        "unit_kind": "logical_pages",
+        "substantive_units": 5,
+        "chars": 4294,
+        "output": "docs/standards/_extracted/GB11607-89_渔业水质标准.txt",
+        "ocr_manifest": "docs/standards/_ocr/GB11607-89_渔业水质标准/manifest.json",
+        "status": "extracted_ocr"
+      },
+      "full_read": {
+        "status": "complete",
+        "percent": 100,
+        "chapters": 6,
+        "not_full": [],
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-agri-forest-fishery.md"
+        ],
+        "reviewed_at": "2026-12-24"
+      }
+    },
+    "docs/standards/农业部令2011-1_水产种质资源保护区管理暂行办法.html": {
+      "source_id": "农业部令2011年第1号（2016年修订）",
+      "target_file": "docs/standards/农业部令2011-1_水产种质资源保护区管理暂行办法.html",
+      "status_declared": "full",
+      "bytes": 62420,
+      "sha256": "968044bfc02b56799696fa872f01a493f96c97d614ab800980eb7e48939a3760",
+      "extraction": {
+        "method": "beautifulsoup_html_text+embedded_asset_ocr",
+        "format": "html",
+        "units": 2,
+        "unit_kind": "headings",
+        "substantive_units": 2,
+        "chars": 5195,
+        "headings": [
+          "水产种质资源保护区管理暂行办法",
+          "（2011年1月5日农业部令2011年第1号发布，自2011年3月1日起施行；根据2016年5月30日农业部令2016年第3号《农业部关于废止和修改部分规章、规范性文件的决定》修订）"
+        ],
+        "output": "docs/standards/_extracted/农业部令2011-1_水产种质资源保护区管理暂行办法.txt",
+        "status": "extracted_html"
+      },
+      "full_read": {
+        "status": "selective",
+        "percent": 80,
+        "chapters": 3,
+        "not_full": [
+          "第八至十一条（扫读）"
+        ],
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-agri-forest-fishery.md"
+        ],
+        "reviewed_at": "2026-12-24"
+      }
+    },
+    "gap::中华人民共和国森林法实施条例（2018修订）": {
+      "source_id": "中华人民共和国森林法实施条例（2018修订）",
+      "target_file": "",
+      "status_declared": "gap",
+      "extraction": {
+        "method": "gap",
+        "status": "gap"
+      },
+      "full_read": {
+        "status": "gap"
+      }
+    },
+    "gap::农渔发〔2016〕39号附件": {
+      "source_id": "农渔发〔2016〕39号附件",
+      "target_file": "",
+      "status_declared": "gap",
+      "extraction": {
+        "method": "gap",
+        "status": "gap"
+      },
+      "full_read": {
+        "status": "gap"
+      }
+    },
     "docs/standards/GBT51327-2018_城市综合防灾规划标准_住建部公开正文.pdf": {
       "source_id": "GB/T 51327-2018",
       "target_file": "docs/standards/GBT51327-2018_城市综合防灾规划标准_住建部公开正文.pdf",

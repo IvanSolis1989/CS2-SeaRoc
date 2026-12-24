@@ -161,7 +161,8 @@ class ClaudeWorkOrderTests(unittest.TestCase):
     def test_cli_reads_the_repo_lock_and_emits_claude_decision(self) -> None:
         scripts = self.root / "scripts"
         scripts.mkdir()
-        for name in ("sync_agents.py", "source_contract.py", "city_facts.py", "_common.py", "work_order_lock.py"):
+        for name in ("sync_agents.py", "source_contract.py", "city_facts.py", "_common.py", "work_order_lock.py",
+                     "play_session.py", "agent_runs.py"):
             shutil.copyfile(SCRIPTS / name, scripts / name)
 
         def decision() -> str:

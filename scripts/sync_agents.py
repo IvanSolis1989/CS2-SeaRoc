@@ -11,6 +11,7 @@ import ast
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 from datetime import datetime
@@ -19,12 +20,15 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import play_session  # noqa: E402
 import source_contract as sc  # noqa: E402
 import work_order_lock  # noqa: E402
 
 AGENTS_DIR = ROOT / "docs" / "agents"
 CLAUDE_AGENTS = ROOT / ".claude" / "agents"
 OPENCODE_AGENTS = ROOT / ".opencode" / "agents"
+CODEX_AGENTS = ROOT / ".codex" / "agents"
+CODEX_HOOKS = ROOT / ".codex" / "hooks.json"
 SKILLS_DIR = ROOT / "docs" / "skills"
 CLAUDE_SKILLS = ROOT / ".claude" / "skills"
 OPENCODE_SKILLS = ROOT / ".opencode" / "skills"
@@ -53,13 +57,36 @@ PLANNER_NAMES = ["road-network-agent", "transit-rail-agent", "active-parking-age
                  "landuse-housing-agent", "economy-fiscal-agent", "utilities-grid-agent", "public-services-agent",
                  "eco-resilience-agent", "urban-design-perf-agent", "industry-resources-agent", "tourism-leisure-agent",
                  "public-safety-agent", "aviation-maritime-agent", "traffic-control-agent"]
-WORKERS = ["snapshot-analyst", "builder-ops", "carto-visual-inspector", "redteam-auditor"]
+PLAN_REVIEWER = "plan-reviewer"
+WORKERS = ["snapshot-analyst", "builder-ops", "carto-visual-inspector", "redteam-auditor", PLAN_REVIEWER]
 ALL_NAMES = PLANNER_NAMES + WORKERS
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch"}
 SHELL_TOOLS = {"Bash", "PowerShell"}
 GAME_WRITER = "builder-ops"
 REPORT_WRITER = "redteam-auditor"
 REPORT_POLICY_DOMAIN = "report_writer"
+# 编方案和审方案的席位：只能写自己名下的分块、提案卡或审核报告，命令行只能跑下面几条离线校验。
+PLAN_SEATS = [*PLANNER_NAMES, PLAN_REVIEWER]
+PLAN_WRITE_PATH = "logs/plans/<proposal_id>.parts/<agent>.json|.md"
+PLAN_COMMANDS = {
+    "author": ("plan_parts.py brief", "plan_parts.py check"),
+    "reviewer": ("plan_parts.py brief", "plan_parts.py check", "city_plan.py validate", "city_plan.py compare",
+                 "city_plan.py check-built", "consultation.py check"),
+}
+SHELL_JOINERS = (";", "&", "|", "<", ">", "`", "$(", "\n", "--out")  # 拼接、重定向和另写文件的写法一律不许
+# 只认这几个选项；别的一律拒绝，免得 -o、--ou 这类写法覆盖任意文件。
+PLAN_OPTIONS = frozenset(("--plan", "--plans", "--snapshot", "--phase", "--phases", "--agent", "--part", "--base",
+                          "--approval", "--ids", "-h", "--help"))
+# OpenCode 只能按字符匹配：另写文件的选项写法、能在运行时拼出选项的 $ 和花括号一律拒绝。
+OPENCODE_PLAN_DENY = (" -o", '"-o', "'-o", "\\-", " --o", '"--o', "'--o", "$", "{")
+# Codex 的编制内席位要用命令行读文件，不能照搬白名单：拒绝重定向和常见的写文件命令，python 只许跑白名单里的几条。
+AT_COMMAND = r"(?:^|[;|&({\n]|\s-(?:c|command)\s+[\"'])[ \t]*(?:&[ \t]*)?(?:(?:nice\s+-n\s+\d+|timeout\s+\S+|env|cmd\s+/c)\s+)*(?:[\"'][^\"'\n]*[\\/]|[\w:.\\/-]*[\\/])?[\"']?"
+CODEX_PYTHON = re.compile(rf"(?i){AT_COMMAND}(?:python[\d.]*|py)(?:\.exe)?[\"']?(?=\s|$)")
+CODEX_WRITERS = re.compile(
+    rf"(?i){AT_COMMAND}(?:tee|tee-object|set-content|add-content|out-file|clear-content|new-item|copy-item|move-item|"
+    r"remove-item|rename-item|export-csv|export-clixml|cp|mv|rm|rmdir|del|erase|copy|move|ren|ni|sc|ac|clc|cpi|mi|ri|rni|"
+    r"git\s+(?:checkout|restore|apply|reset|stash|clean|rm|mv)|sed\s+(?:\S+\s+)*?-i\S*)(?=\s|$)|"
+    r"\b(?:WriteAllText|WriteAllLines|WriteAllBytes|AppendAllText)\b|\s-OutFile\b")
 EXPECTED_SHELL_USERS = sorted(["builder-ops", "carto-visual-inspector", "snapshot-analyst"])
 EXPECTED_CS2_NON_WRITER_USERS = sorted(["carto-visual-inspector", "snapshot-analyst"])
 KB_TOOLS = {
@@ -67,7 +94,7 @@ KB_TOOLS = {
     "mcp__cities2-kb__get_encyclopedia_entry",
     "mcp__cities2-kb__source_status",
 }
-PLANNER_TOOLS = {"Read", "Grep", "Glob"} | KB_TOOLS
+PLANNER_TOOLS = {"Read", "Grep", "Glob", "Write", "Edit", "Bash"} | KB_TOOLS
 BUILDER_TOOLS = {"Read", "Grep", "Glob", "Bash", "mcp__cs2__*",
                  "mcp__cities2-kb__search_encyclopedia", "mcp__cities2-kb__get_encyclopedia_entry"}
 REDTEAM_TOOLS = {"Read", "Grep", "Glob", "Write"} | KB_TOOLS
@@ -112,8 +139,23 @@ WEB_DENY_RULES = [
     for token in BRIDGE_DENY_TOKENS
 ]
 REQUIRED_BRIDGE_DENY_TOKENS = ("127.0.0.1", "127.1", "[::1]", "localhost", "8642", "str(8642)", "8000+642")
-CS2_TOP_DENY_RULES = [{"action": "cs2_*", "resource": "*", "effect": "deny"}] + SHELL_DENY_RULES + WEB_DENY_RULES
-# Known runtime/global agents (outside the 19 project seats) whose global config
+# OpenCode 没有派单钩子，用权限规则达到同样效果：碰游戏的三个角色和 cs2-* 技能只有 cs2-director 入口用得了，
+# 而这个入口只能派编制内的角色。build 等平时的入口不受影响，照样可以派通用助手改代码。
+OPENCODE_DIRECTOR = "cs2-director"
+PLAY_ONLY_DENY_RULES = (
+    [{"action": "subagent", "resource": role, "effect": "deny"} for role in play_session.GAME_ROLES]
+    + [{"action": "skill", "resource": f"{play_session.SKILLS}*", "effect": "deny"}]
+)
+# build 等入口直接跑联机脚本就绕过了上面的分工；施工、采数角色自己的 shell 放行排在后面，不受影响。
+LIVE_DENY_RULES = [
+    {"action": "shell", "resource": f"*python*{sep}{script}*{f' {need}*' if need else ''}", "effect": "deny"}
+    for script, needs in play_session.LIVE.items()
+    for need in (sorted(needs) if needs else [""])
+    for sep in ("/", "\\", " ")
+]
+CS2_TOP_DENY_RULES = ([{"action": "cs2_*", "resource": "*", "effect": "deny"}] + SHELL_DENY_RULES + WEB_DENY_RULES
+                      + PLAY_ONLY_DENY_RULES + LIVE_DENY_RULES)
+# Known runtime/global agents (outside the project seats) whose global config
 # may append a wildcard allow; project config appends these deny rules last so
 # Main and generic agents stay locked out of CS2/bridge while builder-ops keeps
 # its explicit agent-scoped exception.
@@ -199,6 +241,10 @@ def _guarded_prompt(a: dict[str, Any]) -> str:
     return prompt
 
 
+def _plan_commands(name: str) -> tuple[str, ...]:
+    return PLAN_COMMANDS["reviewer" if name == PLAN_REVIEWER else "author"]
+
+
 def _opencode_rules_for(name: str, a: dict[str, Any]) -> list[dict[str, str]]:
     tools = a.get("tools", [])
     rules: list[dict[str, str]] = [{"action": "*", "resource": "*", "effect": "deny"}]
@@ -219,9 +265,19 @@ def _opencode_rules_for(name: str, a: dict[str, Any]) -> list[dict[str, str]]:
             # (relative to Location on Windows with slash + case-insensitive match).
             add("edit", "*", "deny")
             add("edit", REPORT_WRITE_PATH)
+        elif name in PLAN_SEATS:
+            for folder in ("logs/plans", "logs/demo/plans"):
+                for suffix in ("json", "md"):
+                    add("edit", f"{folder}/*.parts/{name}.{suffix}")
         else:
             add("edit", "*")
-    if any(t in SHELL_TOOLS for t in tools):
+    if name in PLAN_SEATS:
+        for command in _plan_commands(name):
+            add("shell", f"python scripts/{command} *")
+            add("shell", f"nice -n 19 python scripts/{command} *")
+        for token in (*SHELL_JOINERS, *OPENCODE_PLAN_DENY):
+            add("shell", f"*{token}*", "deny")
+    elif any(t in SHELL_TOOLS for t in tools):
         add("shell", "*")
         rules.extend(dict(r) for r in SHELL_DENY_RULES)
     # CS2 MCP: only builder-ops has the wildcard allow exception; all
@@ -260,6 +316,52 @@ def _render_opencode_agent(name: str, a: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _render_opencode_director() -> str:
+    """OpenCode 里玩游戏用的主控入口：只能派编制内的角色。"""
+    rules = [{"action": "subagent", "resource": "*", "effect": "deny"}]
+    rules += [{"action": "subagent", "resource": name, "effect": "allow"} for name in ALL_NAMES]
+    rules += [{"action": "skill", "resource": f"{play_session.SKILLS}*", "effect": "allow"}]
+    lines = ["---", 'description: "CS2-SeaRoc 主控：玩游戏、规划和施工时用这个入口，只能派编制内的角色"', "mode: primary", "permissions:"]
+    for r in rules:
+        lines += [f"  - action: {_yaml_quote(r['action'])}", f"    resource: {_yaml_quote(r['resource'])}",
+                  f"    effect: {_yaml_quote(r['effect'])}"]
+    return "\n".join(lines) + f"""
+---
+
+你是 CS2-SeaRoc 的总规划师和总控，按根目录 AGENTS.md 办事：拆解目标、点名、裁决、报批、向市长汇报，不亲手施工。
+
+- 只派 AGENTS.md §1 编制内的角色，写角色名。通用助手在这个入口派不出来；要开发仓库，请市长切到 build。
+- 读游戏派 snapshot-analyst，施工派 builder-ops，出图派 carto-visual-inspector，同一时间只派一个 builder-ops。
+- 会诊时让每个局先读自己绑定的分册再交提案卡，记下返回的子会话编号（ses_…），写进会诊记录的 agent_id。
+
+{BRIDGE_GUARD_TEXT}
+"""
+
+
+def _render_codex_agent(name: str, a: dict[str, Any]) -> str:
+    """Codex 的项目角色文件。模型沿用主会话；写权限由钩子按角色名和路径管。"""
+    prompt = _guarded_prompt(a).strip()
+    if "'''" in prompt:
+        raise ValueError(f"{name}: 角色正文不能含 TOML 的三引号")
+    lines = [f"name = {_yaml_quote(name)}", f"description = {_yaml_quote(a.get('description', name))}"]
+    if name in PLAN_SEATS:
+        lines.append('sandbox_mode = "workspace-write"')  # 要写自己的分块；写别处由钩子拦
+    return "\n".join(lines) + f"\ndeveloper_instructions = '''\n{prompt}\n'''\n"
+
+
+def _codex_hook_config() -> dict[str, Any]:
+    # Codex 用会话的工作目录启动钩子，可能在子目录里，所以往上找到仓库根。只登记一个钩子，市长只需信任一次。
+    find = ("import pathlib,runpy,sys;d=pathlib.Path.cwd();"
+            "r=next(p for p in [d,*d.parents] if (p/'scripts/sync_agents.py').is_file());"
+            "sys.argv=['sync_agents.py','--codex-permission-hook'];"
+            "runpy.run_path(str(r/'scripts/sync_agents.py'),run_name='__main__')")
+    calls = "|".join(["spawn_agent", *play_session.CODEX_RESUME])
+    return {"hooks": {"PreToolUse": [{
+        "matcher": f"^(mcp__cs2__.*|Bash|apply_patch|.*({calls}))$",
+        "hooks": [{"type": "command", "command": f'python -S -c "{find}"', "timeout": 20, "statusMessage": "CS2-SeaRoc 派单与权限核对"}],
+    }]}}
+
+
 def _render_claude_agent(name: str, a: dict[str, Any]) -> str:
     desc = a.get("description", name)
     tools = a.get("tools", [])
@@ -295,7 +397,7 @@ def _claude_hook_config() -> dict[str, Any]:
     hook = {
         "type": "command",
         "command": "python",
-        "args": ["${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py", "--claude-permission-hook"],
+        "args": ["-S", "${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py", "--claude-permission-hook"],
         "timeout": 10,
         "onFailure": "block",
     }
@@ -309,7 +411,11 @@ def _claude_hook_config() -> dict[str, Any]:
                 {"matcher": "mcp__cs2__.*", "hooks": [dict(hook)]},
                 {"matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [dict(hook)]},
                 {"matcher": "Bash|PowerShell|WebFetch", "hooks": [dict(hook)]},
-            ]
+                {"matcher": "Monitor|mcp__.*__ctx_(execute|batch).*|mcp__terminal__run_in_terminal", "hooks": [dict(hook)]},  # 也能跑命令的工具
+                {"matcher": "Agent|Task|Workflow|Skill|SendMessage", "hooks": [dict(hook)]},
+            ],
+            # 市长直接输入 /cs2-… 不经过 Skill 工具，在这里锁定。出错不拦，免得市长发不出话。
+            "UserPromptSubmit": [{"hooks": [{k: v for k, v in hook.items() if k != "onFailure"}]}],
         },
     }
 
@@ -324,7 +430,7 @@ def _build_registry(agents: dict[str, dict[str, Any]], skills: list[dict[str, An
             return REPORT_POLICY_DOMAIN
         if n in ("snapshot-analyst", "carto-visual-inspector"):
             return "shell_reader"
-        return "readonly_planner"
+        return "plan_reviewer" if n == PLAN_REVIEWER else "plan_author"
 
     return {
         "schema_version": 2,
@@ -335,6 +441,8 @@ def _build_registry(agents: dict[str, dict[str, Any]], skills: list[dict[str, An
             "game_writer": GAME_WRITER,
             "report_only_writer": REPORT_WRITER,
             "report_write_path": REPORT_WRITE_PATH,
+            "plan_seats": PLAN_SEATS,
+            "plan_write_path": PLAN_WRITE_PATH,
             "shell_users": shell_users,
             "cs2_readonly_users": cs2_non_writer_users,
             "http_bridge_guard_marker": BRIDGE_GUARD_MARKER,
@@ -412,6 +520,38 @@ def _report_target_ok(file_path: str) -> bool:
     if os.name == "nt":
         return str(resolved).casefold() == str(target).casefold()
     return resolved == target
+
+
+def _plan_target_ok(file_path: str, agent: str) -> bool:
+    """只认自己名下的分块、提案卡或审核报告。"""
+    try:
+        target = (ROOT / file_path).resolve().relative_to(ROOT.resolve()).as_posix()
+    except (OSError, ValueError):
+        return False
+    return bool(re.fullmatch(rf"logs/(demo/)?plans/[^/]+\.parts/{re.escape(agent)}\.(json|md)", target))
+
+
+def _plan_command_ok(command: str, agent: str) -> bool:
+    allowed = "|".join(re.escape(c).replace(r"\ ", r"\s+") for c in _plan_commands(agent))
+    text = command.strip()
+    found = re.fullmatch(rf"(nice\s+-n\s+\d+\s+)?python3?(\s+(-B|-X\s*utf8))*\s+scripts/({allowed})(\s.*)?", text)
+    if not found or any(token in text for token in (*SHELL_JOINERS, "$", "{")):  # $ 和花括号能在运行时拼出别的选项
+        return False
+    try:
+        rest = shlex.split(found[5] or "")
+    except ValueError:
+        return False
+    return all(word.split("=", 1)[0] in PLAN_OPTIONS for word in rest if word.startswith("-"))
+
+
+def _codex_seat_writes(command: str, agent: str) -> bool:
+    """Codex 席位的命令会不会写文件。这是协作式边界：认得常见写法，认不出任意代码。"""
+    if CODEX_PYTHON.search(command):
+        return not _plan_command_ok(command, agent)
+    # 引号里的 > 多半是检索式（如 "->"）；交给另一个 shell 执行的引号内容要照看。
+    bare = command if re.search(r"(?i)\s-(c|command)\s", command) else re.sub(r"'[^']*'|\"[^\"]*\"", "''", command)
+    bare = re.sub(r"(?i)[\d*]?>\s*(\$null|/dev/null|nul)\b|\d>&\d", "", bare)
+    return ">" in bare or bool(CODEX_WRITERS.search(command))
 
 
 def _int_literal_value(token: str) -> int | None:
@@ -521,19 +661,34 @@ def _agent_tools(agent_name: str) -> set[str]:
 
 
 def evaluate_claude_hook(
-    payload: dict[str, Any], *, lock_path: Path | None = None, audit_summary: Path | None = None,
+    payload: dict[str, Any], *, lock_path: Path | None = None, audit_summary: Path | None = None, play_state: Path | None = None,
+    codex: bool = False, home: Path | None = None,
 ) -> dict[str, Any] | None:
-    """Evaluate a Claude Code PreToolUse request without executing the tool."""
+    """Evaluate a Claude Code or Codex PreToolUse request without executing the tool."""
     tool = str(payload.get("tool_name") or "")
     tool_input = payload.get("tool_input") or {}
     if not isinstance(tool_input, dict):
         tool_input = {}
     agent_type = str(payload.get("agent_type") or "")
 
+    # 0) 派单：碰过游戏的会话只许派编制内的角色。
+    session = str(payload.get("session_id") or "")
+    if payload.get("hook_event_name") == "UserPromptSubmit":
+        if re.match(rf"\s*/{play_session.SKILLS}", str(payload.get("prompt") or "")):
+            play_session.lock(session, "市长输入 cs2 技能命令", play_state)
+        return None
+    dispatch = play_session.call(tool, tool_input)
+    if dispatch:
+        reason = play_session.refusal(*dispatch, session, tuple(ALL_NAMES), play_state, name=str(tool_input.get("name") or ""),
+                                      transcript=payload.get("transcript_path"), home=home)
+        return _hook_decision("deny", reason) if reason else None
+
     # 1) CS2 MCP tools: source allowlists and role limits apply before the lock check.
     if tool.startswith("mcp__cs2__") or tool.startswith("cs2_"):
         if not tool.startswith("mcp__cs2__") or agent_type not in (GAME_WRITER, *EXPECTED_CS2_NON_WRITER_USERS):
             return _hook_decision("deny", "CS2 MCP tools are denied for Main and non-whitelisted roles")
+        if session:
+            play_session.lock(session, f"{agent_type} 调用 {tool}", play_state)
         raw_tool = _raw_tool(tool)
         read_only = raw_tool in sc.READ_ONLY_TOOLS
         if agent_type != GAME_WRITER:
@@ -573,22 +728,44 @@ def evaluate_claude_hook(
             if _report_target_ok(str(fp)):
                 return _hook_decision("allow", f"redteam-auditor report-only write allowed: {REPORT_WRITE_PATH}")
             return _hook_decision("deny", f"redteam-auditor may only write {REPORT_WRITE_PATH}")
+        if agent_type in PLAN_SEATS:
+            if _plan_target_ok(str(tool_input.get("file_path") or ""), agent_type):
+                return _hook_decision("allow", f"{agent_type} 写自己的方案分块")
+            return _hook_decision("deny", f"{agent_type} 只能写 {PLAN_WRITE_PATH.replace('<agent>', agent_type)}")
         if agent_type in ALL_NAMES:
             return _hook_decision("deny", f"{agent_type} has no file-write permission")
+        return None
+
+    if tool == "apply_patch":  # Codex 的写文件工具，一个补丁可以动多个文件
+        targets = re.findall(r"(?m)^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$", str(tool_input.get("command") or ""))
+        if agent_type == REPORT_WRITER and targets and all(_report_target_ok(t) for t in targets):
+            return None
+        if agent_type in PLAN_SEATS and targets and all(_plan_target_ok(t, agent_type) for t in targets):
+            return None
+        if agent_type in ALL_NAMES:
+            return _hook_decision("deny", f"{agent_type} has no file-write permission here")
         return None
 
     # 3) Shell/HTTP bridge guard. Shell is allowed for local scripts, but any
     #    direct access to the CS2 bridge endpoints is denied for every role;
     #    builder-ops must use whitelisted CS2 MCP tools under its work order.
-    if tool in ("Bash", "PowerShell", "Shell"):
-        cmd = tool_input.get("command") or tool_input.get("script") or ""
+    if tool in ("Bash", "PowerShell", "Shell", "Monitor") or re.search(r"__ctx_(execute|batch)|__run_in_terminal$", tool):
+        cmd = tool_input.get("command") or tool_input.get("script") or tool_input.get("code") or json.dumps(tool_input, ensure_ascii=False)
         if _command_touches_bridge(str(cmd)):
             return _hook_decision(
                 "deny",
                 f"[CS2-BRIDGE-GUARD] direct shell/HTTP access to 127.0.0.1:8642 / localhost:8642 / "
                 f"CS2_BRIDGE_URL is forbidden; use whitelisted CS2 MCP tools via builder-ops work order",
             )
-        if agent_type == REPORT_WRITER:
+        if session and play_session.runs_live(tool_input):
+            play_session.lock(session, "运行联机脚本", play_state)
+        if agent_type in PLAN_SEATS and not codex and not _plan_command_ok(str(cmd), agent_type):
+            return _hook_decision("deny", f"{agent_type} 的命令行只能跑：" + "、".join(f"python scripts/{c}" for c in _plan_commands(agent_type))
+                                  + "；不接管道、重定向和变量，选项只认 --plan --plans --snapshot --phase --phases --agent --part --base --approval --ids")
+        if agent_type in PLAN_SEATS and codex and _codex_seat_writes(str(cmd), agent_type):
+            return _hook_decision("deny", f"{agent_type} 的命令行只能读文件和跑离线校验，不能重定向或写文件；分块和提案卡用 apply_patch 写 "
+                                  + PLAN_WRITE_PATH.replace("<agent>", agent_type))
+        if agent_type == REPORT_WRITER and not codex:  # Codex 没有单独的读文件工具，只能用命令行读
             return _hook_decision("deny", "redteam-auditor has no shell permission")
         return None
     if tool in ("WebFetch", "WebFetchTool", "web_fetch"):
@@ -605,16 +782,18 @@ def evaluate_claude_hook(
     return None
 
 
-def run_claude_hook() -> int:
+def run_claude_hook(codex: bool = False) -> int:
     try:
         payload = json.loads(sys.stdin.read())
         if not isinstance(payload, dict):
             raise ValueError("hook payload must be a JSON object")
-        decision = evaluate_claude_hook(payload)
+        decision = evaluate_claude_hook(payload, codex=codex)
     except Exception as exc:  # fail closed on malformed hook input
         decision = _hook_decision("deny", f"CS2-SeaRoc permission hook failed closed: {exc}")
+    if codex and decision and decision["hookSpecificOutput"]["permissionDecision"] == "allow":
+        decision = None  # Codex 只认拒绝；放行就什么都不输出，照常走它自己的审批
     if decision is not None:
-        sys.stdout.write(json.dumps(decision, ensure_ascii=False) + "\n")
+        sys.stdout.write(json.dumps(decision, ensure_ascii=codex) + "\n")
     return 0
 
 
@@ -629,7 +808,7 @@ def build(write: bool = True) -> dict:
     agents: dict[str, dict[str, Any]] = {}
     errors: list[str] = []
 
-    # Fixed 19-seat source check (no add/remove/rename outside approved taxonomy).
+    # Fixed seat source check (no add/remove/rename outside approved taxonomy).
     actual_agent_files = {p.stem for p in AGENTS_DIR.glob("*.md") if p.name != "CONTRACT.md"}
     if actual_agent_files != set(ALL_NAMES):
         missing_files = sorted(set(ALL_NAMES) - actual_agent_files)
@@ -680,11 +859,11 @@ def build(write: bool = True) -> dict:
         if "Bash" not in b["tools"] or "mcp__cs2__*" not in b["tools"]:
             errors.append("builder-ops must have Bash and mcp__cs2__*")
 
-    report_writers = sorted(n for n, a in agents.items() if n not in writers and a["has_write_tools"])
+    report_writers = sorted(n for n, a in agents.items() if n not in writers and n not in PLAN_SEATS and a["has_write_tools"])
     if report_writers != [REPORT_WRITER]:
         errors.append(f"report writer isolation violated: report_writers={report_writers} (expected ['{REPORT_WRITER}'])")
     for n, a in agents.items():
-        if n not in writers and n not in report_writers and a["has_write_tools"]:
+        if n not in writers and n not in report_writers and n not in PLAN_SEATS and a["has_write_tools"]:
             errors.append(f"{n}: unexpected write tools {sorted(set(a['tools']) & WRITE_TOOLS)}")
     if "redteam-auditor" in agents:
         rt = agents["redteam-auditor"]
@@ -703,7 +882,10 @@ def build(write: bool = True) -> dict:
         if REPORT_WRITE_PATH not in rt["prompt"]:
             errors.append("redteam-auditor prompt must mention report-only write path")
 
-    shell_users = sorted(n for n, a in agents.items() if a["has_shell_tool"])
+    if PLAN_REVIEWER in agents and set(agents[PLAN_REVIEWER]["tools"]) != PLANNER_TOOLS:
+        errors.append(f"{PLAN_REVIEWER} tools mismatch: {sorted(set(agents[PLAN_REVIEWER]['tools']) ^ PLANNER_TOOLS)}")
+
+    shell_users = sorted(n for n, a in agents.items() if a["has_shell_tool"] and n not in PLAN_SEATS)
     if shell_users != EXPECTED_SHELL_USERS:
         errors.append(f"shell users mismatch: shell_users={shell_users} expected={EXPECTED_SHELL_USERS}")
 
@@ -749,8 +931,7 @@ def build(write: bool = True) -> dict:
     book_owners: dict[str, str] = {}
     for n in PLANNER_NAMES:
         if n in agents:
-            bad = [t for t in agents[n].get("tools", [])
-                   if t in WRITE_TOOLS or t in SHELL_TOOLS or t.startswith("mcp__cs2__")]
+            bad = [t for t in agents[n].get("tools", []) if t.startswith("mcp__cs2__")]
             if bad:
                 errors.append(f"{n}: planner holds forbidden tools {bad}")
             extra = sorted(set(agents[n].get("tools", [])) - PLANNER_TOOLS)
@@ -865,6 +1046,9 @@ def build(write: bool = True) -> dict:
     for name, a in agents.items():
         expected[f".claude/agents/{name}.md"] = _render_claude_agent(name, a).encode("utf-8")
         expected[f".opencode/agents/{name}.md"] = _render_opencode_agent(name, a).encode("utf-8")
+        expected[f".codex/agents/{name}.toml"] = _render_codex_agent(name, a).encode("utf-8")
+    expected[f".opencode/agents/{OPENCODE_DIRECTOR}.md"] = _render_opencode_director().encode("utf-8")
+    expected[".codex/hooks.json"] = (json.dumps(_codex_hook_config(), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     oc_cfg = _build_opencode_config(agents)
     expected["opencode.jsonc"] = (json.dumps(oc_cfg, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     claude_settings = _claude_hook_config()
@@ -903,10 +1087,11 @@ def build(write: bool = True) -> dict:
                 errors.append(f"failed to write {rel}: {exc}")
 
     # --- Full parity check for all generated artifacts (also in --check mode). ---
-    expected_agent_names = {f"{n}.md" for n in ALL_NAMES}
-    for target_dir in (CLAUDE_AGENTS, OPENCODE_AGENTS):
+    seats = {f"{n}.md" for n in ALL_NAMES}
+    for target_dir, expected_agent_names in ((CLAUDE_AGENTS, seats), (OPENCODE_AGENTS, seats | {f"{OPENCODE_DIRECTOR}.md"}),
+                                             (CODEX_AGENTS, {f"{n}.toml" for n in ALL_NAMES})):
         if target_dir.is_dir():
-            actual_names = {p.name for p in target_dir.glob("*.md")}
+            actual_names = {p.name for p in target_dir.iterdir() if p.suffix in (".md", ".toml")}
             if actual_names != expected_agent_names:
                 errors.append(f"generated agent file set mismatch in {target_dir.relative_to(ROOT)}: "
                               f"missing={sorted(expected_agent_names - actual_names)} "
@@ -998,6 +1183,7 @@ def build(write: bool = True) -> dict:
         "agents": len(agents),
         "writers": writers,
         "report_writers": report_writers,
+        "plan_seats": PLAN_SEATS,
         "cs2_non_writer_users": cs2_users,
         "shell_users": shell_users,
         "planners": len(PLANNER_NAMES),
@@ -1010,6 +1196,8 @@ def build(write: bool = True) -> dict:
             "claude_settings": str(CLAUDE_SETTINGS),
             "opencode_agents": str(OPENCODE_AGENTS),
             "opencode_jsonc": str(OPENCODE_JSONC),
+            "codex_agents": str(CODEX_AGENTS),
+            "codex_hooks": str(CODEX_HOOKS),
             "claude_skills": str(CLAUDE_SKILLS),
             "opencode_skills": str(OPENCODE_SKILLS),
             "agents_skills": str(AGENTS_SKILLS),
@@ -1024,9 +1212,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check", action="store_true", help="只校验，不写配置（全量计算并逐字节比对生成物）")
     ap.add_argument("--out", "-o", default=None)
     ap.add_argument("--claude-permission-hook", action="store_true", help="Claude Code PreToolUse 权限守卫（从 stdin 读 JSON）")
+    ap.add_argument("--codex-permission-hook", action="store_true", help="Codex PreToolUse 权限守卫（从 stdin 读 JSON）")
     args = ap.parse_args(argv)
-    if args.claude_permission_hook:
-        return run_claude_hook()
+    if args.claude_permission_hook or args.codex_permission_hook:
+        return run_claude_hook(codex=args.codex_permission_hook)
     res = build(write=not args.check)
     text = json.dumps(res, ensure_ascii=False)
     if args.out:

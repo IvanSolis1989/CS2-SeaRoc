@@ -22,14 +22,14 @@
 | `statistics` / `statistics_crime_rate` | `CrimeRate` 当前值 + `values[]` 时间序列，source_direct | 仅城市级，无犯罪类型/空间分解/照明弹性；缺失 `UNOBSERVABLE_MANUAL_CHECK` | 犯罪趋势与 `LOW_WELLBEING_CRIME_LINK` 触发 |
 | `services`（`cs2_city_services`） | 仅 electricity/water/garbage.accumulationRate 等聚合流 | **不含** fire/police/healthcare 覆盖、容量、建筑数或响应状态；不得伪报 100% 覆盖 | 不自造服务覆盖；覆盖改用站点坐标 + 工具 T4/人工面板 |
 | `service_budgets`（严格数组） | `services[{name,budgetPercent,efficiencyPercent,estimatedUpkeep,buildings}]` | 无逐站车辆/人员/响应时间 | 核警察/消防/医疗预算百分比、效率、维护费 |
-| `buildings` | `prefab/isSubBuilding/position{x,z}` + 逐实体可查部分租户摘要 | 站点容量、实际覆盖、避难容量、入住/岗位总数盲；消防/警察站不由 `source_contract` 自动归类 | 判别住宅/学校/医院等受体与诊所/医院/公园；站点坐标需显式标注或人工面板核对 |
+| `buildings` | `prefab/isSubBuilding/position{x,z}` + 逐实体可查部分租户摘要 | 站点容量、实际覆盖、避难容量、入住/岗位总数盲；消防、警局、医院、诊所和垃圾设施由 `source_contract` 按预制体名归类（清单截断时不归） | 判别住宅/学校/医院等受体与诊所/医院/公园；站点归类和直线覆盖须对照画面与服务面板 |
 | `roads` / `road_graph` / `traffic` / `vehicles` | 路网拓扑/路口属性、flowPercent/volume/bottlenecks/worstRoads、车辆计数/车型/queueHeads/deadlocks | 无 v/c、排队米数、车道数、限速、逐车 OD、事故清单、应急车辆派遣/优先/到达时间字段 | 查瓶颈、死锁、割点/割边与应急通道冗余；事故查面板 |
 | `notifications` / `state` / `city_overview` / `labor` | 通知类型/优先级/位置/目标；模拟暂停/速度；平均幸福/健康、失业、无家可归 | 无专属灾害响应日志/福祉因子分项；通知不等于完整事件记录 | 事件线索 + 人工查 Event Journal/福祉面板（08/09 主责） |
 | 游戏信息视图（人工） | Police：警力覆盖/犯罪概率/监狱可用；Fire & Rescue：覆盖/火险/瞭望塔范围；Disaster Control：避难可用/覆盖/受损建筑；Healthcare：覆盖/救护车；Administration：福利覆盖/福祉 | 面板绿红为实时综合结果，快照无法复制 | 所有“实际覆盖/容量/到达/避难可用”结论须人工面板/截图留证 |
 
 - **服务预算机制（方向性，版本敏感）**：服务预算可在 50%–150% 调整，降低预算会降低效率/容量与覆盖范围、提高预算改善服务（旧 Wiki 的精确效率百分比映射属版本敏感旧快照，不作为规则；以当前游戏面板为准，口径与 06 分册 §1/§2 对齐）。[机制: cities2-kb:Services][06 分册]
 - **工具 T4 常量速查**：`SCHOOL_RADIUS`（`audit_city_systems.py`）=fire/police/healthcare 1500 m、clinic 300 m（取自 `RULES_M`）、garbage 1200 m；`RULES_M`（`check_service_coverage.py`）=clinic 300 m、hospital 1000 m、小/社区/区级公园 300/500/1000 m、小学/中学 500/1000 m；`POLLUTION_BUFFER`/`NOISE_BUFFER` 见 §3.2。两套半径口径不同：前者为应急宽覆盖/服务点可达，后者为生活圈步行覆盖初筛，不得互相替代。圈层对照（标准参考，GB 50180-2018 附录 C）：诊所 300 m 对应五分钟生活圈的社区卫生服务站；十五分钟生活圈的卫生服务中心、门诊部为不宜大于 1000 m。[工具: audit_city_systems.py / check_service_coverage.py]
-- **工具触发链**：人工或旧诊断数据显式给出 `services` 站点坐标时，`audit_city_systems.py` 可按服务半径初筛住宅及学校、医院的超距，输出 `EMERGENCY_SERVICE_COVERAGE_GAP`。正式快照的 `services` 没有这组站点坐标，须查游戏服务面板和路网可达，缺告警时保持覆盖待验证。福祉因子告警也仅用于定位原因。[工具: audit_city_systems.py / city_growth_check.py]
+- **工具触发链**：`audit_city_systems.py` 从完整建筑清单认出消防、警局、医院和诊所（人工或旧诊断数据仍可显式给 `services` 坐标），按服务半径初筛住宅及学校、医院的超距，每类设施合并成一条 `EMERGENCY_SERVICE_COVERAGE_GAP`。看到后先到服务视图和路网核可达再补点，没报也不等于道路可达、容量够。福祉因子告警也仅用于定位原因。[工具: audit_city_systems.py / city_growth_check.py]
 
 ### 1.2 警察/犯罪/行政链路
 
@@ -90,7 +90,7 @@
 | clinic | 300 | 37.5 | 住宅 | 与 08 生活圈诊所同一半径，脚本直接取 `RULES_M` 的值 |
 | garbage | 1200 | 150 | 住宅 | 07 主责清运/处理覆盖；13 只共用敏感受体避让接口，不重复计分 |
 
-- 覆盖判定：`audit_city_systems.py` 仅在显式提供 `services` 站点坐标/半径时计算 `EMERGENCY_SERVICE_COVERAGE_GAP`；缺有效站点坐标的服务直接跳过，不得把零告警当成有覆盖；站点直距为几何代理，不代表实际道路行驶时间/容量/出警可达；几何盲区与接近阈值的敏感设施须人工查信息视图/截图。[工具: audit_city_systems.py][人工接管]
+- 覆盖判定：`EMERGENCY_SERVICE_COVERAGE_GAP`（medium）按建筑清单里的站点直线距离算；一座都认不出时报全城未覆盖，挂已毁图标的站点不计。出现 `EMERGENCY_COVERAGE_UNCHECKED`（清单缺失或截断、已毁对象对不上号）时是没有查全，补采或看服务视图，不得把零告警当成有覆盖；站点直距为几何代理，不代表实际道路行驶时间/容量/出警可达；几何盲区与接近阈值的敏感设施须人工查信息视图/截图。[工具: audit_city_systems.py][人工接管]
 - 补点顺序：优先住宅集群中的学校/医院与边缘、低洼、滨水、工业交界片区；消防站/警察局放在主次干路或应急通道可达处，避免支路尽端、单行陷阱与拥堵瓶颈；补点后复测 coverage + `traffic`/`road_graph` + 服务面板。[工具: T4][机制: 本手册 01/15]
 - **直线半径不跨屏障**：1500 m（187.5 格）范围内若隔着高速路、快速路、铁路干线或较大河流，又没有就近通道，按未覆盖处理，在屏障另一侧补点。脚本不识别屏障，用 `road_graph` 和画面核；实际路程通常是直线的 1.3–1.5 倍，明显超过时先查断路和单行绕行。[标准参考: GB 51080-2015 4.1.3; 建标 152-2017 第十四条条文说明]
 - **热点片区留第二座站**：高需求片区按“一座站的车全部外出时，另一座站仍能到”核消防和急救；低需求边缘片区保证一座站能到即可。先加车库和车辆，仍不够再加站；可用车数看建筑面板。只按单重覆盖选址会忽略车辆被占用的情况，但系统不拥挤时未必需要双重覆盖。[论文: Bélanger 2015 CIRRELT 工作论文]
@@ -137,7 +137,8 @@
 - **消防与总规同图**：片区总规在分区前标出消防站址、危险源隔离带和两个方向的消防通路；已建片区查出消防缺口就列入补建清单，不等起火后加站。[标准参考: 消防法（2021修正）第八条]
 - **修路先通后断**：拆除、改线或替换消防站、医院、警察局的出车路前，先建好并接通替代路；工单写明受影响站点和施工期通路。法条要求的是事先通知消防救援机构，先通后断是按游戏施工顺序转写。[标准参考: 消防法（2021修正）第二十九条][项目口径]
 - **先补最远、最堵的片区**：优化消防先压缩晚到的尾段，再看全城平均，同时靠消防监督减少起火。荷兰 2018–2022 年 15576 起建筑火灾中，响应每多 1 分钟，严重损失（含全损）概率平均约增加 1 个百分点，全损概率在约 10 分钟后上升更快；这是观察性结果，分钟数不换算成格数或游戏时限。[论文: Montagna 2025 Fire Saf J]
-- **响应链路监测**：消防覆盖用 fire 187.5 格 T4 + 服务面板火险/覆盖视图 + 路网 `traffic` 瓶颈/`vehicles` deadlocks；`city_growth_check` 的 FireSafety/Fire 负分 < -0.3 触发 P1 消防亏缺提示；实际出警时间无字段，灾后/火后人工复盘。[工具: audit_city_systems.py / city_growth_check.py][人工接管]
+- **响应链路监测**：消防覆盖用 fire 187.5 格 T4 + 服务面板火险/覆盖视图 + 路网 `traffic` 瓶颈/`vehicles` deadlocks；`city_growth_check` 在兼容输入中按 FireSafety/Fire 负分 < -0.3 出 P1 消防亏缺提示（桥读数见 08 §1.3）；实际出警时间无字段，灾后/火后人工复盘。[工具: audit_city_systems.py / city_growth_check.py][人工接管]
+- **拘留、监狱和消防车占用**：`JAIL_FULL`（拘留占满，补警局或监狱）、`PRISON_MISSING`（有囚犯而没有监狱；有一人即提示，初值，待市长确认）、`PRISON_FULL`（扩建）、`FIRE_ENGINES_ALL_OUT`（消防车全出勤，补站或加车）都是 medium，单次读数，动工前复采。safety 分区没对表时结论里会注明。`SAFETY_CAPACITY_UNCHECKED` 是读数缺了没查；`FIRE_HAZARD_NOT_JUDGED` 只报全城平均火险，没有阈值，看消防视图；林业在采而没有瞭望塔时提示 `WATCHTOWER_MISSING`。[工具: city_facts.py]
 - **消防供水/车道概念**：CS2 无消防供水与消防车道的工程/构造字段；只保留“市政生命线多源冗余（07）+ 路网成环少尽端（01/15）”概念，工程参数全部排除。[机制: 本手册 07/01][理念参考]
 
 ### 3.5 同一热点的风险、响应和可达性

@@ -26,6 +26,11 @@ description: 全城只读体检：一键采集/校验/全套体检/时序前馈/
 7. 唤醒 carto-visual-inspector 生成 2D 审计图到 `logs/maps/`，再刷新 `logs/dashboard.html`（`render_dashboard.py` 即使仅画像 profile-only 也必须显式完整 `--save-id`/`--run-id`/`--synthetic`/`--revision`，不得省略 `run_id`）；刷新前核对 summary/map_receipt/decisions 属于当前 `save_id`/`run_id`/`synthetic` 且与当前 `revision` 一致；时序行须身份完整且同 `save_id`+`synthetic`+当前 `revision`，缺省保留多 run 历史参与斜率、显式 `--run-id` 仅作 forecast 单 run 切片。**economy_mode 画像按 `save_id`+`synthetic` 持久，跨 run/revision 复用不得因 `profile.run_id` 或 `profile.revision` 与当前不同而失效/阻断。**
 8. 主控只读总索引与图，向用户汇报（把严重问题分成可补、可治堵、暂缓、补不了四类，附原因和位置；`gap_fill_allowed`、`traffic_fix_allowed` 不是批准，也不放行划区）：模式、问题总数/严重度、Top5、盲区（`UNOBSERVABLE_MANUAL_CHECK` + 人工面板提示）、已人工确认指标清单（`manual_confirmed_metrics` 及面板证据）、建议唤醒的规划局。
 
+## 告警图标和读数提醒
+- 游戏挂的告警图标按类别合并成 `GAME_ICON_*`，带数量、对象和位置：缺电 `NO_POWER`、缺水或污水不通 `NO_WATER` 为 high，其余（毁损、未接线、污染、缺接入、缺燃料、买原料运费过高、缺客户等）为 medium，认不出的归 `GAME_ICON_OTHER`。照结论里的处置做，位置不全时到画面里点开图标核对；升级中不算，红灯和垃圾读数已经报过的不重复列。
+- `GAME_ICONS_UNCHECKED` 是快照没有图标清单；`CITY_READINGS_UNCHECKED` 点名哪些读数缺了。两者都是没有检查，不是没问题。
+- 这类结论和各分册的新提醒不解除盲区、不放行施工。注明“分区未对表”的读数，动工前到面板核一遍。指标为 null 也是没查过，不按 0 汇报。
+
 ## TIA 施工前判定（体检不替代门禁）
 - 体检/审计只提供证据，不替代施工前 `tia_admission` 判定。
 - 对口规划局先判 TIA 适用性。所有适用方案须逐路口取得同口径的人工 v/c 证据且 ≤0.85，拿不到时用市长签字的路口通畅核实。含高密住宅才核 ≤2 完整街坊及 10% 警戒、15% 上限，零人口按项目初始上限。缺所需证据或超限即 DENY；事后搬家潮告警独立。

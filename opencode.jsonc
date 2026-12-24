@@ -121,6 +121,221 @@
       "action": "webfetch",
       "resource": "*8000 + 642*",
       "effect": "deny"
+    },
+    {
+      "action": "subagent",
+      "resource": "builder-ops",
+      "effect": "deny"
+    },
+    {
+      "action": "subagent",
+      "resource": "snapshot-analyst",
+      "effect": "deny"
+    },
+    {
+      "action": "subagent",
+      "resource": "carto-visual-inspector",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "cs2-*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/capture_snapshot.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\capture_snapshot.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* capture_snapshot.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/plan_executor.py* observe*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\plan_executor.py* observe*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* plan_executor.py* observe*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/plan_executor.py* run*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\plan_executor.py* run*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* plan_executor.py* run*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/plan_executor.py* verify*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\plan_executor.py* verify*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* plan_executor.py* verify*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/build_campaign.py* run*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\build_campaign.py* run*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* build_campaign.py* run*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/rollback_slots.py* rebind*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\rollback_slots.py* rebind*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* rollback_slots.py* rebind*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/rollback_slots.py* resolve*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\rollback_slots.py* resolve*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* rollback_slots.py* resolve*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/rollback_slots.py* restore*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\rollback_slots.py* restore*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* rollback_slots.py* restore*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/rollback_slots.py* save*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\rollback_slots.py* save*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* rollback_slots.py* save*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/rollback_slots.py* wait*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\rollback_slots.py* wait*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* rollback_slots.py* wait*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/bridge_guard.py* --execute*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\bridge_guard.py* --execute*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* bridge_guard.py* --execute*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/junction_review.py* sample*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\junction_review.py* sample*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* junction_review.py* sample*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/find_buildable_zone.py* --review-live*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\find_buildable_zone.py* --review-live*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* find_buildable_zone.py* --review-live*",
+      "effect": "deny"
     }
   ],
   "agents": {
@@ -240,6 +455,221 @@
         {
           "action": "webfetch",
           "resource": "*8000 + 642*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "builder-ops",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "snapshot-analyst",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "carto-visual-inspector",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "cs2-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* find_buildable_zone.py* --review-live*",
           "effect": "deny"
         }
       ]
@@ -361,6 +791,221 @@
           "action": "webfetch",
           "resource": "*8000 + 642*",
           "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "builder-ops",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "snapshot-analyst",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "carto-visual-inspector",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "cs2-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
         }
       ]
     },
@@ -480,6 +1125,221 @@
           "action": "webfetch",
           "resource": "*8000 + 642*",
           "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "builder-ops",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "snapshot-analyst",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "carto-visual-inspector",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "cs2-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
         }
       ]
     },
@@ -598,6 +1458,221 @@
         {
           "action": "webfetch",
           "resource": "*8000 + 642*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "builder-ops",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "snapshot-analyst",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "carto-visual-inspector",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "cs2-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* find_buildable_zone.py* --review-live*",
           "effect": "deny"
         }
       ]
@@ -719,6 +1794,221 @@
           "action": "webfetch",
           "resource": "*8000 + 642*",
           "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "builder-ops",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "snapshot-analyst",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "carto-visual-inspector",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "cs2-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
         }
       ]
     },
@@ -838,6 +2128,221 @@
         {
           "action": "webfetch",
           "resource": "*8000 + 642*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "builder-ops",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "snapshot-analyst",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "carto-visual-inspector",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "cs2-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* find_buildable_zone.py* --review-live*",
           "effect": "deny"
         }
       ]
@@ -959,6 +2464,221 @@
           "action": "webfetch",
           "resource": "*8000 + 642*",
           "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "builder-ops",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "snapshot-analyst",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "carto-visual-inspector",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "cs2-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
         }
       ]
     },
@@ -1078,6 +2798,221 @@
         {
           "action": "webfetch",
           "resource": "*8000 + 642*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "builder-ops",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "snapshot-analyst",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "carto-visual-inspector",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "cs2-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* find_buildable_zone.py* --review-live*",
           "effect": "deny"
         }
       ]
@@ -1199,6 +3134,221 @@
           "action": "webfetch",
           "resource": "*8000 + 642*",
           "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "builder-ops",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "snapshot-analyst",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "carto-visual-inspector",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "cs2-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
         }
       ]
     },
@@ -1318,6 +3468,221 @@
         {
           "action": "webfetch",
           "resource": "*8000 + 642*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "builder-ops",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "snapshot-analyst",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "carto-visual-inspector",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "cs2-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* find_buildable_zone.py* --review-live*",
           "effect": "deny"
         }
       ]
@@ -1439,6 +3804,221 @@
           "action": "webfetch",
           "resource": "*8000 + 642*",
           "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "builder-ops",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "snapshot-analyst",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "carto-visual-inspector",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "cs2-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
         }
       ]
     },
@@ -1559,6 +4139,221 @@
           "action": "webfetch",
           "resource": "*8000 + 642*",
           "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "builder-ops",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "snapshot-analyst",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "carto-visual-inspector",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "cs2-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* rebind*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* resolve*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* restore*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* save*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
         }
       ]
     },
@@ -1639,6 +4434,136 @@
           "action": "glob",
           "resource": "*",
           "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/road-network-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/road-network-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/road-network-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/road-network-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "*;*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*&*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*|*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*<*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*>*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*`*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$(*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\n*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*--out*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* -o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\\-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* --o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*{*",
+          "effect": "deny"
         },
         {
           "action": "cities2-kb_search_encyclopedia",
@@ -1736,6 +4661,136 @@
           "effect": "allow"
         },
         {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/transit-rail-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/transit-rail-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/transit-rail-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/transit-rail-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "*;*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*&*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*|*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*<*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*>*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*`*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$(*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\n*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*--out*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* -o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\\-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* --o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*{*",
+          "effect": "deny"
+        },
+        {
           "action": "cities2-kb_search_encyclopedia",
           "resource": "*",
           "effect": "allow"
@@ -1829,6 +4884,136 @@
           "action": "glob",
           "resource": "*",
           "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/active-parking-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/active-parking-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/active-parking-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/active-parking-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "*;*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*&*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*|*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*<*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*>*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*`*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$(*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\n*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*--out*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* -o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\\-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* --o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*{*",
+          "effect": "deny"
         },
         {
           "action": "cities2-kb_search_encyclopedia",
@@ -1926,6 +5111,136 @@
           "effect": "allow"
         },
         {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/freight-logistics-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/freight-logistics-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/freight-logistics-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/freight-logistics-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "*;*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*&*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*|*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*<*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*>*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*`*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$(*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\n*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*--out*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* -o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\\-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* --o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*{*",
+          "effect": "deny"
+        },
+        {
           "action": "cities2-kb_search_encyclopedia",
           "resource": "*",
           "effect": "allow"
@@ -2019,6 +5334,136 @@
           "action": "glob",
           "resource": "*",
           "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/landuse-housing-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/landuse-housing-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/landuse-housing-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/landuse-housing-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "*;*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*&*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*|*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*<*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*>*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*`*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$(*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\n*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*--out*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* -o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\\-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* --o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*{*",
+          "effect": "deny"
         },
         {
           "action": "cities2-kb_search_encyclopedia",
@@ -2116,6 +5561,136 @@
           "effect": "allow"
         },
         {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/economy-fiscal-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/economy-fiscal-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/economy-fiscal-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/economy-fiscal-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "*;*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*&*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*|*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*<*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*>*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*`*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$(*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\n*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*--out*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* -o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\\-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* --o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*{*",
+          "effect": "deny"
+        },
+        {
           "action": "cities2-kb_search_encyclopedia",
           "resource": "*",
           "effect": "allow"
@@ -2209,6 +5784,136 @@
           "action": "glob",
           "resource": "*",
           "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/utilities-grid-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/utilities-grid-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/utilities-grid-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/utilities-grid-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "*;*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*&*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*|*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*<*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*>*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*`*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$(*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\n*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*--out*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* -o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\\-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* --o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*{*",
+          "effect": "deny"
         },
         {
           "action": "cities2-kb_search_encyclopedia",
@@ -2306,6 +6011,136 @@
           "effect": "allow"
         },
         {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/public-services-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/public-services-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/public-services-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/public-services-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "*;*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*&*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*|*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*<*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*>*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*`*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$(*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\n*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*--out*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* -o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\\-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* --o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*{*",
+          "effect": "deny"
+        },
+        {
           "action": "cities2-kb_search_encyclopedia",
           "resource": "*",
           "effect": "allow"
@@ -2399,6 +6234,136 @@
           "action": "glob",
           "resource": "*",
           "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/eco-resilience-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/eco-resilience-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/eco-resilience-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/eco-resilience-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "*;*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*&*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*|*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*<*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*>*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*`*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$(*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\n*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*--out*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* -o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\\-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* --o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*{*",
+          "effect": "deny"
         },
         {
           "action": "cities2-kb_search_encyclopedia",
@@ -2496,6 +6461,136 @@
           "effect": "allow"
         },
         {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/urban-design-perf-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/urban-design-perf-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/urban-design-perf-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/urban-design-perf-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "*;*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*&*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*|*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*<*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*>*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*`*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$(*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\n*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*--out*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* -o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\\-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* --o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*{*",
+          "effect": "deny"
+        },
+        {
           "action": "cities2-kb_search_encyclopedia",
           "resource": "*",
           "effect": "allow"
@@ -2589,6 +6684,136 @@
           "action": "glob",
           "resource": "*",
           "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/industry-resources-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/industry-resources-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/industry-resources-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/industry-resources-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "*;*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*&*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*|*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*<*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*>*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*`*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$(*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\n*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*--out*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* -o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\\-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* --o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*{*",
+          "effect": "deny"
         },
         {
           "action": "cities2-kb_search_encyclopedia",
@@ -2686,6 +6911,136 @@
           "effect": "allow"
         },
         {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/tourism-leisure-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/tourism-leisure-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/tourism-leisure-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/tourism-leisure-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "*;*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*&*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*|*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*<*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*>*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*`*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$(*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\n*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*--out*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* -o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\\-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* --o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*{*",
+          "effect": "deny"
+        },
+        {
           "action": "cities2-kb_search_encyclopedia",
           "resource": "*",
           "effect": "allow"
@@ -2779,6 +7134,136 @@
           "action": "glob",
           "resource": "*",
           "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/public-safety-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/public-safety-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/public-safety-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/public-safety-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "*;*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*&*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*|*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*<*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*>*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*`*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$(*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\n*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*--out*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* -o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\\-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* --o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*{*",
+          "effect": "deny"
         },
         {
           "action": "cities2-kb_search_encyclopedia",
@@ -2876,6 +7361,136 @@
           "effect": "allow"
         },
         {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/aviation-maritime-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/aviation-maritime-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/aviation-maritime-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/aviation-maritime-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "*;*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*&*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*|*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*<*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*>*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*`*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$(*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\n*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*--out*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* -o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\\-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* --o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*{*",
+          "effect": "deny"
+        },
+        {
           "action": "cities2-kb_search_encyclopedia",
           "resource": "*",
           "effect": "allow"
@@ -2969,6 +7584,136 @@
           "action": "glob",
           "resource": "*",
           "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/traffic-control-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/traffic-control-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/traffic-control-agent.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/traffic-control-agent.md",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "*;*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*&*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*|*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*<*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*>*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*`*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$(*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\n*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*--out*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* -o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\\-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* --o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*{*",
+          "effect": "deny"
         },
         {
           "action": "cities2-kb_search_encyclopedia",
@@ -3794,6 +8539,271 @@
           "action": "edit",
           "resource": "logs/manual-audit-report.md",
           "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_search_encyclopedia",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_get_encyclopedia_entry",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "cities2-kb_source_status",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "plan-reviewer": {
+      "mode": "subagent",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*127.0.0.1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*127.1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*[::1]*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*::1*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*localhost*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*CS2_BRIDGE_URL*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*cs2_bridge_url*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8642*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*str(8642)*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8000+642*",
+          "effect": "deny"
+        },
+        {
+          "action": "webfetch",
+          "resource": "*8000 + 642*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/plan-reviewer.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/plans/*.parts/plan-reviewer.md",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/plan-reviewer.json",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "logs/demo/plans/*.parts/plan-reviewer.md",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py brief *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/plan_parts.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/city_plan.py validate *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/city_plan.py validate *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/city_plan.py compare *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/city_plan.py compare *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/city_plan.py check-built *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/city_plan.py check-built *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "python scripts/consultation.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "nice -n 19 python scripts/consultation.py check *",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "*;*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*&*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*|*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*<*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*>*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*`*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$(*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\n*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*--out*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* -o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'-o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\\-*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* --o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*\"--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*'--o*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*$*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*{*",
+          "effect": "deny"
         },
         {
           "action": "cities2-kb_search_encyclopedia",

@@ -1,0 +1,352 @@
+"""总规分块：归属、撞车、开工、指纹、节点、zone_fill 避让和问题分发。"""
+from __future__ import annotations
+
+import copy
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import city_plan  # noqa: E402
+import plan_parts as pp  # noqa: E402
+from test_city_plan import sample, snapshot  # noqa: E402
+
+SCHOOL = {"id": "F1", "phase": 1, "service": "education", "place": "free", "prefab": "ElementarySchool01",
+          "x": 240.0, "z": 72.0, "rotation": 180}
+HOUSE = {"prefab": "EU_ResidentialLow01_L1_2x2", "kind": "residential", "position": {"x": 100.0, "z": 40.0},
+         "facingDegrees": 0, "lotMeters": {"width": 16, "depth": 16}}
+FILL = {"id": "R", "phase": 2, "zone": "EU Residential Low", "density": "low", "rect": [0, -80, 480, 160]}
+
+
+class PlanPartsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.path = self.root / "plans" / "p.json"
+        self.path.parent.mkdir()
+        example = sample()
+        node = lambda i, x, z: {"id": i, "x": x, "z": z}
+        link = lambda i, phase, net, prefab, a, b: {"id": i, "phase": phase, "net": net, "prefab": prefab, "from": a, "to": b}
+        self.plan = {**{k: example[k] for k in ("schema_version", "save_id", "synthetic", "run_id", "revision", "prefabs")},
+                     "proposal_id": "p", "phases": [{"no": 1}, {"no": 2}],
+                     "nodes": [node("N1", 0, 0), node("N2", 480, 0), node("N3", 0, 320), node("N4", 480, 320), node("N5", 800, 0)],
+                     "links": [link("L1", 1, "road", "Large Road", "N1", "N2"), link("L2", 2, "road", "Small Road", "N3", "N4"),
+                               link("T1", 2, "track", "Twoway Subway Track", "N2", "N5")],
+                     "grids": [], "facilities": [dict(SCHOOL)], "transit": [], "districts": [],
+                     "zones": [{"id": "Z1", "phase": 1, "zone": "EU Residential Low", "density": "low", "rect": [320, 16, 400, 64]}],
+                     "reserves": [{"id": "G1", "kind": "green", "polygon": [[0, -80], [80, -80], [80, -16], [0, -16]]}]}
+        self.plan["prefabs"]["Twoway Subway Track"] = {"network": {"width": 8, "maxSlope": 0.08}}
+        self.snapshot = {**snapshot(depth=lambda x, z: 5.0 if x > 440 else 0.0), "buildings": {"buildings": [HOUSE]}}
+
+    def part(self, **body) -> dict:
+        return {"base_sha256": city_plan.plan_sha256(self.plan), **body}
+
+    def refused(self, **parts) -> str:
+        parts = {name.replace("_", "-") + "-agent": body for name, body in parts.items()}
+        return "\n".join(r["message"] for r in pp.assemble(self.plan, parts, self.path, self.snapshot)[3])
+
+    def start_phase_one(self) -> None:
+        folder = self.root / "work-orders"
+        folder.mkdir()
+        steps = [{"source": "L1", "route": "/build/road/connect", "state": "ok"}]
+        (folder / "p-p1.json").write_text(json.dumps({"steps": steps}), encoding="utf-8")
+
+    def test_junctions_belong_to_traffic_and_widens_to_road(self):
+        control = {"id": "J1", "phase": 2, "at": [0, 0], "mode": "nolights"}
+        wider = {"id": "W1", "phase": 2, "at": [0, 0], "bearing": 90, "prefab": "Large Road Asymmetric", "length": 96}
+        self.assertEqual(self.refused(traffic_control=self.part(set={"junctions": [control]})), "")
+        self.assertIn("J1 归 traffic-control-agent", self.refused(road_network=self.part(set={"junctions": [control]})))
+        add = self.part(set={"widens": [wider], "prefabs": {"Large Road Asymmetric": {"network": {"width": 32, "maxSlope": 0.1}}}})
+        self.assertEqual(self.refused(road_network=add), "")
+        self.assertIn("W1 归 road-network-agent", self.refused(traffic_control=add))
+        self.start_phase_one()
+        self.assertIn("已开工", self.refused(traffic_control=self.part(set={"junctions": [{**control, "phase": 1}]})))
+
+    def test_extractions_and_resource_use_belong_to_industry_and_zone_fill_avoids_the_area(self):
+        self.plan["prefabs"]["Farm"] = {"building": {"lotMeters": {"width": 16, "depth": 16}}}
+        dug = {"id": "X1", "phase": 2, "type": "agriculture", "variant": "Farm", "link": "L1", "side": "left", "t": 0.5,
+               "polygon": [[120, 24], [360, 24], [360, 120], [120, 120]]}
+        add = self.part(set={"extractions": [dug], "resource_use": [{"id": "RU1", "type": "oil", "use": "none", "reason": "在海里"}]})
+        self.assertEqual(self.refused(industry_resources=add), "")
+        self.assertIn("X1 归 industry-resources-agent", self.refused(landuse_housing=add))
+        self.plan["extractions"] = [dug]
+        merged, _, fills, _ = pp.assemble(self.plan, {"landuse-housing-agent": self.part(zone_fill=[dict(FILL)])},
+                                          self.path, self.snapshot)
+        self.assertGreater(fills["R"]["removed_ha"]["开采区"], 0.5)  # 同一片里的学校和道路先扣掉了
+        for zone in (z for z in merged["zones"] if z["id"].startswith("R-")):
+            x0, z0, x1, z1 = zone["rect"]
+            self.assertFalse(x0 < 360 and x1 > 120 and z0 < 120 and z1 > 24, zone)
+        result = {"errors": [], "warnings": [{"code": "RESOURCE_USE_MISSING", "ids": [], "phase": None, "message": "m",
+                                              "field": "resource_use"}]}
+        self.assertEqual(list(pp.distribute(self.plan, result)), ["industry-resources-agent"])
+
+    def test_only_the_owner_may_edit(self):
+        zone = {"set": {"zones": [{**self.plan["zones"][0], "rect": [320, 16, 408, 64]}]}}
+        self.assertEqual(self.refused(landuse_housing=self.part(**zone)), "")
+        self.assertIn("road-network-agent：Z1 归 landuse-housing-agent", self.refused(road_network=self.part(**zone)))
+        odd = {"set": {"facilities": [{**SCHOOL, "id": "F9", "service": "mystery"}]}}
+        self.assertIn("service=mystery", self.refused(public_services=self.part(**odd)))
+        self.assertIn("归主控", self.refused(road_network=self.part(set={"phases": []})))
+        cargo = {**SCHOOL, "service": "train_station", "prefab": "CargoTrainTerminal01"}
+        self.assertEqual(pp.owner("facilities", cargo), "freight-logistics-agent")
+
+    def test_two_agents_may_not_touch_the_same_item(self):
+        def add(link_id, net, prefab):
+            return self.part(set={"nodes": [{"id": "N9", "x": 800, "z": 320}],
+                                  "links": [{"id": link_id, "phase": 2, "net": net, "prefab": prefab, "from": "N4", "to": "N9"}]})
+        text = self.refused(road_network=add("L9", "road", "Small Road"), transit_rail=add("T9", "track", "Twoway Subway Track"))
+        self.assertIn("road-network-agent、transit-rail-agent：N9 被两个局同时动", text)
+
+    def test_started_phase_is_frozen(self):
+        self.start_phase_one()
+        first = self.plan["links"][0]
+        for body in ({"set": {"links": [{**first, "prefab": "Medium Road"}]}}, {"remove": {"links": ["L1"]}},
+                     {"set": {"links": [{**first, "id": "L8", "from": "N3"}]}}):
+            self.assertIn("第 1 期", self.refused(road_network=self.part(**body)))
+        later = {"set": {"links": [{**self.plan["links"][1], "prefab": "Medium Road"}]}}
+        self.assertEqual(self.refused(road_network=self.part(**later)), "")
+        for phase in (1.0, True, "1"):
+            moved = {"set": {"links": [{**self.plan["links"][1], "phase": phase}]}}
+            self.assertIn("不是整数", self.refused(road_network=self.part(**moved)), repr(phase))
+
+    def test_sent_steps_are_frozen_even_if_the_phase_reads_as_not_started(self):
+        folder = self.root / "work-orders"
+        folder.mkdir()
+        step = lambda source, state: {"source": source, "route": "/build/road/connect", "state": state}
+        # 三个来源里两个已不在方案里，consultation.started 认不出第 2 期开过工。
+        order = {"steps": [step("L2", "ok"), step("GONE1", "ok"), step("GONE2", "ok"), step("T1", "pending")]}
+        (folder / "p-p2.json").write_text(json.dumps(order), encoding="utf-8")
+        self.assertFalse(pp.consultation.started(self.plan, 2, self.path))
+        second = self.plan["links"][1]
+        for body in ({"set": {"links": [{**second, "prefab": "Medium Road"}]}}, {"remove": {"links": ["L2"]}}):
+            self.assertIn("发出过", self.refused(road_network=self.part(**body)))
+        move = {"set": {"nodes": [{"id": "N4", "x": 488, "z": 320}]}}
+        self.assertIn("已开工", self.refused(road_network=self.part(**move)))
+        self.assertEqual(self.refused(transit_rail=self.part(remove={"links": ["T1"]})), "")  # 还没发出的照常能改
+
+    def test_items_that_failed_to_build_can_be_fixed_in_a_started_phase(self):
+        """建不成的条目由对应的局改了再建；同一期里建成的照样冻结。"""
+        folder = self.root / "work-orders"
+        folder.mkdir()
+        first = {**self.plan["links"][0], "prefab": "Medium Road"}
+        for state, status, allowed in (("failed", None, True), ("failed", 409, True), ("pending", None, True),
+                                       ("failed", 200, False), ("unknown", None, False), ("ok", 200, False)):
+            with self.subTest(state=state, status=status):
+                steps = [{"source": "Z1", "route": "/build/zone", "state": "ok"},
+                         {"source": "L1", "route": "/build/road/connect", "state": state, "result": {"response": {"status": status}}}]
+                (folder / "p-p1.json").write_text(json.dumps({"steps": steps}), encoding="utf-8")
+                text = self.refused(road_network=self.part(set={"links": [first]}))
+                self.assertEqual(text == "", allowed, text)
+                self.assertIn("第 1 期", self.refused(road_network=self.part(set={"links": [{**first, "id": "L8"}]})))
+                self.assertIn("第 1 期", self.refused(landuse_housing=self.part(remove={"zones": ["Z1"]})))
+
+    def test_prefab_type_must_match_net(self):
+        self.plan["prefabs"]["Large Road"]["type"] = "RoadPrefab"
+        self.plan["prefabs"]["Twoway Subway Track"]["type"] = "TrackPrefab"
+
+        def add(net, prefab):
+            link = {"id": "PX", "phase": 2, "net": net, "prefab": prefab, "from": "N1", "to": "N3"}
+            return self.part(set={"links": [link]})
+        self.assertIn("net 只能是 road", self.refused(active_parking=add("path", "Large Road")))
+        self.assertIn("net 只能是 track", self.refused(road_network=add("road", "Twoway Subway Track")))
+        self.assertEqual(self.refused(road_network=add("road", "Large Road")), "")
+        self.assertEqual(self.refused(transit_rail=add("track", "Twoway Subway Track")), "")
+
+    def test_safety_services_with_suffix(self):
+        for service in ("fire", "fire_rescue", "disaster_response", "emergency_shelter"):
+            self.assertEqual(pp.owner("facilities", {"service": service, "prefab": "X"}), pp.SAFETY, service)
+
+    def test_format_errors_blame_whoever_moved_the_referenced_node(self):
+        self.plan["links"][1].update(controls=[[120.0, 520.0], [360.0, 520.0]], splits=[0.25, 0.5, 0.75])
+        self.assertEqual(city_plan._format_errors(self.plan), [])
+        _, _, _, refused = pp.assemble(self.plan, {
+            pp.ROAD: self.part(set={"nodes": [{"id": "N4", "x": 480, "z": -200}]}),
+            pp.PUBLIC: self.part(set={"facilities": [{**SCHOOL, "id": "F9", "x": 320.0}]})}, self.path, self.snapshot)
+        self.assertEqual({name for r in refused for name in r["agents"]}, {pp.ROAD}, refused)
+
+    def test_stale_base_is_refused(self):
+        self.assertIn("base_sha256", self.refused(road_network={"base_sha256": "0" * 64, "notes": ""}))
+
+    def test_nodes_follow_their_lines(self):
+        def move(node_id, x, z):
+            return self.part(set={"nodes": [{"id": node_id, "x": x, "z": z}]})
+        self.assertEqual(self.refused(road_network=move("N4", 488, 320)), "")
+        self.assertIn("transit-rail-agent 的线用着", self.refused(road_network=move("N2", 488, 0)))  # 路和轨道共用
+        self.assertIn("没有线用它", self.refused(road_network=move("N7", 0, 640)))
+        self.start_phase_one()
+        self.assertIn("已开工", self.refused(road_network=move("N1", 8, 0)))
+
+    def test_zone_fill_keeps_clear_and_is_stable(self):
+        merged, _, summary, refused = pp.assemble(self.plan, {pp.LANDUSE: self.part(zone_fill=[FILL])}, self.path, self.snapshot)
+        self.assertEqual(refused, [])
+        rects = [z["rect"] for z in merged["zones"][1:]]
+        self.assertTrue(rects)
+        half = self.plan["prefabs"]["Large Road"]["network"]["width"] / 2
+        roads = city_plan._roads_by_id(self.plan)
+        at, axis, wide, deep = city_plan._lot_box(SCHOOL, city_plan._site(self.plan, SCHOOL, roads))
+        keep = {"路面": (-8, -half, 488, half), "学校外 8 m": (at[0] - wide - 8, at[1] - deep - 8, at[0] + wide + 8, at[1] + deep + 8),
+                "房子": (92, 32, 108, 48), "留白": (0, -80, 80, -16), "已有分区": (320, 16, 400, 64), "水面": (448, -80, 504, 160)}
+        for x0, z0, x1, z1 in rects:
+            self.assertFalse(any(v % 8 for v in (x0, z0, x1, z1)))
+            self.assertGreaterEqual(min(x1 - x0, z1 - z0), 16)
+            for name, (a0, b0, a1, b1) in keep.items():
+                self.assertFalse(x0 < a1 - 0.5 and x1 > a0 + 0.5 and z0 < b1 - 0.5 and z1 > b0 + 0.5, f"压到{name}")
+        self.assertGreater(summary["R"]["ha"], 2.0)
+        cover = city_plan._zone_cover(merged, city_plan._network(merged)[0], city_plan._existing_roads(self.snapshot), {})
+        self.assertEqual(sum(cover[z["id"]].off_road for z in merged["zones"][1:]), 0)  # 只划路边 48 m 以内
+        result = city_plan.validate(merged, self.snapshot)
+        found = {e["code"] for e in result["errors"] + result["warnings"] if any(i.startswith("R-") for i in e["ids"])}
+        self.assertFalse(found & {"ZONE_OFF_ROAD", "ZONE_OVERLAP", "ZONE_ON_FACILITY", "ZONE_WITHOUT_ROAD", "RESERVE_CONFLICT"}, found)
+        again = pp.assemble(copy.deepcopy(self.plan), {pp.LANDUSE: self.part(zone_fill=[FILL])}, self.path, self.snapshot)[0]
+        self.assertEqual(again["zones"], merged["zones"])
+        # 10% 的坡只许低密。
+        hill = {**snapshot(height=lambda x, z: 100 + 0.1 * x), "buildings": {"buildings": []}}
+        for density, steep in (("low", False), ("medium", True)):
+            entry = {**FILL, "zone": f"EU Residential {density.title()}", "density": density, "agent": pp.LANDUSE}
+            self.assertEqual("陡坡" in pp.fill_zones(self.plan, [entry], hill)[1]["R"]["removed_ha"], steep)
+
+    def test_zone_fill_keeps_narrow_reserves_clear(self):
+        self.plan["reserves"] = [{"id": "C1", "kind": "corridor", "polygon": [[0, 37], [480, 37], [480, 43], [0, 43]]}]
+        rects = [z["rect"] for z, _ in pp.fill_zones(self.plan, [{**FILL, "agent": pp.LANDUSE}], self.snapshot)[0]]
+        self.assertTrue(rects)
+        self.assertEqual([r for r in rects if r[1] < 42.5 and r[3] > 37.5], [])
+
+    def test_zone_fill_refuses_what_it_cannot_avoid(self):
+        unknown = {**SCHOOL, "id": "F5", "phase": 2, "prefab": "SomeNewSchool", "x": 160.0, "z": 40.0}
+        parts = {pp.LANDUSE: self.part(zone_fill=[FILL]), pp.PUBLIC: self.part(set={"facilities": [unknown]})}
+        merged, _, _, refused = pp.assemble(self.plan, parts, self.path, self.snapshot)
+        self.assertEqual([(r["agents"], r["item"]) for r in refused], [([pp.LANDUSE, pp.PUBLIC], "F5")])
+        self.assertEqual(len(merged["zones"]), 1)
+        del self.plan["prefabs"]["Small Road"]["network"]["width"]
+        self.assertIn("L2 缺数据", self.refused(landuse_housing=self.part(zone_fill=[FILL])))
+
+    def test_zone_fill_rect_outside_the_map_is_refused(self):
+        for rect in ([0, 0, 1e12, 1e12], [-1e9, 0, 480, 160]):
+            self.assertIn("超出地图", self.refused(landuse_housing=self.part(zone_fill=[{**FILL, "rect": rect}])))
+
+    def test_zone_fill_names_both_agents(self):
+        other = {**FILL, "id": "I", "zone": "Industrial Manufacturing"}
+        parts = {pp.LANDUSE: self.part(zone_fill=[FILL]), pp.INDUSTRY: self.part(zone_fill=[other])}
+        _, _, summary, refused = pp.assemble(self.plan, parts, self.path, self.snapshot)
+        self.assertEqual(refused, [])
+        self.assertEqual(summary["R"]["contested"], [{"agent": pp.INDUSTRY, "id": "I", "takes_first": True}])
+        self.assertEqual(summary["I"]["contested"], [{"agent": pp.LANDUSE, "id": "R", "takes_first": False}])
+        parts[pp.INDUSTRY] = self.part(zone_fill=[{**other, "id": "R"}])
+        refused = pp.assemble(self.plan, parts, self.path, self.snapshot)[3]
+        self.assertIn([pp.INDUSTRY, pp.LANDUSE], [r["agents"] for r in refused if "用了两次" in r["message"]])
+
+    def test_problems_reach_reserve_prefab_and_phase_owners(self):
+        def found(code, *ids, **extra):
+            return {"code": code, "ids": list(ids), "phase": 1, "message": code, **extra}
+        out = pp.distribute(self.plan, {"warnings": [found("LOCKED", "ElementarySchool01")], "errors": [
+            found("RESERVE", "L1", reserve="G1"), found("POP", "Z1", field="phases[1].population_add_max")]})
+        codes = {agent: sorted(row["code"] for row in rows) for agent, rows in out.items()}
+        self.assertEqual(codes, {pp.PUBLIC: ["LOCKED"], pp.ROAD: ["RESERVE"], pp.ECO: ["RESERVE"],
+                                 pp.LANDUSE: ["POP"], "main": ["POP"]})
+
+    def test_brief_drops_other_prefabs_before_problems(self):
+        self.plan["prefabs"].update({f"Other Prefab Number {n:03d}": {} for n in range(200)})
+        rows = [{"code": "X", "ids": ["Z1"], "phase": 1, "message": "字" * 100} for _ in range(8)]
+        real = city_plan.validate
+        self.addCleanup(setattr, city_plan, "validate", real)
+        city_plan.validate = lambda *args, **kwargs: {"errors": rows, "warnings": []}
+        out = pp.brief(self.plan, pp.LANDUSE, self.path, self.snapshot)
+        self.assertEqual((len(out["problems"]), out["omitted_problems"]), (8, 0))
+        self.assertGreater(out["prefabs"]["omitted"], 0)
+        self.assertLessEqual(pp._size(out), pp.BRIEF_BYTES)
+
+    def test_brief_shows_every_problem_code_with_unstarted_phases_first(self):
+        self.start_phase_one()
+        rows = [{"code": "OLD", "ids": ["Z1"], "phase": 1, "message": "字" * 200} for _ in range(30)]
+        rows += [{"code": f"CODE_{n}", "ids": ["Z1"], "phase": 2, "message": "字" * 200} for n in range(12)]
+        real = city_plan.validate
+        self.addCleanup(setattr, city_plan, "validate", real)
+        city_plan.validate = lambda *args, **kwargs: {"errors": [], "warnings": rows}
+        out = pp.brief(self.plan, pp.LANDUSE, self.path, self.snapshot)
+        self.assertEqual({row["code"] for row in out["problems"]}, {"OLD", *(f"CODE_{n}" for n in range(12))})
+        self.assertEqual(out["problems"][0]["phase"], 2)
+        self.assertEqual(out["omitted_problems"], len(rows) - len(out["problems"]))
+        self.assertIn("check", out["problems_note"])
+        self.assertLessEqual(pp._size(out), pp.BRIEF_BYTES)
+
+    def test_built_items_of_approved_phases_are_frozen_without_work_orders(self):
+        self.plan["prefabs"]["Highway"] = {"network": {"width": 32, "maxSlope": 0.08}}
+        self.plan["nodes"] += [{"id": "H1", "x": -3000, "z": 0}, {"id": "H2", "x": -1000, "z": 0}]
+        self.plan["links"].append({"id": "H", "phase": 1, "net": "road", "prefab": "Highway", "from": "H1", "to": "H2"})
+        drop = {"road": {"remove": {"links": ["H"]}}}
+        self.assertEqual(self.refused(road_network=self.part(**drop["road"])), "")  # 没批过的分期照常改
+        (self.path.parent / "p.approval.json").write_text(json.dumps({"phases": [1]}), encoding="utf-8")
+        self.assertIn("H 在快照里已经建成", self.refused(road_network=self.part(**drop["road"])))
+        moved = {"id": "H1", "x": -3000, "z": 40}
+        self.assertIn("已开工道路", self.refused(road_network=self.part(set={"nodes": [moved]})))
+        self.assertEqual(self.refused(road_network=self.part(remove={"links": ["L1"]})), "")  # 快照里没有的照常删
+
+    def test_merge_output_is_readable_in_pieces_and_brief_gives_entries_by_id(self):
+        self.path.write_text(json.dumps(self.plan), encoding="utf-8")
+        folder = self.path.parent / "p.parts"
+        folder.mkdir()
+        later = {**self.plan["links"][1], "prefab": "Medium Road"}
+        (folder / f"{pp.ROAD}.json").write_text(json.dumps({"agent": pp.ROAD, **self.part(set={"links": [later]})}), encoding="utf-8")
+        out = self.path.parent / "new.json"
+        for _ in range(2):  # 问题文件和分块放在一起，不会被当成分块
+            result = pp.merge(self.plan, self.path, self.snapshot, out)
+            self.assertTrue(result["ok"], result)
+        self.assertGreater(len(out.read_text(encoding="utf-8").splitlines()), 50)
+        self.assertTrue(result["problems"])
+        for name, count in result["problems"].items():
+            self.assertEqual(len(json.loads((folder / f"{name}.problems.json").read_text(encoding="utf-8"))), count)
+        found = pp.entries(self.plan, pp.ROAD, ["L2", "Z1", "nosuch"])
+        self.assertEqual([row["entry"]["id"] for row in found["items"]], ["L2"])
+        self.assertEqual([node["id"] for node in found["items"][0]["nodes"]], ["N3", "N4"])
+        self.assertEqual(found["missing"], ["Z1", "nosuch"])
+
+    def test_broken_part_is_named(self):
+        broken = self.root / f"{pp.ROAD}.json"
+        broken.write_text('{"agent": "road-network-agent",}', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "BAD_PART: road-network-agent.json"):
+            pp.load_part(broken)
+
+    def test_problems_go_to_their_owners(self):
+        def found(code, *ids):
+            return {"code": code, "ids": list(ids), "phase": 1, "message": code}
+        out = pp.distribute(self.plan, {"errors": [found("BOTH", "Z1", "F1"), found("PIECE", "L1#2")],
+                                        "warnings": [found("NODE", "N5"), found("NOBODY", "X404")]})
+        codes = {agent: [row["code"] for row in rows] for agent, rows in out.items()}
+        self.assertEqual(codes, {pp.LANDUSE: ["BOTH"], pp.PUBLIC: ["BOTH"], pp.ROAD: ["PIECE"], pp.TRANSIT: ["NODE"],
+                                 "main": ["NOBODY"]})
+
+    def test_merge_writes_only_clean_results_beside_the_approved_original(self):
+        self.path.write_text(json.dumps(self.plan), encoding="utf-8")
+        approval = {"plan_sha256": city_plan.plan_sha256(self.plan)}
+        (self.path.parent / "p.approval.json").write_text(json.dumps(approval), encoding="utf-8")
+        folder = self.path.parent / "p.parts"
+        folder.mkdir()
+        out = self.path.parent / "new.json"
+
+        def submit(body):
+            (folder / f"{pp.ROAD}.json").write_text(json.dumps({"agent": pp.ROAD, **body}), encoding="utf-8")
+
+        later = {**self.plan["links"][1], "prefab": "Medium Road"}
+        submit(self.part(set={"links": [{**later, "to": "N404"}]}))
+        result = pp.merge(self.plan, self.path, self.snapshot, out)
+        self.assertIn("N404", result["rejected"][0]["message"])
+        self.assertFalse(out.exists())
+        submit(self.part(set={"links": [later]}))
+        with self.assertRaisesRegex(ValueError, "OUT_IS_APPROVED"):
+            pp.merge(self.plan, self.path, self.snapshot, self.path)
+        for name in ("p.approval.json", f"p.parts/{pp.ROAD}.json"):
+            kept = (self.path.parent / name).read_bytes()
+            with self.assertRaisesRegex(ValueError, "OUT_NOT_PLAN"):
+                pp.merge(self.plan, self.path, self.snapshot, self.path.parent / name)
+            self.assertEqual((self.path.parent / name).read_bytes(), kept)
+        result = pp.merge(self.plan, self.path, self.snapshot, out)
+        self.assertEqual(result["changes"], {pp.ROAD: {"replaced": 1}})
+        self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["links"][1]["prefab"], "Medium Road")
+
+
+if __name__ == "__main__":
+    unittest.main()

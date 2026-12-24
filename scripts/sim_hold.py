@@ -29,6 +29,7 @@ class Hold:
         self.speed = 1.0          # 当时的倍速
         self.forced_by: str | None = None  # 开始时被弹窗或失焦按住；解除后界面会自己恢复原速度，/sim/control 拦不住
         self.since: float | None = None  # 这次从什么时候开始停着（time.monotonic）
+        self.held = 0.0  # 之前几次一共停了几秒
 
     def _request(self, method: str, path: str, params: dict[str, Any]) -> dict[str, Any]:
         status, body = self.call(method, path, params)
@@ -41,6 +42,15 @@ class Hold:
         if not isinstance(sim, dict):
             raise HoldError("CITY_NOT_READY", "游戏里没有打开城市")
         return sim
+
+    def lap(self) -> None:
+        """这次停着的时间记进总数，重新起算。"""
+        if self.since is not None:
+            self.held, self.since = self.held + time.monotonic() - self.since, time.monotonic()
+
+    def seconds(self) -> float:
+        """到现在一共停了几秒，不含中途放开的时间。"""
+        return round(self.held + (time.monotonic() - self.since if self.since is not None else 0.0), 1)
 
     def pause(self) -> dict[str, Any]:
         """停下并确认帧号不再变，返回停下后的 simulation。"""
@@ -57,6 +67,7 @@ class Hold:
                 time.sleep(SETTLE_S)
             sim = self.simulation()
             if sim.get("paused") is True and sim.get("frameIndex") == last:
+                self.lap()
                 self.since = time.monotonic()
                 return sim
             last = sim.get("frameIndex") if sim.get("paused") is True else None
@@ -64,6 +75,7 @@ class Hold:
 
     def restore(self) -> dict[str, Any]:
         """恢复成停下之前的样子。原来就停着的不动它，但重读一次，照实写现在停没停。"""
+        self.lap()
         self.since = None
         if not self.was_running:
             paused = self.simulation().get("paused") is True
@@ -78,6 +90,7 @@ class Hold:
 
     def release(self, hours: float = RUN_ON_H) -> dict[str, Any]:
         """放开，走满 hours 游戏小时自动停。弹窗会按住游戏不走，照实写进回执。"""
+        self.lap()
         self.since = None
         body = self._request("POST", "/sim/run", {"hours": hours, "speed": self.speed})
         held = body.get("forcedPause")

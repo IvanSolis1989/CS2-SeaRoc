@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""session_ledger.py — 19 固定子 Agent 会话账本（logs/agent-sessions.json）轻量管理。
+"""session_ledger.py — 20 席固定子 Agent 会话账本（logs/agent-sessions.json）轻量管理。
 
 追踪 session_id、turn_count 与状态：
   turn_count < 12  -> ACTIVE
@@ -35,7 +35,7 @@ PLANNERS = ["road-network-agent", "transit-rail-agent", "active-parking-agent", 
             "landuse-housing-agent", "economy-fiscal-agent", "utilities-grid-agent", "public-services-agent",
             "eco-resilience-agent", "urban-design-perf-agent", "industry-resources-agent", "tourism-leisure-agent",
             "public-safety-agent", "aviation-maritime-agent", "traffic-control-agent"]
-WORKERS = ["snapshot-analyst", "builder-ops", "carto-visual-inspector", "redteam-auditor"]
+WORKERS = ["snapshot-analyst", "builder-ops", "carto-visual-inspector", "redteam-auditor", "plan-reviewer"]
 ALL_AGENTS = PLANNERS + WORKERS
 RETIRE_RECOMMENDED_TURNS = 12
 HARD_MAX_TURNS = 15
@@ -227,7 +227,7 @@ def _add_identity_args(parser: argparse.ArgumentParser, *, sub: bool = False) ->
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="19 固定子 Agent 会话账本（轮数/状态；≥12 RETIRE_RECOMMENDED，硬上限 15）")
+    ap = argparse.ArgumentParser(description="20 席固定子 Agent 会话账本（轮数/状态；≥12 RETIRE_RECOMMENDED，硬上限 15）")
     ap.add_argument("--file", default=DEFAULT)
     ap.add_argument("--out", "-o", default=None)
     _add_identity_args(ap, sub=False)

@@ -64,11 +64,18 @@ class FakeCity:
         self.next: list = []  # 下一次正式请求的特殊应答：函数(建造动作) -> 应答
         # 推进中读的数。人口按每游戏小时 per_hour 增加；facts 为 None 即旧桥，没有 /city/facts。
         self.population, self.per_hour, self.bottlenecks, self.deadlocks = 5000, 0, 0, 0
+        self.game_time = "2027-01-03 12:00"
         self.facts: dict | None = None
         self.icons: list[dict] = []  # /city/notifications 的条目
         self.queue_heads: list[dict] = []
         self.outside = 1
         self.unknown_prefabs: set[str] = set()
+        self.extra: dict = {}  # 并进快照的额外内容
+        # 开采区：清单里的占位建筑、现有开采区、放占位建筑时用的路宽；lot_verdict 有值即打过补丁的桥（dryRun 回 verdict）。
+        self.placeholders: list[dict] = []
+        self.areas: list[dict] = []
+        self.widths = {"Large Road": 32, "Medium Road": 24, "Small Road": 16}
+        self.lot_verdict: str | None = None
         self.posts: list[tuple[str, dict]] = []
 
     def formal(self) -> list[tuple[str, dict]]:
@@ -88,6 +95,7 @@ class FakeCity:
         data["state"] = {**data["state"], "simulation": {"frameIndex": self.frame}}
         for net in self.nets:
             data["road_graph"]["roads"].append({**{k: v for k, v in net.items() if k != "curve"}, "controls": net["curve"]})
+        data.update(self.extra)
         return data
 
     def snap(self, p: tuple, reach: float) -> tuple[tuple, bool]:
@@ -175,7 +183,7 @@ class FakeCity:
         if path == "/city/overview":
             grown = int((self.frame - 1000) / pe.FRAMES_PER_HOUR * self.per_hour)
             return {"population": self.population + grown, "populationWithMoveIn": self.population + grown,
-                    "gameDateTime": "2027-01-03 12:00"}
+                    "gameDateTime": self.game_time}
         if path == "/city/traffic":
             count = self.bottlenecks() if callable(self.bottlenecks) else self.bottlenecks
             return {"cityTrafficFlowPercent": 71, "bottlenecks": {"count": count, "lanes": 0, "items": []}}
@@ -198,6 +206,8 @@ class FakeCity:
             return next(d for d in self.districts if str(d["entity"]["index"]) == q["index"])
         if path == "/city/zoning/cells":
             return {"zones": self.zone_names, "cells": self.cells}
+        if path == "/build/specialized-area/list":
+            return {"placeholders": self.placeholders, "existingAreas": self.areas}
         raise AssertionError(path)
 
     def post(self, path: str, q: dict):
@@ -238,9 +248,25 @@ class FakeCity:
                 return {**self.preview, "input": {"start": xz(*ends[0][0]), "end": xz(*ends[1][0]), **{
                     key: {"kind": "junction"} if hit else None for key, (_, hit) in zip(("startSnappedTo", "endSnappedTo"), ends)}}}
             return self.preview
+        if path == "/build/specialized-area" and q.get("dryRun"):
+            if self.lot_verdict:  # 打过补丁的桥：算出的落点在 input 里
+                return {"verdict": self.lot_verdict, "preview": True,
+                        "input": {} if "points" in q else {"position": self.lot_spot(q)}}
+            if "points" not in q:  # 现用桥：放置只算不建；重画分支不认 dryRun，落到下面真改
+                return {"dryRun": True, "prefab": q["variant"], "position": self.lot_spot(q)}
         if self.next:
             return self.next.pop(0)(lambda: self.build(path, q))
         return self.build(path, q)
+
+    def lot_spot(self, q: dict) -> dict:
+        """桥 PlaceExtractorPlaceholder 的落点：路段贝塞尔参数 t 处，沿法线退半个路宽加半个占地深度（占地按 32 m）。"""
+        road = next(n for n in self.edges() if f"{n['road']['index']}:{n['road']['version']}" == q["road"])
+        c = road["curve"]
+        path = ((road["start"]["x"], road["start"]["z"]), ((c[0], c[2]), (c[3], c[5])), (road["end"]["x"], road["end"]["z"]))
+        (x, z), (tx, tz) = city_plan._bezier(path, float(q["t"])), city_plan._tangent(path, float(q["t"]))
+        nx, nz = (-tz, tx) if q["side"] == "left" else (tz, -tx)
+        gap = self.widths[road["prefab"]] / 2 + 16
+        return xz(x + nx * gap, z + nz * gap)
 
     @staticmethod
     def curve(a: tuple, d: tuple, c: tuple | None) -> list[tuple]:
@@ -296,6 +322,18 @@ class FakeCity:
         return {"built": True, "applied": True, "segments": [{key: p[key] for key in ("id", "start", "end")} for p in pieces]}
 
     def build(self, path: str, q: dict):
+        if path == "/build/specialized-area" and "points" in q:
+            area = next(a for a in self.areas if f"{a['owner']['index']}:{a['owner']['version']}" == q["building"])
+            corners = [tuple(map(float, corner.split(","))) for corner in q["points"].split(";")]
+            area.update(surfaceArea=abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(corners, corners[1:] + corners[:1]))) / 2,
+                        center=xz(*(sum(p[i] for p in corners) / len(corners) for i in (0, 1))))
+            return {"reshaped": True}
+        if path == "/build/specialized-area":
+            spot, index = self.lot_spot(q), 800 + len(self.areas)
+            self.buildings.append({"entity": {"index": index, "version": 1}, "prefab": q["variant"], "position": spot})
+            self.areas.append({"prefab": "Lot", "center": spot, "surfaceArea": 1000,
+                               "owner": {"index": index, "version": 1, "prefab": q["variant"], "position": spot, "broken": False}})
+            return {"placed": True, "position": spot}
         if path == "/build/network":
             return self.network(q["segments"])
         n = {k: float(v) for k, v in q.items() if k in ("x", "z", "x1", "z1", "x2", "z2", "cx", "cz", "hours")}
@@ -446,6 +484,120 @@ class ExecutorCase(unittest.TestCase):
 
     def verify(self, phase: int = 1, **options) -> dict:
         return pe.verify(self.order(phase), role="snapshot-analyst", transport=self.city, **options)
+
+
+LIVESTOCK = "Agriculture Area Placeholder - Livestock"  # 名字带 livestock，不靠地图资源
+LOT_ROUTE = "/build/specialized-area"
+
+
+class ExtractionTests(ExecutorCase):
+    """开采区：先放占位建筑，再按多边形重画。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.city.placeholders = [{"name": LIVESTOCK, "type": "agriculture", "locked": False, "maxRadius": 400}]
+        self.city.extra = {"specialized_areas": {"placeholders": self.city.placeholders, "existingAreas": []}}
+
+    def lot_plan(self, t: float = 0.25) -> dict:
+        plan = self.small_plan(extractions=[{"id": "X1", "phase": 1, "type": "agriculture", "variant": LIVESTOCK,
+                                             "link": "L2", "side": "left", "t": t,
+                                             "polygon": [[60, 60], [240, 60], [240, 240], [60, 240]]}])
+        plan["prefabs"][LIVESTOCK] = {"building": {"lotMeters": {"width": 32, "depth": 32}}}
+        return plan
+
+    def lot_posts(self) -> list[dict]:
+        return [q for path, q in self.city.posts if path == LOT_ROUTE]
+
+    def sent(self) -> list[dict]:
+        """真正改了城市的开采区请求：不带 dryRun 的。"""
+        return [q for q in self.lot_posts() if "dryRun" not in q]
+
+    def roads_first(self) -> None:
+        """开采区排在检查点之后：先修路停在检查点，重采重编。"""
+        self.start(self.lot_plan())
+        self.assertEqual(self.run_order()["code"] if self.city.lot_verdict else self.run_order(without_preview=BASIS)["code"],
+                         "CHECKPOINT")
+        self.next_revision()
+
+    def test_places_then_redraws_and_never_dry_runs_the_redraw_on_the_installed_bridge(self):
+        self.roads_first()
+        self.assertEqual(self.run_order(without_preview=BASIS)["code"], "PHASE_DONE")
+        self.assertEqual(self.states()["X1"], "ok")
+        self.assertEqual(self.states()["X1#area"], "ok")
+        dry, place, redraw = self.lot_posts()
+        self.assertEqual((dry["dryRun"], place["side"], place["type"], place["variant"]), ("true", "left", "agriculture", LIVESTOCK))
+        self.assertNotIn("dryRun", redraw)
+        self.assertEqual(redraw["building"], "800:1")
+        self.assertTrue(self.verify()["complete"])
+
+    def test_side_and_bezier_parameter_follow_the_real_segment_when_it_runs_the_other_way(self):
+        self.city.add_net("Large Road", [(-600, 0), (0, 0)])
+        self.city.add_net("Small Road", [(480, 0), (0, 0)])
+        self.start(self.lot_plan())
+        self.assertEqual(self.run_order(without_preview=BASIS)["code"], "PHASE_DONE")
+        place = self.sent()[0]
+        # 控制点压在两端的直段：离起点 3/4 长度处的参数是 0.674，不是 0.75。
+        self.assertEqual((place["side"], round(float(place["t"]), 2)), ("right", 0.67))
+        self.assertEqual(self.city.areas[0]["owner"]["position"]["z"], 24)
+
+    def test_lost_responses_are_read_back_instead_of_resent(self):
+        self.start(self.lot_plan())
+        self.city.add_net("Large Road", [(-600, 0), (0, 0)])
+        self.city.add_net("Small Road", [(0, 0), (480, 0)])
+        self.city.next = [timeout(built=True), timeout(built=True)]
+        self.assertEqual(self.run_order(without_preview=BASIS)["code"], "PHASE_DONE")
+        self.assertEqual(len(self.sent()), 2)
+        self.assertEqual(len(self.city.areas), 1)
+
+    def test_interrupted_redraw_resumes_without_placing_again(self):
+        self.start(self.lot_plan())
+        self.city.add_net("Large Road", [(-600, 0), (0, 0)])
+        self.city.add_net("Small Road", [(0, 0), (480, 0)])
+        self.city.next = [lambda build: build(), killed(built=False)]
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_order(without_preview=BASIS)
+        self.assertEqual(self.states()["X1#area"], "sent")
+        self.assertEqual(self.run_order(without_preview=BASIS)["code"], "PHASE_DONE")
+        self.assertEqual(len(self.city.areas), 1)
+        self.assertEqual(self.city.areas[0]["surfaceArea"], 32400)
+
+    def test_broken_or_shifted_lot_stops_without_placing(self):
+        self.roads_first()
+        owner = {"index": 800, "version": 1, "prefab": LIVESTOCK, "position": xz(120, 24), "broken": True}
+        self.city.areas = [{"prefab": "Lot", "center": xz(120, 24), "surfaceArea": 1000, "owner": owner}]
+        self.assertEqual(self.run_order(without_preview=BASIS)["code"], "DEVIATED")
+        owner.update(broken=False, position=xz(132, 24))  # 偏了 12 m
+        self.assertEqual(self.run_order(without_preview=BASIS)["code"], "DEVIATED")
+        self.assertEqual(self.sent(), [])
+
+    def test_preview_gates_placement(self):
+        self.roads_first()
+        self.assertEqual(self.run_order()["code"], "PREVIEW_UNAVAILABLE")  # 现用桥没有 verdict，须授权免预演
+        self.city.lot_verdict = "blocked"
+        self.assertEqual(self.run_order(without_preview=BASIS)["code"], "PREVIEW_BLOCKED")
+        self.city.lot_verdict, self.city.widths["Small Road"] = None, 40  # 桥算出的落点离方案 12 m
+        self.assertEqual(self.run_order(without_preview=BASIS)["code"], "LOT_OFF_TARGET")
+        self.assertEqual((self.sent(), self.city.areas), ([], []))
+
+    def test_patched_bridge_offset_lot_stops_without_placing(self):
+        self.city.lot_verdict = "pass"
+        self.roads_first()
+        self.city.widths["Small Road"] = 40  # 桥算出的落点离方案 12 m
+        self.assertEqual(self.run_order()["code"], "LOT_OFF_TARGET")
+        self.assertEqual((self.sent(), self.city.areas), ([], []))
+
+    def test_patched_bridge_lot_without_position_is_not_a_pass(self):
+        self.city.lot_verdict, self.city.lot_spot = "pass", lambda q: None  # 两处都读不到落点：没法核对偏差
+        self.roads_first()
+        self.assertEqual(self.run_order()["code"], "PREVIEW_FAILED")
+        self.assertEqual((self.sent(), self.city.areas), ([], []))
+
+    def test_patched_bridge_previews_both_steps(self):
+        self.city.lot_verdict = "pass"
+        self.roads_first()
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        self.assertEqual([("points" in q, "dryRun" in q) for q in self.lot_posts()],
+                         [(False, True), (False, False), (True, True), (True, False)])
 
 
 class WholePlanTests(ExecutorCase):
@@ -1060,6 +1212,54 @@ class JoinTests(ExecutorCase):
         self.assertEqual({s["op_id"]: s["joins"] for s in self.order()["steps"]}["L2#1"], [0])
 
 
+    def collinear(self, *pieces: list) -> None:
+        """L1、L2 同名、共线。建完 L2 时，游戏把两段合并后按 pieces 重新切分。"""
+        plan = self.small_plan()
+        plan["links"][1].update({key: plan["links"][0][key] for key in ("prefab", "class")})
+        self.start(plan)
+
+        def resplit(build):
+            reply = build()
+            self.city.nets.clear()
+            for piece in pieces:
+                self.city.add_net("Large Road", piece)
+            return reply
+        self.city.next = [lambda build: build(), resplit]
+
+    def test_two_like_roads_fused_and_cut_elsewhere_are_still_joined(self):
+        self.collinear([(-600, 0), (-70, 0)], [(-70, 0), (60, 0)], [(60, 0), (480, 0)])
+        done = self.run_order()
+        self.assertEqual(done["code"], "PHASE_DONE", done)
+        self.city.add_net("Water Pipe", [(0, 5), (0, 90)])  # 接点旁边的管线断头不算没接上
+        found = self.verify()
+        self.assertEqual((found["unjoined"], found["unmet"], found["islands"], found["complete"]), ({}, [], [], True), found)
+
+    def test_the_short_end_of_a_fused_road_still_counts_as_its_own_step(self):
+        # 三段主干路合成两段，切点在第一段里；第三段的端头接着一条次干路。
+        plan = self.small_plan()
+        plan["nodes"] += [{"id": "N4", "x": 540, "z": 0}, {"id": "S", "x": 540, "z": 200}]
+        plan["links"][1].update({key: plan["links"][0][key] for key in ("prefab", "class")})
+        plan["links"] += [{**plan["links"][1], "id": "L3", "from": "N3", "to": "N4"},
+                          {"id": "C", "phase": 1, "net": "road", "prefab": "Medium Road", "from": "N4", "to": "S"}]
+        self.start(plan)
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        self.city.nets.clear()
+        for prefab, piece in (("Large Road", [(-600, 0), (300, 0)]), ("Large Road", [(300, 0), (540, 0)]), ("Medium Road", [(540, 0), (540, 200)])):
+            self.city.add_net(prefab, piece)
+        found = self.verify()
+        self.assertEqual((found["unjoined"], found["unmet"]), ({}, []), found)
+
+    def test_a_gap_or_a_road_going_elsewhere_is_still_not_joined(self):
+        # 第二例：路从接点穿过去了，但延伸的方向不是 L2；L2 自己离接点还差 7 m。
+        for name, pieces in (("中间断开", [[(-600, 0), (-7, 0)], [(7, 0), (480, 0)]]),
+                             ("断开处上方有同名高架穿过", [[(-600, 0), (0, 0)], [(12, 0), (480, 0)], [(-80, 1), (80, 1)]]),
+                             ("穿过去的不是要接的那条", [[(-600, 0), (0, 0), (0, 0), (30, 30)], [(7, 0), (480, 0)]])):
+            with self.subTest(name):
+                self.setUp()
+                self.collinear(*pieces)
+                self.assertEqual(self.run_order()["code"], "NOT_JOINED")
+
+
 class ChangedPlanTests(ExecutorCase):
     def test_moved_facility_leaves_the_old_one_on_record(self):
         plan = self.small_plan(facilities=[{"id": "GB", "phase": 1, "service": "garbage", "prefab": "Landfill01",
@@ -1358,7 +1558,7 @@ class BatchTests(NewBridgeCase):
             self.start(sample())
             self.assertEqual(self.run_order(no_batch=no_batch)["code"], "CHECKPOINT")
             if not no_batch:
-                self.assertEqual(([len(b) for b in self.batches()], self.singles()), ([2, 26], 1))
+                self.assertEqual(([len(b) for b in self.batches()], self.singles()), ([3, 26], 0))
                 self.assertEqual(self.order()["steps"][5]["result"]["batch"]["size"], 26)
             else:
                 self.assertEqual((self.batches(), self.singles()), ([], 29))
@@ -1482,6 +1682,22 @@ class BatchTests(NewBridgeCase):
         self.next_revision()
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
         self.assertEqual((len(self.batches()), len(self.city.nets)), (4, len(ops)))
+
+    def test_far_roads_wait_and_a_straight_chain_stays_in_one_batch(self):
+        plan = self.small_plan()
+        plan["nodes"] = plan["nodes"][:2] + [{"id": i, "x": x, "z": z} for i, x, z in (
+            ("P", 480, 0), ("R", 640, 0), ("Q", 0, 320), ("S", 1500, 320), ("T", 1700, 320), ("U", 0, 640))]
+        plan["links"] = [{"id": i, "phase": 1, "net": "road", "prefab": "Large Road", "from": a, "to": b} for i, a, b in (
+            ("A1", "N1", "N2"), ("A2", "N2", "P"), ("W1", "N2", "Q"), ("W2", "Q", "S"), ("W3", "S", "T"),
+            ("C1", "Q", "U"), ("A3", "P", "R"))]
+        self.start(plan)
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        # W2 太长分成两段，和 W3 是一条直路，跨度超了也在同一批；A3 接着 A2 往前走，提前带上；C1 接着 W1，但接点上有 W2，照旧排在后面。
+        self.assertEqual(self.batches(), [["A1#1", "A2#1", "W1#1", "W2#1", "W2#2", "W3#1", "A3#1"]])
+        self.assertEqual(self.singles(), 1)
+        self.edit_order(lambda order: next(s for s in order["steps"] if s["op_id"] == "C1#1")["result"].update(sent_at="2099-01-01T00:00:00+00:00"))
+        del self.city.nets[-1]  # 读回修 C1 之前的档；步骤次序上最后一项 A3 还在
+        self.assertEqual(self.run_order()["code"], "SAVE_ROLLED_BACK")
 
     def test_partly_built_batch(self):
         for answered in (True, False):
@@ -1756,11 +1972,49 @@ class BatchTests(NewBridgeCase):
             self.assertEqual(self.run_order()["code"], "PREVIEW_FAILED")
         self.assertEqual(self.city.formal(), [])
 
-    def test_red_light_works_stay_one_by_one(self):
+    def test_red_light_works_batch_when_nothing_is_demolished(self):
         self.audit(build_allowed=False, traffic_fix_allowed=True, traffic_fix=[{"key": "K"}])
         self.start(self.small_plan())
         self.assertEqual(self.run_order(gap_fill_approval=self.gap_approval(codes=["K"], steps=["L1", "L2"]))["code"], "PHASE_DONE")
-        self.assertEqual((self.batches(), self.singles()), ([], 2))
+        self.assertEqual((self.batches(), self.singles()), ([["L1#1", "L2#1"]], 0))
+
+    def test_red_light_batch_takes_only_the_named_steps(self):
+        self.audit(build_allowed=False, traffic_fix_allowed=True, traffic_fix=[{"key": "K"}])
+        self.start(self.small_plan())
+        stopped = self.run_order(gap_fill_approval=self.gap_approval(codes=["K"], steps=["L1"]))
+        self.assertEqual((stopped["code"], stopped["op_id"]), ("TRAFFIC_FIX_APPROVAL_REQUIRED", "L2#1"), stopped)
+        self.assertEqual((self.batches(), self.singles(), len(self.city.nets)), ([], 1, 1))
+        self.new_city()
+        self.audit(build_allowed=False, traffic_fix_allowed=True, traffic_fix=[{"key": "K"}])
+        self.start(self.small_plan())
+        self.assertEqual(self.run_order()["code"], "TRAFFIC_FIX_APPROVAL_REQUIRED")  # 没有批准，一段不发
+        self.assertEqual(self.city.formal(), [])
+
+    def test_red_light_demolition_is_left_to_the_single_preview(self):
+        """补缺口不含拆改：成批预演里要拆房子的段退回逐段，由逐段那条规则挡下。"""
+        self.audit(build_allowed=False, gap_fill_allowed=True, build_scope="LIFELINES_FIRST",
+                   gap_fill=[{"facilities": ["water"], "prefabs": []}])
+        self.start(self.small_plan())
+        a, d = (self.city.snap((p["x"], p["z"]), 8)[0] for p in self.small_plan()["nodes"][1:3])
+        self.city.houses = [{"index": 77, "version": 1, "prefab": "EU_ResidentialLow01", "building": True,
+                             "position": xz((a[0] + d[0]) / 2, (a[1] + d[1]) / 2)}]
+        stopped = self.run_order()
+        self.assertEqual((stopped["code"], stopped["op_id"]), ("GAP_FILL_ONLY", "L2#1"), stopped)
+        self.assertEqual((self.batches(), len(self.city.houses)), ([], 1))
+        self.assertNotIn("restore", self.order())
+
+    def test_keep_going_skips_only_the_step_that_would_hit_a_ruin(self):
+        ops = self.start_grid()
+        p = self.order()["steps"][-1]["params"]
+        self.city.houses = [{"index": 5, "version": 1, "prefab": "Ruins01", "building": True,
+                             "position": xz((p["x1"] + p["x2"]) / 2, (p["z1"] + p["z2"]) / 2)}]
+        done = self.run_order(keep_going=True)
+        self.assertEqual((done["code"], done["blocked"]), ("PHASE_PARTIAL", {ops[-1]: "DEMOLISH_PROTECTED"}), done)
+        self.assertEqual(self.order()["last_stop"]["code"], "PHASE_PARTIAL")  # 记下跳过的工单不能写成完工
+        self.assertEqual(self.states(), {**dict.fromkeys(ops, "ok"), ops[-1]: "pending"})
+        self.assertEqual(len(self.city.houses), 1)
+        again = self.run_order()  # 不带 keep_going 时不会悄悄越过记下的步骤
+        self.assertEqual((again["code"], again["op_id"]), ("DEMOLISH_PROTECTED", ops[-1]), again)
 
     def test_a_batch_counts_as_one_operation(self):
         ops = self.start_grid()
@@ -2088,6 +2342,66 @@ class DriftTests(ExecutorCase):
         stopped = self.run_order()
         self.assertEqual((stopped["code"], stopped["op_id"], len(self.city.formal())), ("SIM_ADVANCED", "L2#1", 1), stopped)
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+
+
+class ZoningGateTests(ExecutorCase):
+    """城里有几千人以后，堵着的时候和凌晨不放地。"""
+
+    def ready(self, zone: str = "Residential Low", density: str = "low") -> None:
+        self.start(self.small_plan(zones=[{"id": f"Z{n}", "phase": 1, "zone": zone, "density": density, "rect": [160 * n, 0, 160 * n + 80, 80]}
+                                          for n in (0, 1)]))
+        self.run_order()
+        self.next_revision()
+        self.city.population = 28_000
+
+    def zones(self) -> int:
+        return sum(path == "/build/zone" for path, _ in self.city.formal())
+
+    def test_no_housing_before_dawn_and_nothing_while_jammed(self):
+        for name, changes, code in (("凌晨 4 点", {"game_time": "2027-01-05 04:00"}, "ZONING_HOUR"),
+                                    ("读不到钟点", {"game_time": None}, "ZONING_HOUR"),
+                                    ("白天有瓶颈", {"bottlenecks": 3}, "ZONING_BUSY"), ("有死锁", {"deadlocks": 1}, "ZONING_BUSY")):
+            with self.subTest(name):
+                self.setUp()
+                self.ready()
+                for key, value in changes.items():
+                    setattr(self.city, key, value)
+                stopped = self.run_order()
+                self.assertEqual((stopped["code"], self.zones()), (code, 0), stopped)
+                done = self.run_order(zone_anyway="市长同意先放这两块")
+                if name == "有死锁":  # 死锁不许破例
+                    self.assertEqual((done["code"], self.zones()), (code, 0), done)
+                    continue
+                self.assertEqual((done["code"], self.zones()), ("PHASE_DONE", 2), done)
+                kept = [s["result"].get("zone_anyway", {}).get("code") for s in self.order()["steps"] if s["route"] == "/build/zone"]
+                self.assertEqual(kept, [code] * 2)
+
+    def test_gate_is_for_sending_only_and_the_reason_survives_a_recompile(self):
+        self.ready()
+        self.city.game_time = "2027-01-04 21:00"
+        with patch.object(pe._Run, "send", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_order()
+        self.edit_order(lambda order: next(s for s in order["steps"] if s["route"] == "/build/zone").update(state="sent", attempts=1))
+        self.city.game_time = "2027-01-05 04:00"
+        self.assertEqual((self.run_order()["code"], self.zones()), ("ZONING_HOUR", 0))  # 断在发送途中、现场没建成的要重发，也要查
+        self.assertEqual(self.run_order(zone_anyway="补上一批断掉的")["code"], "PHASE_DONE")
+        self.next_revision()
+        done = self.run_order()  # 凌晨续办，两块都已建成，只回读
+        self.assertEqual((done["code"], self.zones()), ("PHASE_DONE", 2), done)
+        kept = [s["result"]["zone_anyway"]["reason"] for s in self.order()["steps"] if s["route"] == "/build/zone"]
+        self.assertEqual(kept, ["补上一批断掉的"] * 2)
+
+    def test_evening_small_city_and_industry_pass(self):
+        for name, zone, changes in (("晚上 9 点", "Residential Low", {"game_time": "2027-01-04 21:00"}),
+                                    ("冷启动凌晨", "Residential Low", {"population": 900, "game_time": "2027-01-05 04:00"}),
+                                    ("凌晨放工业", "Industrial Manufacturing", {"game_time": "2027-01-05 04:00"})):
+            with self.subTest(name):
+                self.setUp()
+                self.ready(zone)
+                for key, value in changes.items():
+                    setattr(self.city, key, value)
+                done = self.run_order()
+                self.assertEqual((done["code"], self.zones()), ("PHASE_DONE", 2), done)
 
 
 class SkipTests(ExecutorCase):
@@ -2425,9 +2739,10 @@ class BriefTests(ExecutorCase):
         self.assertEqual(done["code"], "PHASE_DONE", done)
         self.assertEqual(self.traffic(), ["pause", "road", "road", "run"])  # 停得不久，中途不换气
         target = 1100 + int(6 * pe.FRAMES_PER_HOUR)
+        self.assertGreaterEqual(done["simulation"].pop("paused_seconds"), 0)
         self.assertEqual(done["simulation"], {"released": True, "paused": False, "speed": 2.0, "auto_pause_frame": target})
         self.assertEqual((self.city.speed, self.city.auto_pause), (2.0, target))
-        self.assertEqual(self.order()["last_stop"]["simulation"], done["simulation"])
+        self.assertEqual({k: v for k, v in self.order()["last_stop"]["simulation"].items() if k != "paused_seconds"}, done["simulation"])
         self.assertNotIn("growth_base", self.order())
 
     def test_snapshot_too_old_rolled_back_or_without_a_frame(self):
@@ -2436,6 +2751,7 @@ class BriefTests(ExecutorCase):
         self.city.frame = 1000 + 13 * hour
         stale = self.brief()
         self.assertEqual(stale["code"], "SNAPSHOT_STALE", stale)
+        self.assertGreaterEqual(stale["simulation"].pop("paused_seconds"), 0)
         self.assertEqual(stale["simulation"], {"released": True, "paused": False, "speed": 2.0})  # 恢复成停下前的样子
         self.assertEqual(self.traffic(), ["pause", "pause"])
         self.city.frame = 500
@@ -2755,6 +3071,207 @@ class VerifyTests(ExecutorCase):
         found = self.verify()
         self.assertEqual([op for op in found["missing"] if "#" in op], [gap])
         self.assertEqual(found["deviated"], [])
+
+
+class LaneCity(FakeCity):
+    """认得换路和路口控制的假桥。patched 为假是现装桥：路口回读只有 trafficLights，/build/junction 只认 mode、忽略 dryRun。"""
+
+    def __init__(self, patched: bool = True) -> None:
+        super().__init__()
+        self.patched = patched
+        self.controls: dict[tuple, str] = {}
+        self.turns: dict[int, dict] = {}  # 路段编号 → {"ban": [...], "crosswalkSetting": ...}
+        self.facts = {"roadTypes": {"types": [{"prefab": "Large Road Asymmetric", "carLanesForward": 4, "carLanesBackward": 3}]}}
+
+    def snapshot(self, revision: int) -> dict:
+        """路口处的路段共用节点编号，和游戏一样；(-600, 0) 接在地图高速的端点上。"""
+        data = super().snapshot(revision)
+        roads = data["road_graph"]["roads"]
+        del roads[len(roads) - len(self.nets):]
+        for road in self.edges():
+            ids = {f"{end}Node": 2 if self.place(road[end]) == (-600, 0) else 100 + road[f"{end}Node"] for end in ("start", "end")}
+            roads.append({**{k: v for k, v in road.items() if k != "curve"}, **ids, "controls": road["curve"]})
+        return data
+
+    @staticmethod
+    def place(position: dict) -> tuple:
+        return round(position["x"]), round(position["z"])
+
+    def get(self, path: str, q: dict):
+        reply = super().get(path, q)
+        if path != "/city/road-graph":
+            return reply
+        for node in reply["junctions"]:
+            control = self.controls.get(self.place(node["position"]), "default")
+            node["trafficLights"] = control in ("default", "lights")
+            if not self.patched or node["roadsConnected"] < 3:
+                continue
+            node["control"], node["approaches"] = control, []
+            for road in self.edges():
+                for end, far in (("start", "end"), ("end", "start")):
+                    if road[f"{end}Node"] == node["node"]["index"]:
+                        dx, dz = road[far]["x"] - road[end]["x"], road[far]["z"] - road[end]["z"]
+                        state = self.turns.get(road["road"]["index"], {})
+                        node["approaches"].append({"road": road["road"], "end": end, "ban": state.get("ban", []),
+                                                   "bearing": math.degrees(math.atan2(dx, dz)) % 360,
+                                                   "crosswalkSetting": state.get("crosswalkSetting", "default"),
+                                                   "crosswalk": state.get("crosswalkSetting") != "remove"})
+        return reply
+
+    def post(self, path: str, q: dict):
+        if path == "/build/junction" and q.get("dryRun"):  # 预演不占 next 里排给正式请求的应答
+            if not self.patched:
+                raise AssertionError("现装桥忽略 dryRun 并直接改，绝不能带")
+            self.posts.append((path, q))
+            return self.preview
+        return super().post(path, q)
+
+    def build(self, path: str, q: dict):
+        if path == "/build/road/replace":
+            index = int(q["roads"].split(":")[0])
+            net = next(n for n in self.nets if n["road"]["index"] == index)
+            net["prefab"] = q["prefab"]
+            if q["invert"] == "true":
+                c = net["curve"]
+                net.update(start=net["end"], end=net["start"], curve=c[3:] + c[:3])
+            return {"replaced": 1}
+        if path == "/build/junction":
+            node = next(n for road in self.edges() for n, i in ((road["start"], road["startNode"]), (road["end"], road["endNode"]))
+                        if i == int(q["index"]))
+            if "mode" in q:
+                self.controls[self.place(node)] = q["mode"]
+            if self.patched:
+                for item in filter(None, q.get("bans", "").split(",")):
+                    road, _, turn = item.split(":")
+                    self.turns.setdefault(int(road), {}).setdefault("ban", []).append(turn)
+                for item in filter(None, q.get("crosswalks", "").split(",")):
+                    road, _, action = item.split(":")
+                    self.turns.setdefault(int(road), {})["crosswalkSetting"] = action
+            return {"upgraded": True}
+        return super().build(path, q)
+
+
+class LaneRunTests(ExecutorCase):
+    """进口加宽和路口控制：(0, 0) 处四条大型路。方位角 90 东、270 西。"""
+
+    def lane_plan(self, **extra) -> dict:
+        plan = self.small_plan()
+        nodes = {"N1": (-600, 0), "C": (0, 0), "E": (480, 0), "U": (0, 300), "D": (0, -300)}
+        plan["nodes"] = [{"id": i, "x": x, "z": z, **({"gateway": "Road"} if i == "N1" else {})} for i, (x, z) in nodes.items()]
+        plan["links"] = [{"id": i, "phase": 1, "net": "road", "prefab": "Large Road", "from": a, "to": b}
+                         for i, a, b in (("LW", "N1", "C"), ("LE", "C", "E"), ("LU", "C", "U"), ("LD", "C", "D"))]
+        plan["prefabs"]["Large Road Asymmetric"] = {"name": "Large Road Asymmetric", "network": {"width": 32, "maxSlope": 0.15}}
+        plan["phases"][1].update(growth_window_hours=0)
+        plan.update(extra)
+        return plan
+
+    def widens(self, phase: int) -> list[dict]:
+        return [{"id": name, "phase": phase, "at": [0, 0], "bearing": bearing, "prefab": "Large Road Asymmetric", "length": 96}
+                for name, bearing in (("we", 90), ("ww", 270))]
+
+    CONTROL = [{"id": "J", "phase": 1, "at": [0, 0], "mode": "lights",
+                "approaches": [{"bearing": 270, "ban": ["left"], "crosswalk": "remove"}]}]
+
+    def junction_posts(self) -> list[dict]:
+        return [q for path, q in self.city.posts if path == "/build/junction"]
+
+    def asym(self) -> list[tuple]:
+        return sorted((n["start"]["x"], n["end"]["x"]) for n in self.city.nets if n["prefab"] == "Large Road Asymmetric")
+
+    def test_new_widen_and_control_build_with_preview(self):
+        self.city = LaneCity()
+        self.start(self.lane_plan(widens=self.widens(1), junctions=[{**self.CONTROL[0], "mode": "nolights"}]))
+        result = self.run_order()
+        self.assertEqual((result["code"], result.get("blocked")), ("PHASE_DONE", None), result)
+        self.assertEqual(self.asym(), [(-96, 0), (96, 0)])  # 两段都朝路口
+        # 进口段逐段接，不进成片路网。
+        batched = [s["prefab"] for path, q in self.city.posts if path == "/build/network" for s in q["segments"]]
+        self.assertNotIn("Large Road Asymmetric", batched)
+        posts = self.junction_posts()
+        self.assertEqual([q.get("dryRun") for q in posts], ["true", None, "true", None])
+        self.assertRegex(posts[-1]["bans"], r"^\d+:1:left$")
+        self.assertRegex(posts[-1]["crosswalks"], r"^\d+:1:remove$")
+        self.assertTrue(self.verify()["complete"], self.verify())
+
+    def test_old_bridge_lists_turn_bans_as_blocked(self):
+        self.city = LaneCity(patched=False)
+        self.start(self.lane_plan(junctions=[{**self.CONTROL[0], "mode": "stop"}]))
+        result = self.run_order()  # 没有预演，也没有授权：一个路口请求都不发
+        self.assertEqual((result["code"], self.junction_posts()), ("PREVIEW_UNAVAILABLE", []), result)
+        result = self.run_order(without_preview=BASIS)
+        self.assertEqual((result["code"], result["blocked"]), ("PHASE_DONE", {"J#2": "JUNCTION_UNSUPPORTED"}), result)
+        self.assertIn("除列出步骤外", result["reason"])
+        # 现状无灯不能当作停车让行已经设好：照样发一次；不带 dryRun、bans。
+        self.assertEqual([(q.get("mode"), "bans" in q, "dryRun" in q) for q in self.junction_posts()], [("stop", False, False)])
+        found = self.verify()
+        self.assertEqual((found["missing"], found["complete"]), (["J#2"], False))
+
+    def test_junction_missing_a_leg_is_not_controlled(self):
+        self.city = LaneCity()
+        self.start(self.lane_plan(junctions=self.CONTROL))
+        result = self.run_order(wanted=lambda step: step["source"] != "LD")
+        self.assertEqual(result["code"], "JUNCTION_INCOMPLETE", result)
+        self.assertEqual(self.junction_posts(), [])
+
+    def built_phase_one(self, plan: dict) -> None:
+        self.write_plan(plan)
+        self.compile()
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        self.next_revision(2)
+
+    def test_later_widen_replaces_built_segments_and_points_them_at_the_junction(self):
+        for reversed_first in (False, True):
+            with self.subTest(reversed_first=reversed_first):
+                self.setUp()
+                self.city = LaneCity()
+                self.built_phase_one(self.lane_plan(widens=self.widens(2)))
+                east = next(n for n in self.city.nets if n["end"]["x"] == 480)
+                if reversed_first:  # 预制件对了但画反：须重发并翻转
+                    east["prefab"] = "Large Road Asymmetric"
+                    self.assertEqual(self.verify(2)["deviated"], ["we"])
+                result = self.run_order(2)
+                self.assertEqual(result["code"], "PHASE_DONE", result)
+                sent = [(q["invert"], q["prefab"]) for path, q in self.city.posts if path == "/build/road/replace"]
+                self.assertEqual(sent, [("true", "Large Road Asymmetric"), ("false", "Large Road Asymmetric")])
+                self.assertEqual(self.asym(), [(-600, 0), (480, 0)])
+                self.assertTrue(self.verify(2)["complete"], self.verify(2))
+
+    def test_interrupted_replace_resumes_without_a_second_send(self):
+        self.city = LaneCity()
+        self.built_phase_one(self.lane_plan(widens=self.widens(2)))
+        self.city.next = [killed(True)]
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_order(2)
+        self.assertEqual(self.run_order(2)["code"], "PHASE_DONE")
+        self.assertEqual(sum(path == "/build/road/replace" for path, _ in self.city.posts), 2)
+
+    def test_lot_road_accepts_the_prefab_the_widen_left_behind(self):
+        for prefab, alt in (("Large Road Asymmetric", []), ("Large Road", ["Large Road Asymmetric"])):
+            with self.subTest(prefab):
+                self.setUp()
+                self.city = LaneCity()
+                self.city.add_net("Large Road Asymmetric", [(96, 0), (0, 0)])
+                step = {"op_id": "X1", "expect": {"at": [48, 32]},
+                        "resolve": {"at": [48, 0], "prefab": prefab, **({"alt": alt} if alt else {})}}
+                found = pe._Site(pe._Bridge("snapshot-analyst", None, self.city), {"neighbours": [], "steps": []}).lot_road(step)
+                self.assertEqual((found["side"], found["t"]), ("right", 0.5))
+
+    def test_lane_direction_is_read_back(self):
+        for facts, expected, lanes in (
+                ({"roadTypes": {"types": [{"prefab": "Large Road Asymmetric", "carLanesForward": 3, "carLanesBackward": 4}]}},
+                 "WIDEN_DIRECTION", None),
+                (None, "PHASE_DONE", "unverified")):
+            with self.subTest(expected):
+                self.setUp()
+                self.city = LaneCity()
+                self.city.facts = facts
+                self.start(self.lane_plan(widens=self.widens(1)))
+                result = self.run_order(keep_going=True)
+                self.assertEqual(result["code"], expected, result)
+                step = next(s for s in self.order()["steps"] if "toward" in s["expect"])
+                self.assertEqual(step["result"].get("lanes"), lanes)
+                if expected == "WIDEN_DIRECTION":
+                    self.assertEqual(self.run_order(keep_going=True)["code"], "WIDEN_DIRECTION")
 
 
 if __name__ == "__main__":

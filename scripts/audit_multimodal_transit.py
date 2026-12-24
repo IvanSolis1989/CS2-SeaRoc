@@ -687,7 +687,10 @@ def audit(data: dict, *, high_util: float = 0.90, low_util: float = 0.30, target
         "summary": {
             "lines": len(lines), "stops": len(stops), "high_load_lines": high_cnt, "low_utilization_lines": low_cnt,
             "transfer_walk_issues": transfer_issues, "rail_feeder_gaps": feeder_gaps,
-            "dense_openings": dense_openings, "freight_residential_conflicts": freight_conflicts,
+            # 原生快照没有匝道属性和货运流线时这两项没查过，写 None，不写 0。
+            "dense_openings": None if source_aligned and "highway_openings" not in data else dense_openings,
+            "freight_residential_conflicts": (None if not (freight_conflicts or freight_checked_routes
+                                                           or freight_unverified_routes) else freight_conflicts),
             "freight_residential_checked_routes": freight_checked_routes,
             "freight_residential_unverified_routes": freight_unverified_routes,
             "freight_residential_unverified_zones": unverified_zones,

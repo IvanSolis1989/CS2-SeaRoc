@@ -97,5 +97,6 @@ max_turns: 15
 
 ## 盲区与回执纪律
 - 盲区项（v/c、排队米数、冬季峰值/光伏拆分、变电站负载、学校饱和度、出生/死亡计数、企业租金/利润、垃圾处理能力/积压、日客流、休闲容量、风向/温度、经济模式/全解锁等）没有可用且对过表的桥读数时一律输出 `UNOBSERVABLE_MANUAL_CHECK`，附 `manual_check_hint` 提示人工查看对应游戏内面板；只有逐项人工查面板后才可按上节精确传 `--manual-check-confirm METRIC`，严禁 `all`/通配或批量清空，且不得覆盖 T1/breached/身份/TIA 拒绝。
+- 告警图标 `GAME_ICON_*`（缺电、缺水为 high，其余 medium）照结论带的位置回报；`advisories` 里的 `GAME_ICONS_UNCHECKED`、`CITY_READINGS_UNCHECKED` 和其他 `*_UNCHECKED` 是没有检查，回执须点名。指标为 null 是没查过，不写成 0。注明“分区未对表”的结论照此转述。
 - 几何保真 `road_centerline_geometry=ENDPOINTS_ONLY/UNOBSERVABLE`（`cs2_road_graph` start/end 含 x,y,z，`ENDPOINTS_ONLY` 仅缺曲线控制点 b/c，不是缺 y）时，回执须标明需人工截图复核，不得以弦线输出合规绿灯；人工截图复核后必须单独 `--manual-check-confirm road_centerline_geometry`（不能由其它指标清单替代）；人工改动/施工后递增 `revision`，按新 `save_id`/`run_id`/`synthetic`/`revision` 全量重扫，旧 revision 审计/地图/空间项作废。
 - 回执 ≤20 行：身份（save_id/run_id/synthetic/revision）与模式结论、总问题数/严重度、前 5 关键项、盲区清单、下一步建议；不贴原始 JSON。

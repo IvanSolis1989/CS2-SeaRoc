@@ -199,7 +199,7 @@
 - **先锁模式与身份**：主控确认 `finite`/`unlimited` 与 `save_id/run_id/synthetic/revision`，未锁定不出建设提案；0–5000 人阶段以低成本、可逆的对外通道与工业区道路接入为主。
 - **默认配置**：优先打通对外公路（地图已有对外高速/铁路连接视地图而定）—工业区货运干路—居住区隔离；不抢建港口/码头/机场（归 14）、不抢建大型货运铁路终端/大型仓储园。原版没有独立“配送中心”必选资产，小规模配送由商业/工业建筑生成的配送货车完成。
 - **升级触发**：当工业/商业需求与 `production` 缺口或进出口压力出现、多次采样示踪配送/货运卡车持续拥堵或 `traffic` 瓶颈重复出现在工业出入口、06 确认预算可承受且 09 核缓冲可达标时，再评估仓储/物流地块与货运站。市内铁路须有 Rail Yard 与可用线路闭环，外贸才另核对应外联。港口/机场由 14 主导，重大新片区/铁路干线/大型枢纽走 System 2 和人类市长 T0 审批（给 2 个备选），大型货运枢纽同时按 `hub` 过 TIA。
-- **冷启动验收底线**：补录可核日车次、真实路径和住区边界后，用 `audit_multimodal_transit.py` 的 `freight_residential_conflicts`、`freight_residential_checked_routes`、`freight_residential_unverified_routes` 和 `freight_residential_check_status` 对照实际路线清单。`audit_road_hierarchy.py` 的零发现亦须结合 `freight_flow_paths` 盲区，覆盖不足标 `UNOBSERVABLE_MANUAL_CHECK`。`audit_city_systems.py` 无污染/噪声/水源 critical/high，敏感受体边界与曲线另核。货运走廊不穿市中心高穿行度主干，确需 `Heavy Traffic Ban` 时须已有替代走廊并人工确认服务、清运及应急通路。
+- **冷启动验收底线**：补录可核日车次、真实路径和住区边界后，用 `audit_multimodal_transit.py` 的 `freight_residential_conflicts`、`freight_residential_checked_routes`、`freight_residential_unverified_routes` 和 `freight_residential_check_status` 对照实际路线清单。`audit_road_hierarchy.py` 的零发现亦须结合 `freight_flow_paths` 盲区，覆盖不足标 `UNOBSERVABLE_MANUAL_CHECK`。`audit_city_systems.py` 无污染/噪声/水源 critical/high，敏感受体边界与曲线另核。货运走廊不穿市中心高穿行度主干，确需 `Heavy Traffic Ban` 时须已有替代走廊并人工确认服务、清运及应急通路。没有货运流线数据时 `freight_residential_conflicts` 为 null，是没有查过；`freight_forced_buildings` 只看路网是否绕得开住宅街（见 01 §3.2），不代表实际车流。`FREIGHT_ALL_TRUCK` 提示货运全走卡车时，评估铁路或港口货运站。
 - **接力与回滚**：snapshot-analyst 只读采数并输出 `audit_*.json`；复杂港口/机场外观、铁路接轨、地形/岸线由人类 `[人工接管]`；施工只由 builder-ops 在人类批准与持锁后执行，施工前后存基准槽/复测，恶化即回滚；严禁 04/规划局直接写档或调用 CS2 写工具。
 
 | 阶段 | 负责方与动作 | 验收/留痕 |

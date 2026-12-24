@@ -128,7 +128,7 @@
 | `water_sewage_load` | 市政 | cs2_city_services water.freshConsumption/freshCapacity + sewageConsumption/sewageCapacity | audit_city_systems,city_growth_check |
 | `bankruptcy_horizon` | 经济 | cs2_city_overview money + cs2_budget balance(月率) → 可支撑月/周 | city_growth_check,audit_city_systems |
 | `resource_deficit_proxy` | 经济 | cs2_production resources.balance/consumption → 缺口代理比例 | audit_city_systems |
-| `receptor_classification` | 社会 | cs2_list_buildings prefab 名称关键词 + position → 住宅/学校/医院等受体点 | audit_city_systems,check_service_coverage |
+| `receptor_classification` | 社会 | cs2_list_buildings prefab 名称关键词 + position → 住宅/学校/医院等受体点（住宅另按游戏给的建筑种类排除仓库、消防队） | audit_city_systems,check_service_coverage |
 | `facility_classification` | 社会 | cs2_list_buildings prefab + cs2_list_transit_stops type/position → 15 分钟设施点 | check_service_coverage |
 | `service_distance_coverage` | 社会 | 上述设施/需求点坐标 + 规则半径 → 几何覆盖率/盲区簇 | check_service_coverage |
 | `transit_feeder_gap` | 交通 | cs2_list_transit_stops position/type/station + cs2_list_transit_lines type/usage → 接驳缺口/超载 | audit_multimodal_transit |

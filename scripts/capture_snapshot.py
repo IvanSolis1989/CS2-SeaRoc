@@ -46,7 +46,12 @@ MIN_TILE_HALF_M = 1.0
 GRID_LAYERS = ("groundPollution", "airPollution", "noisePollution", "groundWater",
                "groundWaterPollution", "landValue")
 STATISTIC_TYPES = ("CrimeRate", "CrimeCount", "BirthRate", "DeathRate", "CitizensMovedIn",
-                   "CitizensMovedAway", "Wellbeing", "Health")
+                   "CitizensMovedAway", "Wellbeing", "Health",
+                   # 只收不分来源的序列；收支、贸易按参数分项，单取参数 0 会当成总数看。客运量参数 0 是市民。
+                   "Money", "Unemployed", "HomelessCount", "TouristCount", "TouristIncome", "LodgingUsed",
+                   "LodgingTotal", "CargoCountTruck", "CargoCountTrain", "CollectedMail", "DeliveredMail",
+                   "PassengerCountBus", "PassengerCountTram", "PassengerCountSubway", "PassengerCountTrain",
+                   "PassengerCountShip", "PassengerCountAirplane", "PassengerCountTaxi")
 TRANSIT_TYPES = ("bus", "tram", "metro", "train", "airplane")
 
 # 块名 -> (路径, 参数)。必需块取数失败会让快照不完整，可选块失败只记录。
@@ -327,8 +332,23 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
         take(name, lambda path=path, params=params: collector.get(path, **params), required=False)
     take("resource_maps", lambda: {kind: collector.get("/city/resources", resource=kind, resolution=128)
                                    for kind in RESOURCE_MAP_TYPES}, required=False)
-    take("statistics", lambda: {kind: collector.get("/city/statistics", type=kind, samples=32)
-                                for kind in STATISTIC_TYPES}, required=False)
+
+    def statistics() -> dict[str, Any]:
+        got, lost = {}, []
+        for kind in STATISTIC_TYPES:
+            try:
+                got[kind] = collector.get("/city/statistics", type=kind, samples=32)
+            except CaptureError as exc:
+                lost.append(f"{kind}: {exc}")
+        if not got:
+            raise CaptureError(lost[0])
+        if lost:  # 某个版本不认的种类不该连累其余序列
+            notes.append(f"statistics: {len(lost)} 种没读到（{'；'.join(lost[:3])}）")
+        return got
+
+    take("statistics", statistics, required=False)
+    # 开采区占位建筑清单和现有开采区，总规校验开采区用；旧桥没有这个端点就只记进 notes。
+    take("specialized_areas", lambda: collector.get("/build/specialized-area/list"), required=False)
     # 路网图只收有交通量的道路；轨道单独取一份，总规用它查平交和净空。
     take(sc.RAIL_GRAPH_BLOCK, lambda: collector.road_graph(nets="all", query="Track"), required=False)
     # 只有带城市事实分区的候选桥才有这个端点；旧桥返回 404，盲区照旧等人工确认。

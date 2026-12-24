@@ -69,7 +69,7 @@ class ContractAndPermissionTests(unittest.TestCase):
     def test_sync_agents_permission_fix_and_skills(self):
         res = sync_agents.build(write=False)
         self.assertTrue(res["ok"], res["errors"])
-        self.assertEqual(res["agents"], 19)
+        self.assertEqual(res["agents"], 20)
         self.assertEqual(res["writers"], ["builder-ops"])
         self.assertEqual(res["cs2_non_writer_users"], ["carto-visual-inspector", "snapshot-analyst"])
         self.assertEqual(res["skills"], sorted(["cs2-live-probe", "cs2-city-checkup", "cs2-fix-traffic", "cs2-plan-district"]))
@@ -285,7 +285,7 @@ class SchemaAndSourceAlignedTests(unittest.TestCase):
             ident = ["--save-id", "sl-save", "--synthetic", "true"]
             self.assertEqual(session_ledger.main(["--file", fp, "init"]), 0)
             data = json.loads(Path(fp).read_text(encoding="utf-8"))
-            self.assertEqual(len(data["agents"]), 19)
+            self.assertEqual(len(data["agents"]), 20)
             # 写操作必须带身份
             self.assertEqual(session_ledger.main(["--file", fp, "record", "--agent", "road-network-agent",
                                                   "--session-id", "ses_a", "--turn-count", "11"]), 2)

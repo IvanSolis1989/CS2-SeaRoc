@@ -9,7 +9,7 @@
 多 run 历史参与预测。顶层字段与 identity 嵌套字段冲突（含 revision）一律硬阻断。
 严格模式下，干预事件必须位于通过身份校验的时序行；独立 interventions 仅用于 Python 诊断。
 冷却窗口（防 PID 震荡）：tax_fare 2 月、transit_grade 3 月、school 6 月、road_grade（道路/桥梁/立交）3 月、
-facility（市政设施）2 月（可用 cooldown_months 覆盖）。
+facility（市政设施）2 月（可用 cooldown_months 覆盖）。一个月就是一个游戏日，按模拟帧算。
 行内 trend 读数没有红线：地下水污染量与待收垃圾连升两次输出 warning，只提醒，不参与健康判定。
 冷却按干预类型与指标域映射；事件可用显式 `metrics` 覆盖作用域；未识别类别不全局冻结。
 冷却期内受影响指标输出 status="IN_COOLDOWN" 且 rollback_blocked=true；T1 存亡红线
@@ -34,6 +34,7 @@ DEFAULT_TH = {
     "land_value_index": {"limit": 150, "direction": "above"},
     "high_rent_pct": {"limit": 35, "direction": "above"},
 }
+FRAMES_PER_MONTH = 262144  # TimeSystem.kTicksPerDay，一天即一个月
 COOLDOWN_DEFAULTS = {"tax_fare": 2, "transit_grade": 3, "school": 6, "road_grade": 3, "facility": 2}
 # Cooldown domain mapping: an intervention only freezes the indicators it can disturb.
 CATEGORY_METRICS = {
@@ -119,15 +120,30 @@ def _cooldown_category(kind: str) -> str | None:
     return None
 
 
+def game_month(text: Any) -> str | None:
+    """游戏日期 → 年-月。游戏一年 12 天，一天就是面板上的一个月；桥把第几天写成 1 月几日。"""
+    m = re.match(r"^\s*(\d{4})[-/](\d{1,2})(?:[-/](\d{1,2}))?", str(text or ""))
+    if not m:
+        return None
+    month = int(m[3]) if m[3] and int(m[2]) == 1 and int(m[3]) <= 12 else int(m[2])
+    return f"{m[1]}-{month:02d}"
+
+
+def months_since(event: dict, t: Any, frame: Any) -> float | None:
+    """干预到现在过了几个游戏月。有帧号按帧算，没有才比日期；都读不到返回 None。"""
+    if all(isinstance(f, (int, float)) and not isinstance(f, bool) for f in (event.get("frame"), frame)):
+        return max(0.0, (frame - event["frame"]) / FRAMES_PER_MONTH)
+    started, now = _month_ord(event.get("t")), _month_ord(t)
+    return None if started is None or now is None else max(0, now - started)
+
+
 def _month_ord(t: str) -> int | None:
     s = str(t or "")
     m = re.match(r"^\s*(\d{4})[-/]?Q([1-4])\s*$", s, re.I)
     if m:
         return int(m.group(1)) * 12 + (int(m.group(2)) - 1) * 3
-    m = re.match(r"^\s*(\d{4})[-/](\d{1,2})", s)
-    if m:
-        return int(m.group(1)) * 12 + (int(m.group(2)) - 1)
-    return None
+    month = game_month(s)
+    return int(month[:4]) * 12 + int(month[5:]) - 1 if month else None
 
 
 def _event_metric_scope(ev: dict) -> set[str]:
@@ -160,6 +176,8 @@ def _collect_interventions(series: list[dict], interventions: list[dict] | None)
         for ev in row.get("interventions") or []:
             if isinstance(ev, dict):
                 d = dict(ev)
+                if "t" not in d and "frame" not in d:
+                    d["frame"] = row.get("frame")
                 d.setdefault("t", row.get("t"))
                 d["_row_index"] = i
                 found.append(d)
@@ -177,7 +195,7 @@ def _active_cooldowns(series: list[dict], interventions: list[dict] | None) -> l
         return []
     last_idx = len(series) - 1
     last_t = series[-1].get("t") if isinstance(series[-1], dict) else None
-    last_month = _month_ord(last_t)
+    last_frame = series[-1].get("frame") if isinstance(series[-1], dict) else None
     out = []
     for ev in _collect_interventions(series, interventions):
         raw_type = ev.get("type") or ev.get("category") or ev.get("kind") or ev.get("event") or ""
@@ -192,12 +210,10 @@ def _active_cooldowns(series: list[dict], interventions: list[dict] | None) -> l
         start_idx = ev.get("_row_index")
         if start_idx is None and ev.get("step") is not None:
             start_idx = int(ev.get("step"))
-        ev_month = _month_ord(ev.get("t"))
-        if ev_month is not None and last_month is not None:
-            elapsed = max(0, last_month - ev_month)
-        elif start_idx is None and ev.get("t") in [r.get("t") for r in series if isinstance(r, dict)]:
+        elapsed = months_since(ev, last_t, last_frame)
+        if elapsed is None and start_idx is None and ev.get("t") in [r.get("t") for r in series if isinstance(r, dict)]:
             elapsed = last_idx - [r.get("t") for r in series if isinstance(r, dict)].index(ev.get("t"))
-        else:
+        elif elapsed is None:
             elapsed = max(0, last_idx - int(start_idx if start_idx is not None else last_idx))
         if elapsed < months:
             rec = {
@@ -207,7 +223,7 @@ def _active_cooldowns(series: list[dict], interventions: list[dict] | None) -> l
                 "started_t": ev.get("t"),
                 "cooldown_months": months,
                 "elapsed_steps": int(elapsed),
-                "remaining_steps": int(months - elapsed),
+                "remaining_steps": math.ceil(months - elapsed),
                 "status": "IN_COOLDOWN",
                 "affected_metrics": sorted(affected),
             }

@@ -329,7 +329,7 @@ def resolve_render_identity(raw_data: dict | None, *, city: str | None, cli_save
 
 def render_lightweight(data: dict, out_dir: Path, *, name: str, dpi: int = 170, svg: bool = False,
                        title: str | None = None, max_width: float = 1400.0,
-                       synthetic: bool = False, reference_only: bool = False) -> dict:
+                       synthetic: bool = False, reference_only: bool = False, land_value: dict | None = None) -> dict:
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -379,6 +379,16 @@ def render_lightweight(data: dict, out_dir: Path, *, name: str, dpi: int = 170, 
             rgba[..., 0], rgba[..., 1], rgba[..., 2] = 0.663, 0.812, 0.890
             rgba[..., 3] = np.where(wa > 0.5, 0.85, 0.0)
             ax.imshow(rgba, origin="lower", extent=(tx0, tx0 + cols * cell, tz0, tz0 + rows * cell), zorder=2, interpolation="nearest")
+
+    # --- land value (optional) ---
+    if land_value:
+        size, origin, cell = int(land_value["textureSize"]), float(land_value["worldMin"]), float(land_value["cellSize"])
+        grid = np.asarray(land_value["values"], dtype=float).reshape(size, size)
+        # 最低值是无人区的底价，不着色；行是 z 轴。
+        shown = ax.imshow(np.ma.masked_less_equal(grid, grid.min()), origin="lower", cmap="YlOrRd", alpha=0.55,
+                          extent=(origin, origin + size * cell, origin, origin + size * cell), zorder=2.5,
+                          interpolation="nearest")
+        fig.colorbar(shown, ax=ax, orientation="horizontal", fraction=0.035, pad=0.07, label="地价（游戏原始单位）")
 
     # --- zones ---
     from matplotlib.patches import Polygon as MplPolygon
@@ -556,6 +566,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--title", default=None, help="图标题")
     ap.add_argument("--dpi", type=int, default=170, help="PNG DPI（默认 170）")
     ap.add_argument("--svg", action="store_true", help="同时输出 SVG")
+    ap.add_argument("--land-value", action="store_true", help="叠加地价图层（快照 gridmaps.landValue）")
     ap.add_argument("--carto-dir", default=None, help="兼容旧调用。外部 Carto 导出仅供独立人工参考")
     ap.add_argument("--save-id", default=None, help="map_receipt save_id（缺省读输入快照顶层元数据）")
     ap.add_argument("--run-id", default=None, help="map_receipt run_id（缺省读输入快照顶层元数据）")
@@ -622,8 +633,12 @@ def main(argv: list[str] | None = None) -> int:
         receipt["road_centerline_geometry"] = data.get("road_centerline_geometry", fidelity)
         receipt["geometry_note"] = data.get("geometry_note") or (
             "road centerlines use endpoint chords; true curve geometry is UNOBSERVABLE")
+    land_value = (((raw_data or {}).get("gridmaps") or {}).get("landValue") if args.land_value else None)
+    if args.land_value and not land_value:
+        print("输入没有 gridmaps.landValue，地价层没有画", file=sys.stderr)
     res = render_lightweight(data, out_dir, name=name, dpi=args.dpi, svg=args.svg, title=args.title,
-                             synthetic=ident.get("synthetic") is True, reference_only=reference_only)
+                             synthetic=ident.get("synthetic") is True, reference_only=reference_only, land_value=land_value)
+    receipt["land_value_layer"] = bool(land_value)
     png = Path(res["png"])
     receipt.update({
         "renderer": "lightweight_matplotlib_fallback",

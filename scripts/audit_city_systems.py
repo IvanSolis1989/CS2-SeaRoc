@@ -582,6 +582,8 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
 
     for finding in data.get("bridge_findings") or []:
         add(**{k: finding[k] for k in ("code", "severity", "detail", "entities", "fix")})
+    for code, detail, action in data.get("bridge_advisories") or []:
+        advise(code, detail, action)
     for key, reason in (data.get("capacity_untrusted") or {}).items():
         advise("UTILITY_CAPACITY_UNTRUSTED", f"{key}：{reason}", "拆除已毁设施后重采，或人工在面板上核对在役能力")
     # 能力读不准时时序不登记余量，预测判不了红线；含已毁设施的上限都接不住用量（与增长检查同一条 95% 线）仍按严重项报。
@@ -1194,8 +1196,17 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                "人工截图/游戏内道路面板复核弯道与曲线段噪声退界；保真不足时不得按直线绿灯光放行")
 
     # optional municipal service coverage (fire/police/healthcare/garbage)
-    svc_gaps = 0
+    svc_gaps: int | None = None  # None 表示一类设施都没查过，不能写成 0 缺口
     services = data.get("services") or {}
+    # 原生快照的住宅按建筑清单的类别认：受体按名字分类时，仓库和消防分队（名字带 house）会混进住宅。
+    covered = receptors
+    if data.get("built_sites") is not None:
+        covered = [{**site, "kind": "residential"} for site in data["built_sites"] if site["kind"] == "residential"]
+        covered += [r for r in receptors if r["kind"] in ("school", "hospital")]
+    # 游戏自己按道路算的覆盖率，和直线筛查一起给出。
+    road_coverage = {str(row.get("service")): row.get("coveredPercent")
+                     for row in ((city_facts.sections(raw_source).get("serviceCoverage") or {}).get("services") or [])
+                     if isinstance(row, dict)}
     if isinstance(services, dict):
         for svc, spec in services.items():
             sk = _nkey(svc)
@@ -1208,20 +1219,59 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                     p = point(st)
                     if p:
                         stations.append(p)
-            if not stations:
+            # 建筑清单完整时，一座站都没有就是全城未覆盖，不是“没有可查的”。
+            if not stations and not source_aligned:
                 continue
-            for r in receptors:
-                if r["kind"] not in ("residential", "school", "hospital"):
-                    continue
-                if r["kind"] != "residential" and svc not in ("fire", "healthcare"):
-                    continue
-                nearest = min(math.hypot(r["x"] - s[0], r["z"] - s[1]) for s in stations)
+            destroyed = spec.get("destroyed") if isinstance(spec, dict) else None
+            destroyed = destroyed or 0
+            targets = [r for r in covered if r["kind"] == "residential"
+                       or r["kind"] in ("school", "hospital") and svc in ("fire", "healthcare")]
+            if not targets:
+                continue
+            far: list[tuple[float, dict]] = []
+            for r in targets:
+                nearest = min((math.hypot(r["x"] - s[0], r["z"] - s[1]) for s in stations), default=math.inf)
                 if nearest > radius:
-                    svc_gaps += 1
-                    add("EMERGENCY_SERVICE_COVERAGE_GAP", "medium",
-                        f"{svc} 站点距 {r['kind']} {r['id']} {r1(nearest)} m > 服务半径 {radius:.0f} m",
-                        {"service": svc, "receptor": r["id"], "nearest_m": r1(nearest), "radius_m": radius},
-                        "分布式多点布设并绑定片区；消防/医疗/环卫按服务半径补点")
+                    far.append((nearest, r))
+            # 垃圾车按路网全城收运，原生快照上直线半径只作提示，不算缺口；一座处理设施都没有时照缺口报。
+            truck_served = source_aligned and svc == "garbage" and bool(stations)
+            if not truck_served:
+                svc_gaps = (svc_gaps or 0) + len(far)
+            if not far:
+                continue
+            # 每类设施一条：按 500 m 网格给出缺口最集中的位置。
+            cells: dict[tuple[int, int], list[dict]] = {}
+            for _, r in far:
+                cells.setdefault((int(r["x"] // 500), int(r["z"] // 500)), []).append(r)
+            clusters = [{"x": round(sum(r["x"] for r in members) / len(members)),
+                         "z": round(sum(r["z"] for r in members) / len(members)), "count": len(members)}
+                        for members in sorted(cells.values(), key=len, reverse=True)[:3]]
+            worst_d, worst = max(far, key=lambda pair: pair[0])
+            where = "、".join(f"({c['x']},{c['z']}) {c['count']} 栋" for c in clusters)
+            detail = (f"{svc}：{len(far)} / {len(targets)} 栋住宅等离最近站点超过 {radius:.0f} m（直线距离），集中在 {where}"
+                      if stations else
+                      f"{svc}：建筑清单里没有{'在用' if destroyed else '认得出'}的设施，{len(targets)} 栋住宅等全部未覆盖")
+            if destroyed:
+                detail += f"；{destroyed} 座设施挂着已毁图标，未计入覆盖"
+            if truck_served:
+                advise("GARBAGE_RADIUS_SCREEN", detail + "；垃圾车按路网收运，是否缺处理看垃圾读数和告警图标",
+                       "核对垃圾信息视图的覆盖和积压")
+                continue
+            share = road_coverage.get({"fire": "FireRescue", "police": "Police", "healthcare": "Healthcare"}.get(svc, ""))
+            if share is not None:
+                detail += f"；游戏按道路算的覆盖读数 {share}%（以服务视图为准）"
+            add("EMERGENCY_SERVICE_COVERAGE_GAP", "medium", detail,
+                {"service": svc, "count": len(far), "checked": len(targets), "facilities": len(stations),
+                 "destroyed": destroyed, "clusters": clusters, "receptor": worst["id"],
+                 "nearest_m": None if math.isinf(worst_d) else r1(worst_d), "radius_m": radius},
+                "分布式多点布设并绑定片区；消防/医疗/环卫按服务半径补点；实际覆盖以服务视图为准")
+    if data.get("wrecked_unlisted"):
+        advise("EMERGENCY_COVERAGE_UNCHECKED",
+               f"有 {data['wrecked_unlisted']} 个已毁图标的对象不在告警清单里，覆盖结论可能把毁损站点算作在用",
+               "在画面里核对消防、警局、医院和垃圾设施是否完好")
+    if source_aligned and not services and population > 0:
+        advise("EMERGENCY_COVERAGE_UNCHECKED", "建筑清单缺失或截断，消防、警务、医疗、环卫覆盖没有检查",
+               "补采完整建筑清单，或在各服务信息视图里核对")
 
     # ---------------- 5) v1.7: 五维污染/含水层资源、健康vs福祉、光伏阴天、非可再生资源、休闲与冷门公交 ----------------
     res_in = data.get("resources") or {}
@@ -1539,7 +1589,7 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
             "leisure_overcrowded": leisure_over if leisure_observed else None,
             "leisure_underused": leisure_idle if leisure_observed else None,
             "leisure_status": leisure_status,
-            "cold_transit_candidates": cold_candidates[:8],
+            "cold_transit_candidates": None if source_aligned else cold_candidates[:8],
             "tia_admission": tia_summary,
         },
         "observability": source_contract.observability_for_script("audit_city_systems"),

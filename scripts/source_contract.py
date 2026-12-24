@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from typing import Any
 
 import city_facts
@@ -1109,6 +1110,8 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
         prefab = str(b.get("prefab", ""))
         rid = f"bld{i}"
         kind = _classify_receptor(prefab)
+        if kind == "residential" and b.get("kind") not in (None, "residential"):
+            kind = "other"  # Warehouse、FireHouse 名字里带 house，按游戏给的种类排除
         if kind != "other":
             receptors.append({"id": rid, "kind": kind, "x": pos.get("x"), "z": pos.get("z"), "prefab": prefab})
         fac = _classify_facility(prefab)
@@ -1268,6 +1271,7 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
                 "flowPercent": r.get("flowPercent"), "volume": r.get("volume"),
                 "part_of_building": r.get("partOfBuilding") is True,
                 "ramp": ("ramp" in prefab.lower() or "匝道" in prefab),
+                "oneway": any(word in prefab.lower() for word in ("oneway", "one-way", "单行")),
                 "opening": ("ramp" in prefab.lower() or "匝道" in prefab),
                 **({"native": r["native"]} if isinstance(r.get("native"), bool) else {}),  # 旧桥不返回，按未知处理
                 **_curve_fields(r),
@@ -1359,6 +1363,7 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
     # Carefully scope legacy `services` to emergency facilities only (avoid clobbering raw source for callers)
     # Raw source block remains at view["_source"]["services"]; legacy audit helpers read view["services"].
     view["services"] = {}
+    _map_buildings(view, bld_block, s)  # 建筑清单完整时补上服务设施、建成用地和市中心
     if terrain_view:
         view["terrain"] = terrain_view
         view["grid"] = grid_view
@@ -1426,7 +1431,144 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
         if lost is None:
             _withhold_capacity(view, key)
     _flag_water_outages(view, s)
+    _flag_game_icons(view, s)
+    city_facts.flag_safety(view, s)
+    city_facts.flag_readings(view, s)
     return view
+
+
+# 几何覆盖用的市政设施：按预制体名认。瞭望塔（FirewatchTower）不是消防站。
+EMERGENCY_STATIONS = (
+    ("fire", r"fire ?(house|station|headquarters)"), ("police", r"police ?(station|headquarters)"),
+    ("healthcare", r"clinic|hospital"), ("garbage", r"landfill|incinerat|recycling"),
+)
+# 有业主的建筑当作用地的代理：快照没有分区多边形，只有建筑位置和地块进深。
+SITE_KINDS = ("residential", "commercial", "office", "industrial")
+
+
+def _map_buildings(view: dict[str, Any], block: Any, snapshot: Any) -> None:
+    """从建筑清单补上服务设施、建成用地和市中心。清单截断时什么都不补：漏掉的设施会被说成没有。
+
+    挂着已毁图标的设施不算在用，只记数量。
+    """
+    rows = block.get("buildings") if isinstance(block, dict) else None
+    if not isinstance(rows, list):
+        return
+    total, returned = block.get("totalMatches"), block.get("returned")
+    if _finite_num(total) and _finite_num(returned) and returned < total:
+        return
+    stations: dict[str, list[dict[str, Any]]] = {name: [] for name, _ in EMERGENCY_STATIONS}
+    lost: Counter = Counter()
+    wrecked_rows = [r for r in _notification_rows(snapshot) if "Destroyed" in str(r.get("type"))]
+    wrecked = {(t.get("index"), t.get("version")) for r in wrecked_rows
+               if isinstance(t := r.get("target"), dict) and t.get("index") is not None}
+    notices = snapshot.get("notifications") if isinstance(snapshot, dict) else None
+    counts = notices.get("countsByType") if isinstance(notices, dict) else None
+    if isinstance(counts, dict):  # 清单截断时对不上号的已毁对象
+        total = sum(n for kind, n in counts.items() if "Destroyed" in str(kind) and _finite_num(n))
+        if total > len(wrecked_rows):
+            view["wrecked_unlisted"] = int(total - len(wrecked_rows))
+    sites: list[dict[str, Any]] = []
+    for i, b in enumerate(rows):
+        pos = b.get("position") if isinstance(b, dict) else None
+        if not isinstance(pos, dict) or not _finite_num(pos.get("x")) or not _finite_num(pos.get("z")):
+            continue
+        name = _hint_prefab(b.get("prefab"))
+        ref = b.get("entity") if isinstance(b.get("entity"), dict) else {}
+        for service, pattern in EMERGENCY_STATIONS:
+            if not re.search(pattern, name):
+                continue
+            if (ref.get("index"), ref.get("version")) in wrecked:
+                lost[service] += 1
+            else:
+                stations[service].append({"x": pos["x"], "z": pos["z"], "prefab": b.get("prefab")})
+        kind = b.get("kind") or next((k for k in SITE_KINDS if k in name), None)
+        if kind in SITE_KINDS:
+            lot = b.get("lotMeters") if isinstance(b.get("lotMeters"), dict) else {}
+            depth = lot.get("depth") if _finite_num(lot.get("depth")) else 32.0
+            # 建筑中心到门前道路中线：半个进深加半条路宽。
+            sites.append({"id": f"bld{i}", "x": pos["x"], "z": pos["z"], "kind": kind, "reach_m": depth / 2.0 + 20.0})
+    view["services"] = {name: {"stations": found, "destroyed": lost[name]} for name, found in stations.items()}
+    view["built_sites"] = sites
+    core = [s for s in sites if s["kind"] != "industrial"]
+    if core:  # 同道路体检原有的兜底口径（全部分区的中心取平均）
+        view["city_center_m"] = [sum(s["x"] for s in core) / len(core), sum(s["z"] for s in core) / len(core)]
+        view["city_center_basis"] = "住宅、商业和办公建筑的平均位置（不含工业）"
+
+
+# 游戏告警图标类型名 -> (类别, 名称, 级别, 处置)。按顺序取第一个命中；None 表示不是问题（升级中）。
+# 都是提醒级：缺水、污水倒灌的红灯由 _flag_water_outages 判，电力红灯看实供与需求。
+ICON_GROUPS: tuple[tuple[str, tuple[str, str, str, str] | None], ...] = (
+    (r"level+ing", None),
+    (r"destroyed|damage|collapsed|abandoned|condemned", ("WRECKED", "毁损或弃置", "medium", "查灾害、污染、断供、租金后重建或拆除")),
+    (r"not connected|disconnected", ("NOT_CONNECTED", "管线或电线未接", "medium", "选中该设施补接电线、水管或排污管")),
+    # 名字里带 water 的污染图标（脏水）不是缺水。
+    (r"dirty|pollut", ("POLLUTION", "污染", "medium", "按污染介质找污染源，水源受污染时泵站改址或换水源")),
+    (r"resource.*connect|connection.*resource", ("RESOURCE_NOT_CONNECTED", "资源未连接", "medium", "给开采区或海上设施接资源输送连接")),
+    (r"pathfind", ("PATHFIND_FAILED", "寻路失败", "medium", "查断路、单行方向和出入口")),
+    (r"gate", ("GATE", "闸机问题", "medium", "核对闸机与进出通道")),
+    (r"no .*(access|track|route|waterway)", ("NO_ACCESS", "缺道路、轨道或航道接入", "medium", "给该设施接上对应的路、轨或航道")),
+    (r"fuel", ("NO_FUEL", "缺燃料", "medium", "核对本地开采、货运道路和外联")),
+    (r"electric|power|battery", ("NO_POWER", "缺电", "high", "核对线路、变电站和发电能力")),
+    (r"water|sewage", ("NO_WATER", "缺水或污水不通", "high", "核对供排水能力和管网接通")),
+    (r"full", ("FACILITY_FULL", "设施已满", "medium", "扩容或补建同类设施")),
+    (r"ambulance|hearse", ("WAITING_TRANSPORT", "等救护车或灵车", "medium", "补车辆和设施，核对道路可达")),
+    (r"fire", ("FIRE", "建筑着火", "medium", "核对消防覆盖和消防车到达路径")),
+    (r"accident", ("ACCIDENT", "交通事故", "medium", "查事故路段的路况和养护覆盖")),
+    (r"crime", ("CRIME", "犯罪现场", "medium", "核对警力覆盖和出警路径")),
+    (r"no input|missing.*resource", ("NO_INPUTS", "买原料运费过高", "medium", "图标表示单位运费超过 5，不等于没库存；就近补同类原料产地，或接铁路、港口货运")),
+    (r"no customer", ("NO_CUSTOMERS", "缺客户", "medium", "核对商业过量、客源和可达性")),
+    (r"worker", ("NO_WORKERS", "缺工人", "medium", "核对学历结构和通勤")),
+    (r"no vehicle", ("NO_VEHICLES", "缺车辆", "medium", "核对车场车辆数和服务预算")),
+    (r"garbage", ("GARBAGE", "垃圾堆积", "medium", "核对垃圾车数量、到达路径和处理能力")),
+    (r"rent", ("HIGH_RENT", "租金过高", "medium", "增加同档住房或用地供给")),
+    (r"maintenance", ("LOW_MAINTENANCE", "缺养护", "medium", "核对道路养护站覆盖和预算")),
+    (r"traffic|bottleneck", ("TRAFFIC", "拥堵或瓶颈", "medium", "按治堵流程定位")),
+)
+ICON_OTHER = ("OTHER", "未归类告警", "medium", "在游戏里点开图标核对")
+# 已经由红灯报过的图标不再重复列。
+_ICON_REPORTED = {"Water Notification": "WATER_SERVICE_GAP", "Sewage Notification": "SEWAGE_BACKUP",
+                  "Water Not Enough Production Notification": "WATER_SERVICE_GAP"}
+
+
+def _flag_game_icons(view: dict[str, Any], snapshot: Any) -> None:
+    """游戏自己挂的告警图标按类别合并成体检结论，每类一条，带数量、对象和位置。"""
+    block = snapshot.get("notifications")
+    rows = _notification_rows(snapshot)
+    counts = block.get("countsByType") if isinstance(block, dict) else None
+    if not isinstance(counts, dict):
+        if not isinstance(block, dict) or not isinstance(block.get("notifications"), list):
+            view.setdefault("bridge_advisories", []).append(
+                ("GAME_ICONS_UNCHECKED", "快照没有告警图标清单，缺电缺水、未接线等图标没有检查", "在游戏画面里逐类查看告警图标"))
+            return
+        counts = Counter(str(r.get("type")) for r in rows)
+    findings = view.setdefault("bridge_findings", [])
+    reported = {f["code"] for f in findings}
+    groups: dict[tuple[str, str, str, str], dict[str, int]] = {}
+    for kind, number in counts.items():
+        if not _finite_num(number) or number <= 0 or _ICON_REPORTED.get(kind) in reported:
+            continue
+        text = str(kind).lower()
+        group = next((g for pattern, g in ICON_GROUPS if re.search(pattern, text)), ICON_OTHER)
+        # 垃圾图标就是“超过告警线的建筑”；对过表的垃圾读数已经在判同一个数。
+        if group is not None and not (group[0] == "GARBAGE" and "garbage_backlog" in view):
+            groups.setdefault(group, {})[str(kind)] = int(number)
+    for (code, label, severity, fix), types in groups.items():
+        mine = [r for r in rows if str(r.get("type")) in types]
+        targets = Counter(str((r.get("target") or {}).get("prefab") or "") for r in mine)
+        targets.pop("", None)
+        places = [[round(loc["x"]), round(loc["z"])] for loc in (r.get("location") for r in mine)
+                  if isinstance(loc, dict) and _finite_num(loc.get("x")) and _finite_num(loc.get("z"))]
+        total = sum(types.values())
+        names = "、".join(f"{name} {count}" for name, count in types.items())
+        common = "、".join(name for name, _ in targets.most_common(3))
+        detail = f"游戏告警图标“{label}” {total} 个（{names}）"
+        detail += f"；对象 {common}" if common else ""
+        detail += f"；位置如 {'、'.join(f'({x},{z})' for x, z in places[:3])}" if places else ""
+        detail += "；清单截断，位置不全" if len(mine) < total else ""
+        findings.append({"code": f"GAME_ICON_{code}", "severity": severity, "detail": detail,
+                         "entities": {"count": total, "types": types, "targets": dict(targets.most_common(5)),
+                                      "positions": places[:10]}, "fix": fix})
 
 
 def _class_guess(prefab: str) -> str:

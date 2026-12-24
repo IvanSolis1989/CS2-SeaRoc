@@ -603,6 +603,11 @@ def _check_source(data: dict) -> tuple[list[str], list[str], list[str]]:
         values = grid.get("values") if isinstance(grid, dict) else None
         if not _is_int(res) or res < 1 or not isinstance(values, list) or len(values) != res * res:
             errors.append(f"resource_maps.{kind} requires resolution and resolution^2 values")
+    specialized = obj("specialized_areas")
+    for key in ("placeholders", "existingAreas"):
+        items = (specialized or {}).get(key, [])
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            errors.append(f"specialized_areas.{key} must be an array of objects")
     outside = obj("outside_connections", ("count", "items"))
     if outside is not None:
         items = outside.get("items")

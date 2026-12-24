@@ -491,8 +491,8 @@ class P003PermissionAndLockTests(unittest.TestCase):
             finally:
                 sync_agents.parse_agent = real
 
-        # 规划局偷加 Write -> 必须被 has_write_tools 负向注入抓住
-        res = inject("road-network-agent", lambda a: a.update(tools=list(a["tools"]) + ["Write"]))
+        # 规划局能写自己的方案分块，但偷加游戏工具必须被抓住
+        res = inject("road-network-agent", lambda a: a.update(tools=list(a["tools"]) + ["mcp__cs2__build_road"]))
         self.assertFalse(res["ok"])
         self.assertTrue(any("road-network-agent" in e and "forbidden" in e for e in res["errors"]),
                         res["errors"])

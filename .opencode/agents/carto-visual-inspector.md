@@ -123,6 +123,7 @@ permissions:
 
 ## 首选 2D 审计图（支持旧版与源码对齐快照）
 - `python scripts/render_planning_map.py --input logs/snapshot/raw_latest.json --save-id <save_id> --run-id <run_id> --synthetic false --revision <revision> --out-dir logs/maps --name <图名> --dpi 170 --out logs/snapshot/map_receipt.json`
+- 要看地价分布时加 `--land-value`（默认不画）；回执 `land_value_layer=false` 是输入没有地价栅格，图上没有这层。
 - 当前审计图以同身份快照为唯一出图输入，`--svg` 同时出 SVG，可用 `--title "标题"`。提供旧调用兼容参数 `--carto-dir` 时，`carto_status=UNVERIFIED_REFERENCE_ONLY` 仅描述外部 Carto 资料。正式快照图仍按自身的 `status`、`map_source=snapshot`、`dashboard_eligible=true` 及身份一致性验收。cs2-carto-citymap 的独立参考图仅供人工查看；当前驾驶舱和施工回执使用本轮同身份快照图。
 - 源码对齐快照自动映射：`terrain{heights,waterDepths}`、`road_graph.roads`、`transit_stops`、`transit_lines.stopList`、`traffic.bottlenecks`；分区多边形/污染源半径按盲区不伪造。
 - 出图后刷新驾驶舱。`python scripts/render_dashboard.py --save-id <save_id> --run-id <run_id> --synthetic false --revision <revision> --out logs/dashboard.html --maps-dir logs/maps --audit-summary logs/snapshot/audit_summary.json --profile logs/save-profile.json --timeseries logs/metrics/timeseries.jsonl`。检查 `map_path/counts` 和页面实际内嵌图，与本轮已核对的回执一致。仅画像的驾驶舱也传当前身份。

@@ -285,6 +285,61 @@ def _health_ok_from_issues(items: list[dict]) -> bool:
     return True
 
 
+def _front_edges(g: dict, sites: list[dict]) -> list[int | None]:
+    """每栋建筑门前的那条路：进深可及范围内最近的非快速路路段（按端点弦线）。"""
+    coords, streets = g["coords"], []
+    for k, e in enumerate(g["edges"]):
+        if e["class"] == "expressway" or e["u"] not in coords or e["v"] not in coords:
+            continue
+        streets.append((k, coords[e["u"]], coords[e["v"]]))
+    out: list[int | None] = []
+    for site in sites:
+        x, z, best, found = site["x"], site["z"], site["reach_m"], None
+        for k, (ax, az), (bx, bz) in streets:
+            if (min(ax, bx) - x > best or x - max(ax, bx) > best or min(az, bz) - z > best or z - max(az, bz) > best):
+                continue
+            dx, dz = bx - ax, bz - az
+            span = dx * dx + dz * dz
+            t = 0.0 if span == 0 else max(0.0, min(1.0, ((x - ax) * dx + (z - az) * dz) / span))
+            distance = math.hypot(x - ax - t * dx, z - az - t * dz)
+            if distance <= best:
+                best, found = distance, k
+        out.append(found)
+    return out
+
+
+def _forced_freight(g: dict, sites: list[dict], fronts: list[int | None],
+                    gateways: list[str]) -> tuple[int, list[dict]] | None:
+    """工业建筑去任何外联出入口是否都得走住宅门前的路。只看路网连通，不推车流量和选路。
+
+    返回 (查过的工业建筑数, 绕不开的建筑)；工业、住宅或外联缺一项就没法查。
+    """
+    homes = {k for site, k in zip(sites, fronts) if site["kind"] == "residential" and k is not None}
+    works = [(site, k) for site, k in zip(sites, fronts) if site["kind"] == "industrial" and k is not None]
+    if not homes or not works or not gateways:
+        return None
+
+    def reach(banned: set[int]) -> set[str]:
+        seen, stack = set(gateways), list(gateways)
+        while stack:
+            for nb, k in g["adj"].get(stack.pop(), []):
+                if k not in banned and nb not in seen:
+                    seen.add(nb)
+                    stack.append(nb)
+        return seen
+
+    open_nodes, clear_nodes = reach(set()), reach(homes)
+    checked, forced = 0, []
+    for site, k in works:
+        e = g["edges"][k]
+        if e["u"] not in open_nodes and e["v"] not in open_nodes:
+            continue  # 本来就没接到外联，归断路检查
+        checked += 1
+        if k in homes or (e["u"] not in clear_nodes and e["v"] not in clear_nodes):
+            forced.append({**site, "edge_id": e["id"], "shared_street": k in homes})
+    return checked, forced
+
+
 def _traffic_measurement(value: Any) -> float | None:
     if value is None or isinstance(value, bool):
         return None
@@ -481,7 +536,8 @@ def _tarjan(g: dict) -> tuple[set[int], set[str]]:
     return bridges, arts
 
 
-def _dijkstra(g: dict, src: str, banned: set[str] | None = None) -> tuple[dict[str, float], dict[str, tuple[str, int]]]:
+def _dijkstra(g: dict, src: str, banned: set[str] | None = None,
+              directed: bool = False) -> tuple[dict[str, float], dict[str, tuple[str, int]]]:
     banned = banned or set()
     dist: dict[str, float] = {src: 0.0}
     prev: dict[str, tuple[str, int]] = {}
@@ -494,6 +550,8 @@ def _dijkstra(g: dict, src: str, banned: set[str] | None = None) -> tuple[dict[s
             if v in banned:
                 continue
             e = g["edges"][ei]
+            if directed and e["oneway"] and e["u"] != u:  # 单行路只能从起点开到终点
+                continue
             w = e["length_m"] if e["length_m"] > 0 else 1e-6
             nd = d + w
             if nd < dist.get(v, float("inf")) - 1e-9:
@@ -786,6 +844,9 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
                         f"{'快速路' if cls == 'expressway' else '主干路'}开口间距 {r1(d)} m < {thr:.0f} m",
                         "合并/取消过密开口；快速路相邻出入口 ≥1000 m，主干路沿街开口 ≥150 m")
 
+    # 原生快照读不到匝道属性时 openings 为空，此时开口间距是看不到，不是 0 处问题。
+    openings_known = not data.get("_source_aligned") or "highway_openings" in data
+
     # 5) short-link queue spillback risk
     spill_risks = 0
     traffic = g["traffic"]
@@ -847,6 +908,14 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
         return best
 
     zone_nodes = {zid: nearest_node(c) for zid, c in zone_info}
+    # 快照没有分区多边形，用有业主的建筑代表用地：记到门前路段较近的一端。
+    sites = data.get("built_sites") or []
+    fronts = _front_edges(g, sites) if sites else []
+    built_at: Counter = Counter()
+    for site, k in zip(sites, fronts):
+        if k is not None:
+            here = (site["x"], site["z"])
+            built_at[min((edges[k]["u"], edges[k]["v"]), key=lambda n: math.dist(coords[n], here))] += 1
     component_by_node = {n: component for component in _components(g) for n in component}
 
     gateways: list[str] = []
@@ -912,10 +981,12 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
         if len(isolated) >= min_isolated_nodes or z_iso:
             bridge_risks += 1
             sev = structural(ei) if use_gateways and z_iso else "high"
+            cut = sum(built_at[n] for n in isolated) if sites else None
             add("SINGLE_POINT_OF_FAILURE_BRIDGE", sev,
                 {"edge_id": e["id"], "class": e["class"], "length_m": r1(e["length_m"]), "from": u, "to": v,
-                 "isolated_nodes": len(isolated), "isolated_zones": z_iso[:6], "isolation_basis": basis},
-                f"{detail}（{len(isolated)} 个节点、{len(z_iso)} 个片区）",
+                 "isolated_nodes": len(isolated), "isolated_zones": z_iso[:6], "isolation_basis": basis,
+                 **({} if cut is None else {"isolated_buildings": cut})},
+                f"{detail}（{len(isolated)} 个节点、{len(z_iso)} 个片区" + (f"、{cut} 栋建筑" if cut else "") + "）",
                 "增设第二条独立通道/环路跨河或跨铁路连接；关键桥隧预留双通道与应急绕行")
 
     art_risks = 0
@@ -968,41 +1039,54 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
     if not center and zone_info:
         center = (sum(c[0] for _, c in zone_info) / len(zone_info), sum(c[1] for _, c in zone_info) / len(zone_info))
     center_nodes = {n for n, p in coords.items() if center and math.hypot(p[0] - center[0], p[1] - center[1]) <= center_radius_m}
-    shortcut_routes = 0
+    # 有市中心、且外部出入口齐全（全图里不足两个就是没有过境）才算得出来。
+    shortcut_computable = bool(center) and (len(gateways) >= 2
+                                            or bool(data.get("_source_aligned")) and not partial_graph)
+    routes: list[dict] = []
     if len(gateways) >= 2 and center_nodes:
         gateways = gateways[:10]
         for i in range(len(gateways)):
             for j in range(i + 1, len(gateways)):
-                a, b = gateways[i], gateways[j]
-                if a in center_nodes or b in center_nodes:
+                if gateways[i] in center_nodes or gateways[j] in center_nodes:
                     continue
-                dist_full, prev = _dijkstra(g, a)
-                if b not in dist_full:
-                    continue
-                path_nodes, path_eids = _reconstruct(prev, a, b)
-                touched = [n for n in path_nodes if n in center_nodes]
-                # 全程走快速路穿过中心范围，没有占用城市街道。
-                if not any(edges[k]["class"] != "expressway" and not center_nodes.isdisjoint((edges[k]["u"], edges[k]["v"]))
-                           for k in path_eids):
-                    continue
-                dist_bypass, _ = _dijkstra(g, a, banned=center_nodes)
-                bypass = dist_bypass.get(b)
-                full = dist_full[b]
-                saving_pct = None if bypass is None or bypass <= 0 else (bypass - full) / bypass * 100.0
-                if bypass is None or saving_pct >= min_saving_pct:
-                    shortcut_routes += 1
-                    add("THROUGH_TRAFFIC_SHORTCUT", "high",
-                        {"gateways": [a, b], "path_length_m": r1(full),
-                         "bypass_length_m": None if bypass is None else r1(bypass),
-                         "saving_pct": None if saving_pct is None else r1(saving_pct),
-                         "center_nodes_traversed": len(touched),
-                         "path_edges": [edges[k]["id"] for k in path_eids][:14]},
-                        "外部出入口之间存在穿越市中心的捷径" + ("" if bypass is not None else "（无外环绕行路径）"),
-                        "规划外环/绕城快速通道并提高中心区支路通行阻力（限速/单行/禁货），避免过境交通穿城")
+                # 单行路分方向，两个方向任一成立就记这一对。
+                for a, b in ((gateways[i], gateways[j]), (gateways[j], gateways[i])):
+                    dist_full, prev = _dijkstra(g, a, directed=True)
+                    if b not in dist_full:
+                        continue
+                    path_nodes, path_eids = _reconstruct(prev, a, b)
+                    touched = [n for n in path_nodes if n in center_nodes]
+                    # 全程走快速路穿过中心范围，没有占用城市街道。
+                    if not any(edges[k]["class"] != "expressway"
+                               and not center_nodes.isdisjoint((edges[k]["u"], edges[k]["v"])) for k in path_eids):
+                        continue
+                    dist_bypass, _ = _dijkstra(g, a, banned=center_nodes, directed=True)
+                    bypass = dist_bypass.get(b)
+                    full = dist_full[b]
+                    saving_pct = None if bypass is None or bypass <= 0 else (bypass - full) / bypass * 100.0
+                    if bypass is None or saving_pct >= min_saving_pct:
+                        routes.append({"gateways": [a, b], "path_length_m": r1(full),
+                                       "bypass_length_m": None if bypass is None else r1(bypass),
+                                       "saving_pct": None if saving_pct is None else r1(saving_pct),
+                                       "center_nodes_traversed": len(touched),
+                                       "path_edges": [edges[k]["id"] for k in path_eids][:14]})
+                        break
+    if routes:  # 一条结论带出全部出入口对；第一对给出路径
+        first = routes[0]
+        # 市中心由建筑位置推出来时，换个算法结论就可能变，只作提醒。
+        basis = data.get("city_center_basis")
+        add("THROUGH_TRAFFIC_SHORTCUT", "medium" if basis else "high",
+            {**first, "routes": len(routes), "gateway_pairs": [route["gateways"] for route in routes],
+             **({"center_m": [r1(center[0]), r1(center[1])], "center_basis": basis} if basis else {})},
+            f"{len(routes)} 对外部出入口之间存在穿越市中心的捷径" + ("" if first["bypass_length_m"] is not None else "（无外环绕行路径）")
+            + (f"；市中心取{basis}，是推算的，换算法可能不成立；按单行方向算路网最短路，不是实测车流" if basis else ""),
+            "规划外环/绕城快速通道并提高中心区支路通行阻力（限速/单行/禁货），避免过境交通穿城")
+    shortcut_routes = len(routes) if shortcut_computable else None
 
     # optional land-use freight conflict (data provided)
-    freight_conflicts = 0
+    freight_conflicts: int | None = None  # 没有货运流线数据时是看不到，不是 0
     if data.get("industrial_flows") and data.get("zones"):
+        freight_conflicts = 0
         for fl in data.get("industrial_flows") or []:
             pts = [p for p in (point(q) for q in (fl.get("path") or fl.get("points") or [])) if p is not None]
             if len(pts) < 2:
@@ -1023,6 +1107,26 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
                         {"flow": fl.get("id"), "zone": z.get("id"), "vehicles_per_day": r1(vol)},
                         "工业货运车流穿越居住片区", "货运改走独立快速/主干货运通道，工业区独立接入高速并客货分离")
                     break
+
+    # 没有货运流线时仍能查一件事：工业建筑去外联是否绕不开住宅门前的路。
+    forced_result = (_forced_freight(g, sites, fronts, sorted(known_gateways))
+                     if sites and not partial_graph else None)
+    checked_works, forced = forced_result if forced_result else (None, [])
+    if forced:
+        cells: dict[tuple[int, int], list[dict]] = defaultdict(list)
+        for site in forced:
+            cells[(int(site["x"] // 500), int(site["z"] // 500))].append(site)
+        clusters = [{"x": round(sum(s["x"] for s in members) / len(members)),
+                     "z": round(sum(s["z"] for s in members) / len(members)), "count": len(members),
+                     "edge_id": members[0]["edge_id"]}
+                    for members in sorted(cells.values(), key=len, reverse=True)[:3]]
+        shared = sum(site["shared_street"] for site in forced)
+        add("FREIGHT_THROUGH_RESIDENTIAL", "medium",
+            {"buildings": len(forced), "checked": checked_works, "shared_street": shared, "clusters": clusters,
+             "basis": "network_forced_route"},
+            f"{len(forced)} / {checked_works} 栋工业建筑去任何外联都要走住宅门前的路（其中 {shared} 栋与住宅同街）："
+            + "、".join(f"({c['x']},{c['z']}) {c['count']} 栋" for c in clusters),
+            "给工业区单独接出货运路到主干路或高速，不经住宅街")
 
     syntax = _space_syntax(g, top_n=syntax_top_n, max_sources=syntax_samples)
     # summary & sorting
@@ -1120,9 +1224,11 @@ def audit(data: dict, *, min_arterial_spacing: float = 400.0, min_expressway_ope
             "issues_total": len(issues), "issues_shown": len(out_issues), "issues_truncated": truncated,
             "by_severity": dict(counts),
             "arterial_spacing_issues": close_pairs, "local_arterial_links": local_art, "local_expressway_links": local_exp,
-            "dead_ends": len(dead_ends), "opening_spacing_issues": opening_issues,
+            "dead_ends": len(dead_ends), "opening_spacing_issues": opening_issues if openings_known else None,
             "spillback_risks": spill_risks, "bridge_risks": bridge_risks, "articulation_risks": art_risks,
             "shortcut_routes": shortcut_routes, "freight_conflicts": freight_conflicts,
+            "freight_forced_buildings": None if forced_result is None else len(forced),
+            "freight_industrial_checked": checked_works,
             "z_layer_known_edges": z_known, "z_layer_out_of_tolerance_edges": z_out,
             "z_layer_unknown_edges": z_unknown,
             "endpoints_only_edges": endpoints_only_edges,

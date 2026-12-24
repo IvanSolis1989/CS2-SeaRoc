@@ -31,7 +31,7 @@ import city_facts  # noqa: E402
 import source_contract as sc  # noqa: E402
 import validate_snapshot_schema  # noqa: E402
 from _common import REPO_ROOT, dump_json, identity_of, load_json, validate_identity  # noqa: E402
-from forecast_trends import COOLDOWN_DEFAULTS, _cooldown_category, _month_ord  # noqa: E402
+from forecast_trends import COOLDOWN_DEFAULTS, _cooldown_category, game_month, months_since  # noqa: E402
 
 LIVE = REPO_ROOT / "logs" / "metrics" / "timeseries.jsonl"
 DEMO = REPO_ROOT / "logs" / "demo" / "metrics" / "timeseries.jsonl"
@@ -141,6 +141,42 @@ def _groundwater(snapshot: dict[str, Any]) -> dict[str, float]:
     return found
 
 
+def _history(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """只留底供前后对比的读数：没有红线，走势预测也不读它们。"""
+    facts = city_facts.sections(snapshot)
+    population, leisure, transit = (facts.get(k) or {} for k in ("population", "leisure", "transit"))
+    found: dict[str, Any] = {name: population.get(key) for name, key in (
+        ("homeless", "homeless"), ("moved_away", "movedAway"), ("children", "children"), ("seniors", "seniors"))}
+    found["moved_away_no_property"] = (population.get("movedAwayByReason") or {}).get("NoSuitableProperty")
+    found["tourists"], found["attractiveness"] = leisure.get("touristCount"), leisure.get("attractiveness")
+    for row in transit.get("passengersByMode") or []:
+        counts = [row.get("citizensPerMonth"), row.get("touristsPerMonth")]
+        if all(map(_num, counts)):
+            found[f"passengers_{str(row.get('mode')).lower()}"] = sum(counts)
+    for row in transit.get("cargoByMode") or []:
+        found[f"cargo_kg_{str(row.get('mode')).lower()}"] = row.get("amountPerMonth")
+    waiting = [stop.get("waitingPassengers") for line in (snapshot.get("transit_lines") or {}).get("lines") or []
+               for stop in line.get("stopList") or []]
+    found["longest_stop_queue"] = max(filter(_num, waiting), default=None)
+    levels: dict[str, list[int]] = {}
+    for row in (snapshot.get("buildings") or {}).get("buildings") or []:
+        level = re.search(r"_L(\d)(?:_|$)", str(row.get("prefab")))
+        if level and row.get("kind"):
+            levels.setdefault(row["kind"], []).append(int(level.group(1)))
+    found.update({f"building_level_{kind}": round(sum(v) / len(v), 2) for kind, v in levels.items()})
+    value = (snapshot.get("gridmaps") or {}).get("landValue") or {}
+    size, origin, cell, values = (value.get(k) for k in ("textureSize", "worldMin", "cellSize", "values"))
+    if _num(size) and _num(origin) and _num(cell) and cell > 0 and isinstance(values, list) and len(values) == size * size:
+        # 住宅脚下的地价中位数。
+        under = sorted(values[row * size + col] for b in (snapshot.get("buildings") or {}).get("buildings") or []
+                       if b.get("kind") == "residential" and isinstance(at := b.get("position"), dict)
+                       and 0 <= (col := int((at["x"] - origin) // cell)) < size
+                       and 0 <= (row := int((at["z"] - origin) // cell)) < size)
+        if under:
+            found["land_value_residential_median"] = under[len(under) // 2]
+    return found
+
+
 def trend_of(snapshot: dict[str, Any]) -> dict[str, float]:
     """没有红线、只看走势的读数；读不到就不写。"""
     found: dict[str, Any] = _groundwater(snapshot)
@@ -149,6 +185,7 @@ def trend_of(snapshot: dict[str, Any]) -> dict[str, float]:
     traffic = snapshot.get("traffic") or {}
     if traffic.get("cityRoadsAveraged"):  # 没有可平均的道路时读数恒为 0
         found["traffic_flow_pct"] = traffic.get("cityTrafficFlowPercent")
+    found.update(_history(snapshot))
     return {name: value for name, value in found.items() if _num(value)}
 
 
@@ -168,12 +205,12 @@ def _read_rows(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def _still_cooling(event: dict[str, Any], now: str) -> bool:
+def _still_cooling(event: dict[str, Any], now: str, frame: Any) -> bool:
     kind = _cooldown_category(event.get("type") or event.get("category") or event.get("kind") or event.get("event") or "")
     months = event.get("cooldown_months")
     months = months if _num(months) else COOLDOWN_DEFAULTS.get(kind, 2)
-    started, current = _month_ord(event.get("t")), _month_ord(now)
-    return started is None or current is None or current - started < months
+    passed = months_since(event, now, frame)
+    return passed is None or passed < months
 
 
 def _write_lines(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -198,8 +235,8 @@ def record(snapshot: dict[str, Any], path: Path | None = None, interventions: li
     if missing:
         raise ValueError(f"快照身份不完整：{'、'.join(missing)}")
     simulation = snapshot["state"]["simulation"]
-    now, frame = str(simulation.get("gameDateTime") or "")[:7], simulation["frameIndex"]
-    if _month_ord(now) is None:
+    now, frame = game_month(simulation.get("gameDateTime")), simulation["frameIndex"]
+    if now is None:
         raise ValueError(f"读不到游戏日期：{simulation.get('gameDateTime')!r}")
     target = Path(path or (DEMO if identity["synthetic"] else LIVE))
 
@@ -234,7 +271,7 @@ def record(snapshot: dict[str, Any], path: Path | None = None, interventions: li
             events = [{"t": row.get("t"), "frame": row.get("frame"), **e}
                       for e in row.get("interventions") or [] if isinstance(e, dict)]
             # 读回更早的存档后，只有在它之前实施的干预仍然成立。
-            carried += [e for e in events if e not in carried and _still_cooling(e, now)
+            carried += [e for e in events if e not in carried and _still_cooling(e, now, frame)
                         and not (abandoned and _num(e["frame"]) and e["frame"] > frame)]
 
     metrics, skipped = metrics_of(snapshot)

@@ -109,15 +109,19 @@ class RecordMetricsTests(unittest.TestCase):
         self.assertEqual([h["frame"] for h in self.rows()[0]["trend_history"]], [5000])
 
     def test_a_new_revision_archives_old_rows_and_keeps_running_cooldowns(self):
-        self.record(self.snapshot(date="2027-01-10 08:00"), interventions=[{"type": "tax_fare", "name": "住宅税+2%"}])
-        self.record(self.snapshot(run="run-2", frame=6000, date="2027-02-10 08:00"),
+        # 游戏一年 12 天，一天就是一个月；桥把第 12 天写成 1 月 12 日，第二天就是来年 1 月 1 日。
+        day = 262144
+        self.record(self.snapshot(date="2027-01-11 08:00"), interventions=[{"type": "tax_fare", "name": "住宅税+2%"}])
+        self.record(self.snapshot(run="run-2", frame=5000 + day, date="2027-01-12 08:00"),
                     interventions=[{"type": "transit_grade", "name": "1 号线"}])
-        current = self.snapshot(run="run-3", revision="2", frame=7000, date="2027-03-20 08:00")
+        current = self.snapshot(run="run-3", revision="2", frame=5000 + 3 * day, date="2028-01-02 08:00")
         result = self.record(current)
         self.assertEqual([r["run_id"] for r in self.rows()], ["run-3"])
         # 税率冷却 2 个月已满，轨交冷却 3 个月未满，保留原日期。
         self.assertEqual(result["row"]["interventions"],
-                         [{"t": "2027-02", "frame": 6000, "type": "transit_grade", "name": "1 号线"}])
+                         [{"t": "2027-12", "frame": 5000 + day, "type": "transit_grade", "name": "1 号线"}])
+        cooling = forecast_trends._active_cooldowns(self.rows(), None)
+        self.assertEqual([(c["name"], c["elapsed_steps"], c["remaining_steps"]) for c in cooling], [("1 号线", 2, 1)])
         archive = self.dir / "archive" / "timeseries-save-1-r1.jsonl"
         self.assertEqual([r["run_id"] for r in self.rows(archive)], ["run-1", "run-2"])
         self.assertNotEqual(self.forecast(current)["status"], "IDENTITY_BLOCKED")

@@ -23,7 +23,13 @@
 
 统一服务名：`cs2`；启动命令：`node "<REPO_ROOT>/vendor/cities-skylines-2-mcp/mcp-server/dist/index.js"`（JSON/TOML 中统一使用正斜杠）。
 
-MCP 注册只说明客户端能挂载服务。项目生成 OpenCode 和 Claude Code 的角色与工具权限配置，并为三端同步 SOP Skills。Codex 在本库只有 Skills 副本，没有生成 19 席原生角色权限配置。实机执行应使用已核实能调用专职角色的客户端，并按项目工单、人工审批和写锁规程验收。
+MCP 注册只说明客户端能挂载服务。项目为 Claude Code、OpenCode 和 Codex 生成 20 席角色与权限配置，并为三端同步 SOP Skills。派单锁的启用步骤：
+
+- **Claude Code**：打开仓库并信任目录即可，钩子随 `.claude/settings.json` 生效，自身出错时按拒绝处理。
+- **Codex**：信任项目目录后，还要对 `.codex/hooks.json` 里的钩子点一次信任（启动时会提示，也可以用 `/hooks` 查看）。没点信任时钩子不运行，派单锁不起作用；脚本更新不用重新信任，钩子定义变了才要。Codex 的钩子超时或 Python 起不来时会放行，这一点弱于 Claude Code。
+- **OpenCode**：玩游戏时把入口切到 `cs2-director`，开发时用 `build`。`build` 等入口按权限规则拒绝直接用 `python` 跑联机脚本；`py`、别名或另包一层的写法拦不住。\n- **边界**：派单锁是协作式边界。主会话用 `python`、`bash -c`、`Start-Process` 等常见写法跑联机脚本会上锁，引号和 heredoc 里的正文不算；变量拼出的命令、终端面板工具认不出。只是改代码却被误锁时，由市长删除 `logs/play-sessions/<会话编号>`。Codex 端各局只拦重定向、常见写文件命令和白名单之外的 `python`，任意代码拦不住。
+
+实机执行应使用已核实能调用专职角色的客户端，并按项目工单、人工审批和写锁规程验收。
 
 | 客户端 | 实际配置文件 | 作用域 | 写入方式 | 校验结果 |
 |---|---|---|---|---|

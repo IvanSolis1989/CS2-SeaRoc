@@ -65,6 +65,17 @@ class HoldTests(unittest.TestCase):
         self.assertEqual((held["paused"], self.city.speed), (True, 0))
         self.assertIn("popup", held["note"])
 
+    def test_paused_time_adds_up_without_the_time_let_go(self):
+        self.city.speed, now = 2, [0.0]
+        with patch.object(sim_hold.time, "monotonic", lambda: now[0]):
+            self.hold.pause()
+            now[0] = 20
+            self.hold.release(1)
+            now[0] = 35  # 放开的 15 秒不算
+            self.hold.pause()
+            now[0] = 42
+            self.assertEqual(self.hold.seconds(), 27)
+
     def test_failures_are_reported_by_code(self):
         def moving(method, path, params):  # 发了暂停，帧号还在走
             self.city.frame += 1

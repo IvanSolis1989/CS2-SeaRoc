@@ -21,6 +21,7 @@ logs/backups/
 logs/demo/
 logs/dashboard.html
 logs/work-order.lock
+logs/play-sessions/
 logs/*.log
 logs/metrics/timeseries.jsonl.tmp*
 logs/metrics/archive/
@@ -52,7 +53,9 @@ obj/
 *.bak-sync-*
 opencode.jsonc.bak-*
 .claude/settings.local.json
-.codex/
+.codex/*
+!.codex/agents/
+!.codex/hooks.json
 .local/
 .cache/
 .venv/

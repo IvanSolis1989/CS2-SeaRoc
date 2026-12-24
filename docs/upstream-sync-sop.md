@@ -66,7 +66,7 @@ python scripts/sync_agents.py --check
 python -m unittest discover -s scripts/tests -p "test_*.py"
 ```
 
-- `sync_agents.py` 必须 `ok: true`，`--check` 必须 `ok: true`（19 席、权限域、HTTP 守卫、Registry、四端 Skills 一致）。
+- `sync_agents.py` 必须 `ok: true`，`--check` 必须 `ok: true`（20 席、权限域、HTTP 守卫、Registry、四端 Skills 一致）。
 - 全量 `unittest` 必须 0 FAIL / 0 ERROR；新增或变更契约必须有永久回归，不得删除或放宽旧反例来消红。
 - 核对 `docs/manual/INDEX.md` 的当前与历史批准状态。上游、标准或分册的新修订先作为 `DRAFT`，独立复审、回归与人类批准后才能标记为 `AUDITED`。本机安装版本变化的发现见 [复盘](opencode-session-review.md)。
 

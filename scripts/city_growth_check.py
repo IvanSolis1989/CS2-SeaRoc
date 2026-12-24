@@ -373,7 +373,7 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
                 f"{name} 负载 {r1(load*100)}%（≥80% 扩容线）", f"规划下一处 {name} 扩容，避免满负荷")
 
     # Service/happiness deficits (cheap, deterministic)
-    hf = _pick(data, "services.happiness_factors", "happinessFactors", default={}) or {}
+    hf = _pick(data, "services.happiness_factors", "happinessFactors", "wellbeing", default={}) or {}
     if isinstance(hf, dict):
         weights = {"Mail": "post", "Healthcare": "clinic", "Education": "school", "Entertainment": "park",
                    "Leisure": "park", "Crime": "police", "FireSafety": "fire", "Fire": "fire", "Garbage": "garbage"}
@@ -381,8 +381,14 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
             v = num(val, 0.0)
             if factor in weights and v < -0.3:
                 act = weights[factor]
-                add("P1", f"SERVICE_DEFICIT_{factor.upper()}", "high",
-                    f"幸福度因子 {factor}={v}（< -0.3）", f"优先在最大住宅集群附近补建低成本 {act} 设施")
+                if source_aligned:
+                    # 桥读数是幸福度点数，-0.3 是按兼容输入定的（08 册），套在这个量级上没有依据。
+                    add("P2", f"SERVICE_DEFICIT_{factor.upper()}", "medium",
+                        f"幸福度因子 {factor}={v}（桥读数，单位是幸福度点数；项目没有这个量级的补建阈值，只作提示）",
+                        "在幸福度面板和服务视图核对分布后再决定是否补建")
+                else:
+                    add("P1", f"SERVICE_DEFICIT_{factor.upper()}", "high",
+                        f"幸福度因子 {factor}={v}（< -0.3）", f"优先在最大住宅集群附近补建低成本 {act} 设施")
 
     # Micro economy signals (used in both modes; emphasized in unlimited)
     micro = _pick(data, "micro", "micro_economy", "economy_micro", default={}) or {}
@@ -544,6 +550,13 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
             "rail_lines_present": rail_lines_present,
             "rail_skeleton_status": sc.UNOBSERVABLE if skeleton["rail_skeleton"] is None else "OBSERVED",
             "maintenance_known": maint_known,
+            # 读不到输入的微观信号：上面没有告警不代表没问题。
+            "micro_unobserved": [name for name, seen in (
+                ("service_deficit", bool(hf)),
+                ("high_rent", any(k in micro for k in ("rent_burden_pct", "high_rent_pct",
+                                                       "high_rent_complaints", "high_rent_buildings"))),
+                ("education_mismatch", any(k in micro for k in ("education_mismatch", "skill_mismatch"))),
+            ) if not seen],
             "priorities_total": len(prios), "by_severity": counts,
             "health_ok": health_ok, "city_health_ok": health_ok,
             "manual_review_required": False, "geometry_unverified": False,

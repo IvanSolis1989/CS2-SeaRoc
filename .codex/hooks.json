@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(mcp__cs2__.*|Bash|apply_patch|.*(spawn_agent|followup_task|send_message|send_input|resume_agent))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -S -c \"import pathlib,runpy,sys;d=pathlib.Path.cwd();r=next(p for p in [d,*d.parents] if (p/'scripts/sync_agents.py').is_file());sys.argv=['sync_agents.py','--codex-permission-hook'];runpy.run_path(str(r/'scripts/sync_agents.py'),run_name='__main__')\"",
+            "timeout": 20,
+            "statusMessage": "CS2-SeaRoc 派单与权限核对"
+          }
+        ]
+      }
+    ]
+  }
+}

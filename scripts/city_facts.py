@@ -476,10 +476,10 @@ def findings(facts: dict[str, dict[str, Any]], buildings: int) -> list[dict[str,
         add("DEATHCARE_BACKLOG", "high", f"{waiting} 具遗体等待接运", {"waiting": waiting}, "补殡葬设施和灵车，核对道路可达")
     for row in _rows(_at(facts, "serviceCoverage.services")):
         name, homes, share = row.get("service"), row.get("residentialBuildings"), row.get("coveredPercent")
-        if name in ("Healthcare", "Education", "FireRescue", "Police", "Park") and _num(homes) and homes >= 20 \
+        if name in ("Healthcare", "Education", "FireRescue", "Police", "Park", "PostService") and _num(homes) and homes >= 20 \
                 and _num(share) and share < 50:
             essential = name in ("Healthcare", "Education") and share == 0 and homes >= 100
-            add("SERVICE_COVERAGE_LOW", "critical" if essential else "high",
+            add("SERVICE_COVERAGE_LOW", "critical" if essential else "medium" if name == "PostService" else "high",
                 f"{name} 只覆盖 {share}% 的住宅楼（{row.get('coveredBuildings')} / {homes}）",
                 {"service": name, "covered_pct": share, "residential_buildings": homes}, "在未覆盖的住宅集中处补点")
 
@@ -514,6 +514,298 @@ def findings(facts: dict[str, dict[str, Any]], buildings: int) -> list[dict[str,
         add("GARBAGE_CAPACITY_SHORT", "high", f"垃圾处理能力低于产生量，填埋余量只够 {months:.1f} 个月",
             {"months_left": round(months, 1)}, "下一张工单就补填埋或处理设施，别等垃圾堆起来")
     return out
+
+
+def flag_safety(view: dict[str, Any], snapshot: Any, path: Path | None = None) -> None:
+    """拘留、监狱和消防车占用。只会多报提醒、从不放行，分区没对过表也用，并在结论里写明。"""
+    safety = sections(snapshot).get("safety")
+    advisories = view.setdefault("bridge_advisories", [])
+    police, fire = _at(safety, "police"), _at(safety, "fire")
+    if not isinstance(police, dict) or not isinstance(fire, dict):
+        advisories.append(("SAFETY_CAPACITY_UNCHECKED", "读不到治安和消防分区，拘留占用、监狱和消防车占用没有检查",
+                           "看警察信息视图的拘留与监狱条、消防信息视图的消防车"))
+        return
+    note = "" if "safety" in confirmed_sections(snapshot, path) else "（桥读数，safety 分区未对表）"
+    findings_ = view.setdefault("bridge_findings", [])
+
+    def add(code: str, detail: str, entities: dict[str, Any], fix: str) -> None:
+        findings_.append({"code": code, "severity": "medium", "detail": detail + note, "entities": entities, "fix": fix})
+
+    def number(block: Any, key: str) -> float | None:
+        value = _at(block, key)
+        return value if _num(value) else None
+
+    arrested, jailed, jail_cap = (number(police, k) for k in ("arrested", "jailed", "jailCapacity"))
+    crowded = [r for r in _rows(police.get("stationFacilities"))
+               if _num(r.get("occupied")) and _num(r.get("capacity")) and 0 < r["capacity"] <= r["occupied"]]
+    held = max((n for n in (arrested, jailed) if n is not None), default=None)
+    if crowded or (held is not None and jail_cap is not None and 0 < jail_cap <= held):
+        add("JAIL_FULL", f"拘留所占用已满：全城 {held} / {jail_cap}，已满的警局 {len(crowded)} 座",
+            {"held": held, "capacity": jail_cap, "full_stations": [_place(r) for r in crowded[:5]]}, "补警局或监狱")
+    prisoners, prisons, prison_cap = (number(police, k) for k in ("prisoners", "prisons", "prisonCapacity"))
+    if prisoners and prisons == 0:
+        add("PRISON_MISSING", f"有 {prisoners} 名囚犯而城里没有监狱（有囚犯即提示，门槛为本次自定）",
+            {"prisoners": prisoners}, "建监狱")
+    elif prisoners is not None and prison_cap and prisoners >= prison_cap:
+        add("PRISON_FULL", f"监狱已满：囚犯 {prisoners} / 容量 {prison_cap}",
+            {"prisoners": prisoners, "capacity": prison_cap}, "扩建或新建监狱")
+    engines, available = number(fire, "engines"), number(fire, "enginesAvailable")
+    if engines and available == 0:
+        add("FIRE_ENGINES_ALL_OUT", f"{engines} 辆消防车全部出勤，再起火没有车可派", {"engines": engines},
+            "补消防站或给现有消防站加车")
+    hazard = number(fire, "averageFireHazard")
+    missing = [what for what, values in (
+        ("拘留占用", (arrested, jailed, jail_cap)), ("监狱", (prisoners, prisons, prison_cap)),
+        ("消防车占用", (engines, available)), ("火险", (hazard,))) if None in values]
+    if missing:
+        advisories.append(("SAFETY_CAPACITY_UNCHECKED", f"治安或消防读数不全，没有检查完：{'、'.join(missing)}",
+                           "看警察信息视图的拘留与监狱条、消防信息视图的消防车和火险"))
+    if hazard is not None:
+        advisories.append(("FIRE_HAZARD_NOT_JUDGED",
+                           f"全城平均火险 {hazard}（0–100），项目没有火险阈值，未按位置检查",
+                           "看消防信息视图的火险着色"))
+
+
+# 地图储量 -> 它能开采出的货物（11 册 §1.1）。畜牧不靠沃土，不在表里。
+_DEPOSIT_PRODUCTS = {"fertility": ("沃土", ("Grain", "Vegetables", "Cotton")), "forest": ("森林", ("Wood",)),
+                     "ore": ("矿石", ("Ore", "Coal", "Stone")), "oil": ("石油", ("Oil",)), "fish": ("鱼类水域", ("Fish",))}
+# 需求到这个数才提缺地，与 city_growth_check 分步划区的门槛一致。
+DEMAND_STEP = 60
+
+
+def flag_readings(view: dict[str, Any], snapshot: Any, path: Path | None = None) -> None:
+    """已经采到、体检规则还没用的读数。全部是提醒级，只会多报、从不解除盲区或放行，没对过表的分区在结论里注明。"""
+    advisories = view.setdefault("bridge_advisories", [])
+    facts = sections(snapshot)
+    if not facts:
+        advisories.append(("CITY_READINGS_UNCHECKED", "快照没有城市事实分区，迁出原因、闲置资源、殡葬、污染住户、停车等没有检查",
+                           "看人口、自然资源、医疗、污染和道路信息视图"))
+        return
+    found = view.setdefault("bridge_findings", [])
+    done = confirmed_sections(snapshot, path)
+    unread: list[str] = []
+
+    def note(*names: str) -> str:
+        open_ = [n for n in names if n not in done]
+        return f"（桥读数，{'、'.join(open_)} 分区未对表）" if open_ else ""
+
+    def add(code: str, detail: str, entities: dict[str, Any], fix: str) -> None:
+        found.append({"code": code, "severity": "medium", "detail": detail, "entities": entities, "fix": fix})
+
+    def need(what: str, *values: Any) -> bool:
+        if all(v is not None for v in values):
+            return True
+        unread.append(what)
+        return False
+
+    population = _at(facts, "population.population")
+
+    # 迁出原因与住房紧张
+    short, moved = _at(facts, "population.movedAwayByReason.NoSuitableProperty"), _at(facts, "population.movedAway")
+    homeless, households = _at(facts, "housing.homelessHouseholds"), _at(facts, "housing.total.households")
+    if need("迁出原因与住房", short, population, homeless, households):
+        if (short >= _widespread(population)) or (households and homeless >= _widespread(households)):
+            occupancy, vacant = _at(facts, "housing.total.occupancyPercent"), _at(facts, "housing.total.vacant")
+            add("HOUSING_SHORTAGE",
+                f"本月迁出 {moved} 人，其中 {short} 人因为没有合适的房产；无家可归住户 {homeless}；"
+                f"住宅入住率 {occupancy}%（空置 {vacant} 套）；门槛为影响面 1%、至少 5，本次自定"
+                + note("population", "housing"),
+                {"moved_away": moved, "no_suitable_property": short, "homeless_households": homeless,
+                 "occupancy_pct": occupancy}, "按 05 册分批补住宅（高密另走 TIA），先看各密度需求和空地块")
+
+    # 需求高而没有可长的地块
+    zones = _rows(_at(facts, "landUse.zones"))
+    wanted, blind = [], []
+    for label, demand, area, density, office, stock in (
+            ("低密住宅", "residential.buildingDemand.lowDensity", "Residential", "Low", False, "low"),
+            ("中密住宅", "residential.buildingDemand.mediumDensity", "Residential", "Medium", False, "medium"),
+            ("高密住宅", "residential.buildingDemand.highDensity", "Residential", "High", False, "high"),
+            ("商业", "commercial.buildingDemand", "Commercial", None, False, None),
+            ("工业", "industrial.buildingDemand", "Industrial", None, False, None),
+            ("办公", "office.buildingDemand", "Industrial", None, True, None)):
+        level = _at(snapshot, f"demand.{demand}")
+        if not _num(level):
+            blind.append(f"{label}需求")
+            continue
+        if level < DEMAND_STEP or not zones:
+            continue
+        lots = sum(z.get("vacantLots") or 0 for z in zones if z.get("areaType") == area
+                   and bool(z.get("office")) == office and density in (None, z.get("density")))
+        vacant = _at(facts, f"housing.byDensity.{stock}.vacantOnMarket") if stock else 0
+        if not lots and vacant is None:
+            blind.append(f"{label}在售空房")
+        elif not lots and vacant == 0:
+            wanted.append(f"{label} {level}")
+    if wanted:
+        advisories.append(("DEMAND_WITHOUT_LOTS",
+                           f"需求 {'、'.join(wanted)}，而对应分区没有可长的空地块（住宅另无在售空房）" + note("landUse", "housing"),
+                           "确认是否该补划区；高密住宅先走 TIA"))
+    if not zones:
+        blind.append("分区空地块")
+    if blind:
+        unread.append(f"分区需求与空地块（{'、'.join(blind)}）")
+
+    # 有储量、进口依赖重、却没开采
+    deposits, traded = _at(facts, "naturalResources.resources"), _at(facts, "trade.resources")
+    if need("储量与进出口", deposits, traded):
+        shares = {r.get("resource"): r.get("importSharePercent") for r in _rows(traded)}
+        idle = {}
+        for row in _rows(deposits):
+            label, products = _DEPOSIT_PRODUCTS.get(row.get("resource"), (None, ()))
+            # 与体检的进口依赖严重线一致：超过 75%。
+            bought = {p: shares[p] for p in products if _num(shares.get(p)) and shares[p] > 75}
+            if bought and _num(row.get("available")) and row["available"] > 0 and row.get("extractionPerMonth") == 0:
+                idle[row["resource"]] = {"label": label, "available": row["available"], "imports": bought}
+        if idle:
+            add("RESOURCE_IDLE_WITH_IMPORTS",
+                "有储量、没开采、同类货物主要靠进口：" + "；".join(
+                    f"{v['label']}（储量读数 {v['available']:,.0f}）对应 " + "、".join(f"{p} {s:g}%" for p, s in v["imports"].items())
+                    for v in idle.values()) + note("naturalResources", "trade"),
+                {"resources": idle}, "按 11 册划专门化开采区并接货运道路；决定不开发要在总规写明原因")
+
+    # 货运方式
+    cargo = {r.get("mode"): r.get("amountPerMonth") for r in _rows(_at(facts, "transit.cargoByMode"))}
+    if cargo.get("Truck") and all(v == 0 for k, v in cargo.items() if k != "Truck"):
+        advisories.append(("FREIGHT_ALL_TRUCK",
+                           f"货运 100% 走卡车（{cargo['Truck'] / 1000:,.0f} t/月），铁路、水运、航空为 0" + note("transit"),
+                           "按 04 册评估铁路或港口货运站"))
+    elif not cargo:
+        unread.append("货运方式")
+
+    # 殡葬
+    death, speed = (_at(facts, f"healthcare.deathcare.{k}") for k in ("deathRate", "processingRate"))
+    stored, room = (_at(facts, f"healthcare.deathcare.{k}") for k in ("cemeteryStored", "cemeteryCapacity"))
+    if need("殡葬能力", death, speed, stored, room):
+        gap, left = death - speed, max(0, room - stored)
+        # 墓位能吸收差额的月数；与垃圾填埋同样按不足 3 个月判。
+        if gap > 0 and left < gap * 3:
+            add("DEATHCARE_CAPACITY_SHORT",
+                f"每月死亡 {death}，火化与处理能力 {speed:g}，墓位余 {left}" + note("healthcare"),
+                {"death_rate": death, "processing_rate": speed, "cemetery_left": left}, "补火葬场或墓地，核对灵车可达")
+
+    # 年龄结构对学位和墓位的前瞻
+    seats = {r.get("level"): r.get("capacity") for r in _rows(_at(facts, "education.levels"))}
+    ahead = [f"{who} {count} 人 > {school}学位 {seats[key]}" for who, field, key, school in (
+        ("儿童", "children", "elementary", "小学"), ("青少年", "teens", "highSchool", "高中"))
+        if _num(count := _at(facts, f"population.{field}")) and _num(seats.get(key)) and count > seats[key]]
+    if ahead:
+        seniors = _at(facts, "population.seniors")
+        later = ("" if None in (seniors, death, speed, room)
+                 else f"；老年 {seniors} 人，每月死亡 {death}、处理能力 {speed:g}、墓位 {room}")
+        advisories.append(("DEMOGRAPHIC_OUTLOOK",
+                           f"{'；'.join(ahead)}，全部入学就不够{later}"
+                           + note("population", "education", *(["healthcare"] if later else [])),
+                           "分期预留学校和殡葬用地，跟踪就读需求"))
+
+    # 受污染住宅
+    hit = _at(facts, "pollutionSources.affected")
+    if need("受污染住宅", _at(hit, "residentialBuildings")) and hit["residentialBuildings"] > 0:
+        add("POLLUTED_HOMES",
+            f"{hit['residentialBuildings']} / {hit.get('totalResidentialBuildings')} 栋住宅受污染"
+            f"（地面 {hit.get('ground')}、空气 {hit.get('air')}、噪声 {hit.get('noise')}）" + note("pollutionSources"),
+            {k: hit.get(k) for k in ("residentialBuildings", "ground", "air", "noise")},
+            "按污染介质移走污染源、加隔离带或声屏障")
+
+    # 停车
+    spaces, lots_built = _at(facts, "parking.capacity"), _rows(_at(facts, "parking.facilities"))
+    if need("停车", spaces):
+        if spaces == 0 and population:
+            advisories.append(("PARKING_NONE", "全城停车场、停车楼车位为 0（路侧车位不计）" + note("parking"),
+                               "按 03 册给枢纽和商业区定停车方案，或写明不建"))
+        big = [r for r in lots_built if _num(r.get("capacity")) and r["capacity"] > 500]  # 03 册单处上限
+        if big:
+            advisories.append(("PARKING_LOT_OVERSIZE",
+                               f"{len(big)} 处停车设施超过 500 车位：{'、'.join(_place(r) for r in big[:3])}" + note("parking"),
+                               "拆成几处，接到不同的次干路或支路"))
+
+    # 出租车场在但没有客量
+    taxi = next((r for r in _rows(_at(facts, "transit.passengersByMode")) if r.get("mode") == "Taxi"), None)
+    depots = [b for b in _rows(_at(snapshot, "buildings.buildings")) if "TaxiDepot" in str(b.get("prefab"))]
+    if depots and taxi and not (taxi.get("citizensPerMonth") or taxi.get("touristsPerMonth")):
+        advisories.append(("TAXI_DEPOT_IDLE", f"建了 {len(depots)} 座出租车场，本月出租车客量为 0" + note("transit"),
+                           "核对车场是否运行、道路是否接通"))
+
+    # 旅游：项目没有吸引力阈值，只报读数
+    appeal = _at(facts, "leisure.attractiveness")
+    if need("旅游读数", appeal) and population:
+        used, total = _at(facts, "leisure.lodging.used"), _at(facts, "leisure.lodging.total")
+        full = "；客房已住满" if _num(used) and _num(total) and 0 < total <= used else ""
+        advisories.append(("TOURISM_READING",
+                           f"吸引力 {appeal}，当前游客 {_at(facts, 'leisure.touristCount')}，住宿 {used} / {total}{full}"
+                           + note("leisure"), "项目没有吸引力阈值；要做旅游按 12 册评估"))
+
+    # 在采森林而没有瞭望塔
+    cut = next((r.get("extractionPerMonth") for r in _rows(deposits) if r.get("resource") == "forest"), None)
+    rows = _at(snapshot, "buildings.buildings")
+    if cut and rows is not None and not any("FirewatchTower" in str(b.get("prefab")) for b in _rows(rows)):
+        advisories.append(("WATCHTOWER_MISSING", "林业在开采，城里没有森林瞭望塔" + note("naturalResources"),
+                           "按 13 册在林区附近建瞭望塔"))
+
+    # 电厂空转、电池放空、泵站无水
+    supply = winter_supply(facts.get("electricity"), facts.get("climate"))
+    plants = _at(facts, "electricity.producers")
+    if _truncated(plants):
+        unread.append("电厂出力（清单截断）")
+    elif need("电厂出力", supply, plants):
+        idle = sorted(r["capacity"] / POWER_UNITS_PER_MW for r in _rows(plants)
+                      if r.get("type") == "fuel" and r.get("lastProduction") == 0 and _num(r.get("capacity"))
+                      and r["capacity"] > 0)
+        floor = supply["demand"] * (1 + WINTER_RESERVE)
+        # 白天按阴天光伏、夜里不算光伏，两头都留够两成才算可停。
+        spare = supply["available"] - floor
+        if supply["solar_rated"] > 0:
+            spare = min(spare, supply["non_solar"] - floor)
+        count, freed = 0, 0.0
+        for mw in idle:
+            if freed + mw > spare:
+                break
+            count, freed = count + 1, freed + mw
+        if count:
+            advisories.append(("POWER_PLANTS_IDLE",
+                               f"{len(idle)} 座燃料电厂本次出力为 0，其中 {count} 座（{freed:.0f} MW）停掉后仍够冬季峰值加两成"
+                               + note("electricity", "climate"), "在电力视图多看几个时段，确认空转后停用或拆除省维护费"))
+    charge, cell = _at(facts, "electricity.batteryCharge"), _at(facts, "electricity.batteryCapacity")
+    if need("电池电量", charge, cell) and cell and charge == 0:
+        advisories.append(("BATTERY_EMPTY", "电池已放空" + note("electricity"), "核对发电余量和低谷充电"))
+    pumps = _at(facts, "water.pumps.items")
+    dry = [r for r in _rows(pumps) if r.get("capacity") == 0]
+    if need("泵站能力", pumps) and _truncated(pumps) and not dry:
+        unread.append("泵站能力（清单截断）")
+    if dry:
+        advisories.append(("WATER_PUMP_DRY",
+                           f"{len(dry)} 座泵站当前能力为 0：{'、'.join(_place(r) for r in dry[:3])}" + note("water"),
+                           "查水源是否枯竭、断电或停用"))
+
+    # 站点候车超过一辆车装得下的人数
+    lines = _at(snapshot, "transit_lines.lines")
+    if need("站点候车", lines):
+        seats_per_vehicle = {}
+        for r in _rows(_at(facts, "transit.passengersByMode")):
+            if r.get("lineVehicles") and _num(r.get("vehicleCapacityNow")) and r["vehicleCapacityNow"] > 0:
+                mode = str(r.get("mode")).lower()
+                # 客运方式叫 Subway，线路类型叫 metro，其余两边同名。
+                seats_per_vehicle["metro" if mode == "subway" else mode] = r["vehicleCapacityNow"] / r["lineVehicles"]
+        waits = [(s.get("waitingPassengers"), line, s) for line in _rows(lines) for s in _rows(line.get("stopList"))]
+        blind = sorted({str(line.get("type")) for n, line, _ in waits
+                        if _num(n) and n > 0 and str(line.get("type")).lower() not in seats_per_vehicle})
+        if blind:
+            unread.append(f"站点候车（读不到 {'、'.join(blind)} 每车载客量）")
+        if any(not _num(n) for n, _, _ in waits):
+            unread.append("站点候车（部分站点没有候车数）")
+        queues = sorted(((n, line, s) for n, line, s in waits
+                         if _num(n) and n > seats_per_vehicle.get(str(line.get("type")).lower(), math.inf)),
+                        key=lambda q: -q[0])
+        if queues:
+            add("STOP_QUEUE",
+                f"{len(queues)} 个站的候车人数超过一辆车的载客量（单次读数）：" + "、".join(
+                    f"{line.get('name')} {n} 人" + (f" ({at['x']:.0f},{at['z']:.0f})" if (at := s.get("position")) else "")
+                    for n, line, s in queues[:3]) + note("transit"),
+                {"stops": len(queues), "longest": queues[0][0],
+                 "lines": sorted({str(q[1].get("name")) for q in queues})[:10]},
+                "同一时段复采确认后，按 02 册加车或分线")
+
+    if unread:
+        advisories.append(("CITY_READINGS_UNCHECKED", f"读数缺失，没有检查：{'、'.join(unread)}", "看对应的信息视图"))
 
 
 # ---------------------------------------------------------------- 读数 -> 体检输入

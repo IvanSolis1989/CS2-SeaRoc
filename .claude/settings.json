@@ -14,6 +14,7 @@
             "type": "command",
             "command": "python",
             "args": [
+              "-S",
               "${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py",
               "--claude-permission-hook"
             ],
@@ -29,6 +30,7 @@
             "type": "command",
             "command": "python",
             "args": [
+              "-S",
               "${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py",
               "--claude-permission-hook"
             ],
@@ -44,11 +46,60 @@
             "type": "command",
             "command": "python",
             "args": [
+              "-S",
               "${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py",
               "--claude-permission-hook"
             ],
             "timeout": 10,
             "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Monitor|mcp__.*__ctx_(execute|batch).*|mcp__terminal__run_in_terminal",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python",
+            "args": [
+              "-S",
+              "${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py",
+              "--claude-permission-hook"
+            ],
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Agent|Task|Workflow|Skill|SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python",
+            "args": [
+              "-S",
+              "${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py",
+              "--claude-permission-hook"
+            ],
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python",
+            "args": [
+              "-S",
+              "${CLAUDE_PROJECT_DIR}/scripts/sync_agents.py",
+              "--claude-permission-hook"
+            ],
+            "timeout": 10
           }
         ]
       }

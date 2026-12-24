@@ -4050,6 +4050,312 @@
       "source_page_url": "",
       "validation_evidence": "国家标准全文公开平台下载需验证码且本次连接超时，国家能源局未找到全文附件；全国标准平台检索结果显示现行(未直接打开页面)",
       "status": "gap"
+    },
+    {
+      "standard_id": "中华人民共和国耕地保护和质量提升法（2026）",
+      "title": "中华人民共和国耕地保护和质量提升法（主席令第八十一号，2027年1月1日起施行）",
+      "target_file": "docs/standards/中华人民共和国耕地保护和质量提升法-2026_农业农村部.html",
+      "source_url": "https://fgs.moa.gov.cn/flfg/202608/t20260831_6487168.htm",
+      "source_page_url": "https://fgs.moa.gov.cn/flfg/202608/t20260831_6487168.htm",
+      "format": "html",
+      "bytes": 117360,
+      "sha256": "149887ca7b011824f32b5296ab9effcc023d8cdafa995e0b04ceeef05d6af9ba",
+      "validation_evidence": "农业农村部法规页全文；2026-08-28通过，八章72条，末条载明自2027-01-01起施行。2026-12-24时尚未施行。",
+      "license_or_access_note": "政府网站公开的法律法规文本，免费访问；依《著作权法》第五条，法律法规和行政性文件不适用著作权保护",
+      "manuals": [
+        "11"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "中华人民共和国土地管理法（2019修正）",
+      "title": "中华人民共和国土地管理法（2019年8月26日第三次修正）",
+      "target_file": "docs/standards/中华人民共和国土地管理法-2019_中国人大网.html",
+      "source_url": "http://www.npc.gov.cn/npc/c2/c30834/201909/t20190905_300663.html",
+      "source_page_url": "http://www.npc.gov.cn/npc/c2/c30834/201909/t20190905_300663.html",
+      "format": "html",
+      "bytes": 55402,
+      "sha256": "c7b4546acb04d1fb7b28237dea758735829657f76d80bf0aacf7ee93ab6509c5",
+      "validation_evidence": "中国人大网全文，八章87条，末条第八十七条。2026-12-24检索未见2019年后的修正决定；国家法律法规数据库未直接查询。",
+      "license_or_access_note": "政府网站公开的法律法规文本，免费访问；依《著作权法》第五条，法律法规和行政性文件不适用著作权保护",
+      "manuals": [
+        "11"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "自然资源部、农业农村部令第17号",
+      "title": "永久基本农田保护红线管理办法",
+      "target_file": "docs/standards/令17-2025_永久基本农田保护红线管理办法.html",
+      "source_url": "https://www.gov.cn/gongbao/2025/issue_12366/202510/content_7046041.html",
+      "source_page_url": "https://www.gov.cn/gongbao/2025/issue_12366/202510/content_7046041.html",
+      "format": "html",
+      "bytes": 42888,
+      "sha256": "7d8392a972895fdbf12311e66419682eb3b91673c7d6b94b70f90fa54614f699",
+      "validation_evidence": "国务院公报版全文，27条；2025-08-29公布，2025-10-01起施行。检索未见修订或废止。",
+      "license_or_access_note": "政府网站公开的法律法规文本，免费访问；依《著作权法》第五条，法律法规和行政性文件不适用著作权保护",
+      "manuals": [
+        "11"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "国务院令第643号",
+      "title": "畜禽规模养殖污染防治条例",
+      "target_file": "docs/standards/国令643-2013_畜禽规模养殖污染防治条例.html",
+      "source_url": "https://www.gov.cn/zhengce/2013-11/26/content_2602626.htm",
+      "source_page_url": "https://www.gov.cn/zhengce/2013-11/26/content_2602626.htm",
+      "format": "html",
+      "bytes": 45675,
+      "sha256": "8dca5704acdbc502684d4893efd081d39cca3f811107d5e7d1356dee7667ddef",
+      "validation_evidence": "中国政府网全文，六章44条；2014-01-01起施行。国务院令第829、843、851号文本检索无本条例。第四十条引用的水污染防治法、固废法已随生态环境法典废止，不引用该条。",
+      "license_or_access_note": "政府网站公开的法律法规文本，免费访问；依《著作权法》第五条，法律法规和行政性文件不适用著作权保护",
+      "manuals": [
+        "11"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "HJ/T 81-2001",
+      "title": "畜禽养殖业污染防治技术规范",
+      "target_file": "docs/standards/HJT81-2001_畜禽养殖业污染防治技术规范.pdf",
+      "source_url": "https://www.mee.gov.cn/image20010518/4589.pdf",
+      "source_page_url": "https://www.mee.gov.cn/image20010518/4589.pdf",
+      "format": "pdf",
+      "bytes": 1277648,
+      "sha256": "0f9522e2334853efde825282db963d56e2c83db6f9917b30ff90fc17592da1a3",
+      "validation_evidence": "扫描件6页：封面、目录、前言和正文3页，共11章，末页有结束线。2002-04-01实施，推荐性；全国标准信息公共服务平台详情页标现行，未找到废止公告（2026-07-31规范性文件废止公告附件未核）。",
+      "license_or_access_note": "主管部委网站公开的标准文本，免费访问；版权归原发布单位，仅本地保存",
+      "manuals": [
+        "11"
+      ],
+      "page_count": 6,
+      "status": "full",
+      "ocr": {
+        "status": "complete",
+        "source_sha256": "0f9522e2334853efde825282db963d56e2c83db6f9917b30ff90fc17592da1a3",
+        "method": "RapidOCR (PP-OCRv3 det/rec + cls), PyMuPDF render, physical-page and part orientation (upright early exit or four angles), projection deskew",
+        "dpi": 200,
+        "layout": "none",
+        "physical_pages": 6,
+        "logical_pages": 6,
+        "nonblank_pages": 6,
+        "total_substantive_chars": 3182,
+        "mean_confidence_weighted": 0.8921,
+        "min_page_confidence": 0.7672,
+        "low_confidence_pages": [],
+        "rotated_page_count": 0,
+        "deskewed_page_count": 3,
+        "output_dir": "docs/standards/_ocr/HJT81-2001_畜禽养殖业污染防治技术规范",
+        "manifest": "docs/standards/_ocr/HJT81-2001_畜禽养殖业污染防治技术规范/manifest.json",
+        "auto_verified": true,
+        "spot_check_verified": false,
+        "verified_at": "2026-12-24T08:26:58Z",
+        "spot_check_pages": [
+          {
+            "physical_page": 1,
+            "match": "match",
+            "issues": [
+              "封面：标准号、题名、发布和实施日期对照原图核对。"
+            ]
+          },
+          {
+            "physical_page": 2,
+            "match": "match",
+            "issues": [
+              "目录第1至11章对照原图核对。"
+            ]
+          },
+          {
+            "physical_page": 4,
+            "match": "partial",
+            "issues": [
+              "3.2 末尾的“500 m”OCR 误识为乱码，按原页图像核为 500 m；5.2 的 400 m 一致。引用以原图为准。"
+            ]
+          },
+          {
+            "physical_page": 6,
+            "match": "match",
+            "issues": [
+              "第8至11章与结束线对照原图核对。"
+            ]
+          }
+        ],
+        "verification_note": "2026-12-24 抽查：partial 页的数值和错识处不得按 OCR 文本引用，手册只用对照原图核过的条文。"
+      }
+    },
+    {
+      "standard_id": "中华人民共和国森林法（2019）",
+      "title": "中华人民共和国森林法（2019年12月28日修订）",
+      "target_file": "docs/standards/中华人民共和国森林法-2019_生态环境部.html",
+      "source_url": "https://www.mee.gov.cn/ywgz/fgbz/fl/202106/t20210608_836755.shtml",
+      "source_page_url": "https://www.mee.gov.cn/ywgz/fgbz/fl/202106/t20210608_836755.shtml",
+      "format": "html",
+      "bytes": 79465,
+      "sha256": "49cc1b1722ecc99ba252575c646932c88f038d9573ca56977172c25bce166356",
+      "validation_evidence": "生态环境部网站全文，九章84条，末条第八十四条；2020-07-01施行。2026-11-06修改决定改第二十五条和第七十四条第三款，须合看；未找到官方合并文本。",
+      "license_or_access_note": "政府网站公开的法律法规文本，免费访问；依《著作权法》第五条，法律法规和行政性文件不适用著作权保护",
+      "manuals": [
+        "11"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "全国人大常委会决定（2026-11-06）",
+      "title": "全国人大常委会关于修改《中华人民共和国突发事件应对法》等十五部法律的决定",
+      "target_file": "docs/standards/全国人大常委会关于修改十五部法律的决定-2026_中国人大网.html",
+      "source_url": "http://www.npc.gov.cn/npc/c2/c30834/202611/t20261106_458549.html",
+      "source_page_url": "http://www.npc.gov.cn/npc/c2/c30834/202611/t20261106_458549.html",
+      "format": "html",
+      "bytes": 18233,
+      "sha256": "b3fc56605d98ae3eb327c51c048684148fd9a4409c21eeac1ce41869e614be04",
+      "validation_evidence": "中国人大网决定全文，自公布之日起施行。本项目只用第七项（森林法）核对现行性。",
+      "license_or_access_note": "政府网站公开的法律法规文本，免费访问；依《著作权法》第五条，法律法规和行政性文件不适用著作权保护",
+      "manuals": [
+        "11"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "国务院令第822号",
+      "title": "森林草原防灭火条例",
+      "target_file": "docs/standards/国令822-2025_森林草原防灭火条例.html",
+      "source_url": "https://www.gov.cn/gongbao/2025/issue_12446/202512/content_7050713.html",
+      "source_page_url": "https://www.gov.cn/gongbao/2025/issue_12446/202512/content_7050713.html",
+      "format": "html",
+      "bytes": 64228,
+      "sha256": "de966e28e58dde890ad7f4edf570c112c5f046364cd49d20ef1d519390277d5c",
+      "validation_evidence": "国务院公报版全文，63条；2025-11-16公布，2026-01-01施行，《森林防火条例》《草原防火条例》同时废止。",
+      "license_or_access_note": "政府网站公开的法律法规文本，免费访问；依《著作权法》第五条，法律法规和行政性文件不适用著作权保护",
+      "manuals": [
+        "09",
+        "11"
+      ],
+      "replaces": "森林防火条例、草原防火条例",
+      "status": "full"
+    },
+    {
+      "standard_id": "中华人民共和国渔业法（2025）",
+      "title": "中华人民共和国渔业法（2025年12月27日修订）",
+      "target_file": "docs/standards/中华人民共和国渔业法-2025_中国人大网.html",
+      "source_url": "http://www.npc.gov.cn/npc/c2/c30834/202512/t20251227_450727.html",
+      "source_page_url": "http://www.npc.gov.cn/npc/c2/c30834/202512/t20251227_450727.html",
+      "format": "html",
+      "bytes": 55340,
+      "sha256": "12d85b94665f0bd531001492a6251391ff48fcbe60873306eb7dc3759cc04c8e",
+      "validation_evidence": "中国人大网全文，七章90条，末条载明自2026-05-01起施行；主席令第六十三号。",
+      "license_or_access_note": "政府网站公开的法律法规文本，免费访问；依《著作权法》第五条，法律法规和行政性文件不适用著作权保护",
+      "manuals": [
+        "11",
+        "14"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "GB 11607-89",
+      "title": "渔业水质标准",
+      "target_file": "docs/standards/GB11607-89_渔业水质标准.pdf",
+      "source_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/shjbh/shjzlbz/199003/W020061027513493926084.pdf",
+      "source_page_url": "https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/shjbh/shjzlbz/199003/W020061027513493926084.pdf",
+      "format": "pdf",
+      "bytes": 540656,
+      "sha256": "dd0a999d00ffba1e76af6d6e8c238993b03f64af44296057de6d6380ccb1862b",
+      "validation_evidence": "扫描件5页：第1至6章、表1、表2、附录A、附加说明。1990-03-01实施；全国标准信息公共服务平台标现行，复审结论为修订，修订计划20062313-Q-326在审。",
+      "license_or_access_note": "主管部委网站公开的标准文本，免费访问；版权归原发布单位，仅本地保存",
+      "manuals": [
+        "09",
+        "11"
+      ],
+      "page_count": 5,
+      "status": "full",
+      "ocr": {
+        "status": "complete",
+        "source_sha256": "dd0a999d00ffba1e76af6d6e8c238993b03f64af44296057de6d6380ccb1862b",
+        "method": "RapidOCR (PP-OCRv3 det/rec + cls), PyMuPDF render, physical-page and part orientation (upright early exit or four angles), projection deskew",
+        "dpi": 200,
+        "layout": "none",
+        "physical_pages": 5,
+        "logical_pages": 5,
+        "nonblank_pages": 5,
+        "total_substantive_chars": 2946,
+        "mean_confidence_weighted": 0.7635,
+        "min_page_confidence": 0.7185,
+        "low_confidence_pages": [
+          2,
+          4,
+          5
+        ],
+        "rotated_page_count": 0,
+        "deskewed_page_count": 0,
+        "output_dir": "docs/standards/_ocr/GB11607-89_渔业水质标准",
+        "manifest": "docs/standards/_ocr/GB11607-89_渔业水质标准/manifest.json",
+        "auto_verified": true,
+        "spot_check_verified": false,
+        "verified_at": "2026-12-24T08:26:59Z",
+        "spot_check_pages": [
+          {
+            "physical_page": 1,
+            "match": "match",
+            "issues": [
+              "封面、适用范围对照原图核对。"
+            ]
+          },
+          {
+            "physical_page": 2,
+            "match": "partial",
+            "issues": [
+              "表1数值未逐格核对，本项目不引用。"
+            ]
+          },
+          {
+            "physical_page": 3,
+            "match": "partial",
+            "issues": [
+              "4.1、4.2 有形近字错识（废、弃、采），条文按原页图像核对。"
+            ]
+          },
+          {
+            "physical_page": 5,
+            "match": "partial",
+            "issues": [
+              "附录A换算表未逐格核对，本项目不引用。"
+            ]
+          }
+        ],
+        "verification_note": "2026-12-24 抽查：partial 页的数值和错识处不得按 OCR 文本引用，手册只用对照原图核过的条文。"
+      }
+    },
+    {
+      "standard_id": "农业部令2011年第1号（2016年修订）",
+      "title": "水产种质资源保护区管理暂行办法",
+      "target_file": "docs/standards/农业部令2011-1_水产种质资源保护区管理暂行办法.html",
+      "source_url": "https://www.moa.gov.cn/gk/nyncbgzk/gzk/202210/t20221012_6413215.htm",
+      "source_page_url": "https://www.moa.gov.cn/gk/nyncbgzk/gzk/202210/t20221012_6413215.htm",
+      "format": "html",
+      "bytes": 62420,
+      "sha256": "968044bfc02b56799696fa872f01a493f96c97d614ab800980eb7e48939a3760",
+      "validation_evidence": "农业农村部规章库全文，四章24条，2011-03-01起施行，2016年农业部令第3号修订；中国政府网规章库同文。未见新渔业法施行后的修订文本。",
+      "license_or_access_note": "政府网站公开的法律法规文本，免费访问；依《著作权法》第五条，法律法规和行政性文件不适用著作权保护",
+      "manuals": [
+        "11"
+      ],
+      "status": "full"
+    },
+    {
+      "standard_id": "中华人民共和国森林法实施条例（2018修订）",
+      "title": "中华人民共和国森林法实施条例",
+      "target_file": null,
+      "source_page_url": "http://xzfg.moj.gov.cn/law/download?LawID=536&type=pdf",
+      "validation_evidence": "国家行政法规库下载多次中断，2018版官方全文未取到；只见2016年版公报，非现行文本，未作依据。",
+      "status": "gap"
+    },
+    {
+      "standard_id": "农渔发〔2016〕39号附件",
+      "title": "养殖水域滩涂规划编制工作规范与编制大纲",
+      "target_file": null,
+      "source_page_url": "http://yyj.moa.gov.cn/bjwj/201904/t20190419_6197423.htm",
+      "validation_evidence": "农业农村部页面只有通知正文可读；规范与大纲为CEB版式附件，无法提取条文，未作依据。",
+      "status": "gap"
     }
   ],
   "supplemental_files": [
