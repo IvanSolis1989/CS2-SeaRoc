@@ -3582,7 +3582,8 @@ def _check_signal_spacing(graph: Any, pieces: list[Piece], report: _Report) -> N
     for phase, items in sorted(found.items()):
         shortest = min(length for length, _, _ in items)
         report.warn("SIGNAL_SPACING_LOW", f"第 {phase} 期有 {len(items)} 对次干路灯控路口相距不足 {SIGNAL_SPACING_M:.0f} m，"
-                    f"最短 {shortest:.0f} m，车流会逐段卡灯；请合并或错开接口", sorted(set().union(*(s for _, s, _ in items))), phase,
+                    f"最短 {shortest:.0f} m，车流会逐段卡灯。先把街区中间的次干路降成支路，"
+                    "剩下的建成后设成不装灯、主路先行；不要为清掉警告切断道路，断头和绕行更伤路网", sorted(set().union(*(s for _, s, _ in items))), phase,
                     count=len(items), min_m=r1(shortest), at=[[r1(p[0]), r1(p[1])] for _, _, p in items[:10]])
 
 

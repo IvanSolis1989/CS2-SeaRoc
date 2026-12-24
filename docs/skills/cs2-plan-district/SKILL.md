@@ -24,7 +24,7 @@ description: 新区开荒与全城总规：先查可建地块和地形约束，�
 - **规划图跟着方案走**：给市长看的图写明方案编号、版本和日期；方案或现状变了就重出，不拿旧图。
 - **大期规模**（项目口径，待市长确认）：单期不超过约 200 段道路、300 步；执行器每批最多 60 段、包围盒对角线 2000 m。离线校验和编译不是瓶颈，游戏内批次耗时没测过，放大规模时先看头两批。
 - **扩张期沿用原 `proposal_id`**：新期追加在后，已开工各期的内容逐字不变。换了编号，执行器找不到前面各期的工单。改过的方案照常重新校验、报批。
-- **`validate` 新增的提示**：`RUINS_OVERLAP`、`RUINS_TOO_CLOSE` 是压到或靠近地图遗迹，改线位；`NO_GROUNDWATER`、`GROUNDWATER_LOW`、`GROUNDWATER_POLLUTED` 是地下水泵选点没水、水少或水体已污染；`SHORELINE_ROAD_GAP` 是岸线设施离路太远接不上水管；`RAMP_THROAT` 是两条匝道在合流、分流口附近一高一低，按 01 册 §3.3 加并排段；`ZONE_ON_FACILITY` 是分区框压到设施；`LABOR_SHORT` 是岗位多于能上班的人；`SIGNAL_SPACING_LOW` 是次干路灯控口过密。`stats.phases[].estimate` 给每期户数、人口、岗位的估算区间，系数是单城实测，高密没有样本、只列面积。
+- **`validate` 新增的提示**：`RUINS_OVERLAP`、`RUINS_TOO_CLOSE` 是压到或靠近地图遗迹，改线位；`NO_GROUNDWATER`、`GROUNDWATER_LOW`、`GROUNDWATER_POLLUTED` 是地下水泵选点没水、水少或水体已污染；`SHORELINE_ROAD_GAP` 是岸线设施离路太远接不上水管；`RAMP_THROAT` 是两条匝道在合流、分流口附近一高一低，按 01 册 §3.3 加并排段；`ZONE_ON_FACILITY` 是分区框压到设施；`LABOR_SHORT` 是岗位多于能上班的人；`SIGNAL_SPACING_LOW` 是次干路灯控口过密，处理顺序见 15 §2.2，不靠切断道路清警告。`stats.phases[].estimate` 给每期户数、人口、岗位的估算区间，系数是单城实测，高密没有样本、只列面积。
 - **改方案先核对已建各期**：重新报批前跑 `python scripts/city_plan.py check-built --plan <新方案> --base <已批准方案> --approval <批准文件> --phases <已开工各期>`，有差异先弄清是有意改建还是误改。
 - **全图可建面积按连片区算**：`find_buildable_zone.py` 给的是候选矩形。snapshot-analyst 另按 8 m 地形分窗算连片区和坡度分级，并列出对外接口、架桥和取排水点。[实测: 特拉普，2026-12，桥 0.9.0-searoc.5，单城样本：矩形合计 3228 ha，约为连片可建 7327 ha 的 44%]
 - **首轮采齐预制件原文**：第一轮就用 `cs2_prefab_info` 采常用设施，含各级学校、医疗、消防、警务、邮政、殡葬、垃圾、公交车库、公园和道路养护站、水泵、污水、电厂、管线、桥和立交。缺原文的设施编不进方案（`DATA_MISSING`）。规划公园时一并排公园养护站。
