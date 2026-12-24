@@ -230,6 +230,22 @@
 | 忽略错误标记 | 施工回执的 `errorsIgnored`、`ignoredErrors`，预演的 `ignoreErrorsEnabled` | 只标明游戏开着“忽略错误”，不改变放行结果 |
 | 立交端头与站牌 | `cs2_prefab_info` 的 `netEnds`（道路、朝向、相对高程）、`transitStop` | 端头坐标仍是未旋转的 |
 
+`0.9.0-searoc.7` 和 `0.9.0-searoc.8`（未装机，未实机；换装步骤见 [接入备忘 §10](mcp-setup.md)）。`/ping.capabilities` 从 `.7` 起才有。下列新工具不进常驻客户端名单，也不进角色名单；脚本经守卫直接读写。`.7` 仍是 88 个工具，`.8` 是 113 个。
+
+| 能力（能力名） | 入口 | 口径与限制 |
+|---|---|---|
+| 路口禁转、斑马线及预演、读回（`junction*`，`.7`） | `/build/junction` 的 `bans`、`crosswalks`、`dryRun`；`/city/road-graph` 路口的 `control`、`approaches` | 总规的 `junctions[].approaches` 用它 |
+| 开采区和仓储场地预演（`specializedAreaPreview`、`workAreas`） | `/build/preview/specialized-area`、`/buildings/work-areas` | 填埋区等可编辑场地可重画 |
+| 扩建件、重建（`buildingUpgrades`、`buildingRebuild`） | `/buildings/upgrades`、`/build/building-upgrade(/remove)`、`/build/rebuild` | 总规没有对应字段 |
+| 停用、停车费、历史锁定、服务分区（`buildingPolicies`、`buildingHistorical`、`serviceDistricts`） | `/buildings/policies`、`/buildings/service-districts` 及各自 `/set`、`/buildings/historical/set` | 总规没有对应字段 |
+| 收费、分项税率、发展树（`feeSliderLimits`、`taxDetail`、`devTree`） | `/city/fees`、`/city/taxes/detail`、`/city/dev-tree` | `sliderRange` 改为滑块上下限，可能为 `null`；发展树节点买了不能退。`/city/taxes/set` 仍是越界静默夹取 |
+| 客运船线和渡轮、工作路线（`transitShipFerry`、`workRoutes`） | `/transit/lines/create` 认 `ship`、`ferry`；`/transit/work-routes` | 总规的客运 ship、ferry 线用它；工作路线没有总规字段 |
+| 道路升级增量写与读回（`roadUpgradeEdit`） | `/build/upgrade`、`/city/road-upgrades` | 多了 `busLane`、`bikeLane`、`forbidBicycles`、`zonesOff`；路型掩码外的升级回执带 `effective=false`，执行器停在 `UPGRADE_NOT_EFFECTIVE`，不记为建成 |
+| 读数（`companies`、`roadCondition`、`serviceVehicles`、`taxDetail`） | 快照可选块 `bridge_readings` | 只汇总不落明细；体检只出提醒级，不改开工门禁；读不到写没查。门槛为初值，待市长确认 |
+| 按需读数（`trafficRoutes`、`telecom`、`waterSamples`、`buildingNetPorts`） | `/city/traffic-routes`、`/city/telecom`、`/city/water-samples`、`/buildings/net-ports` | 按对象或坐标查询，快照不采 |
+
+缺原料图标（`noInputs`）看的是公司累计运输单价大于 5，不是库存为空；要分开看 `lacking` 和 `tooExpensive`。加工类公司的近期实际产量游戏不保存，`potentialPerDay` 只是公式值。
+
 ## 3. 盲区输出契约与字段对齐规则
 
 1. 所有 `[当前盲区/人工盯面板]` 项必须在体检输出的 `observability[]` 中给出：`{"metric":..., "classification":"blind", "status":"UNOBSERVABLE_MANUAL_CHECK", "manual_check_hint":"..."}`；`run_audit.py` 将其聚合进 `audit_summary.json.observability`。

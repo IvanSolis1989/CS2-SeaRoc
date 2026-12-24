@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts"
@@ -2832,6 +2834,157 @@ class LaneTests(unittest.TestCase):
         digest = city_plan.consultation.phase_digest
         self.assertEqual(digest(base, 1), digest({**base, "widens": [], "junctions": []}, 1))
         self.assertNotEqual(digest(base, 1), digest(changed, 1))
+
+
+class CompletenessTests(unittest.TestCase):
+    """总规必查清单和名称校验（plan_completeness）。"""
+
+    def check(self, plan: dict, data: dict | None = None, large: bool = True) -> dict:
+        with mock.patch.object(city_plan.consultation, "LARGE_PLAN_HA", 0.0 if large else 100.0):
+            return city_plan.validate(plan, data or FLAT)
+
+    @staticmethod
+    def missing(result: dict) -> dict[str, set[str]]:
+        return {w["agent"]: set(w["categories"]) for w in result["warnings"] if w["code"] == "CATEGORY_MISSING"}
+
+    def test_missing_categories_go_to_their_bureau_and_a_reason_or_a_standing_building_answers_them(self):
+        plan = sample()
+        first = self.check(plan)
+        found = self.missing(first)
+        self.assertEqual(first["errors"], [])
+        self.assertLessEqual({"cemetery", "welfare", "healthcare"}, found["public-services-agent"])
+        self.assertNotIn("elementary", found["public-services-agent"])  # 样例有小学
+        self.assertNotIn("utilities-grid-agent", {a for a, keys in found.items() if "electricity" in keys})
+        self.assertNotIn("transit-rail-agent", found)  # 样例有公交线和公交车场
+        self.assertEqual(self.missing(self.check(plan, large=False)), {})  # 小范围方案不查清单
+
+        everything = [key for keys in found.values() for key in keys]
+        plan["category_use"] = [{"id": f"CU-{key}", "type": key, "use": "none", "reason": "本版不建"} for key in everything]
+        answered = self.check(plan)
+        self.assertEqual((answered["errors"], self.missing(answered)), ([], {}))
+        by_id(plan["category_use"], "CU-prison")["reason"] = " "
+        blank = self.check(plan)
+        self.assertEqual((blank["errors"], self.missing(blank)), ([], {"public-safety-agent": {"prison"}}))
+        self.assertIn("CATEGORY_REASON_MISSING", codes(blank, "warnings"))
+
+        standing = {**FLAT, "buildings": {"buildings": [
+            {"prefab": "Cemetery01", "kind": "service/other", "position": {"x": 1800.0, "z": 900.0}}]}}
+        self.assertNotIn("cemetery", self.missing(self.check(sample(), standing))["public-services-agent"])
+
+    def test_zone_names_fail_only_against_a_catalog_and_unestimated_density_is_named(self):
+        plan = sample()
+        without = self.check(plan, large=False)
+        self.assertEqual(without["errors"], [])
+        self.assertIn("ZONE_UNVERIFIED", codes(without, "warnings"))
+        self.assertNotIn("ESTIMATE_MISSING", codes(without, "warnings"))
+        catalog = {**FLAT, "zone_types": {"zones": [{"name": "Residential Low", "locked": False},
+                                               {"name": "Commercial Low", "locked": True}]}}
+        result = self.check(plan, catalog, large=False)
+        self.assertEqual([(e["code"], e["ids"]) for e in result["errors"]], [("ZONE_UNKNOWN", ["Z3"])])
+        self.assertIn("ZONE_LOCKED", codes(result, "warnings"))
+        self.assertNotIn("ZONE_UNVERIFIED", codes(result, "warnings"))
+        by_id(plan["zones"], "Z2").update(zone="Commercial High", density="high")
+        self.assertIn("ESTIMATE_MISSING", codes(self.check(plan, large=False), "warnings"))
+
+    def test_a_unique_prefab_already_standing_elsewhere_cannot_be_built_again(self):
+        plan = sample()
+        plan["prefabs"]["ElementarySchool01"]["placement"] = {"flags": "RoadSide, Unique"}
+        site = city_plan._site(plan, by_id(plan["facilities"], "F4"), city_plan._roads_by_id(plan, []))
+
+        def standing(x: float, z: float) -> dict:
+            school = {"prefab": "ElementarySchool01", "position": {"x": x, "z": z}, "lotMeters": {"width": 8, "depth": 8}}
+            return {**FLAT, "buildings": {"buildings": [school]}}
+
+        self.assertIn("DUPLICATE_UNIQUE", codes(self.check(plan, standing(1800.0, 900.0))))
+        self.assertNotIn("DUPLICATE_UNIQUE", codes(self.check(plan, standing(*site.at))))  # 就是它自己，已经建成
+
+    def test_a_rail_depot_without_track_and_a_movable_bridge_as_the_only_way_warn(self):
+        pc = city_plan.plan_completeness
+        yard = {"id": "D", "phase": 1, "prefab": "SubwayYard01"}
+        sites = {"D": city_plan.Site((0.0, 0.0), 0.0, (64.0, 64.0))}
+
+        def track(x: float) -> city_plan.Piece:
+            return SimpleNamespace(net="track", prefab="Twoway Subway Track", path=((x, 0.0), None, (x + 500.0, 0.0)))
+
+        for pieces, expected in (([], {"DEPOT_NO_TRACK"}), ([track(400.0)], {"DEPOT_NO_TRACK"}), ([track(100.0)], set())):
+            report = city_plan._Report()
+            pc._check_depot_tracks({"facilities": [yard]}, pieces, sites, {}, [], [], report)
+            self.assertEqual({w["code"] for w in report.warnings}, expected)
+        for tracks, built in ((None, []), ([], None)):  # 快照没有轨道清单、没有建筑清单
+            report = city_plan._Report()
+            pc._check_depot_tracks({"facilities": [yard]}, [], sites, {}, tracks, built, report)
+            self.assertEqual({w["code"] for w in report.warnings}, {"DEPOT_UNVERIFIED"})
+
+        def road(prefab: str, a, b, index: str = "") -> dict:
+            label = {"index": index, "version": "plan"} if index else {"index": f"{a}-{b}", "version": 1}
+            return {"prefab": prefab, "startNode": a, "endNode": b, "road": label}
+
+        bridge = SimpleNamespace(net="road", prefab="DrawBridge01", source="BR")
+        new = {"road:BR~1:plan": 0, "road:BR~2:plan": 0}
+        shores = [road("Small Road", 1, 2), road("Small Road", 3, 4), road("DrawBridge01", 2, "mid", "BR~1"),
+                  road("DrawBridge01", "mid", 3, "BR~2")]
+        # 旧开启桥才是唯一通道，新开启桥旁边有固定路：不点新桥的名
+        elsewhere = [road("Small Road", 1, 2), road("Small Road", 3, 4), road("Old DrawBridge", 2, 3),
+                     road("Small Road", 5, 6), road("Small Road", 7, 8), road("Small Road", 6, 7),
+                     road("DrawBridge01", 6, 7, "BR~1")]
+        for graph, expected in ((shores, [["BR"]]), ([*shores, road("Large Road", 1, 4)], []), (elsewhere, [])):
+            report = city_plan._Report()
+            pc._check_movable_bridges([bridge], graph, new, report)
+            self.assertEqual([w["ids"] for w in report.warnings], expected)
+
+    def test_seat_and_grave_floors_follow_the_current_city_ratio(self):
+        pc = city_plan.plan_completeness
+
+        def floors(seats: int, speed: int) -> list[str]:
+            levels = [{"level": "elementary", "eligible": 100, "capacity": seats}]
+            death = {"deathRate": 100, "processingRate": speed, "cemeteryCapacity": 0, "cemeteryStored": 0}
+            facts = {"schemaVersion": pc.city_facts.SCHEMA_VERSION, "sections": {
+                "education": {"ok": True, "data": {"levels": levels}}, "healthcare": {"ok": True, "data": {"deathcare": death}}}}
+            report = city_plan._Report()
+            zone = {"id": "Z", "rect": [0, 0, 80, 80]}
+            pc._check_floors({"zones": [zone]}, {pc.city_facts.BLOCK: facts, "city_overview": {"population": 1000}, "buildings": {"buildings": []}}, report,
+                             {}, {}, {"Z": SimpleNamespace(usable=1.0)}, lambda zones, workers: {"population": [1000, 2000], "unestimated_zone_ha": {}})
+            return [w["message"] for w in report.warnings if w["code"] == "SERVICE_FLOOR"]
+
+        self.assertEqual(floors(seats=200, speed=200), [])  # 人口翻倍，学位和火化都刚好够
+        short = floors(seats=199, speed=150)
+        self.assertIn("小学学位要 200、现有加待建 199", short[0])
+        self.assertIn("墓位至少再要 150", short[0])
+
+    def test_floors_count_zones_without_houses_and_name_the_unestimated_homes(self):
+        pc = city_plan.plan_completeness
+        levels = [{"level": "elementary", "eligible": 100, "capacity": 100}]
+        facts = {"schemaVersion": pc.city_facts.SCHEMA_VERSION,
+                 "sections": {"education": {"ok": True, "data": {"levels": levels}}}}
+
+        def floors(densities: list[str], kind: str | None = None) -> list[str]:
+            zones = [{"id": f"Z{i}", "rect": [i * 1000, 0, i * 1000 + 1000, 1000], "density": density,
+                      "zone": f"Residential {density.title()}"} for i, density in enumerate(densities)]
+            built = [{"kind": kind, "position": {"x": 5.0, "z": 5.0}}] if kind else []
+            report = city_plan._Report()
+            pc._check_floors({"zones": zones}, {pc.city_facts.BLOCK: facts, "city_overview": {"population": 1000},
+                                                "buildings": {"buildings": built}},
+                             report, {}, {}, {z["id"]: SimpleNamespace(usable=100.0) for z in zones}, city_plan._estimate)
+            return [w["message"] for w in report.warnings]
+
+        for kind in (None, "park", "service/other"):  # 公园、遗迹、市政建筑不算房子
+            self.assertIn("小学学位要", floors(["medium"], kind)[0])
+        self.assertEqual(floors(["medium"], "residential"), [])
+        self.assertIn("没法估", floors(["high"])[0])
+        mixed = floors(["medium", "high"])[0]
+        self.assertIn("小学学位要", mixed)
+        self.assertIn("未含", mixed)
+        self.assertIn("Residential High 100.0 ha", mixed)
+
+    def test_existing_bike_lanes_count_and_unread_blocks_are_named(self):
+        roads = {"pathLengthMeters": 0.0, "types": [{"prefab": "Bike Road", "hasBikeLane": True, "lengthMeters": 900.0}]}
+        facts = {"schemaVersion": city_plan.plan_completeness.city_facts.SCHEMA_VERSION,
+                 "sections": {"roadTypes": {"ok": True, "data": roads}}}
+        data = {**FLAT, city_plan.plan_completeness.city_facts.BLOCK: facts}
+        self.assertNotIn("active-parking-agent", self.missing(self.check(sample(), data)))
+        bare = self.check(sample())
+        self.assertIn("slow_network", self.missing(bare)["active-parking-agent"])
+        self.assertTrue(all("快照缺" in w["message"] for w in bare["warnings"] if w["code"] == "CATEGORY_MISSING"))
 
 
 if __name__ == "__main__":

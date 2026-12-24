@@ -8,7 +8,7 @@
    "zone_fill": [{"id", "phase", "zone", "density", "rect": [x0, z0, x1, z1]}],   只给用地和产业两局
    "notes": 给审核员看的说明}
 集合是 nodes、links、grids、facilities、transit、zones、districts、reserves、extractions、resource_use、junctions、widens、roadworks、upgrades、dezones、
-settings、removals、tiles。哪个条目归
+settings、removals、tiles、category_use（必查清单里不做的类别及理由，归属见 plan_completeness.py）。哪个条目归
 哪个局见下面的归属表。junctions 是路口控制（红绿灯、停车让行、禁转、斑马线），widens 是进口道加宽；逐车道手工连线做不到。
 roadworks 是现状道路的改建、翻向和拆除，upgrades 是隔音屏、行道树这类道路升级件，dezones 是退区。
 已开工分期里的条目，以及工单里发出过步骤的条目，分块不能改、删；批过的分期里、快照已经对得上现状路或建筑的条目同样不能改、删。
@@ -38,6 +38,7 @@ from typing import Any, Iterable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import city_plan as cp  # noqa: E402
 import consultation  # noqa: E402
+import plan_completeness  # noqa: E402
 from _common import CELL_M, dump_json, load_json, point_in_polygon  # noqa: E402
 from find_buildable_zone import _map_tiles, _slope_grid  # noqa: E402
 
@@ -87,7 +88,8 @@ SERVICE_OWNERS = (
 )
 
 COLLECTIONS = ("nodes", "links", "grids", "facilities", "transit", "zones", "districts", "reserves", "extractions",
-               "resource_use", "junctions", "widens", "settings", "removals", "tiles", "roadworks", "upgrades", "dezones")
+               "resource_use", "category_use", "junctions", "widens", "settings", "removals", "tiles", "roadworks", "upgrades",
+               "dezones")
 PART_KEYS = {"agent", "base_sha256", "set", "remove", "zone_fill", "notes"}
 MASTER_KEYS = {"schema_version", "proposal_id", "save_id", "run_id", "synthetic", "revision", "title", "note",
                "base_snapshot_sha256", "phases", "prefabs"}
@@ -95,6 +97,8 @@ MASTER_KEYS = {"schema_version", "proposal_id", "save_id", "run_id", "synthetic"
 
 def owner(kind: str, item: dict[str, Any]) -> str | None:
     """这个条目归哪个局；归属表里认不出返回 None。节点不在这里，它跟着用它的线走。"""
+    if kind == "category_use":
+        return plan_completeness.owner(item.get("type"))
     if kind == "transit":
         if item.get("type") in ("airplane", "ship", "ferry"):
             return AVIATION
@@ -740,6 +744,8 @@ def distribute(plan: dict[str, Any], result: dict[str, Any]) -> dict[str, list[d
             names |= owners.get(str(found.get("reserve")), set())
             if found.get("field") == "resource_use":  # 缺资源用法的没有条目可认，归产业局
                 names.add(INDUSTRY)
+            if found.get("agent"):  # 缺整类的没有条目可认，结论里写明归哪个局
+                names.add(found["agent"])
             if str(found.get("field")).startswith("phases["):
                 names.add("main")
             row = {"level": level[:-1], **{k: found[k] for k in ("code", "ids", "phase", "message")}}
@@ -793,6 +799,22 @@ def _validate(plan: dict[str, Any], snapshot: dict[str, Any], plan_path: str | P
     return cp.validate(plan, snapshot, reworked=reworked)
 
 
+def _categories(plan: dict[str, Any], snapshot: dict[str, Any], agent: str) -> dict[str, Any]:
+    """这个局该回答的必查类别和现在的状态；没有该回答的就不带这一项。"""
+    found = plan_completeness.status(plan, snapshot, agent, cp.RESOURCE_LABELS)
+    if not found:
+        return {}
+    out: dict[str, Any] = {"categories": found}
+    if "缺" in found.values():
+        out["categories_how"] = ("缺的补上设施或线路；不做就写 category_use {id,type,use:none|hold,reason}，type 是括号里的词"
+                                 + ("；资源仍写 resource_use" if agent == INDUSTRY else ""))
+        ha = consultation._zone_ha(plan.get("zones") or [])
+        if ha < consultation.LARGE_PLAN_HA:  # validate 只查大范围总规，小改动不用为这张清单改总规、重新报批
+            out["categories_how"] = (f"现在分区 {ha:.0f} ha，不到 {consultation.LARGE_PLAN_HA:.0f} ha，清单不强制，"
+                                     f"小改动不用补。编大范围总规时：{out['categories_how']}")
+    return out
+
+
 def brief(plan: dict[str, Any], agent: str, plan_path: str | Path, snapshot: dict[str, Any] | None,
           phases: list[int] | None = None) -> dict[str, Any]:
     """给一个局看的摘要，压在 BRIEF_BYTES 以内。"""
@@ -811,7 +833,7 @@ def brief(plan: dict[str, Any], agent: str, plan_path: str | Path, snapshot: dic
     out = {"agent": agent, "proposal_id": plan.get("proposal_id"), "base_sha256": cp.plan_sha256(plan), "scope": AGENTS[agent],
            "started_phases": [p["no"] for p in plan["phases"] if consultation.started(plan, p["no"], plan_path)],
            "items": items, "prefabs": {"mine": sorted(mine), "other": sorted(set(plan.get("prefabs") or {}) - mine)},
-           "problems": []}
+           "problems": [], **_categories(plan, snapshot or {}, agent)}
     if snapshot is None:
         out["problems_note"] = "没有快照，没跑校验；用 --snapshot 指定"
         return out
@@ -847,6 +869,9 @@ def brief(plan: dict[str, Any], agent: str, plan_path: str | Path, snapshot: dic
     if out["omitted_problems"]:
         out["problems_note"] = "只列了一部分；完整清单用 check 看，合并后看分块目录的 <局>.problems.json"
     trim()
+    while _size(out) > BRIEF_BYTES and out["problems"]:  # 上面那句说明本身也占字节
+        out["problems"].pop()
+        out["omitted_problems"] += 1
     return out
 
 
@@ -878,6 +903,7 @@ def check(plan: dict[str, Any], part_path: str | Path, plan_path: str | Path, sn
     seen = {id(row) for row in by_agent.get(agent, [])}
     rest = {id(row) for name, rows in by_agent.items() if name != agent for row in rows} - seen
     return {"ok": True, "agent": agent, "base_sha256": cp.plan_sha256(plan), "with": sorted(set(parts) - {agent}),
+            **_categories(merged, snapshot, agent),
             "changes": _counts(changes).get(agent, {}),
             "zone_fill": {f["id"]: fills[f["id"]] for f in part.get("zone_fill") or []}, "problems": own, "others": len(rest),
             "skipped": skipped}

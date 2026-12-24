@@ -18,6 +18,17 @@ from work_order_lock import WorkOrderLock  # noqa: E402
 PREVIEWED = ("/build/place", "/build/place/roadside", "/build/place/shoreline", "/build/road", "/build/road/connect",
              "/build/road/replace", "/build/net/replace", "/build/upgrade", "/build/demolish", "/build/zone", "/build/network",
              "/build/district", "/transit/stops/place", "/transit/lines/create", "/transit/routes/create")
+# 0.9.0-searoc.7/.8 增加的预演与读写路由，照桥源码的路由表抄录。
+PREVIEWED += ("/build/junction", "/build/specialized-area", "/build/building-upgrade", "/build/rebuild",
+              "/transit/work-routes/create")
+NEW_READS = ("/buildings/net-ports", "/buildings/policies", "/buildings/service-districts", "/buildings/upgrades",
+             "/buildings/work-areas", "/city/companies", "/city/dev-tree", "/city/road-condition",
+             "/city/road-upgrades", "/city/service-vehicles", "/city/taxes/detail", "/city/telecom",
+             "/city/traffic-routes", "/city/water-samples", "/transit/work-routes")
+NEW_WRITES = ("/build/building-upgrade", "/build/building-upgrade/remove", "/build/rebuild",
+              "/buildings/historical/set", "/buildings/policies/set", "/buildings/service-districts/set",
+              "/city/dev-tree/buy", "/city/taxes/detail/set", "/transit/work-routes/create",
+              "/transit/work-routes/delete")
 
 
 class WorkOrderGuardTests(unittest.TestCase):
@@ -49,10 +60,27 @@ class WorkOrderGuardTests(unittest.TestCase):
                 self.denied("BRIDGE_LOCK_TOKEN_REQUIRED", "POST", path)
                 self.denied("BRIDGE_ROLE_DENIED", "POST", path, lock.token, role="snapshot-analyst")
                 self.denied("BRIDGE_METHOD_DENIED", "GET", path, lock.token)
-            for path in ("/build/preview/grid", "/build/preview/district/reshape", "/build/preview/specialized-area",
+            for path in ("/build/preview/grid", "/build/preview/district/reshape", "/build/preview/building-upgrade/remove",
                          "/build/preview", "/build/preview/zone/x", "/build/preview/terraform"):
                 self.denied("BRIDGE_PATH_DENIED", "POST", path, lock.token)
             self.denied("BRIDGE_PATH_INVALID", "POST", "/build/preview/../zone?zone=EU", lock.token)
+
+    def test_candidate_bridge_routes_keep_the_read_and_write_split(self):
+        for path in NEW_READS:
+            for role in ("snapshot-analyst", "carto-visual-inspector"):
+                self.assertTrue(self.authorize("GET", path, role=role)["allowed"])
+        with self.lock() as lock:
+            for path in NEW_WRITES:
+                self.assertTrue(self.authorize("POST", path, lock.token)["allowed"])
+                self.denied("BRIDGE_LOCK_TOKEN_REQUIRED", "POST", path)
+                self.denied("BRIDGE_ROLE_DENIED", "POST", path, lock.token, role="snapshot-analyst")
+                self.denied("BRIDGE_ROLE_DENIED", "GET", path, role="road-network-agent")
+                self.denied("BRIDGE_METHOD_DENIED", "GET", path, role="snapshot-analyst")
+            for path in NEW_READS:
+                self.denied("BRIDGE_PATH_DENIED", "POST", path, lock.token)
+            for path in ("/buildings/policies/set/x", "/city/dev-tree/sell", "/buildings"):
+                self.denied("BRIDGE_PATH_DENIED", "POST", path, lock.token)
+                self.denied("BRIDGE_PATH_DENIED", "GET", path, lock.token)
 
     def test_preview_zoning_is_open_but_real_zoning_still_needs_the_audit(self):
         with self.lock() as lock:

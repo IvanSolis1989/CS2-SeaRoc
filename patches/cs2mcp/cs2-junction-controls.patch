@@ -1,0 +1,1483 @@
+diff --git a/CS2MCP.Bridge/BridgeAreaToolSystem.Placement.cs b/CS2MCP.Bridge/BridgeAreaToolSystem.Placement.cs
+index 0883a20..7cf285d 100644
+--- a/CS2MCP.Bridge/BridgeAreaToolSystem.Placement.cs
++++ b/CS2MCP.Bridge/BridgeAreaToolSystem.Placement.cs
+@@ -51,6 +51,7 @@ namespace CS2MCP
+             m_PendingNodes = null;
+             m_PendingRequest = request;
+             m_Applied = false;
++            m_Preview.Start(request);
+             m_Stage = Stage.CreateDefinitions;
+             m_PreviousTool = m_ToolSystem.activeTool;
+             m_ToolSystem.activeTool = this;
+diff --git a/CS2MCP.Bridge/BridgeAreaToolSystem.cs b/CS2MCP.Bridge/BridgeAreaToolSystem.cs
+index d170a08..f087b85 100644
+--- a/CS2MCP.Bridge/BridgeAreaToolSystem.cs
++++ b/CS2MCP.Bridge/BridgeAreaToolSystem.cs
+@@ -31,6 +31,7 @@ namespace CS2MCP
+             Idle,
+             CreateDefinitions,
+             Apply,
++            PreviewVerify,
+             Finish,
+         }
+ 
+@@ -45,6 +46,7 @@ namespace CS2MCP
+         private ToolOutputBarrier m_ToolOutputBarrier;
+         private bool m_Applied;
+         private BridgePreview m_Preview;
++        private EntityQuery m_DefinitionQuery;
+ 
+         private EntityQuery m_IconQuery;
+ 
+@@ -58,6 +60,7 @@ namespace CS2MCP
+             base.OnCreate();
+             m_ToolOutputBarrier = World.GetOrCreateSystemManaged<ToolOutputBarrier>();
+             m_Preview = new BridgePreview(World);
++            m_DefinitionQuery = GetDefinitionQuery();
+             m_IconQuery = EntityManager.CreateEntityQuery(
+                 ComponentType.ReadOnly<Game.Notifications.Icon>(),
+                 ComponentType.ReadOnly<Owner>(),
+@@ -90,6 +93,7 @@ namespace CS2MCP
+             m_PendingRequest = request;
+             m_Applied = false;
+             m_PlaceMode = false;
++            m_Preview.Start(request);
+             m_Stage = Stage.CreateDefinitions;
+             m_PreviousTool = m_ToolSystem.activeTool;
+             m_ToolSystem.activeTool = this;
+@@ -105,6 +109,10 @@ namespace CS2MCP
+                 {
+                     case Stage.CreateDefinitions:
+                         applyMode = ApplyMode.Clear;
++                        if (m_Preview.Active)
++                        {
++                            m_Preview.Begin();
++                        }
+                         if (m_PlaceMode)
+                         {
+                             CreatePlacementDefinitions();
+@@ -117,6 +125,24 @@ namespace CS2MCP
+                         break;
+ 
+                     case Stage.Apply:
++                        if (m_Preview.Active)
++                        {
++                            // 与 BridgeToolSystem 相同：先定下 Clear，读完即丢弃。
++                            applyMode = ApplyMode.Clear;
++                            inputDeps = DestroyDefinitions(m_DefinitionQuery, m_ToolOutputBarrier, inputDeps);
++                            if (!m_PlaceMode)
++                            {
++                                m_Preview.Subjects.Add(m_PendingArea);
++                            }
++                            m_Preview.Inspect(GetAllowApply(), extra: new Dictionary<string, object>
++                            {
++                                ["previewScope"] = m_PlaceMode
++                                    ? "占位建筑、附属采掘建筑和随预制体生成的默认区域；之后按 points 重画的多边形不在本次预演内，建好后对 area= 另做预演"
++                                    : "现有采掘区域换成新多边形后的形状、重叠与距离校验；不含资源量与产量",
++                            });
++                            m_Stage = Stage.PreviewVerify;
++                            break;
++                        }
+                         if (GetAllowApply())
+                         {
+                             BridgeResponse refusal = m_Preview.CheckBeforeApply(m_PendingRequest);
+@@ -143,6 +169,18 @@ namespace CS2MCP
+                         m_Stage = Stage.Finish;
+                         break;
+ 
++                    case Stage.PreviewVerify:
++                        if (m_Preview.NeedsAnotherClear())
++                        {
++                            applyMode = ApplyMode.Clear;
++                            inputDeps = DestroyDefinitions(m_DefinitionQuery, m_ToolOutputBarrier, inputDeps);
++                            break;
++                        }
++                        applyMode = ApplyMode.None;
++                        CompletePending(m_Preview.Respond(m_PendingRequest));
++                        Deactivate();
++                        break;
++
+                     case Stage.Finish:
+                         applyMode = ApplyMode.None;
+                         if (m_Applied && m_PlaceMode)
+@@ -177,6 +215,19 @@ namespace CS2MCP
+             {
+                 Mod.Log.Warn($"BridgeAreaToolSystem error in stage {m_Stage}: {e}");
+                 string detail = $"{e.GetType().Name}: {e.Message}";
++                if (m_Preview.Active)
++                {
++                    applyMode = ApplyMode.Clear;
++                    if (m_Stage != Stage.PreviewVerify)
++                    {
++                        m_Preview.Fail(e);
++                        m_Stage = Stage.PreviewVerify;
++                        return inputDeps;
++                    }
++                    CompletePending(BridgePreview.Unverified(m_PendingRequest, 500, $"preview_failed: {detail}"));
++                    Deactivate();
++                    return inputDeps;
++                }
+                 CompletePending(BridgeResponse.Error(500, m_Applied
+                     ? $"the game applied the reshape, but finishing failed ({detail}); check /build/specialized-area/list"
+                     : $"area reshape failed: {detail}"));
+@@ -191,8 +242,11 @@ namespace CS2MCP
+         {
+             if (m_Stage != Stage.Idle && m_ToolSystem.activeTool != this)
+             {
+-                CompletePending(BridgeResponse.Error(409,
+-                    "area reshape interrupted because another tool became active; check /build/specialized-area/list before retrying"));
++                CompletePending(m_Preview.Active
++                    ? BridgePreview.Unverified(m_PendingRequest, 409,
++                        "preview_interrupted: another tool became active; nothing was built, check cs2_tool_status for residue")
++                    : BridgeResponse.Error(409,
++                        "area reshape interrupted because another tool became active; check /build/specialized-area/list before retrying"));
+                 m_Stage = Stage.Idle;
+                 m_PendingPrefab = null;
+                 m_PreviousTool = null;
+diff --git a/CS2MCP.Bridge/BridgePreview.cs b/CS2MCP.Bridge/BridgePreview.cs
+index cd94d2b..efba932 100644
+--- a/CS2MCP.Bridge/BridgePreview.cs
++++ b/CS2MCP.Bridge/BridgePreview.cs
+@@ -46,6 +46,9 @@ namespace CS2MCP
+         /// <summary>拆除操作点名的对象；其他操作为 Entity.Null。</summary>
+         public Entity DemolishTarget { get; set; }
+ 
++        /// <summary>改的就是这些对象（路口节点、进口路段、附属区域）；即使平时不列，也要算作改动。</summary>
++        public HashSet<Entity> Subjects { get; } = new HashSet<Entity>();
++
+         private bool IgnoreErrors => m_World.GetOrCreateSystemManaged<ToolSystem>().ignoreErrors;
+ 
+         public BridgePreview(World world)
+@@ -95,6 +98,7 @@ namespace CS2MCP
+             m_ApplyDemolition = null;
+             m_IgnoredErrors = null;
+             DemolishTarget = Entity.Null;
++            Subjects.Clear();
+         }
+ 
+         /// <summary>记录预演前的基线，在写入定义之前调用。</summary>
+@@ -161,7 +165,8 @@ namespace CS2MCP
+                     }
+                     bool building = EM.HasComponent<Game.Buildings.Building>(entity);
+                     bool remove = (temp.m_Flags & TempFlags.Delete) != 0;
+-                    if (!IsReported(entity, building, remove && (temp.m_Flags & TempFlags.Essential) != 0)) continue;
++                    if (!Subjects.Contains(temp.m_Original)
++                        && !IsReported(entity, building, remove && (temp.m_Flags & TempFlags.Essential) != 0)) continue;
+                     if (remove)
+                     {
+                         deleted.Add(Describe(temp.m_Original));
+diff --git a/CS2MCP.Bridge/BridgeToolSystem.cs b/CS2MCP.Bridge/BridgeToolSystem.cs
+index 7397944..8c9c262 100644
+--- a/CS2MCP.Bridge/BridgeToolSystem.cs
++++ b/CS2MCP.Bridge/BridgeToolSystem.cs
+@@ -1,5 +1,6 @@
+ using System;
+ using System.Collections.Generic;
++using System.Linq;
+ using Colossal.Mathematics;
+ using Game;
+ using Game.City;
+@@ -60,6 +61,8 @@ namespace CS2MCP
+         private float3 m_PendingMid;
+         private bool m_PendingHasMid;
+         private CompositionFlags m_PendingUpgradeFlags;
++        private JunctionEdit[] m_PendingEdits;
++        private object m_PendingApproaches;
+         private float3[] m_PendingAreaNodes;
+         private float2 m_PendingElevations;
+         private quaternion m_PendingRotation;
+@@ -79,6 +82,14 @@ namespace CS2MCP
+             public readonly Dictionary<int, Game.Zones.ZoneType> Cells = new Dictionary<int, Game.Zones.ZoneType>();
+         }
+ 
++        /// <summary>路口一个进口路段改后的 Upgraded 标志。</summary>
++        public sealed class JunctionEdit
++        {
++            public Entity Edge;
++            public CompositionFlags Flags;
++            public bool Changed;
++        }
++
+         private CityConfigurationSystem m_CityConfigurationSystem;
+ 
+         public override string toolID => "CS2MCP.Bridge";
+@@ -166,10 +177,12 @@ namespace CS2MCP
+ 
+         /// <summary>
+         /// Must be called on the simulation thread. Replaces a junction's upgrade
+-        /// flags (traffic lights, all-way stop...) with finalFlags, as the game's
+-        /// intersection tools do.
++        /// flags (traffic lights, all-way stop...) with finalFlags and its approach
++        /// segments' flags (turn bans, crosswalks) with the edits, as the game's
++        /// intersection tools do. label is null when the node itself is left alone.
+         /// </summary>
+-        public bool TryQueueNodeUpgrade(Entity node, string label, CompositionFlags finalFlags, BridgeRequest request)
++        public bool TryQueueJunction(Entity node, string label, CompositionFlags finalFlags, JunctionEdit[] edits,
++            object approaches, BridgeRequest request)
+         {
+             if (m_Stage != Stage.Idle)
+             {
+@@ -179,6 +192,8 @@ namespace CS2MCP
+             m_PendingTarget = node;
+             m_PendingLabel = label;
+             m_PendingUpgradeFlags = finalFlags;
++            m_PendingEdits = edits;
++            m_PendingApproaches = approaches;
+             m_PendingRequest = request;
+             Activate();
+             return true;
+@@ -308,7 +323,14 @@ namespace CS2MCP
+                                 CreateAreaDefinitions();
+                                 break;
+                             case OperationKind.NodeUpgrade:
+-                                CreateNodeUpgradeDefinition();
++                                if (m_PendingLabel != null)
++                                {
++                                    CreateNodeUpgradeDefinition();
++                                }
++                                foreach (JunctionEdit edit in m_PendingEdits)
++                                {
++                                    CreateApproachDefinition(edit);
++                                }
+                                 break;
+                             case OperationKind.Zone:
+                                 CreateZoneDefinition();
+@@ -324,6 +346,12 @@ namespace CS2MCP
+                             applyMode = ApplyMode.Clear;
+                             inputDeps = DestroyDefinitions(m_DefinitionQuery, m_ToolOutputBarrier, inputDeps);
+                             m_Preview.DemolishTarget = m_PendingKind == OperationKind.Demolish ? m_PendingTarget : Entity.Null;
++                            if (m_PendingKind == OperationKind.NodeUpgrade)
++                            {
++                                // 节点和建筑附属路段平时不单独计数；路口操作改的正是它们。
++                                m_Preview.Subjects.UnionWith(m_PendingEdits.Select(e => e.Edge));
++                                m_Preview.Subjects.Add(m_PendingTarget);
++                            }
+                             m_Preview.Inspect(GetAllowApply());
+                             m_Stage = Stage.PreviewVerify;
+                             break;
+@@ -439,7 +467,9 @@ namespace CS2MCP
+                         upgraded = true,
+                         junction = new { index = m_PendingTarget.Index, version = m_PendingTarget.Version },
+                         mode = m_PendingLabel,
+-                        note = "junction upgrade applied via the tool pipeline",
++                        approaches = m_PendingApproaches,
++                        note = "junction upgrade applied via the tool pipeline; read the resulting state from /city/road-graph " +
++                               "(the game drops crosswalk and light settings that equal its own default)",
+                     });
+                 case OperationKind.Net:
+                     return BridgeResponse.Json(new
+@@ -508,6 +538,8 @@ namespace CS2MCP
+             m_PendingPrefab = null;
+             m_PendingPrefabEntity = Entity.Null;
+             m_PendingZoneCells = null;
++            m_PendingEdits = null;
++            m_PendingApproaches = null;
+             m_StampNodes = null;
+             m_StampReceipt = null;
+             if (m_ToolSystem.activeTool == this)
+@@ -688,6 +720,58 @@ namespace CS2MCP
+             commandBuffer.AddComponent(e, course);
+         }
+ 
++        /// <summary>
++        /// Road segment upgrade definition, mirroring NetToolSystem.CreateDefinitionsJob
++        /// .CreateUpgrade for an edge: CreationDefinition on the segment (SubElevation |
++        /// Align, plus Upgrade | Parent when flags change), the new Upgraded flags, the
++        /// segment's existing SubReplacement buffer (trees etc.) and its own course.
++        /// </summary>
++        private void CreateApproachDefinition(JunctionEdit edit)
++        {
++            Entity target = edit.Edge;
++            EntityCommandBuffer commandBuffer = m_ToolOutputBarrier.CreateCommandBuffer();
++            Entity e = commandBuffer.CreateEntity();
++            var definition = new CreationDefinition
++            {
++                m_Original = target,
++                m_Prefab = EntityManager.GetComponentData<PrefabRef>(target).m_Prefab,
++                m_Flags = CreationFlags.SubElevation | CreationFlags.Align,
++            };
++            if (edit.Changed)
++            {
++                definition.m_Flags |= CreationFlags.Upgrade | CreationFlags.Parent;
++            }
++            commandBuffer.AddComponent(e, definition);
++            commandBuffer.AddComponent(e, new Game.Net.Upgraded { m_Flags = edit.Flags });
++            DynamicBuffer<Game.Net.SubReplacement> replacements = commandBuffer.AddBuffer<Game.Net.SubReplacement>(e);
++            if (EntityManager.HasBuffer<Game.Net.SubReplacement>(target))
++            {
++                replacements.CopyFrom(EntityManager.GetBuffer<Game.Net.SubReplacement>(target, isReadOnly: true).AsNativeArray());
++            }
++            commandBuffer.AddComponent(e, default(Updated));
++
++            Game.Net.Edge ends = EntityManager.GetComponentData<Game.Net.Edge>(target);
++            NetCourse course = default;
++            course.m_Curve = EntityManager.GetComponentData<Game.Net.Curve>(target).m_Bezier;
++            course.m_Length = MathUtils.Length(course.m_Curve);
++            course.m_FixedIndex = EntityManager.HasComponent<Game.Net.Fixed>(target)
++                ? EntityManager.GetComponentData<Game.Net.Fixed>(target).m_Index
++                : -1;
++            course.m_StartPosition.m_Entity = ends.m_Start;
++            course.m_StartPosition.m_Position = course.m_Curve.a;
++            course.m_StartPosition.m_Rotation = NetUtils.GetNodeRotation(MathUtils.StartTangent(course.m_Curve));
++            course.m_StartPosition.m_CourseDelta = 0f;
++            course.m_StartPosition.m_Flags = CoursePosFlags.IsFirst;
++            course.m_StartPosition.m_ParentMesh = -1;
++            course.m_EndPosition.m_Entity = ends.m_End;
++            course.m_EndPosition.m_Position = course.m_Curve.d;
++            course.m_EndPosition.m_Rotation = NetUtils.GetNodeRotation(MathUtils.EndTangent(course.m_Curve));
++            course.m_EndPosition.m_CourseDelta = 1f;
++            course.m_EndPosition.m_Flags = CoursePosFlags.IsLast;
++            course.m_EndPosition.m_ParentMesh = -1;
++            commandBuffer.AddComponent(e, course);
++        }
++
+         private static CoursePos NodeCoursePos(Entity node, float3 position, float elevation, float delta, CoursePosFlags flags)
+         {
+             return new CoursePos
+diff --git a/CS2MCP.Bridge/HttpBridgeServer.cs b/CS2MCP.Bridge/HttpBridgeServer.cs
+index 27ae4b8..2861dea 100644
+--- a/CS2MCP.Bridge/HttpBridgeServer.cs
++++ b/CS2MCP.Bridge/HttpBridgeServer.cs
+@@ -246,6 +246,7 @@ namespace CS2MCP
+                 ok = true,
+                 mod = Mod.Name,
+                 version = Mod.Version,
++                capabilities = Mod.Capabilities,
+                 gameMode,
+                 isLoading,
+                 loadGeneration = system?.LoadGeneration,
+diff --git a/CS2MCP.Bridge/JunctionRules.cs b/CS2MCP.Bridge/JunctionRules.cs
+new file mode 100644
+index 0000000..40f7f5e
+--- /dev/null
++++ b/CS2MCP.Bridge/JunctionRules.cs
+@@ -0,0 +1,152 @@
++using System;
++using System.Collections.Generic;
++using System.Globalization;
++
++namespace CS2MCP
++{
++    /// <summary>
++    /// 路口进口控制（禁转、斑马线）的参数解析与判定。只用基本类型，离线回归脚本直接编译本文件。
++    /// </summary>
++    public static class JunctionRules
++    {
++        public const int Left = 1;
++        public const int Right = 2;
++        public const int Straight = 4;
++        private const double StraightCos = 0.9335804;
++
++        public sealed class Approach
++        {
++            public int Index;
++            public int Version;
++            /// <summary>null = 不改禁转；0 = 清除；否则是要禁的方向，整体替换该进口原有的禁转。</summary>
++            public int? Ban;
++            /// <summary>null = 不改斑马线；否则 add、remove 或 default。</summary>
++            public string Crosswalk;
++        }
++
++        /// <summary>
++        /// bans=index:version:left|right|straight|none，crosswalks=index:version:add|remove|default，都用逗号分隔。
++        /// 同一进口的多个禁转项合在一起。
++        /// </summary>
++        public static bool TryParse(string bans, string crosswalks, out List<Approach> approaches, out string error)
++        {
++            var list = new List<Approach>();
++            var byRoad = new Dictionary<long, Approach>();
++            approaches = list;
++            error = null;
++            foreach (string item in Items(bans))
++            {
++                if (!TryItem(item, list, byRoad, out Approach approach, out string word))
++                {
++                    error = $"cannot parse bans item '{item}'; expected index:version:left|right|straight|none";
++                    return false;
++                }
++                int bit;
++                switch (word)
++                {
++                    case "left": bit = Left; break;
++                    case "right": bit = Right; break;
++                    case "straight": bit = Straight; break;
++                    case "none": bit = 0; break;
++                    default:
++                        error = $"unknown turn '{word}' in bans; use left, right, straight or none";
++                        return false;
++                }
++                if (approach.Ban.HasValue && (approach.Ban.Value == 0) != (bit == 0))
++                {
++                    error = $"road {approach.Index}:{approach.Version} mixes none with banned turns";
++                    return false;
++                }
++                approach.Ban = (approach.Ban ?? 0) | bit;
++            }
++            foreach (string item in Items(crosswalks))
++            {
++                if (!TryItem(item, list, byRoad, out Approach approach, out string word))
++                {
++                    error = $"cannot parse crosswalks item '{item}'; expected index:version:add|remove|default";
++                    return false;
++                }
++                if (word != "add" && word != "remove" && word != "default")
++                {
++                    error = $"unknown crosswalk action '{word}'; use add, remove or default";
++                    return false;
++                }
++                if (approach.Crosswalk != null && approach.Crosswalk != word)
++                {
++                    error = $"road {approach.Index}:{approach.Version} has two different crosswalk actions";
++                    return false;
++                }
++                approach.Crosswalk = word;
++            }
++            return true;
++        }
++
++        private static IEnumerable<string> Items(string raw)
++        {
++            foreach (string item in (raw ?? "").Split(','))
++            {
++                if (item.Trim().Length > 0) yield return item.Trim();
++            }
++        }
++
++        private static bool TryItem(string item, List<Approach> list, Dictionary<long, Approach> byRoad,
++            out Approach approach, out string word)
++        {
++            approach = null;
++            word = null;
++            string[] parts = item.Split(':');
++            if (parts.Length != 3
++                || !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int index)
++                || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int version))
++            {
++                return false;
++            }
++            word = parts[2].Trim().ToLowerInvariant();
++            long key = ((long)index << 32) | (uint)version;
++            if (!byRoad.TryGetValue(key, out approach))
++            {
++                approach = new Approach { Index = index, Version = version };
++                byRoad.Add(key, approach);
++                list.Add(approach);
++            }
++            return true;
++        }
++
++        /// <summary>离开路口的方位角：0 为 +z，90 为 +x。</summary>
++        public static double Bearing(double x, double z)
++        {
++            return (Math.Atan2(x, z) * 180.0 / Math.PI + 360.0) % 360.0;
++        }
++
++        /// <summary>
++        /// 从进口腿开进路口、从出口腿离开时的转向。两个方位角都是腿离开路口的方向；
++        /// 与游戏 NetUtils.IsTurn 同一阈值：偏离直行约 21 度以内算直行（缓转也算转向，左右禁转管得到），正为右转，负为左转。
++        /// </summary>
++        public static int Movement(double approachBearing, double exitBearing)
++        {
++            double turn = ((exitBearing - approachBearing) % 360.0 + 360.0) % 360.0 - 180.0;
++            return Math.Cos(turn * Math.PI / 180.0) >= StraightCos ? Straight : turn > 0 ? Right : Left;
++        }
++
++        /// <summary>有出口、而每个出口的转向都在禁止之列。</summary>
++        public static bool AllBanned(int ban, IEnumerable<int> movements)
++        {
++            bool any = false;
++            foreach (int movement in movements)
++            {
++                if ((ban & movement) == 0) return false;
++                any = true;
++            }
++            return any;
++        }
++
++        /// <summary>
++        /// 游戏把进口端的标志写在路段的哪一侧：靠右行驶时起点端写左侧、终点端写右侧，靠左行驶时相反
++        /// （NetToolSystem.AddControlPoints 与 CompositionSelectSystem 同一口径）。
++        /// </summary>
++        public static bool UsesLeftSide(bool atStart, bool leftHandTraffic)
++        {
++            return atStart != leftHandTraffic;
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/Mod.cs b/CS2MCP.Bridge/Mod.cs
+index 06733b6..0062a80 100644
+--- a/CS2MCP.Bridge/Mod.cs
++++ b/CS2MCP.Bridge/Mod.cs
+@@ -7,7 +7,16 @@ namespace CS2MCP
+     public sealed class Mod : IMod
+     {
+         public const string Name = "CS2MCP";
+-        public const string Version = "0.9.0-searoc.6";
++        public const string Version = "0.9.0-searoc.7";
++
++        /// <summary>脚本按这些名字探测新能力（/ping 回执）。</summary>
++        public static readonly string[] Capabilities =
++        {
++            "junctionApproachControls", // /build/junction 接受 bans、crosswalks
++            "junctionPreview",          // /build/junction 支持 dryRun=true 与 /build/preview/junction
++            "junctionReadback",         // /city/road-graph 路口带 control、approaches
++            "specializedAreaPreview",   // /build/specialized-area 放置与重画支持真预演
++        };
+ 
+         public static readonly ILog Log = LogManager.GetLogger(Name).SetShowsErrorsInUI(false);
+ 
+diff --git a/CS2MCP.Bridge/PreviewVerdict.cs b/CS2MCP.Bridge/PreviewVerdict.cs
+index 9817794..d0dfda0 100644
+--- a/CS2MCP.Bridge/PreviewVerdict.cs
++++ b/CS2MCP.Bridge/PreviewVerdict.cs
+@@ -153,6 +153,12 @@ namespace CS2MCP
+                     return new[] { later, batch, "车辆段到线路是否通", "车辆够不够、班次与客流" };
+                 case "create_district":
+                     return new[] { later, "哪些建筑会归入", "政策效果" };
++                case "junction_control":
++                    return new[] { later, batch, "施工后实际能转哪些方向", "某个出口是否因此再没有进口能开进去" };
++                case "place_specialized_area":
++                    return new[] { later, batch, "区域下的资源量与产量", "公司是否入驻" };
++                case "reshape_specialized_area":
++                    return new[] { later, batch, "新多边形下的资源量与产量" };
+                 default:
+                     return new[] { later, batch, "端点是否按意图接入路网，施工后仍要回读" };
+             }
+diff --git a/CS2MCP.Bridge/RequestHandlers.Junctions.cs b/CS2MCP.Bridge/RequestHandlers.Junctions.cs
+index 99ff64e..944d212 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Junctions.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Junctions.cs
+@@ -1,14 +1,21 @@
+ using System;
++using System.Collections.Generic;
++using Colossal.Mathematics;
++using Game.City;
++using Game.Common;
+ using Game.Net;
+ using Game.Prefabs;
++using Game.Tools;
+ using Unity.Entities;
++using Unity.Mathematics;
+ 
+ namespace CS2MCP
+ {
+     /// <summary>
+-    /// Junction control: traffic lights on/off or an all-way stop, applied to a
+-    /// road node through BridgeToolSystem the way the game's intersection
+-    /// tools apply them (node Upgraded flags regenerated by the tool pipeline).
++    /// Junction control: traffic lights on/off or an all-way stop on a road node, and turn
++    /// restrictions and crosswalks per approach, applied through BridgeToolSystem the way the
++    /// game's intersection tools apply them (node or road segment Upgraded flags regenerated by
++    /// the tool pipeline). The read side reports the same things for /city/road-graph.
+     /// </summary>
+     public sealed partial class RequestHandlers
+     {
+@@ -17,6 +24,22 @@ namespace CS2MCP
+             | CompositionFlags.General.RemoveTrafficLights
+             | CompositionFlags.General.AllWayStop;
+ 
++        private const CompositionFlags.Side kTurnBanFlags =
++            CompositionFlags.Side.ForbidLeftTurn
++            | CompositionFlags.Side.ForbidRightTurn
++            | CompositionFlags.Side.ForbidStraight;
++
++        private const CompositionFlags.Side kCrosswalkFlags =
++            CompositionFlags.Side.AddCrosswalk
++            | CompositionFlags.Side.RemoveCrosswalk;
++
++        private static readonly (int bit, CompositionFlags.Side flag, string name)[] kTurnBans =
++        {
++            (JunctionRules.Left, CompositionFlags.Side.ForbidLeftTurn, "left"),
++            (JunctionRules.Right, CompositionFlags.Side.ForbidRightTurn, "right"),
++            (JunctionRules.Straight, CompositionFlags.Side.ForbidStraight, "straight"),
++        };
++
+         private BridgeResponse SetJunctionControl(BridgeRequest request)
+         {
+             if (!TryGetCity(out _, out BridgeResponse error))
+@@ -27,9 +50,18 @@ namespace CS2MCP
+             {
+                 return BridgeResponse.Error(400, "provide ?index=&version= of a junction (node) from cs2_road_graph");
+             }
+-            if (!request.Query.TryGetValue("mode", out string mode) || string.IsNullOrEmpty(mode))
++            request.Query.TryGetValue("mode", out string mode);
++            request.Query.TryGetValue("bans", out string bans);
++            request.Query.TryGetValue("crosswalks", out string crosswalks);
++            if (!JunctionRules.TryParse(bans, crosswalks, out List<JunctionRules.Approach> approaches, out string parseError))
+             {
+-                return BridgeResponse.Error(400, "provide ?mode=lights|nolights|stop|default");
++                return BridgeResponse.Error(400, parseError);
++            }
++            if (string.IsNullOrEmpty(mode) && approaches.Count == 0)
++            {
++                return BridgeResponse.Error(400, "provide ?mode=lights|nolights|stop|default and/or " +
++                    "bans=index:version:left|right|straight|none and crosswalks=index:version:add|remove|default " +
++                    "(comma separated, index:version of a road segment entering the junction)");
+             }
+ 
+             var node = new Entity { Index = index, Version = version };
+@@ -49,39 +81,357 @@ namespace CS2MCP
+             }
+             if (roads < 3)
+             {
+-                return BridgeResponse.Error(400, $"junction has {roads} roads; lights and stops need an intersection of 3 or more");
++                return BridgeResponse.Error(400, $"junction has {roads} roads; lights, stops, turn bans and crosswalk settings need an intersection of 3 or more");
+             }
+ 
+-            CompositionFlags.General add;
+-            switch (mode.Trim().ToLowerInvariant())
++            string label = null;
++            CompositionFlags flags = default;
++            if (!string.IsNullOrEmpty(mode))
+             {
+-                case "lights":
+-                    add = CompositionFlags.General.TrafficLights;
+-                    break;
+-                case "nolights":
+-                    add = CompositionFlags.General.RemoveTrafficLights;
+-                    break;
+-                case "stop":
+-                    add = CompositionFlags.General.AllWayStop;
+-                    break;
+-                case "default":
+-                    add = default;
+-                    break;
+-                default:
+-                    return BridgeResponse.Error(400, $"unknown mode '{mode}'; use lights, nolights, stop or default");
++                CompositionFlags.General add;
++                switch (mode.Trim().ToLowerInvariant())
++                {
++                    case "lights":
++                        add = CompositionFlags.General.TrafficLights;
++                        break;
++                    case "nolights":
++                        add = CompositionFlags.General.RemoveTrafficLights;
++                        break;
++                    case "stop":
++                        add = CompositionFlags.General.AllWayStop;
++                        break;
++                    case "default":
++                        add = default;
++                        break;
++                    default:
++                        return BridgeResponse.Error(400, $"unknown mode '{mode}'; use lights, nolights, stop or default");
++                }
++                label = mode.Trim().ToLowerInvariant();
++                flags = EntityManager.HasComponent<Upgraded>(node)
++                    ? EntityManager.GetComponentData<Upgraded>(node).m_Flags
++                    : default;
++                flags.m_General = (flags.m_General & ~kJunctionControlFlags) | add;
+             }
+ 
+-            CompositionFlags flags = EntityManager.HasComponent<Upgraded>(node)
+-                ? EntityManager.GetComponentData<Upgraded>(node).m_Flags
+-                : default;
+-            flags.m_General = (flags.m_General & ~kJunctionControlFlags) | add;
++            var edits = new List<BridgeToolSystem.JunctionEdit>();
++            var planned = new List<object>();
++            foreach (JunctionRules.Approach approach in approaches)
++            {
++                error = PlanApproach(node, approach, out BridgeToolSystem.JunctionEdit edit, out object report);
++                if (error != null)
++                {
++                    return error;
++                }
++                edits.Add(edit);
++                planned.Add(report);
++            }
++            request.PreviewNotes = new { junction = new { index, version }, mode = label, approaches = planned };
+ 
+             BridgeToolSystem tool = World.GetOrCreateSystemManaged<BridgeToolSystem>();
+-            if (!tool.TryQueueNodeUpgrade(node, mode.Trim().ToLowerInvariant(), flags, request))
++            if (!tool.TryQueueJunction(node, label, flags, edits.ToArray(), planned, request))
+             {
+                 return BridgeResponse.Error(409, "another build operation is in progress, retry shortly");
+             }
+             return null;
+         }
++
++        /// <summary>
++        /// 算出一个进口路段的新 Upgraded 标志。禁转和斑马线写在路段上、按进口端分左右；
++        /// 只改这几个位，草地、宽人行道等其他升级原样带着。
++        /// </summary>
++        private BridgeResponse PlanApproach(Entity node, JunctionRules.Approach approach,
++            out BridgeToolSystem.JunctionEdit edit, out object report)
++        {
++            edit = null;
++            report = null;
++            var road = new Entity { Index = approach.Index, Version = approach.Version };
++            string name = $"{approach.Index}:{approach.Version}";
++            if (!TryGetApproach(node, road, out bool atStart))
++            {
++                return BridgeResponse.Error(404, $"{name} is not a road segment ending at this junction");
++            }
++            // 与原版一致：建筑或资产自带的路段不让升级。
++            if (EntityManager.HasComponent<Owner>(road)
++                && !EntityManager.HasComponent<Edge>(EntityManager.GetComponentData<Owner>(road).m_Owner))
++            {
++                return BridgeResponse.Error(409, $"road {name} belongs to a building or asset and cannot be upgraded");
++            }
++
++            Entity prefab = EntityManager.GetComponentData<PrefabRef>(road).m_Prefab;
++            CompositionFlags.Side supported = EntityManager.HasComponent<NetData>(prefab)
++                ? EntityManager.GetComponentData<NetData>(prefab).m_SideFlagMask
++                : default;
++            CompositionFlags.Side banned = default;
++            var banNames = new List<string>();
++            foreach ((int bit, CompositionFlags.Side flag, string turn) in kTurnBans)
++            {
++                if (((approach.Ban ?? 0) & bit) != 0)
++                {
++                    banned |= flag;
++                    banNames.Add(turn);
++                }
++            }
++            CompositionFlags.Side crosswalk = approach.Crosswalk == "add" ? CompositionFlags.Side.AddCrosswalk
++                : approach.Crosswalk == "remove" ? CompositionFlags.Side.RemoveCrosswalk
++                : default;
++            if ((supported & banned) != banned)
++            {
++                return BridgeResponse.Error(409, $"road {name} ({PrefabNameOf(road)}) does not support turn restrictions");
++            }
++            if ((supported & crosswalk) != crosswalk)
++            {
++                return BridgeResponse.Error(409, $"road {name} ({PrefabNameOf(road)}) does not support crosswalk settings");
++            }
++
++            if (banned != default)
++            {
++                if (TryCountCarLanes(road, atStart, out int lanesIn, out _) && lanesIn == 0)
++                {
++                    return BridgeResponse.Error(400, $"no car lane enters the junction from road {name}; nothing to restrict");
++                }
++                if (JunctionRules.AllBanned(approach.Ban.Value, ExitMovements(node, road, atStart)))
++                {
++                    return BridgeResponse.Error(400,
++                        $"banning {string.Join(", ", banNames)} leaves road {name} no way out of the junction; nothing was changed");
++                }
++            }
++
++            CompositionFlags before = EntityManager.HasComponent<Upgraded>(road)
++                ? EntityManager.GetComponentData<Upgraded>(road).m_Flags
++                : default;
++            CompositionFlags after = before;
++            bool leftSide = JunctionRules.UsesLeftSide(atStart, LeftHandTraffic());
++            CompositionFlags.Side side = leftSide ? after.m_Left : after.m_Right;
++            if (approach.Ban.HasValue)
++            {
++                side = (side & ~kTurnBanFlags) | banned;
++            }
++            if (approach.Crosswalk != null)
++            {
++                side = (side & ~kCrosswalkFlags) | crosswalk;
++            }
++            if (leftSide)
++            {
++                after.m_Left = side;
++            }
++            else
++            {
++                after.m_Right = side;
++            }
++
++            bool changed = after != before;
++            edit = new BridgeToolSystem.JunctionEdit { Edge = road, Flags = after, Changed = changed };
++            report = new
++            {
++                road = new { index = road.Index, version = road.Version },
++                end = atStart ? "start" : "end",
++                ban = approach.Ban.HasValue ? banNames : null,
++                crosswalk = approach.Crosswalk,
++                changed,
++            };
++            return null;
++        }
++
++        private bool LeftHandTraffic()
++        {
++            return World.GetOrCreateSystemManaged<CityConfigurationSystem>().leftHandTraffic;
++        }
++
++        /// <summary>road 是一段现有道路且一端就是 node。</summary>
++        private bool TryGetApproach(Entity node, Entity road, out bool atStart)
++        {
++            atStart = false;
++            if (!EntityManager.Exists(road) || !EntityManager.HasComponent<Edge>(road)
++                || !EntityManager.HasComponent<Road>(road) || !EntityManager.HasComponent<Curve>(road)
++                || !EntityManager.HasComponent<PrefabRef>(road)
++                || EntityManager.HasComponent<Deleted>(road) || EntityManager.HasComponent<Temp>(road))
++            {
++                return false;
++            }
++            Edge ends = EntityManager.GetComponentData<Edge>(road);
++            atStart = ends.m_Start == node;
++            return atStart || ends.m_End == node;
++        }
++
++        /// <summary>进口腿离开路口的方位角。</summary>
++        private double LegBearing(Entity road, bool atStart)
++        {
++            Bezier4x3 curve = EntityManager.GetComponentData<Curve>(road).m_Bezier;
++            float3 tangent = atStart ? MathUtils.StartTangent(curve) : -MathUtils.EndTangent(curve);
++            return JunctionRules.Bearing(tangent.x, tangent.z);
++        }
++
++        /// <summary>从 road 进路口后能开出去的各条路分别是哪个转向；逆向单行路开不进去，不算。</summary>
++        private List<int> ExitMovements(Entity node, Entity road, bool atStart)
++        {
++            var movements = new List<int>();
++            double from = LegBearing(road, atStart);
++            DynamicBuffer<ConnectedEdge> connected = EntityManager.GetBuffer<ConnectedEdge>(node, isReadOnly: true);
++            for (int i = 0; i < connected.Length; i++)
++            {
++                Entity exit = connected[i].m_Edge;
++                if (exit == road || !TryGetApproach(node, exit, out bool exitAtStart)
++                    || TryCountCarLanes(exit, exitAtStart, out _, out int lanesOut) && lanesOut == 0)
++                {
++                    continue;
++                }
++                movements.Add(JunctionRules.Movement(from, LegBearing(exit, exitAtStart)));
++            }
++            return movements;
++        }
++
++        private bool IsCarLane(Entity lane)
++        {
++            if (!EntityManager.Exists(lane) || !EntityManager.HasComponent<Game.Net.CarLane>(lane)
++                || EntityManager.HasComponent<MasterLane>(lane) || EntityManager.HasComponent<Deleted>(lane))
++            {
++                return false;
++            }
++            if (!EntityManager.HasComponent<PrefabRef>(lane))
++            {
++                return true;
++            }
++            Entity prefab = EntityManager.GetComponentData<PrefabRef>(lane).m_Prefab;
++            return !EntityManager.HasComponent<CarLaneData>(prefab)
++                || (EntityManager.GetComponentData<CarLaneData>(prefab).m_RoadTypes & RoadTypes.Car) != 0;
++        }
++
++        /// <summary>
++        /// 路段在路口端的汽车道数。车道的 EdgeLane 走向就是行车方向：终点落在路口端的是驶入，
++        /// 起点落在路口端的是驶出。路段还没有生成车道时返回 false。
++        /// </summary>
++        private bool TryCountCarLanes(Entity road, bool atStart, out int lanesIn, out int lanesOut)
++        {
++            lanesIn = 0;
++            lanesOut = 0;
++            if (!EntityManager.HasBuffer<Game.Net.SubLane>(road))
++            {
++                return false;
++            }
++            float nodeDelta = atStart ? 0f : 1f;
++            DynamicBuffer<Game.Net.SubLane> lanes = EntityManager.GetBuffer<Game.Net.SubLane>(road, isReadOnly: true);
++            for (int i = 0; i < lanes.Length; i++)
++            {
++                Entity lane = lanes[i].m_SubLane;
++                if (!IsCarLane(lane) || !EntityManager.HasComponent<EdgeLane>(lane))
++                {
++                    continue;
++                }
++                float2 delta = EntityManager.GetComponentData<EdgeLane>(lane).m_EdgeDelta;
++                if (delta.y == nodeDelta)
++                {
++                    lanesIn++;
++                }
++                if (delta.x == nodeDelta)
++                {
++                    lanesOut++;
++                }
++            }
++            return true;
++        }
++
++        /// <summary>节点控制的人工设定；没有设定（含与游戏默认相同而被游戏去掉的）为 default。</summary>
++        private string JunctionControlOf(Entity node)
++        {
++            CompositionFlags.General flags = EntityManager.HasComponent<Upgraded>(node)
++                ? EntityManager.GetComponentData<Upgraded>(node).m_Flags.m_General
++                : default;
++            return (flags & CompositionFlags.General.TrafficLights) != 0 ? "lights"
++                : (flags & CompositionFlags.General.RemoveTrafficLights) != 0 ? "nolights"
++                : (flags & CompositionFlags.General.AllWayStop) != 0 ? "stop"
++                : "default";
++        }
++
++        /// <summary>
++        /// 路口每个进口的禁转、斑马线、车道数和实际允许的转向。读不到的项不写。
++        /// </summary>
++        private List<object> DescribeApproaches(Entity node)
++        {
++            // 路口内的连接车道按起点所在的进口路段归类。
++            var turns = new Dictionary<int, (SortedSet<string> safe, SortedSet<string> notSafe)>();
++            if (EntityManager.HasBuffer<Game.Net.SubLane>(node))
++            {
++                DynamicBuffer<Game.Net.SubLane> lanes = EntityManager.GetBuffer<Game.Net.SubLane>(node, isReadOnly: true);
++                for (int i = 0; i < lanes.Length; i++)
++                {
++                    Entity lane = lanes[i].m_SubLane;
++                    if (!IsCarLane(lane) || !EntityManager.HasComponent<Lane>(lane))
++                    {
++                        continue;
++                    }
++                    CarLaneFlags flags = EntityManager.GetComponentData<Game.Net.CarLane>(lane).m_Flags;
++                    string turn = (flags & (CarLaneFlags.UTurnLeft | CarLaneFlags.UTurnRight)) != 0 ? "uturn"
++                        : (flags & (CarLaneFlags.TurnLeft | CarLaneFlags.GentleTurnLeft)) != 0 ? "left"
++                        : (flags & (CarLaneFlags.TurnRight | CarLaneFlags.GentleTurnRight)) != 0 ? "right"
++                        : "straight";
++                    int from = EntityManager.GetComponentData<Lane>(lane).m_StartNode.GetOwnerIndex();
++                    if (!turns.TryGetValue(from, out (SortedSet<string> safe, SortedSet<string> notSafe) found))
++                    {
++                        found = (new SortedSet<string>(StringComparer.Ordinal), new SortedSet<string>(StringComparer.Ordinal));
++                        turns.Add(from, found);
++                    }
++                    ((flags & CarLaneFlags.Unsafe) != 0 ? found.notSafe : found.safe).Add(turn);
++                }
++            }
++
++            bool leftHandTraffic = LeftHandTraffic();
++            var items = new List<object>();
++            DynamicBuffer<ConnectedEdge> connected = EntityManager.GetBuffer<ConnectedEdge>(node, isReadOnly: true);
++            for (int i = 0; i < connected.Length; i++)
++            {
++                Entity road = connected[i].m_Edge;
++                if (!TryGetApproach(node, road, out bool atStart))
++                {
++                    continue;
++                }
++                CompositionFlags upgraded = EntityManager.HasComponent<Upgraded>(road)
++                    ? EntityManager.GetComponentData<Upgraded>(road).m_Flags
++                    : default;
++                CompositionFlags.Side side = JunctionRules.UsesLeftSide(atStart, leftHandTraffic) ? upgraded.m_Left : upgraded.m_Right;
++                var banNames = new List<string>();
++                foreach ((int _, CompositionFlags.Side flag, string turn) in kTurnBans)
++                {
++                    if ((side & flag) != 0)
++                    {
++                        banNames.Add(turn);
++                    }
++                }
++                var item = new Dictionary<string, object>
++                {
++                    ["road"] = new { index = road.Index, version = road.Version },
++                    ["prefab"] = PrefabNameOf(road),
++                    ["end"] = atStart ? "start" : "end",
++                    ["bearing"] = math.round((float)LegBearing(road, atStart) * 10f) / 10f,
++                    ["ban"] = banNames,
++                    ["crosswalkSetting"] = (side & CompositionFlags.Side.AddCrosswalk) != 0 ? "add"
++                        : (side & CompositionFlags.Side.RemoveCrosswalk) != 0 ? "remove" : "default",
++                };
++                if (EntityManager.HasComponent<Composition>(road))
++                {
++                    Composition composition = EntityManager.GetComponentData<Composition>(road);
++                    Entity end = atStart ? composition.m_StartNode : composition.m_EndNode;
++                    if (EntityManager.HasComponent<NetCompositionData>(end))
++                    {
++                        item["crosswalk"] = (EntityManager.GetComponentData<NetCompositionData>(end).m_Flags.m_General
++                            & CompositionFlags.General.Crosswalk) != 0;
++                    }
++                }
++                if (TryCountCarLanes(road, atStart, out int lanesIn, out int lanesOut))
++                {
++                    item["lanesIn"] = lanesIn;
++                    item["lanesOut"] = lanesOut;
++                }
++                if (turns.TryGetValue(road.Index, out (SortedSet<string> safe, SortedSet<string> notSafe) allowed))
++                {
++                    item["turns"] = allowed.safe;
++                    if (allowed.notSafe.Count > 0)
++                    {
++                        item["unsafeTurns"] = allowed.notSafe;
++                    }
++                }
++                items.Add(item);
++            }
++            return items;
++        }
+     }
+ }
+diff --git a/CS2MCP.Bridge/RequestHandlers.Preview.cs b/CS2MCP.Bridge/RequestHandlers.Preview.cs
+index 0d028a6..8bc87d1 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Preview.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Preview.cs
+@@ -25,6 +25,8 @@ namespace CS2MCP
+             ["/build/road/replace"] = "replace_road",
+             ["/build/net/replace"] = "replace_net",
+             ["/build/upgrade"] = "upgrade_road",
++            ["/build/junction"] = "junction_control",
++            ["/build/specialized-area"] = "place_specialized_area",
+             ["/build/demolish"] = "demolish",
+             ["/build/zone"] = "zone_area",
+             ["/build/district"] = "create_district",
+@@ -37,7 +39,13 @@ namespace CS2MCP
+         private static readonly HashSet<string> kPlanOnlyDryRunRoutes = new HashSet<string>(StringComparer.Ordinal)
+         {
+             "/build/place/roadside", "/build/place/shoreline", "/build/road/connect", "/build/net/replace",
+-            "/build/specialized-area", "/build/grid",
++            "/build/grid",
++        };
++
++        // 在原路由上带 dryRun=true 等同于走对应的 /build/preview/ 路由。
++        private static readonly HashSet<string> kDryRunPreviewRoutes = new HashSet<string>(StringComparer.Ordinal)
++        {
++            "/build/junction", "/build/specialized-area",
+         };
+ 
+         private BridgeResponse HandlePreview(BridgeRequest request)
+diff --git a/CS2MCP.Bridge/RequestHandlers.SpecializedArea.cs b/CS2MCP.Bridge/RequestHandlers.SpecializedArea.cs
+index a477d37..7f37cf4 100644
+--- a/CS2MCP.Bridge/RequestHandlers.SpecializedArea.cs
++++ b/CS2MCP.Bridge/RequestHandlers.SpecializedArea.cs
+@@ -295,10 +295,9 @@ namespace CS2MCP
+             }
+             if (request.Query.ContainsKey("points"))
+             {
+-                // 重画没有预演；dryRun 只在放置时计算位置，不能让它在这里被忽略而真改。
+-                if (request.TryGetBool("dryRun", out bool reshapeDryRun) && reshapeDryRun)
++                if (request.PreviewOperation != null)
+                 {
+-                    return BridgeResponse.Error(400, "redrawing an area (points=) has no dryRun; nothing was changed");
++                    request.PreviewOperation = "reshape_specialized_area";
+                 }
+                 return ReshapeSpecializedArea(request);
+             }
+@@ -393,7 +392,8 @@ namespace CS2MCP
+             float2 facing = -normal;
+             quaternion rotation = Game.Tools.ToolUtils.CalculateRotation(facing);
+ 
+-            FindAttachmentBuilding(prefabEntity, buildingData, out Entity attachment, out float3 attachmentOffset);
++            // 种子取自落点：预演和随后的施工是两次请求，同一组参数要挑到同一座附属建筑。
++            FindAttachmentBuilding(prefabEntity, buildingData, math.hash(position.xz), out Entity attachment, out float3 attachmentOffset);
+             PrefabSystem prefabSystem = World.GetOrCreateSystemManaged<PrefabSystem>();
+             string attachmentName = attachment != Entity.Null ? prefabSystem.PrefabOrNull<PrefabBase>(attachment)?.name : null;
+             if (attachment == Entity.Null)
+@@ -401,20 +401,15 @@ namespace CS2MCP
+                 return BridgeResponse.Error(409, $"no level-1 extractor building of {placeholder.Name}'s zone fits its lot; nothing placed");
+             }
+ 
+-            if (request.TryGetBool("dryRun", out bool dryRun) && dryRun)
+-            {
+-                return BridgeResponse.Json(new
+-                {
+-                    dryRun = true,
+-                    gameValidated = false,
+-                    prefab = placeholder.Name,
+-                    attachedBuilding = attachmentName,
+-                    position = new { x = position.x, y = position.y, z = position.z },
+-                    rotationDegrees = math.degrees(math.atan2(facing.x, facing.y)),
+-                    lotDepth,
+-                    roadWidth,
+-                });
+-            }
++            request.PreviewNotes = new
++            {
++                prefab = placeholder.Name,
++                attachedBuilding = attachmentName,
++                position = new { x = position.x, y = position.y, z = position.z },
++                rotationDegrees = math.degrees(math.atan2(facing.x, facing.y)),
++                lotDepth,
++                roadWidth,
++            };
+             if (TransitToolsBusy(out BridgeResponse busy))
+             {
+                 return busy;
+@@ -429,7 +424,8 @@ namespace CS2MCP
+         }
+ 
+         /// <summary>Port of ObjectToolSystem.FindAttachmentBuildingJob (game mode, placeholder buildings).</summary>
+-        private void FindAttachmentBuilding(Entity placeholderPrefab, BuildingData placeholderData, out Entity attachment, out float3 offset)
++        private void FindAttachmentBuilding(Entity placeholderPrefab, BuildingData placeholderData, uint seed,
++            out Entity attachment, out float3 offset)
+         {
+             attachment = Entity.Null;
+             offset = default;
+@@ -440,7 +436,7 @@ namespace CS2MCP
+             }
+             Game.Zones.ZoneType zoneType = EntityManager.GetComponentData<ZoneData>(placeholder.m_ZonePrefab).m_ZoneType;
+ 
+-            Unity.Mathematics.Random random = Game.Common.RandomSeed.Next().GetRandom(2000000);
++            Unity.Mathematics.Random random = new Unity.Mathematics.Random(seed | 1u); // 种子不能为 0
+             int2 lotSize = placeholderData.m_LotSize;
+             bool2 flags = new bool2((placeholderData.m_Flags & Game.Prefabs.BuildingFlags.LeftAccess) != 0,
+                 (placeholderData.m_Flags & Game.Prefabs.BuildingFlags.RightAccess) != 0);
+@@ -604,6 +600,12 @@ namespace CS2MCP
+                 position.y = Game.Simulation.TerrainUtils.SampleHeight(ref heightData, position);
+                 nodes[i] = position;
+             }
++            request.PreviewNotes = new
++            {
++                area = new { index = area.Index, version = area.Version },
++                owner = new { index = owner.Index, version = owner.Version },
++                nodes = nodes.Length,
++            };
+ 
+             if (EntityManager.IsMissingPrefab(areaPrefab))
+             {
+diff --git a/CS2MCP.Bridge/RequestHandlers.Vehicles.cs b/CS2MCP.Bridge/RequestHandlers.Vehicles.cs
+index ea52f04..ec1beb0 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Vehicles.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Vehicles.cs
+@@ -474,17 +474,23 @@ namespace CS2MCP
+                         }
+                     }
+                 }
+-                nodeItems.Add(new
++                var item = new Dictionary<string, object>
+                 {
+-                    node = new { index = node.Index, version = node.Version },
+-                    position = new { x = position.x, y = position.y, z = position.z },
+-                    roadsConnected,
+-                    segmentsConnected,
+-                    partOfBuilding = EntityManager.HasComponent<Owner>(node),
+-                    trafficLights = EntityManager.HasComponent<TrafficLights>(node),
+-                    roundabout = EntityManager.HasComponent<Roundabout>(node),
+-                    outsideConnection = EntityManager.HasComponent<Game.Net.OutsideConnection>(node),
+-                });
++                    ["node"] = new { index = node.Index, version = node.Version },
++                    ["position"] = new { x = position.x, y = position.y, z = position.z },
++                    ["roadsConnected"] = roadsConnected,
++                    ["segmentsConnected"] = segmentsConnected,
++                    ["partOfBuilding"] = EntityManager.HasComponent<Owner>(node),
++                    ["trafficLights"] = EntityManager.HasComponent<TrafficLights>(node),
++                    ["roundabout"] = EntityManager.HasComponent<Roundabout>(node),
++                    ["outsideConnection"] = EntityManager.HasComponent<Game.Net.OutsideConnection>(node),
++                };
++                if (roadsConnected >= 3)
++                {
++                    item["control"] = JunctionControlOf(node);
++                    item["approaches"] = DescribeApproaches(node);
++                }
++                nodeItems.Add(item);
+             }
+ 
+             var result = new Dictionary<string, object>
+@@ -495,7 +501,9 @@ namespace CS2MCP
+                 ["junctions"] = nodeItems,
+                 ["note"] = "roads = road segments (every network with nets=all) whose midpoint is in the area " +
+                            "(startNode/endNode are junction ids; one-way roads run from start to end); junctions = their " +
+-                           "end nodes with how many segments meet there and whether they have traffic lights. " +
++                           "end nodes with how many segments meet there and whether they have traffic lights. Junctions of " +
++                           "3+ roads add control (lights|nolights|stop|default override) and approaches: per road the banned " +
++                           "turns, crosswalk, car lanes in/out and the turns the game currently allows. " +
+                            "partOfBuilding = owned by a building or asset (e.g. a station's own tracks). native = came with the map: the " +
+                            "game marks these when a new city starts, and drops the mark once the segment is upgraded or replaced. flowPercent/volume " +
+                            "as in cs2_traffic (roads only).",
+diff --git a/CS2MCP.Bridge/RequestHandlers.cs b/CS2MCP.Bridge/RequestHandlers.cs
+index 3b01eff..8cd9679 100644
+--- a/CS2MCP.Bridge/RequestHandlers.cs
++++ b/CS2MCP.Bridge/RequestHandlers.cs
+@@ -73,6 +73,10 @@ namespace CS2MCP
+                 return BridgeResponse.Error(400, "dryRun must be true or false; nothing was changed");
+             }
+ 
++            if (kDryRunPreviewRoutes.Contains(request.Path) && request.TryGetBool("dryRun", out bool previewOnly) && previewOnly)
++            {
++                request.Path = kPreviewPrefix + request.Path.Substring("/build/".Length);
++            }
+             if (request.Path.StartsWith(kPreviewPrefix, StringComparison.Ordinal))
+             {
+                 return HandlePreview(request);
+diff --git a/mcp-server/src/index.ts b/mcp-server/src/index.ts
+index f6a803d..c67b44a 100644
+--- a/mcp-server/src/index.ts
++++ b/mcp-server/src/index.ts
+@@ -1517,22 +1517,16 @@ server.registerTool(
+         .object({ index: z.number().int(), version: z.number().int() })
+         .optional()
+         .describe("Specialized-industry building whose extractor area to redraw"),
+-      dryRun: z.boolean().optional().describe(
+-        "New placement only: compute the position and rotation, without game validation. Refused together with points (redrawing has no preview)",
+-      ),
++      ...previewDryRun,
+       ...allowDemolishInput,
+       force: z.boolean().optional().describe("Place even if milestone-locked"),
+     },
+   },
+   async ({ list, type, variant, road, side, t, points, area, building, dryRun, allowDemolish, force }) => {
+-    if (dryRun && points) {
+-      return errorResult(new Error("cs2_specialized_area 重画区域（points）没有预演，已拒绝 dryRun=true，什么都没做"));
+-    }
+     const pointsParam = points ? points.map((p) => `${p.x},${p.z}`).join(";") : undefined;
+     const reshape = async (target: URLSearchParams) => {
+       target.set("points", pointsParam!);
+-      if (allowDemolish) target.set("allowDemolish", "true");
+-      return bridgeJson(`/build/specialized-area?${bridgeQueryString(target)}`, 15_000);
++      return buildOrPreview("/build/specialized-area", target, { dryRun, allowDemolish });
+     };
+     try {
+       if (pointsParam && (area || building)) {
+@@ -1550,10 +1544,9 @@ server.registerTool(
+       const params = new URLSearchParams({ type, road: `${road.index}:${road.version}`, side });
+       if (variant) params.set("variant", variant);
+       if (t !== undefined) params.set("t", String(t));
+-      if (dryRun) params.set("dryRun", "true");
+-      if (allowDemolish) params.set("allowDemolish", "true");
+       if (force) params.set("force", "true");
+-      const placed = (await bridgeJson(`/build/specialized-area?${bridgeQueryString(params)}`, 15_000)) as {
++      // 预演只走到放置：建成前没有区域可重画，回执的 previewScope 写明了这一点。
++      const placed = (await buildOrPreview("/build/specialized-area", params, { dryRun, allowDemolish })) as {
+         position?: { x: number; z: number };
+       };
+       if (!pointsParam || dryRun || !placed.position) {
+@@ -1786,7 +1779,9 @@ server.registerTool(
+     description:
+       "Road segments in an area with their junction ids (so you can see what connects to what), direction " +
+       "(one-way roads run start to end), flow and volume, plus each junction's position, number of roads and " +
+-      "whether it has traffic lights or is a roundabout. native marks segments that came with the map and were not " +
++      "whether it has traffic lights or is a roundabout; junctions of 3 or more roads also give control " +
++      "(the lights/stop override) and, with approaches=true, each road's banned turns, crosswalk, car lanes in and " +
++      "out and currently allowed turns. native marks segments that came with the map and were not " +
+       "upgraded or replaced since. Use it to plan road changes before cs2_replace_road, " +
+       "cs2_build_road or cs2_demolish.",
+     inputSchema: {
+@@ -1806,9 +1801,13 @@ server.registerTool(
+           "Also return `curves`, one row per road in the same order: the two inner Bezier control points " +
+             "[bx, by, bz, cx, cy, cz] between start and end, for the true shape of curved segments",
+         ),
++      approaches: z
++        .boolean()
++        .optional()
++        .describe("Also return each junction's approaches (turn bans, crosswalks, lanes, allowed turns)"),
+     },
+   },
+-  async ({ x, z: zCoord, radius, limit, query, allNets, curves }) => {
++  async ({ x, z: zCoord, radius, limit, query, allNets, curves, approaches }) => {
+     const params = new URLSearchParams({ x: String(x), z: String(zCoord) });
+     if (radius !== undefined) params.set("radius", String(radius));
+     if (limit) params.set("limit", String(limit));
+@@ -1816,7 +1815,10 @@ server.registerTool(
+     if (allNets) params.set("nets", "all");
+     if (curves) params.set("curves", "true");
+     try {
+-      return jsonResult(await bridgeJson(`/city/road-graph?${bridgeQueryString(params)}`));
++      const graph = (await bridgeJson(`/city/road-graph?${bridgeQueryString(params)}`)) as { junctions?: object[] };
++      // 桥总是带进口明细（施工脚本要读）；给对话用时默认去掉，避免回执过长。
++      if (!approaches) graph.junctions?.forEach((junction) => delete (junction as { approaches?: unknown }).approaches);
++      return jsonResult(graph);
+     } catch (err) {
+       return errorResult(err);
+     }
+@@ -2224,19 +2226,46 @@ server.registerTool(
+     description:
+       "Set how one road junction (node id from cs2_road_graph) is controlled, like the game's intersection " +
+       "tools: lights = traffic lights, nolights = remove traffic lights, stop = all-way stop, default = the " +
+-      "game's automatic choice. Needs a junction of 3 or more roads. Save first: this recreates the junction.",
++      "game's automatic choice. bans and crosswalks set turn restrictions and crosswalks on the road segments " +
++      "entering the junction (ids and current state: approaches in cs2_road_graph with approaches=true); give mode, " +
++      "bans, crosswalks or any mix. Needs a junction of 3 or more roads. Save first: this recreates the junction.",
+     inputSchema: {
+       index: z.number().int().describe("Junction (node) entity index"),
+       version: z.number().int().describe("Junction (node) entity version"),
+-      mode: z.enum(["lights", "nolights", "stop", "default"]).describe("Control to apply"),
+-      ...refusedDryRun,
++      mode: z.enum(["lights", "nolights", "stop", "default"]).optional().describe("Junction control to apply"),
++      bans: z
++        .array(z.object({
++          road: z.object({ index: z.number().int(), version: z.number().int() }),
++          turns: z.array(z.enum(["left", "right", "straight", "none"])).min(1),
++        }))
++        .optional()
++        .describe("Forbidden turns per entering road; replaces that road's current bans at this junction, [\"none\"] clears them. " +
++          "Banning every way out is refused"),
++      crosswalks: z
++        .array(z.object({
++          road: z.object({ index: z.number().int(), version: z.number().int() }),
++          action: z.enum(["add", "remove", "default"]),
++        }))
++        .optional()
++        .describe("Crosswalk per road end at this junction; default = the game's own choice"),
++      ...previewDryRun,
+     },
+   },
+-  async ({ index, version, mode, dryRun }) => {
+-    if (dryRun) return refuseDryRun("cs2_set_junction_control");
+-    const params = new URLSearchParams({ index: String(index), version: String(version), mode });
+-    try {
+-      return jsonResult(await bridgeJson(`/build/junction?${bridgeQueryString(params)}`, 15_000));
++  async ({ index, version, mode, bans, crosswalks, dryRun }) => {
++    const params = new URLSearchParams({ index: String(index), version: String(version) });
++    if (mode) params.set("mode", mode);
++    const id = (road: { index: number; version: number }) => `${road.index}:${road.version}`;
++    if (bans?.length) params.set("bans", bans.flatMap((b) => b.turns.map((turn) => `${id(b.road)}:${turn}`)).join(","));
++    if (crosswalks?.length) params.set("crosswalks", crosswalks.map((c) => `${id(c.road)}:${c.action}`).join(","));
++    try {
++      // 旧桥的 /build/junction 只认 mode，忽略 bans、crosswalks 并回成功；写之前先确认桥认得。预演走单独路由，旧桥回 404。
++      if (!dryRun && (bans?.length || crosswalks?.length)) {
++        const ping = (await bridgeJson("/ping", 3_000)) as { capabilities?: string[] };
++        if (!ping.capabilities?.includes("junctionApproachControls")) {
++          throw new Error("this bridge DLL has no junctionApproachControls: bans and crosswalks would be silently dropped; nothing was sent");
++        }
++      }
++      return jsonResult(await buildOrPreview("/build/junction", params, { dryRun }));
+     } catch (err) {
+       return errorResult(err);
+     }
+diff --git a/mcp-server/test/bridge-tools.test.mjs b/mcp-server/test/bridge-tools.test.mjs
+index a74071c..763b03d 100644
+--- a/mcp-server/test/bridge-tools.test.mjs
++++ b/mcp-server/test/bridge-tools.test.mjs
+@@ -159,6 +159,9 @@ const previewTools = [
+   ["cs2_place_transit_stop", { type: "bus", x: 0, z: 0 }, "transit/stops/place"],
+   ["cs2_create_transit_line", { type: "bus", stops: [id, { index: 3, version: 4 }] }, "transit/lines/create"],
+   ["cs2_create_route", { type: "train", cargo: true, stops: [id, { index: 3, version: 4 }] }, "transit/routes/create"],
++  ["cs2_set_junction_control", { ...id, mode: "stop" }, "junction"],
++  ["cs2_specialized_area", { type: "ore", road: id, side: "left" }, "specialized-area"],
++  ["cs2_specialized_area", { area: id, points: [{ x: 0, z: 0 }, { x: 80, z: 0 }, { x: 80, z: 80 }] }, "specialized-area"],
+ ];
+ 
+ test("dryRun only reaches the preview route, and builds only reach the build route", async (t) => {
+@@ -217,13 +220,10 @@ test("tools without a preview refuse dryRun instead of acting", async (t) => {
+   const { client, requests } = await openBridge(t);
+   const points = [{ x: 0, z: 0 }, { x: 80, z: 0 }, { x: 80, z: 80 }];
+   for (const [name, args] of [
+-    ["cs2_specialized_area", { area: id, points }],
+-    ["cs2_specialized_area", { building: id, points }],
+     ["cs2_reshape_district", { district: "1:2", points }],
+     ["cs2_delete_district", { district: "1:2" }],
+     ["cs2_delete_transit_line", id],
+     ["cs2_buy_map_tiles", { tiles: [id] }],
+-    ["cs2_set_junction_control", { ...id, mode: "stop" }],
+   ]) {
+     const result = await client.callTool({ name, arguments: { ...args, dryRun: true } });
+     assert.equal(result.isError, true, name);
+@@ -232,6 +232,41 @@ test("tools without a preview refuse dryRun instead of acting", async (t) => {
+   assert.equal(requests.length, 0);
+ });
+ 
++test("junction bans and crosswalks reach the bridge in its query format", async (t) => {
++  const { client, requests } = await openBridge(t, (url) =>
++    [200, url.pathname === "/ping" ? { capabilities: ["junctionApproachControls"] } : {}]);
++  const other = { index: 3, version: 4 };
++  await client.callTool({ name: "cs2_set_junction_control", arguments: { ...id,
++    bans: [{ road: id, turns: ["left", "straight"] }, { road: other, turns: ["none"] }],
++    crosswalks: [{ road: other, action: "remove" }] } });
++  assert.deepEqual(requests.map((r) => r.url.pathname), ["/ping", "/build/junction"]);
++  assert.equal(requests[1].url.searchParams.get("bans"), "1:2:left,1:2:straight,3:4:none");
++  assert.equal(requests[1].url.searchParams.get("crosswalks"), "3:4:remove");
++  assert.ok(!requests[1].url.searchParams.has("mode"));
++});
++
++test("an old bridge gets no write when bans or crosswalks would be silently dropped", async (t) => {
++  // 旧桥的 /ping 没有 capabilities，/build/junction 只认 mode、忽略其余参数并回成功。
++  const { client, requests } = await openBridge(t, () => [200, { upgraded: true }]);
++  for (const extra of [
++    { bans: [{ road: id, turns: ["left"] }] },
++    { crosswalks: [{ road: id, action: "remove" }] },
++  ]) {
++    const result = await client.callTool({ name: "cs2_set_junction_control", arguments: { ...id, mode: "stop", ...extra } });
++    assert.equal(result.isError, true);
++    assert.match(result.content[0].text, /junctionApproachControls/);
++  }
++  assert.deepEqual(requests.map((r) => r.url.pathname), ["/ping", "/ping"]);
++});
++
++test("road graph drops junction approaches unless asked", async (t) => {
++  const { client } = await openBridge(t, () => [200, { junctions: [{ control: "default", approaches: [{ end: "start" }] }] }]);
++  const read = async (args) => JSON.parse((await client.callTool({ name: "cs2_road_graph",
++    arguments: { x: 0, z: 0, ...args } })).content[0].text).junctions[0];
++  assert.deepEqual(await read({}), { control: "default" });
++  assert.equal((await read({ approaches: true })).approaches.length, 1);
++});
++
+ test("a refused redraw still reports that the industry building was placed", async (t) => {
+   const refused = { error: "would_demolish", willDemolish: { count: 1 } };
+   const { client } = await openBridge(t, (url) => url.pathname.endsWith("/list")
+diff --git a/tests/JunctionRulesTests.cs b/tests/JunctionRulesTests.cs
+new file mode 100644
+index 0000000..942dcb8
+--- /dev/null
++++ b/tests/JunctionRulesTests.cs
+@@ -0,0 +1,68 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++
++namespace CS2MCP
++{
++    public static class JunctionRulesTests
++    {
++        public static int Run()
++        {
++            int checks = 0;
++            Action<bool, string> check = (condition, message) =>
++            {
++                if (!condition) throw new Exception(message);
++                checks++;
++            };
++
++            check(JunctionRules.TryParse("12:3:left,12:3:straight,40:1:none", "12:3:remove, 41:2:ADD",
++                out List<JunctionRules.Approach> list, out string error), "valid input: " + error);
++            check(list.Count == 3, "one entry per road");
++            check(list[0].Ban == (JunctionRules.Left | JunctionRules.Straight) && list[0].Crosswalk == "remove", "bans merge per road");
++            check(list[1].Ban == 0 && list[1].Crosswalk == null, "none clears, crosswalk untouched");
++            check(list[2].Ban == null && list[2].Crosswalk == "add", "crosswalk only leaves bans untouched");
++            check(JunctionRules.TryParse(null, "", out list, out error) && list.Count == 0, "both absent");
++
++            foreach (string bans in new[] { "12:left", "a:1:left", "1:b:left", "1:1:uturn", "1:1:none,1:1:left", "1:1:left,1:1:none" })
++            {
++                check(!JunctionRules.TryParse(bans, null, out _, out error) && error != null, "bans must be refused: " + bans);
++            }
++            foreach (string crosswalks in new[] { "1:1", "1:1:on", "1:1:add,1:1:remove" })
++            {
++                check(!JunctionRules.TryParse(null, crosswalks, out _, out error) && error != null, "crosswalks must be refused: " + crosswalks);
++            }
++
++            check(Math.Abs(JunctionRules.Bearing(0, 1)) < 0.001, "+z is 0");
++            check(Math.Abs(JunctionRules.Bearing(1, 0) - 90) < 0.001, "+x is 90");
++            check(Math.Abs(JunctionRules.Bearing(-1, 0) - 270) < 0.001, "-x is 270");
++
++            // 从南腿（180）进路口，车头朝 +z。
++            check(JunctionRules.Movement(180, 0) == JunctionRules.Straight, "north exit is straight");
++            check(JunctionRules.Movement(180, 90) == JunctionRules.Right, "east exit is right");
++            check(JunctionRules.Movement(180, 270) == JunctionRules.Left, "west exit is left");
++            // 游戏 NetUtils.IsTurn：偏离直行约 21 度以上就是转向。
++            check(JunctionRules.Movement(180, 20) == JunctionRules.Straight, "20 degrees is still straight");
++            check(JunctionRules.Movement(180, 22) == JunctionRules.Right, "22 degrees turns right");
++            check(JunctionRules.Movement(180, 338) == JunctionRules.Left, "22 degrees the other way turns left");
++            check(JunctionRules.Movement(10, 280) == JunctionRules.Right, "wraps around north");
++
++            int[] tee = { JunctionRules.Left, JunctionRules.Right };
++            check(JunctionRules.AllBanned(JunctionRules.Left | JunctionRules.Right, tee), "both exits of a T banned");
++            check(!JunctionRules.AllBanned(JunctionRules.Left, tee), "right exit remains");
++            check(!JunctionRules.AllBanned(JunctionRules.Left | JunctionRules.Straight, tee), "banning a missing turn does not count");
++            check(!JunctionRules.AllBanned(7, Enumerable.Empty<int>()), "no exits at all is not caused by the ban");
++
++            // 30 度分叉的 Y 形路口：两个出口在游戏里是缓左、缓右。
++            int[] fork = { JunctionRules.Movement(180, 30), JunctionRules.Movement(180, 330) };
++            check(JunctionRules.AllBanned(JunctionRules.Left | JunctionRules.Right, fork), "both gentle turns of a fork banned");
++            check(!JunctionRules.AllBanned(JunctionRules.Straight, fork), "a fork has no straight exit to ban");
++
++            check(JunctionRules.UsesLeftSide(true, false), "right hand traffic: start end is left side");
++            check(!JunctionRules.UsesLeftSide(false, false), "right hand traffic: end is right side");
++            check(!JunctionRules.UsesLeftSide(true, true), "left hand traffic: start end is right side");
++            check(JunctionRules.UsesLeftSide(false, true), "left hand traffic: end is left side");
++
++            return checks;
++        }
++    }
++}
+diff --git a/tests/bridge-regressions.ps1 b/tests/bridge-regressions.ps1
+index 3a248cb..6917ac7 100644
+--- a/tests/bridge-regressions.ps1
++++ b/tests/bridge-regressions.ps1
+@@ -8,7 +8,9 @@ Add-Type -Path @(
+     (Join-Path $taskRepo 'CS2MCP.Bridge/TransitPreviewRules.cs'),
+     (Join-Path $PSScriptRoot 'TransitPreviewRulesTests.cs'),
+     (Join-Path $taskRepo 'CS2MCP.Bridge/SessionRules.cs'),
+-    (Join-Path $PSScriptRoot 'SessionRulesTests.cs')
++    (Join-Path $PSScriptRoot 'SessionRulesTests.cs'),
++    (Join-Path $taskRepo 'CS2MCP.Bridge/JunctionRules.cs'),
++    (Join-Path $PSScriptRoot 'JunctionRulesTests.cs')
+ )
+ $taskChecks = [CS2MCP.GridPlanValidationTests]::Run()
+ Write-Output "$taskChecks grid planning regression checks passed."
+@@ -18,6 +20,8 @@ $transitChecks = [CS2MCP.TransitPreviewRulesTests]::Run()
+ Write-Output "$transitChecks transit leg rule checks passed."
+ $sessionChecks = [CS2MCP.SessionRulesTests]::Run()
+ Write-Output "$sessionChecks save and load rule checks passed."
++$junctionChecks = [CS2MCP.JunctionRulesTests]::Run()
++Write-Output "$junctionChecks junction approach rule checks passed."
+ # 一旦指定引用，默认引用就不再自动加入。
+ $networkReferences = @((Get-ChildItem (Join-Path $PSHOME 'ref/*.dll')).FullName) + [Newtonsoft.Json.JsonConvert].Assembly.Location
+ Add-Type -CompilerOptions '-nowarn:CS1701' -ReferencedAssemblies $networkReferences -Path @(

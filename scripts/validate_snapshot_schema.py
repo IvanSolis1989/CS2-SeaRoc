@@ -589,6 +589,11 @@ def _check_source(data: dict) -> tuple[list[str], list[str], list[str]]:
                                        for k in ("gameVersion", "bridgeVersion") if isinstance(facts, dict))):
             if isinstance(panels, dict) and panels.get(key) != expected:
                 errors.append(f"{sc.PANEL_READINGS_BLOCK}.{key}={panels.get(key)!r} differs from {where}.{key}={expected!r}")
+    if sc.BRIDGE_READINGS_BLOCK in data:
+        # 只给体检提醒和规划局用：结构坏了记警告，不改变完整性和开工门禁。
+        readings = data[sc.BRIDGE_READINGS_BLOCK]
+        if not isinstance(readings, dict) or not all(isinstance(value, dict) for value in readings.values()):
+            warnings.append(f"{sc.BRIDGE_READINGS_BLOCK} must be an object of objects; unreadable parts are ignored")
     tiles_blk = obj("map_tiles", ("tiles",))
     if tiles_blk is not None and isinstance(tiles_blk.get("tiles"), list):
         for i, tile in enumerate(tiles_blk["tiles"]):

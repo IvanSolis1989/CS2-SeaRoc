@@ -15,7 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import bridge_guard  # noqa: E402
 import capture_snapshot as cap  # noqa: E402
+import city_facts  # noqa: E402
 import run_audit  # noqa: E402
+import source_contract as sc  # noqa: E402
 import validate_snapshot_schema as schema  # noqa: E402
 import work_order_lock  # noqa: E402
 
@@ -165,7 +167,7 @@ class FakeBridge:
                  "/city/production": "production", "/transit/lines": "transit_lines",
                  "/city/taxes": "taxes", "/city/policies": "policies", "/city/service-budgets": "service_budgets",
                  "/districts": "districts", "/city/tiles": "tiles_info", "/city/loan": "loan", "/city/fees": "fees",
-                 "/ui/popups": "popups"}[path]
+                 "/ui/popups": "popups", "/zones": "zone_types"}[path]
         return self.blocks[block]
 
 
@@ -215,6 +217,8 @@ class CaptureSnapshotTests(unittest.TestCase):
     def test_planning_blocks_are_optional_and_kept_when_the_bridge_has_them(self):
         old, receipt = run(FakeBridge(buildings=20, roads=20, stops=5))
         self.assertEqual(receipt["status"], "CAPTURED_FULL")
+        self.assertIn("zone_types", old)  # 区划目录旧桥也有，总规按它查区划名
+        self.assertTrue(old["zone_types"]["zones"])
         for name in ("map_tiles", "resource_maps", "outside_connections", "specialized_areas"):
             self.assertNotIn(name, old)
             self.assertTrue(any(note.startswith(f"{name}:") for note in receipt["notes"]), name)
@@ -384,6 +388,99 @@ class CaptureSnapshotTests(unittest.TestCase):
             self.assertIn(name, snapshot)
             self.assertNotIn(name, view)
             self.assertNotIn(name, view["_source"])
+
+
+# 按桥 0.9.0-searoc.8 源码的回执字段手写的样例。
+def company(resource, lacking, expensive, road=ref(9)):
+    return {"kind": "industrial", "output": {"resource": resource}, "building": {"roadEdge": road},
+            "inputs": [{"lacking": lacking, "tooExpensive": expensive}]}
+
+
+NEW_BRIDGE = {
+    "/ping": {"capabilities": ["companies", "roadCondition", "serviceVehicles", "taxDetail"]},
+    "/city/road-condition": {"segments": 40, "needingMaintenance": 8, "wearDistribution": [], "worst": [], "note": "n"},
+    "/city/service-vehicles": {"totalFacilities": 2, "facilities": [
+        {"service": "garbage", "rated": {"garbageTrucks": 5}, "usable": 4, "owned": 5, "away": 4},
+        {"service": "garbage", "rated": {"garbageTrucks": 5}, "usable": 4, "owned": 5, "away": 4}]},
+    "/city/taxes/detail": {"mainRate": 10, "mainLimits": {"min": -10, "max": 30}, "areas": []},
+}
+# 第一页 4 家缺库存、第二页 2 家只是运费高，用来核对翻页和分类。
+NO_INPUTS = [company("Concrete", True, True, road=None)] * 4 + [company("Minerals", False, True)] * 2
+
+
+class NewBridge:
+    def __init__(self, version="0.9.0-searoc.8", broken=()):
+        self.bridge = FakeBridge(buildings=20, roads=20, stops=5, facts={**FACTS, "bridgeVersion": version})
+        self.broken, self.asked = broken, []
+
+    def fetch(self, path, params):
+        self.asked.append(path)
+        if path in self.broken:
+            raise cap.CaptureError(f"{path}: bridge returned HTTP 500")
+        if path == "/city/companies":
+            rows = NO_INPUTS if params["problem"] == "noInputs" else []
+            page = rows[params["offset"]:params["offset"] + 4]
+            return {"totalCompanies": 30, "totalMatches": len(rows), "companies": page,
+                    "truncated": params["offset"] + len(page) < len(rows)}
+        return NEW_BRIDGE[path] if path in NEW_BRIDGE else self.bridge.fetch(path, params)
+
+
+class BridgeReadingsTests(unittest.TestCase):
+    def test_bridges_before_the_capability_list_get_no_extra_request(self):
+        for version in ("0.9.0-searoc.5", "0.9.0-searoc.6", "test"):
+            old = NewBridge(version)
+            snapshot, receipt = run(old)
+            self.assertFalse({*NEW_BRIDGE, "/city/companies"} & set(old.asked), version)
+            self.assertNotIn("bridge_readings", snapshot)
+            self.assertNotIn("bridge_readings", receipt)
+            self.assertEqual((receipt["status"], receipt["failed_blocks"].count("bridge_readings")), ("CAPTURED_FULL", 0))
+
+    def test_new_readings_are_summarised_and_only_add_reminders(self):
+        snapshot, receipt = run(NewBridge())
+        readings = snapshot["bridge_readings"]
+        self.assertEqual(receipt["status"], "CAPTURED_FULL")
+        self.assertEqual(receipt["bridge_readings"], ["companies", "road_condition", "service_vehicles", "taxes_detail"])
+        self.assertEqual(readings["companies"]["noInputs"],
+                         {"count": 6, "summarised": 6, "byOutput": {"Concrete": 4, "Minerals": 2}, "noRoad": 4,
+                          "shortOfStock": 4, "costOnly": 2})
+        self.assertEqual(readings["service_vehicles"]["byService"]["garbage"],
+                         {"facilities": 2, "rated": 10, "usable": 8, "owned": 10, "away": 8})
+        view = sc.normalize_snapshot(snapshot)
+        found = {f["code"]: f["severity"] for f in view["bridge_findings"]}
+        self.assertEqual((found["COMPANY_NO_INPUTS"], found["ROAD_WEAR"]), ("medium", "medium"))
+        self.assertNotIn("COMPANY_NO_CUSTOMERS", found)
+        self.assertIn("SERVICE_VEHICLES_ALL_OUT", [code for code, _, _ in view["bridge_advisories"]])
+
+        def gate(data):
+            with tempfile.TemporaryDirectory() as temp:
+                result = run_audit.run(data=data, suite="full", mode_arg="finite", save_id="save-1", synthetic=False,
+                                       revision="1", state_profile=Path(temp) / "profile.json",
+                                       timeseries=Path(temp) / "none.jsonl", out_dir=temp)
+            return result["build_allowed"], result["build_blockers"], result["city_health_ok"]
+
+        without = {key: value for key, value in snapshot.items() if key != "bridge_readings"}
+        self.assertEqual(gate(snapshot), gate(without))
+
+    def test_mixed_type_facilities_are_not_compared_with_usable(self):
+        """桥的 usable 只数第一种设施类型，away 数全部车辆；多类型建筑拿来比会误报。"""
+        row = {"facilities": 1, "rated": 10, "usable": 4, "owned": 5, "away": 5}
+        view: dict = {}
+        city_facts.flag_bridge_readings(view, {city_facts.READINGS_BLOCK: {"service_vehicles": {"byService": {
+            "healthcare,deathcare": row, "garbage": {**row, "usable": 5}}}}})
+        detail = [text for code, text, _ in view["bridge_advisories"] if code == "SERVICE_VEHICLES_ALL_OUT"]
+        self.assertEqual(len(detail), 1)
+        self.assertIn("garbage（5/5）", detail[0])
+        self.assertNotIn("healthcare", detail[0])
+
+    def test_a_failed_new_read_is_reported_as_unchecked_not_as_zero(self):
+        snapshot, receipt = run(NewBridge(broken=("/city/companies", "/city/road-condition")))
+        self.assertEqual(receipt["status"], "CAPTURED_FULL")
+        self.assertEqual(sorted(snapshot["bridge_readings"]), ["service_vehicles", "taxes_detail"])
+        self.assertIn("bridge_readings.companies", receipt["failed_blocks"])
+        view = sc.normalize_snapshot(snapshot)
+        unchecked = [detail for code, detail, _ in view["bridge_advisories"] if code == "BRIDGE_READINGS_UNCHECKED"]
+        self.assertEqual(len(unchecked), 1)
+        self.assertIn("公司缺料缺客、路面磨损", unchecked[0])
 
 
 class CaptureCliTests(unittest.TestCase):

@@ -357,6 +357,8 @@ def not_applicable_metrics(data: Any) -> dict[str, str]:
 CITY_FACTS_BLOCK = city_facts.BLOCK
 # 界面绑定的原始读数，只用来和 city_facts 对账；现有轨道，只给总规几何检查用。
 PANEL_READINGS_BLOCK = city_facts.PANEL_BLOCK
+# 0.9.0-searoc.8 起的补充读数汇总（公司、路面磨损、服务车辆、分项税率），只给体检提醒和规划局看。
+BRIDGE_READINGS_BLOCK = city_facts.READINGS_BLOCK
 RAIL_GRAPH_BLOCK = "rail_graph"
 NOT_AUDITED_BLOCKS = (PANEL_READINGS_BLOCK, RAIL_GRAPH_BLOCK)
 
@@ -369,7 +371,7 @@ SOURCE_TOP_KEYS = (
     "resource_maps",
     # 只有候选桥的 cs2_outside_connections 端点会返回；候选工具不进读写工具名单。
     "outside_connections",
-    CITY_FACTS_BLOCK, *NOT_AUDITED_BLOCKS,
+    CITY_FACTS_BLOCK, BRIDGE_READINGS_BLOCK, *NOT_AUDITED_BLOCKS,
 )
 
 # Only these non-source metadata keys are accepted on source-aligned snapshots.
@@ -1434,6 +1436,7 @@ def normalize_snapshot(data: dict[str, Any]) -> dict[str, Any]:
     _flag_game_icons(view, s)
     city_facts.flag_safety(view, s)
     city_facts.flag_readings(view, s)
+    city_facts.flag_bridge_readings(view, s)
     return view
 
 

@@ -19,6 +19,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 import tempfile
 import time
@@ -30,6 +31,7 @@ from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bridge_guard  # noqa: E402
+import city_facts  # noqa: E402
 import sim_hold  # noqa: E402
 import source_contract as sc  # noqa: E402
 import validate_snapshot_schema  # noqa: E402
@@ -81,9 +83,14 @@ OPTIONAL_SIMPLE = {
     "popups": ("/ui/popups", {}),
     "map_tiles": ("/city/tiles/list", {"limit": 1000}),
     "outside_connections": ("/city/outside-connections", {}),
+    # 区划目录（名称和解锁状态），总规按它查区划名；不叫 zones，那是体检里要带条数的几何清单。
+    "zone_types": ("/zones", {}),
 }
 # ore 已在必需块 resources 里。
 RESOURCE_MAP_TYPES = ("fertility", "oil", "fish", "forest")
+# /city/companies 单次最多 200 家；每类问题最多翻这么多页，超出的只计总数。
+COMPANY_PAGE = 200
+COMPANY_PAGES = 5
 
 
 class CaptureError(RuntimeError):
@@ -292,6 +299,98 @@ class ShortPause:
         self.since, self.report = None, report
 
 
+def _company_summary(collector: Collector) -> dict[str, Any]:
+    """只要带问题图标的公司，并汇总成几个计数；明细用公司查询现看。"""
+    out: dict[str, Any] = {}
+    for problem in ("noInputs", "noCustomers"):
+        rows: list[dict[str, Any]] = []
+        for _ in range(COMPANY_PAGES):
+            page = collector.get("/city/companies", problem=problem, limit=COMPANY_PAGE, offset=len(rows))
+            found, total = page.get("companies"), page.get("totalMatches")
+            if not isinstance(found, list) or not isinstance(total, int):
+                raise CaptureError("/city/companies 缺少 companies 或 totalMatches")
+            rows += found
+            if not found or not page.get("truncated"):
+                break
+        outputs: dict[str, int] = {}
+        for row in rows:
+            name = (row.get("output") or {}).get("resource") or row.get("kind") or "other"
+            outputs[name] = outputs.get(name, 0) + 1
+        summary = {"count": total, "summarised": len(rows), "byOutput": outputs,
+                   "noRoad": sum("roadEdge" in (row.get("building") or {}) and row["building"]["roadEdge"] is None
+                                 for row in rows)}
+        if problem == "noInputs":
+            short = [any(i.get("lacking") is True for i in row.get("inputs") or []) for row in rows]
+            summary["shortOfStock"] = sum(short)
+            summary["costOnly"] = sum(not lacks and any(i.get("tooExpensive") is True for i in row.get("inputs") or [])
+                                      for lacks, row in zip(short, rows))
+        out["totalCompanies"], out[problem] = page.get("totalCompanies"), summary
+    return out
+
+
+def _road_condition(collector: Collector) -> dict[str, Any]:
+    page = collector.get("/city/road-condition", limit=10)
+    if not isinstance(page.get("segments"), int) or not isinstance(page.get("needingMaintenance"), int):
+        raise CaptureError("/city/road-condition 缺少 segments 或 needingMaintenance")
+    return {key: value for key, value in page.items() if key != "note"}
+
+
+def _service_vehicles(collector: Collector) -> dict[str, Any]:
+    """按服务类别合计车位和出勤，不落逐设施明细。"""
+    page = collector.get("/city/service-vehicles", limit=300)
+    facilities, total = page.get("facilities"), page.get("totalFacilities")
+    if not isinstance(facilities, list) or not isinstance(total, int):
+        raise CaptureError("/city/service-vehicles 缺少 facilities 或 totalFacilities")
+    if total > len(facilities):
+        raise CaptureError(f"/city/service-vehicles 只返回 {len(facilities)}/{total} 座设施，合计会偏小，不落盘")
+    by_service: dict[str, dict[str, int]] = {}
+    for item in facilities:
+        row = by_service.setdefault(str(item.get("service")), dict.fromkeys(
+            ("facilities", "rated", "usable", "owned", "away"), 0))
+        row["facilities"] += 1
+        row["rated"] += sum((item.get("rated") or {}).values())
+        for key in ("usable", "owned", "away"):
+            row[key] += item.get(key) or 0
+    return {"totalFacilities": total, "byService": by_service}
+
+
+def _taxes_detail(collector: Collector) -> dict[str, Any]:
+    page = collector.get("/city/taxes/detail")
+    if not isinstance(page.get("areas"), list):
+        raise CaptureError("/city/taxes/detail 缺少 areas")
+    return {key: value for key, value in page.items() if key != "note"}
+
+
+BRIDGE_READERS = {"companies": _company_summary, "road_condition": _road_condition,
+                  "service_vehicles": _service_vehicles, "taxes_detail": _taxes_detail}
+
+
+def _bridge_readings(collector: Collector, facts: Any, failed: list[str], notes: list[str]) -> dict[str, Any]:
+    """0.9.0-searoc.8 起的补充读数。能力名只有 searoc.7 起的候选桥在 /ping 里报；
+    按城市事实里的桥版本决定要不要问，更早的桥一个请求也不多发。读失败只记下，不拖垮整次采集。"""
+    version = re.search(r"-searoc\.(\d+)$", str((facts if isinstance(facts, dict) else {}).get("bridgeVersion") or ""))
+    if not version or int(version.group(1)) < 7:
+        return {}
+    out: dict[str, Any] = {}
+
+    def take(name: str, read: Callable[[], Any]) -> Any:
+        try:
+            return read()
+        except (CaptureError, BridgeUnavailable) as exc:
+            failed.append(name)
+            notes.append(f"{name}: {exc}")
+            return None
+
+    ping = take(sc.BRIDGE_READINGS_BLOCK, lambda: collector.get("/ping")) or {}
+    capabilities = set(ping.get("capabilities") or [])
+    for name, reader in BRIDGE_READERS.items():
+        if city_facts.BRIDGE_READINGS[name][0] in capabilities:
+            block = take(f"{sc.BRIDGE_READINGS_BLOCK}.{name}", lambda reader=reader: reader(collector))
+            if block is not None:
+                out[name] = block
+    return out
+
+
 def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., dict[str, Any]] = guarded_fetch,
             release: Callable[[], None] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """返回 (快照, 回执)。桥接不可用时抛 BridgeUnavailable。release 在最后一次读取之后调用。"""
@@ -355,6 +454,9 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
     take(sc.CITY_FACTS_BLOCK, lambda: collector.get("/city/facts", lists="true", limit=5000), required=False)
     # 界面面板的读数，供 city_facts.py reconcile 对账；旧桥返回 404，照旧人工对表。
     take(sc.PANEL_READINGS_BLOCK, lambda: collector.get("/city/panels"), required=False)
+    readings = _bridge_readings(collector, snapshot.get(sc.CITY_FACTS_BLOCK), failed, notes)
+    if readings:
+        snapshot[sc.BRIDGE_READINGS_BLOCK] = readings
 
     stale = [name for name, block in snapshot.items() if isinstance(block, dict) and block.get("stalenessWarning")]
     if stale:
@@ -406,6 +508,8 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
         "calls": collector.calls, "seconds": round(time.monotonic() - started, 1),
         "problems": blockers[:8], "problems_total": len(blockers), "notes": notes[:8],
     }
+    if sc.BRIDGE_READINGS_BLOCK in snapshot:  # 现装桥的回执不增字段
+        receipt["bridge_readings"] = sorted(snapshot[sc.BRIDGE_READINGS_BLOCK])
     return snapshot, receipt
 
 

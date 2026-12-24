@@ -113,6 +113,22 @@ READ_ONLY_GET_PATHS = frozenset({
     "/build/specialized-area/list",
     "/build/grid/status",
     "/build/tools/status",
+    # 0.9.0-searoc.7/.8 candidate reads; a bridge without them answers 404.
+    "/buildings/net-ports",
+    "/buildings/policies",
+    "/buildings/service-districts",
+    "/buildings/upgrades",
+    "/buildings/work-areas",
+    "/city/companies",
+    "/city/dev-tree",
+    "/city/road-condition",
+    "/city/road-upgrades",
+    "/city/service-vehicles",
+    "/city/taxes/detail",
+    "/city/telecom",
+    "/city/traffic-routes",
+    "/city/water-samples",
+    "/transit/work-routes",
 })
 
 # Game-validated previews of the build routes. They build nothing but occupy the game's build
@@ -121,25 +137,40 @@ READ_ONLY_GET_PATHS = frozenset({
 # Zoning previews are not zoning, so _zones() only looks at the build routes themselves.
 # Transit previews keep the /build/preview/ prefix: an older bridge answers 404 instead of building.
 PREVIEW_POST_PATHS = frozenset({
+    "/build/preview/building-upgrade",
     "/build/preview/demolish",
     "/build/preview/district",
+    "/build/preview/junction",
     "/build/preview/net/replace",
     "/build/preview/network",
     "/build/preview/place",
     "/build/preview/place/roadside",
     "/build/preview/place/shoreline",
+    "/build/preview/rebuild",
     "/build/preview/road",
     "/build/preview/road/connect",
     "/build/preview/road/replace",
+    "/build/preview/specialized-area",
     "/build/preview/transit/lines/create",
     "/build/preview/transit/routes/create",
     "/build/preview/transit/stops/place",
+    "/build/preview/transit/work-routes/create",
     "/build/preview/upgrade",
     "/build/preview/zone",
 })
 
 # Known mutating POST routes (must match IsMutatingPath / RequestHandlers.cs).
 MUTATING_POST_PATHS = PREVIEW_POST_PATHS | frozenset({
+    "/build/building-upgrade",
+    "/build/building-upgrade/remove",
+    "/build/rebuild",
+    "/buildings/historical/set",
+    "/buildings/policies/set",
+    "/buildings/service-districts/set",
+    "/city/dev-tree/buy",
+    "/city/taxes/detail/set",
+    "/transit/work-routes/create",
+    "/transit/work-routes/delete",
     "/build/demolish",
     "/build/district",
     "/build/district/delete",

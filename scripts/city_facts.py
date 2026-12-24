@@ -40,6 +40,18 @@ from _common import REPO_ROOT, dump_json, load_json, now_iso  # noqa: E402
 BLOCK = "city_facts"
 SCHEMA_VERSION = 1
 PANEL_BLOCK = "panel_readings"
+READINGS_BLOCK = "bridge_readings"
+# 块里的子项 -> (/ping 能力名, 中文名)
+BRIDGE_READINGS = {
+    "companies": ("companies", "公司缺料缺客"),
+    "road_condition": ("roadCondition", "路面磨损"),
+    "service_vehicles": ("serviceVehicles", "服务车辆出勤"),
+    "taxes_detail": ("taxDetail", "分项税率"),
+}
+# 下面三个门槛是本项目自定的初值，待市长确认。
+COMPANY_PROBLEM_FLOOR = 5
+ROAD_WEAR_SHARE = 0.10
+ROAD_WEAR_FLOOR = 5
 PANEL_SCHEMA_VERSION = 1
 OBSERVED = "BRIDGE_OBSERVED"
 REGISTRY_PATH = REPO_ROOT / "logs" / "city-facts-verification.json"
@@ -806,6 +818,70 @@ def flag_readings(view: dict[str, Any], snapshot: Any, path: Path | None = None)
 
     if unread:
         advisories.append(("CITY_READINGS_UNCHECKED", f"读数缺失，没有检查：{'、'.join(unread)}", "看对应的信息视图"))
+
+
+def flag_bridge_readings(view: dict[str, Any], snapshot: Any) -> None:
+    """补充读数的提醒。只产出 medium 结论和提醒，不解除盲区、不影响开工门禁。"""
+    if not isinstance(snapshot, dict):
+        return
+    block = snapshot.get(READINGS_BLOCK)
+    block = block if isinstance(block, dict) else {}
+    if not block and not sections(snapshot):
+        return  # 没有城市读数时 CITY_READINGS_UNCHECKED 已经说明没检查
+    advisories = view.setdefault("bridge_advisories", [])
+    found = view.setdefault("bridge_findings", [])
+    missing = [label for name, (_, label) in BRIDGE_READINGS.items() if not isinstance(block.get(name), dict)]
+    # searoc.6 及更早的桥没有这些读数，采集时也不问，不每次都提。
+    version = re.search(r"-searoc\.(\d+)$", str((snapshot.get("city_facts") or {}).get("bridgeVersion") or ""))
+    if missing and version and int(version[1]) >= 7:
+        advisories.append(("BRIDGE_READINGS_UNCHECKED", f"{'、'.join(missing)}没有查（桥没有这项读数，或本次没读到）",
+                           "需要时看公司、道路、服务建筑和税收面板"))
+
+    def add(code: str, severity: str, detail: str, entities: dict[str, Any], fix: str) -> None:
+        found.append({"code": code, "severity": severity, "detail": detail, "entities": entities, "fix": fix})
+
+    companies = block.get("companies") if isinstance(block.get("companies"), dict) else {}
+    for key, flag, label in (("noInputs", "COMPANY_NO_INPUTS", "缺原料"),
+                             ("noCustomers", "COMPANY_NO_CUSTOMERS", "缺顾客")):
+        row = companies.get(key) if isinstance(companies.get(key), dict) else {}
+        count = row.get("count")
+        if not _num(count) or count < COMPANY_PROBLEM_FLOOR:
+            continue
+        outputs = row.get("byOutput") if isinstance(row.get("byOutput"), dict) else {}
+        top = "、".join(f"{name} {n}" for name, n in sorted(
+            ((k, v) for k, v in outputs.items() if _num(v)), key=lambda item: -item[1])[:3])
+        detail = f"{count} 家公司带{label}图标"
+        if key == "noInputs":
+            # 图标看的是单位运费，不是库存：分开报，免得把运费高当成断货
+            detail += (f"；其中 {row.get('shortOfStock')} 家库存不够做 1 个产品，{row.get('costOnly')} 家只是买货运费高，"
+                       f"{row.get('noRoad')} 家所在建筑没接道路")
+        if top:
+            detail += f"；按产出：{top}"
+        if row.get("summarised") != count:
+            detail += f"（只汇总了 {row.get('summarised')} 家）"
+        detail += f"；达到 {COMPANY_PROBLEM_FLOOR} 家才报，初值，待市长确认"
+        add(flag, "medium", detail, {key: row}, "按 11 册核对供应链和货运，用公司查询看具体几家")
+
+    road = block.get("road_condition") if isinstance(block.get("road_condition"), dict) else {}
+    segments, needing = road.get("segments"), road.get("needingMaintenance")
+    if (_num(segments) and _num(needing) and segments > 0
+            and needing >= ROAD_WEAR_FLOOR and needing >= segments * ROAD_WEAR_SHARE):
+        add("ROAD_WEAR", "medium",
+            f"{segments} 段路里 {needing} 段到了游戏的养护优先级；达到 {ROAD_WEAR_SHARE:.0%} 且不少于 "
+            f"{ROAD_WEAR_FLOOR} 段才报，初值，待市长确认",
+            {"segments": segments, "needing_maintenance": needing, "worst": road.get("worst")},
+            "看道路养护车辆出勤和道路服务预算")
+
+    vehicles = block.get("service_vehicles") if isinstance(block.get("service_vehicles"), dict) else {}
+    by_service = vehicles.get("byService") if isinstance(vehicles.get("byService"), dict) else {}
+    # 逗号连起来的是多类型设施：桥的 usable 只数第一种车位，away 数全部车辆，两者不能比。
+    busy = [f"{name}（{row.get('away')}/{row.get('usable')}）" for name, row in sorted(by_service.items())
+            if "," not in name and isinstance(row, dict) and _num(row.get("usable")) and _num(row.get("away"))
+            and row["usable"] > 0 and row["away"] >= row["usable"]]
+    if busy:
+        advisories.append(("SERVICE_VEHICLES_ALL_OUT",
+                           f"这一刻车辆全部在外：{'、'.join(busy)}（在外/可出动）。只是单帧读数",
+                           "隔一段时间再采一次，仍然全部在外再考虑加车位或设施"))
 
 
 # ---------------------------------------------------------------- 读数 -> 体检输入

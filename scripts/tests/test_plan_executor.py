@@ -43,6 +43,7 @@ class FakeCity:
         self.saves = [{"name": SLOT, "cityName": "新港"}]
         self.session = None  # 新桥才有
         self.drift = 0.0  # 岸边设施落点相对请求位置的偏移
+        self.moving_in = 0  # 正在搬来、还没住进来的人
         self.buildings: list[dict] = []
         self.stops: list[dict] = []
         self.lines: list[dict] = []
@@ -182,7 +183,7 @@ class FakeCity:
             return {"lines": [line for line in self.lines if q.get("query", "") in line["name"]]}
         if path == "/city/overview":
             grown = int((self.frame - 1000) / pe.FRAMES_PER_HOUR * self.per_hour)
-            return {"population": self.population + grown, "populationWithMoveIn": self.population + grown,
+            return {"population": self.population + grown, "populationWithMoveIn": self.population + self.moving_in + grown,
                     "gameDateTime": self.game_time}
         if path == "/city/traffic":
             count = self.bottlenecks() if callable(self.bottlenecks) else self.bottlenecks
@@ -2559,6 +2560,16 @@ class StopLineTests(ExecutorCase):
         self.next_revision()
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
 
+    def test_people_already_on_the_way_are_not_counted_as_growth(self):
+        """开工前就在搬家途中的 233 人不算本期新增（特拉普第 42 期，2026-12-25）。上限 500，到 80% 停。"""
+        for grown, code in ((350, "PHASE_DONE"), (450, "STOP_LINE")):
+            with self.subTest(grown=grown):
+                self.setUp()
+                self.city.moving_in = 233
+                self.ready(1)
+                self.city.per_hour = grown
+                self.assertEqual(self.run_order()["code"], code)
+
     def test_one_unread_population_is_not_remembered_as_the_base(self):
         self.ready(2)
         self.city.population, self.city.per_hour = 5000, 0
@@ -3297,6 +3308,11 @@ class RoadworkCity(LaneCity):
         self.capabilities: list[str] = []
         self.upgrades: dict[int, dict[str, set]] = {}
         self.condemned: list[dict] = []  # 改建或拆除的预演里连带要拆的建筑
+        self.unlisted: set[str] = set()  # 不在路型预制件掩码里的升级项
+        self.reports = {"preview", "receipt", "readback"}  # 桥在哪几处说得出它不生效
+
+    def ineffective(self, q: dict, place: str) -> list[str]:
+        return [n for n in q["upgrades"].split(",") if n in self.unlisted and place in self.reports]
 
     def net(self, index: int) -> dict | None:
         return next((n for n in self.nets if n["road"]["index"] == index), None)
@@ -3306,7 +3322,9 @@ class RoadworkCity(LaneCity):
             return {"ok": True, "capabilities": self.capabilities}
         if path == "/city/road-upgrades":
             have = self.upgrades.get(int(q["index"]), {})
-            return {"upgrades": {side: sorted(have.get(side, ())) for side in ("left", "right", "general")}}
+            return {"upgrades": {side: sorted(have.get(side, ())) for side in ("left", "right", "general")},
+                    "options": [{"name": n, "inPrefabMask": n not in self.unlisted or "readback" not in self.reports}
+                                for n in (*city_plan.UPGRADE_NAMES, *city_plan.UPGRADE_NAMES_NEW)]}
         return super().get(path, q)
 
     def edited(self, q: dict) -> dict[str, set]:
@@ -3325,6 +3343,9 @@ class RoadworkCity(LaneCity):
                 and self.edited(q) == self.upgrades.get(int(q["index"])):
             self.posts.append((path, q))
             return 409, {"error": "no_change: the segment already has exactly this state; nothing was changed"}
+        if path == "/build/preview/upgrade" and "roadUpgradeEdit" in self.capabilities:
+            changes = {"effective": False if self.ineffective(q, "preview") else None}
+            return {**super().post(path, q), "input": {"changes": changes}}
         if path in ("/build/preview/demolish", "/build/preview/road/replace"):
             self.posts.append((path, q))
             picked = [q["index"]] if "index" in q else [item.split(":")[0] for item in q["roads"].split(";")]
@@ -3352,7 +3373,8 @@ class RoadworkCity(LaneCity):
             return {"demolished": True}
         if path == "/build/upgrade":
             self.upgrades[int(q["index"])] = self.edited(q)
-            return {"upgraded": True}
+            bad = self.ineffective(q, "receipt")
+            return {"upgraded": True, **({"effective": False, "notInPrefabMask": bad} if bad else {})}
         return super().build(path, q)
 
 
@@ -3677,12 +3699,61 @@ class UpgradeRunTests(RoadworkCase):
         self.assertTrue(report["complete"], report)
         self.assertNotIn("receipt_only", report)
 
+    def ineffective_trees(self, *reports: str) -> None:
+        self.city.capabilities = ["roadUpgradeEdit"]
+        self.city.unlisted, self.city.reports = {"trees"}, set(reports)
+        self.start(self.upgraded("trees"))
+
+    def test_upgrade_the_preview_calls_ineffective_is_not_sent(self) -> None:
+        self.ineffective_trees("preview")
+        out = self.run_order()
+        self.assertEqual(out["code"], "UPGRADE_NOT_EFFECTIVE", out)
+        self.assertEqual((self.sent("/build/upgrade"), self.states()), ([], {"UP1": "pending"}))
+        out = self.run_order(keep_going=True)  # 连续施工：什么都没改，记下跳过
+        self.assertEqual(out["blocked"], {"UP1": "UPGRADE_NOT_EFFECTIVE"}, out)
+
+    def test_upgrade_the_receipt_calls_ineffective_is_not_recorded_as_built(self) -> None:
+        self.ineffective_trees("receipt")
+        out = self.run_order(keep_going=True)  # 已经改了现场，连续施工也停下
+        self.assertEqual(out["code"], "UPGRADE_NOT_EFFECTIVE", out)
+        step = self.order()["steps"][0]
+        self.assertEqual((len(self.sent("/build/upgrade")), step["state"], step["result"].get("done")), (1, "sent", None))
+        self.city.reports = {"receipt", "readback"}  # 续办靠读回认出来，不认请求过的标志
+        out = self.run_order()
+        self.assertEqual(out["code"], "UPGRADE_NOT_EFFECTIVE", out)
+        self.assertEqual(len(self.sent("/build/upgrade")), 1)
+        self.assertEqual((self.verify()["complete"], self.verify()["missing"]), (False, ["UP1"]))
+
+    def test_flag_that_is_already_stored_but_ineffective_does_not_count(self) -> None:
+        self.ineffective_trees("readback")
+        self.city.upgrades[5] = {"right": {"trees"}, "left": set(), "general": set()}
+        out = self.run_order()
+        self.assertEqual(out["code"], "UPGRADE_NOT_EFFECTIVE", out)
+        self.assertEqual(self.sent("/build/upgrade"), [])
+
+    def test_an_ineffective_name_that_was_not_requested_does_not_block(self) -> None:
+        self.city.capabilities = ["roadUpgradeEdit"]
+        self.city.unlisted = {"lighting"}
+        self.start(self.upgraded("trees"))
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        self.assertTrue(self.verify()["complete"])
+
+    def test_capability_dependent_previews_are_still_listed_as_missing(self) -> None:
+        """守卫收了候选桥的路口、开采区预演路由，现装桥并没有：编译回执仍要把它们列进没有预演。"""
+        for route in ("/build/junction", "/build/specialized-area"):
+            self.assertIn("/build/preview/" + route.removeprefix("/build/"), bridge_guard.PREVIEW_POST_PATHS)
+            self.assertIsNone(pe._preview_path({"route": route}), route)
+        self.assertEqual(pe._preview_path({"route": "/build/upgrade"}), "/build/preview/upgrade")
+
     def test_unreadable_route_falls_back_to_receipts_and_no_change(self) -> None:
         """守卫没放行读回路由时只认回执；桥回 no_change 说明现场已经是这样。"""
         self.city.capabilities = ["roadUpgradeEdit"]
         self.city.upgrades[5] = {"right": {"trees"}, "left": set(), "general": set()}
         self.start(self.upgraded("trees"))
-        out = self.run_order()
+        # 守卫清单现在收了这条路由；照旧清单的样子拿掉它，才走得到退回认回执的分支。
+        with patch.object(bridge_guard, "READ_ONLY_GET_PATHS",
+                          bridge_guard.READ_ONLY_GET_PATHS - {"/city/road-upgrades"}):
+            out = self.run_order()
         self.assertEqual(out["code"], "PHASE_DONE", out)
         self.assertEqual(self.sent("/build/upgrade"), [])
         self.assertEqual(self.order()["steps"][0]["result"]["verified"], "receipt_only")

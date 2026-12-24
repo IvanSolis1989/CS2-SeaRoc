@@ -205,3 +205,100 @@ npm --prefix (Join-Path $cs2FactsCheckout 'mcp-server') test
 存档占用：每份约 285 MB，五个基准槽加一份保留档约 1.7 GB。`logs/rollback/abandoned/` 保留被放弃的登记表和时序，不自动清理。读回某个槽后，快速存档会写进那个槽，手动存档请另起名。
 
 报「当前桥没有真预演，什么都没建」说明游戏里仍是旧 DLL，不要改用原路由重试。预演中断后看 `cs2_tool_status` 的 `residue.errorMarkers`，工具空闲时不为 0 就停止施工：残留标记会让下一次建造拆掉那栋楼。
+
+## 10. 换装 searoc.8（现在还没装）
+
+现用桥仍是 `0.9.0-searoc.5`。`0.9.0-searoc.8` 只离线编译和测试过，**未实机验证**。它包含 searoc.6、searoc.7 的全部改动，换一次 DLL、重启一次游戏即可。构建与补丁见上游锁的 `cs2_junction_controls`、`cs2_city_actions`。
+
+换之前先确认主仓库里的脚本已经带上本批改动（守卫清单、采集、体检）。脚本是旧的，新接口会被守卫拦下。
+
+### 10.1 停工和存档
+
+1. 让总控停下施工：当前工单做完，或停在已经回读核对过的步骤。
+2. 仓库里没有 `logs/work-order.lock`；`logs/rollback/ledger.json` 的 `pending` 是空的。
+3. 在游戏里另存两次，起两个新名字并记下。“恢复用”那份只在换回去时读，验收时别动它；“验收用”那份给新桥做验收。
+4. 关掉游戏。
+
+### 10.2 备份和换文件
+
+要换的只有 Mod 目录里的 `CS2MCP.dll`，同名的 `CS2MCP.pdb` 一起换。备份放在 Mods 目录**外面**，免得游戏把两份都加载。在 PowerShell 里依次执行：
+
+```powershell
+$mod = "$env:USERPROFILE\AppData\LocalLow\Colossal Order\Cities Skylines II\Mods\CS2MCP"
+$bak = "$env:USERPROFILE\Documents\CS2MCP-backup\searoc.5"
+$new = "<REPO_ROOT>\.local\upstreams\cs2mcp-actions\CS2MCP.Bridge\bin\Release"
+New-Item -ItemType Directory -Force $bak | Out-Null
+if (-not (Test-Path "$bak\CS2MCP.dll")) { Copy-Item "$mod\CS2MCP.dll","$mod\CS2MCP.pdb" $bak }
+Get-FileHash "$bak\CS2MCP.dll","$new\CS2MCP.dll"
+```
+
+已经有备份时这段不会再覆盖它，可以重跑。两个哈希应当是（不分大小写）：
+
+| 文件 | SHA-256 |
+|---|---|
+| 备份（现装 searoc.5） | `ad261419563f18d2546b94bc92c72e22603fd5f59e35d6ec54ab6251fe22743a` |
+| 新 DLL（searoc.8） | `286f9879b0a0569bbd29b29118fd848164448e4d87be562e616ca92ff264e00d` |
+
+对不上就停下，别换。对得上再执行，然后再核一次：
+
+```powershell
+Copy-Item "$new\CS2MCP.dll","$new\CS2MCP.pdb" $mod -Force
+Get-FileHash "$mod\CS2MCP.dll"
+```
+
+### 10.3 开游戏后确认版本
+
+开游戏，载入 10.1 的**验收用**那份，保持暂停。让总控调 `cs2_ping`：`version` 应为 `0.9.0-searoc.8`，`capabilities` 应有 23 项，里面有 `companies`、`roadUpgradeEdit`、`junctionPreview`。版本不对就是没换上。
+
+### 10.4 MCP 服务要不要一起换
+
+**不用换，也不用重装。** 依据是 `mcp-server/src/index.ts`：
+
+- Claude Code、Codex、OpenCode 注册的是 `vendor/cities-skylines-2-mcp/mcp-server/dist/index.js`（83 个工具）。工具清单写在服务里，不从游戏读；每次调用单独发一次请求，游戏重启后照常可用。万一报连不上，在客户端里重连 `cs2` 或重开会话。
+- 新桥的新功能这套服务看不见。脚本经守卫直接读写，不需要它。
+- 一处行为变化：`cs2_upgrade_road` 在新桥上只增加写明的升级件，不再整段覆盖原有的升级。
+- 带 113 个工具的新服务在 `.local/upstreams/cs2mcp-actions/mcp-server`，本次不注册，新工具也没有写进任何角色的名单。
+
+### 10.5 只读对表
+
+暂停时采一次快照并跑全套体检。应看到：
+
+- 回执有 `bridge_readings`，含 `companies`、`road_condition`、`service_vehicles`、`taxes_detail` 四项，`failed_blocks` 里没有以 `bridge_readings` 开头的项。
+- 桥版本变了，以前按「游戏版本 + 桥版本」做的面板对表全部作废，体检会重新要求对表。按 §8 重对。
+- 打开公司、道路养护、服务建筑和税收面板，抽几项和快照数字对一下。缺原料的混凝土厂、矿物厂要分清是没库存还是运费高。
+- `/city/fees` 的 `sliderRange` 现在是滑块上下限，可能为 `null`。
+
+任一步不符就按 10.7 换回去。
+
+### 10.6 每类能力的最小实机验收
+
+只在“验收用”那份存档上做。暂停中先预演，预演不改城市才实做。新接口没有客户端工具，由 `builder-ops` 持工单锁经 `scripts/bridge_guard.py` 发请求。下面每一项都是**未实机验证**。
+
+| 能力 | 最小做法 | 通过标准 |
+|---|---|---|
+| searoc.6 全部 | §9「searoc.6 补充验收」六步 | 按那一节 |
+| 路口禁转和斑马线 | 一个路口先预演再设置 | 预演不改城市；`/city/road-graph` 读回 `control`、`approaches` 与所设一致 |
+| 开采区、填埋区预演 | 放置或重画都走 `/build/preview/specialized-area`；正式路径带 `dryRun=true` 会被守卫当成划区 | 城市不变，回执有 `verdict` |
+| 建筑扩建件 | 一栋建筑先读清单，预演、装一个、再拆掉 | 装拆后清单对得上 |
+| 停用、停车费、历史锁定、服务分区 | 各先 `dryRun`，改一项再改回 | 面板同步变化 |
+| 重建 | 对完好建筑、清理中的废墟各试一次；再找一个清理完的废墟预演，要用服务建筑或地标的 | 前两次应拒绝，后一次能预演。分区自己长出来的住宅、商铺，清理完也会拒绝；没有合适的废墟就记为没验 |
+| 收费和分项税率 | 越界值和正常值各 `dryRun` 一次，正常值改一项再改回 | 越界被拒；面板一致 |
+| 发展树 | 只做 `dryRun`，不购买（买了不能退） | 回执的点数和节点与面板一致 |
+| 渡轮和船线 | 预演后建一条客运线 | 线路列表能读回，类型为 `ferry` 或 `ship` |
+| 工作路线（捕捞等） | 预演、建一条、删掉 | 删后列表里没有 |
+| 道路升级 | 在一段空路上加 `busLane`、`bikeLane`，再移除 | 原有升级保留；预演或回执带 `effective=false` 时记下路型和画面上有没有效果（这种路型可能没有对应部件；总规施工遇到会停在 `UPGRADE_NOT_EFFECTIVE`，不记为建成）；`/city/road-upgrades` 的车道和画面一致 |
+| 建筑接口接路 | 接一段路到发电厂接口（先预演） | 接上且通电 |
+| 公司、磨损、车辆出勤、车流来去、水样、电信 | 各读一次 | 与面板大体一致 |
+
+### 10.7 换回去
+
+关游戏，在 PowerShell 里执行：
+
+```powershell
+$mod = "$env:USERPROFILE\AppData\LocalLow\Colossal Order\Cities Skylines II\Mods\CS2MCP"
+$bak = "$env:USERPROFILE\Documents\CS2MCP-backup\searoc.5"
+Copy-Item "$bak\CS2MCP.dll","$bak\CS2MCP.pdb" $mod -Force
+Get-FileHash "$mod\CS2MCP.dll"
+```
+
+哈希应回到 `ad261419…`。开游戏，`cs2_ping` 显示 `0.9.0-searoc.5`，读 10.1 的“恢复用”那份，不要读“验收用”那份。

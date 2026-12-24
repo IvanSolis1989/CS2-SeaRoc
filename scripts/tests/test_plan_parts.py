@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -386,6 +387,22 @@ class PlanPartsTests(unittest.TestCase):
         result = pp.merge(self.plan, self.path, self.snapshot, out)
         self.assertEqual(result["changes"], {pp.ROAD: {"replaced": 1}})
         self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["links"][1]["prefab"], "Medium Road")
+
+
+    def test_brief_names_the_categories_a_bureau_must_answer_and_a_reason_goes_to_its_owner(self):
+        brief = pp.brief(self.plan, pp.SAFETY, self.path, self.snapshot)
+        self.assertEqual(brief["categories"], {"消防(fire)": "缺", "警务和拘留(police)": "缺", "监狱(prison)": "缺"})
+        self.assertIn("category_use", brief["categories_how"])
+        self.assertIn("清单不强制", brief["categories_how"])  # 样例不到 100 ha，validate 不查
+        with mock.patch.object(pp.consultation, "LARGE_PLAN_HA", 0.0):
+            self.assertNotIn("不强制", pp.brief(self.plan, pp.SAFETY, self.path, self.snapshot)["categories_how"])
+        note = {"id": "CU-1", "type": "prison", "use": "none", "reason": "本版不建"}
+        self.assertEqual(pp.owner("category_use", note), pp.SAFETY)
+        self.assertIn("归 public-safety-agent", self.refused(road_network_agent={"set": {"category_use": [note]}}))
+        merged, _, _, refused = pp.assemble(self.plan, {pp.SAFETY: self.part(agent=pp.SAFETY, set={"category_use": [note]})},
+                                            self.path, self.snapshot)
+        self.assertEqual((refused, merged["category_use"]), ([], [note]))
+        self.assertEqual(pp.brief(merged, pp.SAFETY, self.path, self.snapshot)["categories"]["监狱(prison)"], "已说明")
 
 
 if __name__ == "__main__":

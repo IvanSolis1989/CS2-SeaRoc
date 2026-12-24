@@ -37,6 +37,8 @@
     里占位建筑的全名）、link + side + t（占位建筑挂在哪条路哪一侧，桥只收路段加侧）和 polygon（开采区多边形，3–64 角）。
     variant 的 /prefabs/info 放进 prefabs（要 building.lotMeters）。
   - resource_use[] 写五类资源怎么用：id、type、use（develop 开发、hold 留给以后、none 不开发），none 须写 reason，可另写 phase。
+  - category_use[]（可选）写必查清单里不做的类别：id、type、use（hold、none）、reason，可另写 phase；清单和 type 见
+    plan_completeness.py。缺类别、缺理由只警告。
   - widens[]（可选）是进口道加宽：id、phase、at（路口坐标）、bearing（该进口腿离开路口的方位角，0 为 +z、90 为 +x）、prefab
     （ASYM 里的不对称道路，须与原路同宽）和 length（8 的倍数，至少 24 m）。路与本条同期的，在距路口 length 处切开，路口一侧换成
     不对称道路并朝路口画（多出的车道在顺向，只支持右侧通行）；更早分期的路和现状道路只能整段替换紧挨路口的那一段。
@@ -149,6 +151,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_city_systems  # noqa: E402
 import audit_road_hierarchy  # noqa: E402
 import city_facts  # noqa: E402
+import plan_completeness  # noqa: E402
 import source_contract as sc  # noqa: E402
 import consultation
 from _common import (CELL_M, CLASS_CN, CLASS_ORDER, clean_id, dist, dump_json, identity_of, load_json, norm_class, now_iso,  # noqa: E402
@@ -838,6 +841,7 @@ _REQUIRED = {
     "extractions": {"type": _one_of(*RESOURCE_TYPES), "variant": _is_text, "link": _is_text, "side": _one_of("left", "right"),
                     "t": _is_share, "polygon": lambda v: _is_polygon(v) and len(v) <= AREA_MAX_CORNERS},
     "resource_use": {"type": _one_of(*RESOURCE_TYPES), "use": _one_of(*RESOURCE_USES)},
+    "category_use": {"type": _one_of(*plan_completeness.CATEGORIES), "use": _one_of(*plan_completeness.USES)},
     "widens": {"at": _is_xz, "bearing": _is_num, "prefab": _is_text, "length": _is_num},
     "junctions": {"at": _is_xz},
     "settings": {"kind": _is_text, "key": _is_text, "value": lambda v: v is not None, "reason": _is_text},
@@ -869,6 +873,7 @@ _OPTIONAL = {
     "removals": {"type": _one_of(*LINE_TYPES)},
     "reserves": {"z_layer": lambda v: v in sc.Z_LAYER_OFFSETS_M},
     "resource_use": {"phase": _is_int, "reason": _is_text},
+    "category_use": {"phase": _is_int, "reason": lambda v: isinstance(v, str)},
     "junctions": {"mode": _one_of(*JUNCTION_MODES), "approaches": _is_approaches},
     "roadworks": {"prefab": _is_text, "with": _is_texts, "net": _one_of("road", "track")},
     "upgrades": {"side": _one_of("left", "right", "both"), "links": _is_texts, "segments": _is_segments},
@@ -919,7 +924,7 @@ def _format_errors(plan: dict[str, Any]) -> list[dict[str, Any]]:
             for field, valid in _OPTIONAL.get(name, {}).items():
                 if item.get(field) is not None and not valid(item[field]):
                     bad("BAD_FIELD", f"{label}.{field} 取值无效：{item[field]!r}", label)
-            if name not in ("phases", "nodes", "reserves", "resource_use") and item.get("phase") not in phases:
+            if name not in ("phases", "nodes", "reserves", "resource_use", "category_use") and item.get("phase") not in phases:
                 bad("BAD_FIELD", f"{label}.phase 不在 phases 里：{item.get('phase')!r}", label)
     if errors:
         return errors
@@ -6113,6 +6118,9 @@ def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None =
     resources = _check_resources(plan, snapshot, terrain, slope, report)
     if resources:
         stats["resources"] = resources
+    plan_completeness.check(plan, snapshot, report, phase=phase, pieces=pieces, sites=sites, standing=built_sites,
+                            graph=graph if joined else None, tracks=tracks, cover=cover, stats=stats["phases"],
+                            estimate=_estimate)
     return {"ok": not report.errors, "errors": report.errors, "warnings": report.warnings, "stats": stats}
 
 

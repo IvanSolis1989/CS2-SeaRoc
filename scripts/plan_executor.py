@@ -35,7 +35,8 @@ DEZONE_MISMATCH；占用格靠预演拦（NEEDS_APPROVAL），没有真预演不
 现状道路改建和拆除（roadworks）是永久改动：本来要改的路段和连带拆到的自长建筑、一般设施记进工单的 removed 清单，不用还回去；
 关键设施、别的道路仍按上面的规则。一步按现场对应几段路，分几次发（回读 partial）；改建和配套新路做一半时保持暂停。
 道路升级（upgrades）：带 roadUpgradeEdit 能力的桥增量写；现装桥整段覆盖写，发前看两端禁转、斑马线。读得回升级标志才按现场认定，
-读不回只认回执（result.verified=receipt_only，验收时到游戏里看）。
+读不回只认回执（result.verified=receipt_only，验收时到游戏里看）。桥说升级做不出效果的（预演或回执 effective=false，读回里
+该项不在路型掩码内）停在 UPGRADE_NOT_EFFECTIVE，不记为建成。
 
 预演带接不上路、轨道、港口或取不到水的警告时停在 PREVIEW_WARNING；核实过可以接受的，在该步骤里加 "accept_warnings": ["警告码"]。
 推进模拟每段不超过 1 游戏小时，每段之后按步骤的 stop_lines 读停手线，触线停在 STOP_LINE。批与批、步之间帧号或暂停状态变了停在
@@ -130,7 +131,7 @@ RELEASE_CODES = frozenset({
     "LINE_NOT_FOUND", "LINE_AMBIGUOUS", "LINE_POLICY_UNKNOWN", "SCHEDULE_UNSUPPORTED", "VEHICLE_UNKNOWN", "SETTING_UNKNOWN",
     "SETTING_OUT_OF_RANGE", "REQUEST_REFUSED",
     "JUNCTION_UNSUPPORTED", "JUNCTION_INCOMPLETE", "APPROACH_NOT_FOUND",
-    "BRIDGE_UNSUPPORTED", "UPGRADE_WOULD_ERASE", "UPGRADE_TARGET_NOT_FOUND", "ROADWORK_TARGET_NOT_FOUND",
+    "BRIDGE_UNSUPPORTED", "UPGRADE_WOULD_ERASE", "UPGRADE_NOT_EFFECTIVE", "UPGRADE_TARGET_NOT_FOUND", "ROADWORK_TARGET_NOT_FOUND",
     "ROUTE_STOP_NOT_FOUND", "DEZONE_MISMATCH", "DEZONE_TARGET_NOT_FOUND",
     # 拆除清单不许拆或看不清
     "DEMOLISH_PROTECTED", "DEMOLISH_UNREPLAYABLE", "DEMOLISH_TRUNCATED", "DEMOLISH_UNREADABLE",
@@ -145,7 +146,7 @@ SKIP_CODES = frozenset({
     "DEMOLISH_UNREADABLE", "DEVIATED", "STEP_FAILED", "RETRY_LIMIT", "DISTRICT_NOT_FOUND", "AUDIT_BLOCKED",
     "GAP_FILL_ONLY", "TRAFFIC_FIX_ONLY", "LIFELINES_FIRST", "LOT_ROAD_NOT_FOUND", "LOT_OFF_TARGET", "EXTRACTOR_NOT_FOUND",
     "JUNCTION_UNSUPPORTED", "JUNCTION_INCOMPLETE", "APPROACH_NOT_FOUND",
-    "BRIDGE_UNSUPPORTED", "UPGRADE_WOULD_ERASE", "UPGRADE_TARGET_NOT_FOUND", "ROADWORK_TARGET_NOT_FOUND",
+    "BRIDGE_UNSUPPORTED", "UPGRADE_WOULD_ERASE", "UPGRADE_NOT_EFFECTIVE", "UPGRADE_TARGET_NOT_FOUND", "ROADWORK_TARGET_NOT_FOUND",
     "ROUTE_STOP_NOT_FOUND", "DEZONE_MISMATCH", "DEZONE_TARGET_NOT_FOUND",
 })
 UNSUPPORTED_CODES = ("JUNCTION_UNSUPPORTED", "BRIDGE_UNSUPPORTED")  # 当前桥做不了：记下绕过，不算失败
@@ -735,6 +736,9 @@ def _same_object(a: Any, b: Any) -> bool:
 
 
 def _preview_path(step: dict[str, Any]) -> str | None:
+    # 路口和开采区的预演要看桥的回读和回执（preview_junction、preview_lot），现装桥没有；守卫放行了路由也不算有预演。
+    if step["route"] in ("/build/junction", city_plan.EXTRACTOR_ROUTE):
+        return None
     path = "/build/preview/" + step["route"].removeprefix("/build/").removeprefix("/")
     return path if path in bridge_guard.PREVIEW_POST_PATHS else None
 
@@ -747,6 +751,18 @@ def _side_on(side: str, sign: int) -> str:
 def _unchanged(status: int, body: Any) -> bool:
     """增量升级桥说这段路已经是这样（RequestHandlers.RoadUpgrades.cs）。"""
     return status == 409 and isinstance(body, dict) and str(body.get("error")).startswith("no_change")
+
+
+def _ineffective(readback: dict[str, Any], names: list[str]) -> list[str]:
+    """读回里不在路型掩码内的请求项：桥对这种升级回 effective=false（RoadUpgradeRules.Unlisted）。"""
+    unlisted = {o.get("name") for o in readback.get("options") or [] if o.get("inPrefabMask") is False}
+    return [name for name in names if name in unlisted]
+
+
+def _not_effective(step: dict[str, Any], found: str, detail: Any) -> Halt:
+    return Halt("UPGRADE_NOT_EFFECTIVE", {"op": step["op_id"], "upgrades": step["expect"]["upgrades"], "detail": detail,
+                                          "message": f"桥回报这项升级在这种路上做不出效果，{found}；不记为建成。"
+                                                     "改方案换路型或去掉这项后复批"})
 
 
 def _no_preview(status: int, body: Any) -> bool:
@@ -1035,7 +1051,8 @@ def _breaches(reading: dict[str, Any], base: dict[str, Any], lines: dict[str, An
     if cap is not None:
         added = reading["population_with_move_in"] - base["population"]
         if added > 0 and added >= cap * lines["population_ratio"]:
-            found.append(f"含迁入中人口已增加 {added}，到了上限 {cap} 的 {lines['population_ratio']:.0%}")
+            found.append(f"全城含迁入中人口已增加 {added}，到了上限 {cap} 的 {lines['population_ratio']:.0%}；"
+                         "这个数含全城自然增长，不都是本期带来的")
     if _stuck(streak, reading["frame"], reading["bottlenecks"], lines):
         found.append(f"瓶颈 {reading['bottlenecks']} 处，已连续 {lines['bottlenecks_hours']} 游戏小时不少于 "
                      f"{lines['bottlenecks_min']} 处且没有减少")
@@ -1479,7 +1496,7 @@ class _Site:
     _roadwork_demolish = _roadwork_replace
 
     def road_upgrades(self, road: dict[str, Any]) -> dict[str, Any] | None:
-        """这段路已有的升级；桥或守卫读不了返回 None，只能认回执。"""
+        """这段路的升级读回；桥或守卫读不了返回 None，只能认回执。"""
         if self.upgrade_readback is None:
             self.upgrade_readback = self.capable("roadUpgradeEdit")
         if not self.upgrade_readback:
@@ -1489,7 +1506,7 @@ class _Site:
         except bridge_guard.BridgePathError:  # 守卫的只读清单里还没有这条路由
             self.upgrade_readback = False
             return None
-        return body.get("upgrades") or {}
+        return body
 
     def upgraded(self, step: dict[str, Any], road: dict[str, Any], sign: int) -> bool:
         have = self.road_upgrades(road)
@@ -1501,6 +1518,9 @@ class _Site:
                     del result["done"]
             return f"{road['road']['index']}:{road['road']['version']}" in result.get("done", [])
         expect = step["expect"]
+        if _ineffective(have, expect["upgrades"]):  # 标志写进去了也不算建成
+            return False
+        have = have.get("upgrades") or {}
         side = _side_on(expect["side"], sign)
         sides = ("left", "right") if side == "both" else (side,)
         return all(name in (have.get("general") or []) if name in city_plan.UPGRADE_GENERAL
@@ -2586,6 +2606,8 @@ class _Run:
         road, sign = todo[0]
         if not edits:
             self.check_erase(step, road)
+        elif (have := self.site.road_upgrades(road)) and (bad := _ineffective(have, expect["upgrades"])):
+            raise _not_effective(step, "没有施工", {"road": road["road"], "notInPrefabMask": bad})
         return {**road["road"], "side": _side_on(expect["side"], sign)}
 
     def check_erase(self, step: dict[str, Any], road: dict[str, Any]) -> None:
@@ -2842,6 +2864,10 @@ class _Run:
         verdict = info.get("verdict") if status == 200 else None
         step["result"]["preview"] = {"verdict": verdict, **{
             key: info.get(key) for key in ("warnings", "willDemolish", "cost", "line", "stop") if info.get(key)}}
+        if step["expect"]["kind"] == "upgrade" and verdict in ("pass", "needs_approval"):
+            changes = (info.get("input") or {}).get("changes") or {}
+            if changes.get("effective") is False:
+                raise _not_effective(step, "没有施工", {"notInPrefabMask": changes.get("notInPrefabMask")})
         records = self.inspect_demolition(info, [step]) if verdict in ("pass", "needs_approval") else []
         approved = verdict == "needs_approval" and (self.auto_demolition(info, records) or _demolition_approved(step, info))
         if approved and self.summary.get("build_allowed") is not True and not _is_traffic_fix(
@@ -2981,6 +3007,11 @@ class _Run:
         else:
             result["response"] = {"status": status, "body": body}
             confirmed = 200 <= status < 300
+            if step["expect"]["kind"] == "upgrade" and confirmed and isinstance(body, dict) and body.get("effective") is False:
+                self.sent += 1
+                self.save()
+                raise _not_effective(step, "请求已经发出、路段已重建（到游戏里看这段路）",
+                                     {"notInPrefabMask": body.get("notInPrefabMask")})
             if step["expect"]["kind"] == "upgrade" and (confirmed or _unchanged(status, body)):
                 self.mark_upgraded(step, params)
                 confirmed = True
@@ -3296,10 +3327,10 @@ def _skippable(halt: Halt, kind: str) -> bool:
 
 def _growth_base(holder: dict[str, Any], key: str, reading: dict[str, Any],
                  seed: dict[str, Any] | None = None) -> dict[str, Any]:
-    """开始时的人口。读到整数才落盘：把读不到写进去，之后读数恢复了也永远按“读不到”停。"""
+    """开始时的人口，和停手线用同一口径（含迁入中），否则原有的在途人口会被算成新增。读到整数才落盘：把读不到写进去，之后读数恢复了也永远按“读不到”停。"""
     base = holder.get(key) or seed
     if not base or type(base.get("population")) is not int:
-        base = {"population": reading["population"]}
+        base = {"population": reading["population_with_move_in"]}
     if type(base["population"]) is int:
         holder[key] = base
     return base

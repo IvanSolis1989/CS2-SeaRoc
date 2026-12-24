@@ -239,6 +239,56 @@
         "isolated_mcp_tools": 88
       },
       "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
+    },
+    "cs2_junction_controls": {
+      "candidate_base": {
+        "component": "cs2_mcp",
+        "role": "叠加在验收修复候选之上的隔离宿主",
+        "path": ".local/upstreams/cs2mcp-junctions",
+        "commit": "d035511273b912bf505aece3f31355f8d370f22d",
+        "applies_after": "patches/cs2mcp/cs2-acceptance-hardening.patch",
+        "base_source_tree": "24d2ae8b6e952d1a4091bbb71e0ec391efdd02f3"
+      },
+      "patch": "patches/cs2mcp/cs2-junction-controls.patch",
+      "patch_sha256": "36e605c32129b989340183542071482cea54bf8369223d12ce5d9f9d6a8a3a88",
+      "candidate_source_tree": "c7a30b36ba9f8059180722246edf40f6a788ebb2",
+      "bridge_version": "0.9.0-searoc.7",
+      "scope": "路口进口禁转与斑马线及其预演和读回、开采区预演、/ping 能力名",
+      "offline_validation": {
+        "installed_steam_build_id": "26983845",
+        "game_dll_sha256": "7e90cbafeccca140f70e91fd7f57c5c4bda5c1a7797187eb01bc05f6593b2760",
+        "build": "Release, SkipDeploy=true",
+        "candidate_dll_sha256": "92e666bbce69df85f68c6d7cf19edd42004601d2a623f75bad711bb7335cabb4",
+        "candidate_dll_note": "哈希随编译目录变化；换目录重建时以 candidate_source_tree 为准",
+        "preserved_mcp_tools": 83,
+        "isolated_mcp_tools": 88
+      },
+      "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
+    },
+    "cs2_city_actions": {
+      "candidate_base": {
+        "component": "cs2_mcp",
+        "role": "叠加在路口控制候选之上的隔离宿主",
+        "path": ".local/upstreams/cs2mcp-actions",
+        "commit": "d035511273b912bf505aece3f31355f8d370f22d",
+        "applies_after": "patches/cs2mcp/cs2-junction-controls.patch",
+        "base_source_tree": "c7a30b36ba9f8059180722246edf40f6a788ebb2"
+      },
+      "patch": "patches/cs2mcp/cs2-city-actions.patch",
+      "patch_sha256": "f1b2823d2a45540425cb9b53123426696c731c98517ecdb3edcc6225b97edf00",
+      "candidate_source_tree": "645d64246cc384dad6ab32f26b97d92df141afb2",
+      "bridge_version": "0.9.0-searoc.8",
+      "scope": "建筑扩建件、政策、服务分区与重建，道路升级增量写与读回，客运船线和工作路线，税费与发展树，公司、路况、车辆、车流、水样和电信读数",
+      "offline_validation": {
+        "installed_steam_build_id": "26983845",
+        "game_dll_sha256": "7e90cbafeccca140f70e91fd7f57c5c4bda5c1a7797187eb01bc05f6593b2760",
+        "build": "Release, SkipDeploy=true",
+        "candidate_dll_sha256": "286f9879b0a0569bbd29b29118fd848164448e4d87be562e616ca92ff264e00d",
+        "candidate_dll_note": "哈希随编译目录变化；换目录重建时以 candidate_source_tree 为准",
+        "preserved_mcp_tools": 83,
+        "isolated_mcp_tools": 113
+      },
+      "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
     }
   },
   "upstream_observation": {

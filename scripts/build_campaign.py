@@ -624,7 +624,7 @@ class Campaign:
         """本期人口上限从放第一批之前算起；等放量条件时走掉的时间不算进去。"""
         current = load_json(str(self.order_path(phase)))
         if "growth_base" not in current:
-            current["growth_base"] = {"population": pe._city_readings(self.bridge)["population"]}
+            current["growth_base"] = {"population": pe._city_readings(self.bridge)["population_with_move_in"]}
             pe._save(self.order_path(phase), current)
 
     @staticmethod
@@ -716,7 +716,7 @@ class Campaign:
 
     def rebase(self, phase: int, grown: int | None) -> None:
         """回头补住宅时，本期人口上限只接着本期自己长过的算，别的分期带来的人不算进来。"""
-        population = pe._city_readings(self.bridge)["population"]
+        population = pe._city_readings(self.bridge)["population_with_move_in"]
         if grown is None or type(population) is not int:
             return
         order = load_json(str(self.order_path(phase)))
@@ -735,7 +735,7 @@ class Campaign:
         else:
             base = load_json(str(self.order_path(phase))).get("growth_base", {}).get("population")
             with self.campaign_lock(revision):
-                population = pe._city_readings(self.bridge)["population"]
+                population = pe._city_readings(self.bridge)["population_with_move_in"]
             held[str(phase)] = population - base if type(base) is int and type(population) is int else None
         self.save_state()
 
