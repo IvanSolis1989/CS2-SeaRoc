@@ -2,7 +2,8 @@
 """build_campaign.py — 市长批准后运行一次，把所选各期连续施工完。编单、施工、回读、推进都用 plan_executor。
 
 顺序
-  1. 骨架：各期除划区、推进、检查点以外的步骤按期号连着建，不换 revision，每期存一次基准档。
+  1. 骨架：各期除划区、推进、检查点和建成后设置以外的步骤按期号连着建，不换 revision，每期存一次基准档。
+     买地、删线删区、改行政区和线路设置也在这一段；settings 放在每期划区和推进之后。
      没建成且现场没变的步骤记下跳过；说不清时停工。
   2. 结算：核对拆改、快速路成组、接合，走 2 游戏小时，revision 加一，重新采集体检。
   3. 划区：逐期采集体检、过检查点、补一次跳过项，再按批放地。放量条件不满足就快进等待。
@@ -83,7 +84,7 @@ ZONING = ("zone", "extractor", "extractor_area")
 
 
 def _skeleton(step: dict[str, Any]) -> bool:
-    return _kind(step) not in (*ZONING, "sim", "checkpoint")
+    return _kind(step) not in (*ZONING, "sim", "checkpoint", "setting")  # 设置放每期末尾，随本期推进步骤一起跑
 
 
 def _area_ha(step: dict[str, Any]) -> float:
@@ -134,7 +135,7 @@ def estimate(plan: dict[str, Any], phases: list[int]) -> dict[str, Any]:
     by_phase = {no: pe._plan_steps(plan, no) for no in phases}
     steps = [s for group in by_phase.values() for s in group]
     roads = sum(s["route"] == "/build/road/connect" and s["work"] == "road" for s in steps)
-    others = sum(_skeleton(s) for s in steps) - roads
+    others = sum(_kind(s) not in (*ZONING, "sim", "checkpoint") for s in steps) - roads  # 耗时上设置也算一步
     batches = sum(map(_batch_count, by_phase.values()))
     skeleton = (math.ceil(roads / pe.BATCH_MAX) * BATCH_S + others * STEP_S + len(phases) * PHASE_S,
                 (roads + others) * STEP_S + len(phases) * PHASE_S)
@@ -343,6 +344,10 @@ class Campaign:
             pe.run, self.order_path(order["phase"]), self.bridge.token, slot, max_ops=NO_LIMIT, max_seconds=NO_LIMIT,
             gap_fill_approval=self.gap_approval, without_preview=self.without_preview, keep_going=True, wanted=self.wanted(base), sim_params=SIM_PARAMS,
             transport=self.transport))
+        if made := result.get("interventions"):  # 下次采集时一起登记冷却期
+            self.state.setdefault("interventions_from", self.frame)  # 此后时序里的同名记录算已登记
+            self.state.setdefault("interventions", []).extend(made)
+            self.save_state()
         if result["code"] in ("PHASE_DONE", "PHASE_PARTIAL", "ZONING_BUSY", "ZONING_HOUR"):
             self.sync()
             return result
@@ -390,6 +395,8 @@ class Campaign:
             record_metrics.record(snapshot, interventions=interventions)
         except (capture_snapshot.BridgeUnavailable, ValueError) as exc:
             raise pe.Halt("CAPTURE_INCOMPLETE", str(exc)) from exc
+        if interventions:  # 已写进时序，后面体检出错也不能再登一遍
+            self.registered()
         table = self.table(revision)
         summary = run_audit.run(data=snapshot, suite="full", save_id=self.state["save_id"], synthetic=False,
                                 revision=str(revision), input_label=str(self.raw), out_dir=self.raw.parent,
@@ -405,10 +412,39 @@ class Campaign:
         self.state["refreshing"] = {"revision": revision, "settle": settle}
         self.save_state()
         name = f"连续施工第 {self.phases[0]}–{self.phases[-1]} 期"
-        done = self.refresh(revision, [{"type": kind, "name": name} for kind in self.built_categories()] if settle else None)
+        events = [{"type": kind, "name": name} for kind in self.built_categories()] if settle else []
+        events += self.unregistered()
+        done = self.refresh(revision, events or None)
         del self.state["refreshing"]
-        self.save_state()
+        self.registered()
         return done
+
+    def unregistered(self) -> list[dict[str, str]]:
+        """还没写进时序的干预；停工后照回执手工登记过的不再登。"""
+        made = [record_metrics._intervention(text) for text in self.state.get("interventions", [])]
+        if not made:
+            return []
+        since = self.state.get("interventions_from", self.frame)
+        path = record_metrics.DEMO if self.state["synthetic"] else record_metrics.LIVE
+        logged = {(event.get("type"), event.get("name")) for row in record_metrics._read_rows(path)
+                  if (row.get("save_id"), row.get("synthetic")) == (self.state["save_id"], self.state["synthetic"])
+                  for event in row.get("interventions") or [] if (event.get("frame") or 0) >= since}
+        return [event for event in made if (event["type"], event["name"]) not in logged]
+
+    def registered(self) -> None:
+        for key in ("interventions", "interventions_from"):
+            self.state.pop(key, None)
+        self.save_state()
+
+    def register_command(self, made: list[str]) -> str:
+        """停工后不接着做时，照这条命令登记。快照另存，不动施工要用的那份。"""
+        out = "logs/snapshot/raw_register.json"
+        events = " ".join(f'--intervention "{text}"' for text in made)
+        command = (f'python scripts/capture_snapshot.py --save-id "{self.state["save_id"]}" --run-id {self.run_id()} '
+                   f'--revision {self.state.get("revision")} --out {out} && '
+                   f'python scripts/record_metrics.py --input {out} {events}')
+        (self.home / "register.txt").write_text(command + "\n", encoding="utf-8")
+        return command
 
     def built_categories(self) -> list[str]:
         """真建成了哪几类：冷却期按它拦回滚，一条路都没建就不能登记道路。"""
@@ -481,13 +517,16 @@ class Campaign:
         if done < len(group) and any(map(pe._was_sent, group)):
             raise pe.Halt("GROUP_INCOMPLETE", f"快速路、匝道和立交这一组只建了 {done}/{len(group)}，没有推进，保持暂停；"
                                               "失败清单见 failures.json")
+        steps = [s for order in orders for s in order["steps"]]
+        if half := pe._half_roadworks(steps, self.plan, {s["op_id"] for s in steps if self.excluded(s)}):
+            raise pe.Halt("GROUP_INCOMPLETE", f"{half}，没有推进，保持暂停；失败清单见 failures.json")
 
     def verify(self, orders: list[dict[str, Any]]) -> None:
         findings: dict[str, str] = {}
         islands: list[str] = []
         seen_all: list[dict[str, Any]] = []
         for order in orders:
-            steps = [s for s in order["steps"] if _kind(s) not in ZONING]
+            steps = [s for s in order["steps"] if _kind(s) not in (*ZONING, *pe.CHANGE_KINDS)]  # 只看路和设施
             seen = pe.verify({**order, "steps": steps}, role=bridge_guard.WRITER_ROLE, lock_token=self.bridge.token,
                              transport=self.transport)
             seen_all.append(seen)
@@ -812,8 +851,8 @@ class Campaign:
         if rolled or (self.state.get("plan_sha256"), self.state.get("phases"), self.state.get("save_id"),
                       self.state.get("synthetic")) != (sha, self.phases, *city):
             same = (self.state.get("save_id"), self.state.get("synthetic")) == city  # 别的城市、演练的固定槽不沿用
-            self.state = {k: self.state[k] for k in ("lock_token", *(("pinned_slot", "paused_by_us") if same else ()))
-                          if k in self.state}
+            kept = ("pinned_slot", "paused_by_us", "interventions", "interventions_from")
+            self.state = {k: self.state[k] for k in ("lock_token", *(kept if same else ())) if k in self.state}
             self.state.update(plan_sha256=sha, phases=self.phases, save_id=who["save_id"], synthetic=who["synthetic"],
                               city_name=(snapshot.get("state") or {}).get("cityName"), since=revision, stage="skeleton")
         pending = self.state.get("refreshing")
@@ -874,6 +913,10 @@ class Campaign:
             if phase not in self.state.get("done", []):
                 self.walk(phase, revision)
         self.fill_homes(revision)
+        if self.state.get("interventions"):  # 最后一批设置后面没有采集了，收工前补登记
+            with self.campaign_lock(revision):
+                self.still()
+                self.recapture(revision)
 
     def check_red_light(self, revision: int, summary: dict[str, Any]) -> None:
         """体检有红灯时，须有市长对本版的批准才能开工。"""
@@ -924,7 +967,7 @@ class Campaign:
             return {}
         failures = self.failures()
         demolished = {pe._record_key(r): {k: r[k] for k in ("op", "kind", "prefab", "at")}
-                      for order in self.built_orders() for r in order.get("restore", [])}
+                      for order in self.built_orders() for r in [*order.get("restore", []), *order.get("removed", [])]}
         if self.home.is_dir():
             dump_json(failures, str(self.home / "failures.json"))
             dump_json(list(demolished.values()), str(self.home / "demolished.json"))
@@ -934,7 +977,9 @@ class Campaign:
                 "demolished": dict(Counter(r["kind"] for r in demolished.values())),
                 "demolished_list": str(self.home / "demolished.json"),
                 "revision": self.state.get("revision"), "failures": str(self.home / "failures.json"),
-                "pinned_slot": self.state.get("pinned_slot")}
+                "pinned_slot": self.state.get("pinned_slot"),
+                **({"interventions": made, "register": self.register_command(made)}
+                   if (made := self.state.get("interventions")) else {})}
 
 
 def receipt(result: dict[str, Any]) -> list[str]:
@@ -953,6 +998,17 @@ def receipt(result: dict[str, Any]) -> list[str]:
             lines.append(f"拆除记账：{result['demolished']}，清单 {result['demolished_list']}")
         if result["pinned_slot"]:
             lines.append(f"开工前的基准档固定在 {result['pinned_slot']}")
+        if made := result.get("interventions"):
+            text = "；".join(made)
+            if len(text) > 300:  # 截断会丢条目，超长只指向状态文件
+                text = f"共 {len(made)} 条，全文见 {Path(result['failures']).with_name('state.json')} 的 interventions"
+            lines.append(f"待登记干预（还没进时序。同一条命令接着做会自动登记；不接着做就现在登记，登过的不会重复登）：{text}")
+            if command := result.get("register"):
+                lines.append(f"登记命令（交 snapshot-analyst 运行）：{command}" if len(command) <= 600
+                             else f"登记命令（交 snapshot-analyst 运行）：见 {Path(result['failures']).with_name('register.txt')}")
+        if result["skipped"].get("IN_COOLDOWN"):
+            lines.append("冷却期跳过的设置没有发，最终值停在上一次；同一场里跨期改同类税费只生效第一次，"
+                         "满冷却期后用同一命令再运行补发")
         if result["stage"] == "zoning":
             lines.append(f"放量时程序没查：{NOT_CHECKED}")
     return lines

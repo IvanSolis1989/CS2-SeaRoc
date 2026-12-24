@@ -7,8 +7,10 @@
    "remove": {集合: [编号…]},
    "zone_fill": [{"id", "phase", "zone", "density", "rect": [x0, z0, x1, z1]}],   只给用地和产业两局
    "notes": 给审核员看的说明}
-集合是 nodes、links、grids、facilities、transit、zones、districts、reserves、extractions、resource_use、junctions、widens。哪个条目归
+集合是 nodes、links、grids、facilities、transit、zones、districts、reserves、extractions、resource_use、junctions、widens、roadworks、upgrades、dezones、
+settings、removals、tiles。哪个条目归
 哪个局见下面的归属表。junctions 是路口控制（红绿灯、停车让行、禁转、斑马线），widens 是进口道加宽；逐车道手工连线做不到。
+roadworks 是现状道路的改建、翻向和拆除，upgrades 是隔音屏、行道树这类道路升级件，dezones 是退区。
 已开工分期里的条目，以及工单里发出过步骤的条目，分块不能改、删；批过的分期里、快照已经对得上现状路或建筑的条目同样不能改、删。
 
 zone_fill 把 rect 里能长房子的地划成 8 m 网格对齐的分区框，编号 <id>-1、<id>-2……
@@ -49,26 +51,26 @@ TOURISM, SAFETY, AVIATION = "tourism-leisure-agent", "public-safety-agent", "avi
 
 # 每个局能编什么，brief 里照抄给它。
 AGENTS = {
-    ROAD: "net=road 的 links、grids、place=interchange 的设施、kind=corridor 的 reserves、进口道加宽（widens）",
+    ROAD: "net=road 的 links、grids、place=interchange 的设施、kind=corridor 的 reserves、进口道加宽（widens）、现状道路改建与拆除（roadworks）、道路升级件（upgrades）",
     TRAFFIC: "道路养护设施、路口控制（junctions）；要加宽进口道写 notes 交路网局",
-    TRANSIT: "transit、net=track 的 links、公交轨道出租的站点和场站",
+    TRANSIT: "transit 里的公交和客运轨道线（含车型、车辆数、时段、票价）、net=track 的 links、公交轨道出租的站点和场站、删线（removals）",
     PARKING: "net=path 的 links、停车设施",
-    FREIGHT: "货运站场和货运铁路设施",
-    LANDUSE: "居住、商业、办公分区（zones、zone_fill）",
-    ECONOMY: "没有要编的条目，只写 notes",
+    FREIGHT: "货运站场、货运铁路设施和货运火车线（transit 里 cargo 的 train）",
+    LANDUSE: "居住、商业、办公分区（zones、zone_fill）、退区（dezones）、买地（tiles）",
+    ECONOMY: "settings 里的税率、资源税、服务预算和收费；没有要设的只写 notes",
     UTILITY: "供电、供水、排污、垃圾、通信、邮政设施，net=power/pipe 的 links",
     PUBLIC: "教育、医疗、殡葬、公园、公园养护、福利设施",
     ECO: "kind=waterfront、green 的 reserves",
-    URBAN: "districts（含分区政策）和其余 reserves",
+    URBAN: "districts（含分区政策、改名改界）、删行政区（removals）、全城政策（settings）和其余 reserves",
     INDUSTRY: "工业分区（zones、zone_fill）、资源开采区（extractions）、五类资源怎么用（resource_use）和资源开采设施",
     TOURISM: "酒店、景点、地标",
     SAFETY: "消防、警务、避难和应急设施",
-    AVIATION: "机场、港口、轮渡",
+    AVIATION: "机场、港口、轮渡，以及 transit 里的航空和水运线（airplane、ship、ferry）",
 }
 NET_OWNERS = {"road": ROAD, "track": TRANSIT, "path": PARKING, "power": UTILITY, "pipe": UTILITY}
 TYPE_NETS = {"RoadPrefab": "road", "TrackPrefab": "track"}  # /prefabs/info 的 type 定得了 net，归属认 net，两者须一致
 WHOLE_OWNERS = {"grids": ROAD, "transit": TRANSIT, "districts": URBAN, "extractions": INDUSTRY, "resource_use": INDUSTRY,
-                "junctions": TRAFFIC, "widens": ROAD}
+                "junctions": TRAFFIC, "widens": ROAD, "tiles": LANDUSE, "roadworks": ROAD, "upgrades": ROAD, "dezones": LANDUSE}
 RESERVE_OWNERS = {"corridor": ROAD, "waterfront": ECO, "green": ECO}  # 其余归 URBAN
 ZONE_OWNERS = ((r"industr", INDUSTRY), (r"residential|housing|mixed|commercial|office", LANDUSE))
 # 设施：先按 service 或预制件名里的字样认（同一个 service 下的机场、货运、停车另有归属），认不出再按 service 全词认。
@@ -85,7 +87,7 @@ SERVICE_OWNERS = (
 )
 
 COLLECTIONS = ("nodes", "links", "grids", "facilities", "transit", "zones", "districts", "reserves", "extractions",
-               "resource_use", "junctions", "widens")
+               "resource_use", "junctions", "widens", "settings", "removals", "tiles", "roadworks", "upgrades", "dezones")
 PART_KEYS = {"agent", "base_sha256", "set", "remove", "zone_fill", "notes"}
 MASTER_KEYS = {"schema_version", "proposal_id", "save_id", "run_id", "synthetic", "revision", "title", "note",
                "base_snapshot_sha256", "phases", "prefabs"}
@@ -93,10 +95,19 @@ MASTER_KEYS = {"schema_version", "proposal_id", "save_id", "run_id", "synthetic"
 
 def owner(kind: str, item: dict[str, Any]) -> str | None:
     """这个条目归哪个局；归属表里认不出返回 None。节点不在这里，它跟着用它的线走。"""
+    if kind == "transit":
+        if item.get("type") in ("airplane", "ship", "ferry"):
+            return AVIATION
+        if item.get("cargo"):
+            return FREIGHT
     if kind in WHOLE_OWNERS:
         return WHOLE_OWNERS[kind]
     if kind == "links":
         return NET_OWNERS.get(str(item.get("net")))
+    if kind == "settings":
+        return URBAN if item.get("kind") == "policy" else ECONOMY
+    if kind == "removals":
+        return {"line": TRANSIT, "district": URBAN}.get(str(item.get("kind")))
     if kind == "reserves":
         return RESERVE_OWNERS.get(str(item.get("kind")), URBAN)
     if kind == "zones":
@@ -247,7 +258,7 @@ def combine(plan: dict[str, Any], parts: dict[str, dict[str, Any]], plan_path: s
             owners = {owner(kind, thing): thing for thing in things}  # 改前改后各归谁
             for who, thing in owners.items():
                 if who is None:
-                    keys = {"facilities": ("service", "prefab"), "zones": ("zone",), "links": ("net",)}.get(kind, ())
+                    keys = {"facilities": ("service", "prefab"), "zones": ("zone",), "links": ("net",), "removals": ("kind",)}.get(kind, ())
                     refused.add([agent], item_id, f"无法归类（{'，'.join(f'{k}={thing.get(k)}' for k in keys)}）：在 plan_parts.py 的归属表里加一行")
                 elif who != agent:
                     refused.add([agent], item_id, f"归 {who}：从本局分块里删掉，意见写进 notes")
@@ -633,9 +644,13 @@ def fill_zones(plan: dict[str, Any], fills: list[dict[str, Any]],
         take("设施", mask)
 
         standing, ruins = grid.rows(), grid.rows()
+        # 本期和更早退区清单里的楼会先拆掉，这块地照样划。
+        leaving = [entry for item in plan.get("dezones") or [] if item["phase"] <= fill["phase"]
+                   for entry in item.get("demolish") or []]
         for item in buildings:
             position, lot = item.get("position") or {}, item.get("lotMeters") or {}
-            if not (cp._is_num(position.get("x")) and cp._is_num(position.get("z"))):
+            if not (cp._is_num(position.get("x")) and cp._is_num(position.get("z"))) \
+                    or any(cp.same_building(entry, item) for entry in leaving):
                 continue
             ruin = str(item.get("prefab")).casefold().startswith(cp.SCENERY_PREFIX)
             clear = cp.SCENERY_CLEAR_M if ruin else 0.0 if item.get("kind") in GROWN_KINDS and lot else cp.ZONE_CLEAR_M
@@ -770,6 +785,14 @@ def entries(plan: dict[str, Any], agent: str, ids: list[str]) -> dict[str, Any]:
     return out
 
 
+def _validate(plan: dict[str, Any], snapshot: dict[str, Any], plan_path: str | Path,
+              base: dict[str, Any] | None = None) -> dict[str, Any]:
+    """和编单同一口径：工单里发出过的改建、退区不按没做过的报。base 是并入分块前的总规。"""
+    folder = Path(plan_path).resolve().parent.parent / "work-orders"
+    reworked = cp.sent_changes(plan, folder, snapshot) | (cp.sent_changes(base, folder, snapshot) if base else set())
+    return cp.validate(plan, snapshot, reworked=reworked)
+
+
 def brief(plan: dict[str, Any], agent: str, plan_path: str | Path, snapshot: dict[str, Any] | None,
           phases: list[int] | None = None) -> dict[str, Any]:
     """给一个局看的摘要，压在 BRIEF_BYTES 以内。"""
@@ -792,7 +815,7 @@ def brief(plan: dict[str, Any], agent: str, plan_path: str | Path, snapshot: dic
     if snapshot is None:
         out["problems_note"] = "没有快照，没跑校验；用 --snapshot 指定"
         return out
-    found = [row for row in distribute(plan, cp.validate(plan, snapshot)).get(agent, []) if _in_phases(row, phases)]
+    found = [row for row in distribute(plan, _validate(plan, snapshot, plan_path)).get(agent, []) if _in_phases(row, phases)]
     out["problem_counts"] = dict(Counter(f"{row['level']}:{row['code']}" for row in found))
     out["omitted_problems"] = len(found)
     def trim() -> None:  # 超长先砍别局的预制件名，还超才少列问题
@@ -850,7 +873,7 @@ def check(plan: dict[str, Any], part_path: str | Path, plan_path: str | Path, sn
             del parts[name]
     if mine:
         return {"ok": False, "agent": agent, "rejected": mine, "skipped": skipped}
-    by_agent = distribute(merged, cp.validate(merged, snapshot))
+    by_agent = distribute(merged, _validate(merged, snapshot, plan_path, plan))
     own = [row for row in by_agent.get(agent, []) if _in_phases(row, phases)]
     seen = {id(row) for row in by_agent.get(agent, [])}
     rest = {id(row) for name, rows in by_agent.items() if name != agent for row in rows} - seen
@@ -893,7 +916,7 @@ def merge(plan: dict[str, Any], plan_path: str | Path, snapshot: dict[str, Any],
     merged, changes, fills, refused = assemble(plan, parts, plan_path, snapshot)
     if refused:
         return {"ok": False, "rejected": refused}
-    before, after = cp.validate(plan, snapshot), cp.validate(merged, snapshot)
+    before, after = _validate(plan, snapshot, plan_path), _validate(merged, snapshot, plan_path, plan)
     _write(out, merged)  # 按行缩进写出，各局和主控能分段读
     problems = distribute(merged, after)
     for stale in folder.glob("*.problems.json"):

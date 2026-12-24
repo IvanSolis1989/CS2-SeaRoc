@@ -38,16 +38,18 @@ MIN_BASIS, MIN_QUOTE = 2, 12  # 每个局至少几条依据；一句原文至少
 VERDICTS = ("同意", "有条件同意", "反对")
 # 会诊之后的两道审：记录里的键 → （角色，叫法，必须清零的字段，叫法）
 CHECKS = {"review": ("plan-reviewer", "方案审核", "blockers", "阻断项"), "redteam": ("redteam-auditor", "红队压测", "p0", "P0")}
-RAIL = re.compile(r"^(subway|tram|train|rail)")
+RAIL = re.compile(r"^(subway|metro|tram|train|rail)")
+RAIL_LINES = ("tram", "metro", "subway", "train")  # removals 里算轨道的线路类型
 PORT = re.compile(r"airport|airfield|harbou?r|ferry|seaport|cruise", re.I)
 TOURISM = re.compile(r"hotel|resort|tourist|marina", re.I)
+POLLUTION = re.compile(r"pollution|combustion|heavy traffic|garbage|recycl|sound|noise", re.I)  # 污染类全城政策
 
 
 def _items(plan: dict[str, Any], phases: set[int]) -> dict[str, list[dict[str, Any]]]:
     items = {key: [item for item in plan.get(key) or [] if item.get("phase") in phases]
              for key in ("links", "grids", "facilities", "transit", "zones", "districts")}
-    # 开采区、进口加宽和路口控制只在有的时候才进：phase_digest 取这份内容，多一个空键会让批过的老分期被当成新的。
-    for key in ("extractions", "widens", "junctions"):
+    # 下面几类只在有的时候才进：phase_digest 取这份内容，多一个空键会让批过的老分期被当成新的。
+    for key in ("extractions", "widens", "junctions", "settings", "removals", "tiles", "roadworks", "upgrades", "dezones"):
         if found := [item for item in plan.get(key) or [] if item.get("phase") in phases]:
             items[key] = found
     return items
@@ -121,8 +123,15 @@ def fresh_phases(plan: dict[str, Any], phases: list[int], plan_path: str | Path,
     fresh = {no for no in phases if approved.get(str(no)) != phase_digest(plan, no) and not started(plan, no, plan_path)}
     if fresh:
         small = approval_of(plan, plan_path).get("below_threshold") or {}
-        fresh |= {int(no) for no, digest in small.items()
-                  if digest == phase_digest(plan, int(no)) and not started(plan, int(no), plan_path)}
+        owed = {int(no) for no, digest in small.items()
+                if digest == phase_digest(plan, int(no)) and not started(plan, int(no), plan_path)} - fresh
+        # 地铁以前不算轨道，批过的地铁期可能挂在这里：只因它才算大规模的，不重新追溯。
+        metro = {no for no in owed if any(line.get("type") == "metro" for line in _items(plan, {no})["transit"])}
+        total = _items(plan, fresh | owed)
+        if (not needs(plan, fresh | (owed - metro))[0]
+                and _zone_ha(total["zones"]) < MAJOR_ZONE_HA and _road_km(plan, total) < MAJOR_ROAD_KM):
+            owed -= metro
+        fresh |= owed
     return sorted(fresh)
 
 
@@ -146,34 +155,53 @@ def needs(plan: dict[str, Any], phases: set[int]) -> tuple[list[str], dict[str, 
     fast = any(link.get("ramp") or link.get("class") == "expressway" for link in links) or any(
         f.get("place") == "interchange" for f in facilities)
     rail = any(map(RAIL.match, kinds)) or any(RAIL.match(str(link.get("net"))) or link.get("net") == "track" for link in links)
+    # 删轨道骨干和新建一样算大规模。
+    rail = rail or any(r.get("kind") == "line" and r.get("type") in RAIL_LINES for r in items.get("removals", []))
+    works = items.get("roadworks", [])
+    rail = rail or any(w.get("net") == "track" for w in works)
+    torn = any(w.get("action") == "demolish" for w in works)
     dense = any(zone.get("density") == "high" for zone in zones)
     homes = any("residential" in name.lower() for name in names)
-    works = any("industrial" in name.lower() for name in names)
-    port = any(map(PORT.search, [*prefabs, *kinds]))
+    industry = any("industrial" in name.lower() for name in names)
+    cargo = any(line.get("cargo") for line in items["transit"])
+    port = any(map(PORT.search, [*prefabs, *kinds])) or any(line.get("type") in ("airplane", "ship") for line in items["transit"])
+    dezones = items.get("dezones", [])
+    cleared = any(d.get("demolish") for d in dezones)  # 退区带拆楼
     dug = bool(items.get("extractions"))
     # 大范围总规放分区时，资源留不留、压不压要产业局看过。登记批准时没有快照，“图上有资源”只能用规模代理。
     large = bool(zones) and _zone_ha(plan.get("zones") or []) >= LARGE_PLAN_HA
+    settings = items.get("settings", [])
+    money = any(s.get("kind") != "policy" for s in settings)
+    policies = [str(s.get("key")) for s in settings if s.get("kind") == "policy"]
+    dirty = any(map(POLLUTION.search, policies))
+    dropped = any(r.get("kind") == "line" for r in items.get("removals", []))
+    tiles = bool(items.get("tiles"))
 
     major = [text for flag, text in (
         (ha >= MAJOR_ZONE_HA, f"新划区 {ha:.0f} ha"), (km >= MAJOR_ROAD_KM, f"新路 {km:.1f} km"),
-        (fast, "含快速路、匝道或立交"), (rail, "含轨道"), (dense, "含高密分区"), (port, "含机场、港口或轮渡"), (dug, "含资源开采区")) if flag]
+        (fast, "含快速路、匝道或立交"), (rail, "含轨道"), (dense, "含高密分区"), (port, "含机场、港口或轮渡"), (dug, "含资源开采区"),
+        (bool(works), "含现状道路改建或拆除"), (cleared, "含退区拆楼")) if flag]
     roads = bool(items["grids"]) or any(link.get("net") == "road" for link in links)
     utilities = kinds & {"electricity", "water", "sewage", "garbage", "telecom"}
     wanted = {agent: why for agent, flag, why in (
-        ("road-network-agent", roads, "有新路"),
-        ("traffic-control-agent", roads, "有新路口"),
-        ("transit-rail-agent", rail or any(kind.startswith("bus") for kind in kinds), "有公交或轨道"),
-        ("landuse-housing-agent", bool(zones), "有新分区"),
+        ("road-network-agent", roads or bool(works) or bool(items.get("upgrades")),
+         "有新路" if roads else "改建现状道路" if works else "有道路升级"),
+        ("traffic-control-agent", roads or bool(works), "有新路口" if roads else "现状路口有改动"),
+        ("transit-rail-agent", rail or dropped or any(kind.startswith("bus") for kind in kinds), "有公交或轨道"),
+        ("landuse-housing-agent", bool(zones) or tiles or bool(dezones), "有新分区" if zones else "退区" if dezones else "要买地"),
         ("utilities-grid-agent", bool(utilities or zones), "有市政设施或新增用量"),
         ("public-services-agent", homes or bool(kinds & {"education", "healthcare", "deathcare", "post"}), "有新住宅或公共服务设施"),
-        ("economy-fiscal-agent", bool(zones), "有新增居民、岗位和运营支出"),
-        ("industry-resources-agent", works or dug or large,
-         "有工业" if works else "有资源开采区" if dug else "大范围总规，资源用地要核对"),
-        ("freight-logistics-agent", works or port, "有工业或港口货流"),
+        ("economy-fiscal-agent", bool(zones) or money or torn or cleared,
+         "有新增居民、岗位和运营支出" if zones else "改税率、预算或收费" if money else "拆除现状道路" if torn else "拆除现状建筑"),
+        ("industry-resources-agent", industry or dug or large,
+         "有工业" if industry else "有资源开采区" if dug else "大范围总规，资源用地要核对"),
+        ("freight-logistics-agent", industry or port or cargo, "有工业或港口货流"),
         ("active-parking-agent", homes or rail, "有新住宅或车站接驳"),
-        ("eco-resilience-agent", works or bool(utilities), "有工业或市政污染源、取排水"),
+        ("eco-resilience-agent", industry or bool(utilities) or dirty,
+         "有工业或市政污染源、取排水" if industry or utilities else "改污染类政策"),
         ("public-safety-agent", homes or bool(kinds & {"fire", "police"}), "有新住宅或消防警务设施"),
-        ("urban-design-perf-agent", fast or dense or ha >= MAJOR_ZONE_HA, "影响城市形态"),
+        ("urban-design-perf-agent", fast or dense or ha >= MAJOR_ZONE_HA or bool(policies),
+         "影响城市形态" if fast or dense or ha >= MAJOR_ZONE_HA else "改全城政策"),
         ("tourism-leisure-agent", port or large or any(map(TOURISM.search, prefabs)),
          "有旅游或客运门户" if port or any(map(TOURISM.search, prefabs)) else "大范围总规，旅游区须写明建在哪里或为什么不建"),
         ("aviation-maritime-agent", port or large,

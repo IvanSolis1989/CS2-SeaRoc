@@ -121,6 +121,56 @@ class ConsultationTests(unittest.TestCase):
         large = {**small, "zones": [homes, {**homes, "id": "H1", "phase": 1, "rect": [0, 0, 800, 1000]}]}
         self.assertIn("industry-resources-agent", cs.needs(large, {2})[1])
 
+    def test_settings_removals_and_tiles_call_in_their_owners(self):
+        extra = {"settings": [{"id": "S1", "phase": 2, "kind": "tax", "key": "Office", "value": 9},
+                              {"id": "S2", "phase": 2, "kind": "policy", "key": "Combustion Engine Ban", "value": True}],
+                 "removals": [{"id": "R", "phase": 2, "kind": "line", "type": "bus", "name": "旧线"}],
+                 "tiles": [{"id": "M", "phase": 2, "tiles": [[0, 0]]}]}
+        bare = {**self.plan, "zones": [], "links": [], "grids": [], "facilities": [], "transit": []}
+        self.assertEqual(cs.phase_digest({**bare, **extra}, 1), cs.phase_digest(bare, 1))
+        self.assertNotEqual(cs.phase_digest({**bare, **extra}, 2), cs.phase_digest(bare, 2))
+        self.assertEqual(sorted(cs.needs({**bare, **extra}, {2})[1]), [
+            "eco-resilience-agent", "economy-fiscal-agent", "landuse-housing-agent", "transit-rail-agent",
+            "urban-design-perf-agent"])
+        self.assertEqual(cs.needs(bare, {2})[1], {})
+
+    def test_roadworks_and_upgrades_call_in_their_owners(self):
+        bare = {**self.plan, "zones": [], "links": [], "grids": [], "facilities": [], "transit": []}
+        work = {"id": "RW1", "phase": 2, "action": "demolish",
+                "segments": [{"prefab": "Small Road", "from": [0, 0], "to": [100, 0]}]}
+        plan = {**bare, "roadworks": [work]}
+        self.assertEqual(cs.phase_digest(plan, 1), cs.phase_digest(bare, 1))
+        self.assertNotEqual(cs.phase_digest(plan, 2), cs.phase_digest(bare, 2))
+        major, wanted = cs.needs(plan, {2})
+        self.assertEqual((major, sorted(wanted)), (["含现状道路改建或拆除"], [
+            "economy-fiscal-agent", "road-network-agent", "traffic-control-agent"]))
+        upgrade = {"id": "UP1", "phase": 2, "upgrades": ["trees"], "links": ["L1"]}
+        self.assertEqual(cs.needs({**bare, "upgrades": [upgrade]}, {2}), ([], {"road-network-agent": "有道路升级"}))
+
+    def test_air_water_freight_lines_and_dezones_call_in_their_owners(self):
+        bare = {**self.plan, "zones": [], "links": [], "grids": [], "facilities": [], "transit": []}
+        ship = {"id": "RT1", "phase": 2, "type": "ship", "cargo": True, "stops": ["@0,0", "@100,0"]}
+        major, wanted = cs.needs({**bare, "transit": [ship]}, {2})
+        self.assertIn("含机场、港口或轮渡", major)
+        self.assertLessEqual({"aviation-maritime-agent", "freight-logistics-agent"}, set(wanted))
+        freight = {**ship, "type": "train"}
+        self.assertIn("freight-logistics-agent", cs.needs({**bare, "transit": [freight]}, {2})[1])
+        dezone = {"id": "DZ1", "phase": 2, "rect": [0, 0, 80, 80], "from": ["Residential Low"]}
+        plan = {**bare, "dezones": [dezone]}
+        self.assertEqual(cs.phase_digest(plan, 1), cs.phase_digest(bare, 1))
+        self.assertNotEqual(cs.phase_digest(plan, 2), cs.phase_digest(bare, 2))
+        self.assertEqual(cs.needs(plan, {2}), ([], {"landuse-housing-agent": "退区"}))
+        dezone["demolish"] = [{"prefab": "X", "at": [8, 8]}]
+        major, wanted = cs.needs(plan, {2})
+        self.assertEqual((major, sorted(wanted)), (["含退区拆楼"], ["economy-fiscal-agent", "landuse-housing-agent"]))
+
+    def test_removing_a_rail_line_counts_as_major(self):
+        bare = {**self.plan, "zones": [], "links": [], "grids": [], "facilities": [], "transit": []}
+        for kind, major in (("metro", ["含轨道"]), ("train", ["含轨道"]), ("tram", ["含轨道"]), ("bus", [])):
+            with self.subTest(kind=kind):
+                plan = {**bare, "removals": [{"id": "R", "phase": 2, "kind": "line", "type": kind, "name": "旧线"}]}
+                self.assertEqual(cs.needs(plan, {2})[0], major)
+
     def test_complete_record_passes_and_a_small_phase_needs_none(self):
         self.assertEqual(self.problems(), ["没有会诊记录；用 consultation.py template 生成"])
         self.write()
@@ -268,6 +318,34 @@ class ConsultationTests(unittest.TestCase):
         self.assertFalse(both & set(cs.needs(self.plan, {2})[1]))
         self.plan["zones"].append({"id": "Big", "phase": 2, "zone": "Commercial Low", "density": "low", "rect": [0, 700, 1000, 1700]})
         self.assertLessEqual(both, set(cs.needs(self.plan, {2})[1]))
+
+    def test_metro_counts_as_rail_without_reopening_approved_phases(self):
+        self.plan.update(links=[], zones=[{"id": "Z", "phase": 2, "zone": "Commercial Low", "density": "low", "rect": [0, 0, 300, 300]}],
+                         transit=[{"id": "M", "phase": 1, "type": "metro"}])
+        major, wanted = cs.needs(self.plan, {1})
+        self.assertEqual((major, "transit-rail-agent" in wanted), (["含轨道"], True))
+        self.assertEqual(cs.needs(self.plan, {2})[0], [])
+        # 补上 metro 之前批过的地铁期：当时算没到门槛，两处都记着
+        digest = cs.phase_digest(self.plan, 1)
+        self.plan_path.with_name("p.approval.json").write_text(
+            json.dumps({"plan_sha256": "旧版", "phases": [1], "approved_phases": {"1": digest}, "below_threshold": {"1": digest}}),
+            encoding="utf-8")
+        self.assertEqual(cs.fresh_phases(self.plan, [1], self.plan_path), [])
+        self.assertEqual(cs.fresh_phases(self.plan, [1, 2], self.plan_path), [2])
+        self.assertFalse(cs.check(self.plan, [1, 2], self.plan_path)["required"])
+        self.plan["zones"][0]["density"] = "high"  # 新期自己要会诊，没到门槛的旧期照旧一起带上
+        self.assertEqual(cs.fresh_phases(self.plan, [1, 2], self.plan_path), [1, 2])
+        self.plan["zones"][0]["density"] = "low"
+        self.plan["zones"][0]["rect"] = [0, 0, 500, 500]  # 25 ha，面积自己到门槛
+        self.assertEqual(cs.fresh_phases(self.plan, [1, 2], self.plan_path), [1, 2])
+        self.plan["zones"][0]["rect"] = [0, 0, 300, 500]  # 15 ha，加上旧期自己的 10 ha 才到门槛
+        self.plan["zones"].append({"id": "Old", "phase": 1, "zone": "Commercial Low", "density": "low", "rect": [600, 0, 1100, 200]})
+        digest = cs.phase_digest(self.plan, 1)
+        self.plan_path.with_name("p.approval.json").write_text(
+            json.dumps({"plan_sha256": "旧版", "phases": [1], "approved_phases": {"1": digest}, "below_threshold": {"1": digest}}),
+            encoding="utf-8")
+        self.assertEqual(cs.fresh_phases(self.plan, [1, 2], self.plan_path), [1, 2])
+        self.assertTrue(cs.check(self.plan, [1, 2], self.plan_path)["required"])
 
     def test_work_already_begun_or_approved_as_is_is_not_reopened(self):
         order = {"steps": [{"source": "L", "route": "/build/road/connect", "state": "ok"}]}

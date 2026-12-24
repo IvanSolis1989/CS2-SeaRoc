@@ -55,6 +55,42 @@ class PlanPartsTests(unittest.TestCase):
         steps = [{"source": "L1", "route": "/build/road/connect", "state": "ok"}]
         (folder / "p-p1.json").write_text(json.dumps({"steps": steps}), encoding="utf-8")
 
+    def test_roadworks_and_upgrades_belong_to_the_road_bureau(self):
+        work = {"id": "RW1", "phase": 2, "action": "demolish",
+                "segments": [{"prefab": "Small Road", "from": [0, 0], "to": [100, 0]}]}
+        upgrade = {"id": "UP1", "phase": 2, "upgrades": ["trees"], "segments": work["segments"]}
+        add = self.part(set={"roadworks": [work], "upgrades": [upgrade]})
+        self.assertEqual(self.refused(road_network=add), "")
+        refused = self.refused(traffic_control=add)
+        self.assertIn("RW1 归 road-network-agent", refused)
+        self.assertIn("UP1 归 road-network-agent", refused)
+
+    def test_air_water_freight_lines_and_dezones_have_their_own_bureaus(self):
+        lines = [{"id": "RT1", "type": "airplane", "stops": []}, {"id": "RT2", "type": "ferry", "stops": []},
+                 {"id": "RT3", "type": "train", "cargo": True, "stops": []}, {"id": "RT4", "type": "train", "stops": []}]
+        self.assertEqual([pp.owner("transit", item) for item in lines], [pp.AVIATION, pp.AVIATION, pp.FREIGHT, pp.TRANSIT])
+        self.assertEqual(pp.owner("dezones", {"id": "DZ1"}), pp.LANDUSE)
+
+    def test_zone_fill_lays_over_houses_the_dezone_removes(self):
+        at = HOUSE["position"]
+        self.plan["dezones"] = [{"id": "DZ1", "phase": 1, "rect": [80, 16, 128, 64], "from": ["EU Residential Low"],
+                                 "demolish": [{"prefab": HOUSE["prefab"], "at": [at["x"], at["z"]]}]}]
+        summary = pp.fill_zones(self.plan, [{**FILL, "agent": pp.LANDUSE}], self.snapshot)[1]
+        self.assertNotIn("现有建筑", summary["R"]["removed_ha"])
+
+    def test_sent_demolition_is_not_reported_back_to_its_bureau(self):
+        self.plan["roadworks"] = [{"id": "RW1", "phase": 2, "action": "demolish",
+                                   "segments": [{"prefab": "Gravel Road", "from": [0, 640], "to": [100, 640]}]}]
+        found = lambda: pp.brief(self.plan, "road-network-agent", self.path, self.snapshot)["problem_counts"]  # noqa: E731
+        self.assertIn("error:ROADWORK_NOT_FOUND", found())
+        folder = self.root / "work-orders"
+        folder.mkdir()
+        sent = {"source": "RW1", "state": "ok", "expect": {"kind": "roadwork_demolish"}}
+        who = city_plan.identity_of(self.snapshot)
+        order = {"save_id": who["save_id"], "synthetic": who["synthetic"], "steps": [sent]}
+        (folder / "p-p2.json").write_text(json.dumps(order), encoding="utf-8")
+        self.assertNotIn("error:ROADWORK_NOT_FOUND", found())
+
     def test_junctions_belong_to_traffic_and_widens_to_road(self):
         control = {"id": "J1", "phase": 2, "at": [0, 0], "mode": "nolights"}
         wider = {"id": "W1", "phase": 2, "at": [0, 0], "bearing": 90, "prefab": "Large Road Asymmetric", "length": 96}
@@ -93,6 +129,10 @@ class PlanPartsTests(unittest.TestCase):
         self.assertIn("归主控", self.refused(road_network=self.part(set={"phases": []})))
         cargo = {**SCHOOL, "service": "train_station", "prefab": "CargoTrainTerminal01"}
         self.assertEqual(pp.owner("facilities", cargo), "freight-logistics-agent")
+        for kind, item, agent in (("settings", {"kind": "budget"}, pp.ECONOMY), ("settings", {"kind": "policy"}, pp.URBAN),
+                                  ("removals", {"kind": "line"}, pp.TRANSIT), ("removals", {"kind": "district"}, pp.URBAN),
+                                  ("tiles", {}, pp.LANDUSE), ("removals", {"kind": "road"}, None)):
+            self.assertEqual(pp.owner(kind, item), agent, kind)
 
     def test_two_agents_may_not_touch_the_same_item(self):
         def add(link_id, net, prefab):

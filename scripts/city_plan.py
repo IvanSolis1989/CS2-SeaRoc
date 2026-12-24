@@ -14,6 +14,9 @@
     吸过去，这时 validate 报 JOINT_WOULD_SNAP 并给出算好的 splits，原样填进这条 link 即可；改了线形就删掉它重算。
   - links[].ramp 标明这条单行路是匝道，可以与快速路平接。Highway Oneway - 1 lane 和名字里带 ramp、匝道的预制件
     不用标。
+  - 环岛：游戏挂在节点上的环岛物件桥建不了。要几何环岛就用 8 条 45° 单行弧拼（links 用 Small Road Oneway，control 放在
+    圆心沿弧中角 R/cos22.5° 处，R 不小于 31 m），四条腿接在 0、90、180、270° 节点，腿节点各写一条 mode=nolights 的 junctions；
+    右侧通行按 (x, z) 角度递增方向画，左侧通行反过来。游戏不把它当环岛（不保证环内优先），预制件名和车行方向须实机核对。
   - grids[] 以 origin 为原点，xs/zs 是旋转前的局部坐标，angle_deg 从东向北（逆时针）为正。
     major_x/major_z 列出用 major 预制件的线，取值必须出现在 xs/zs 里。每段边的编号是
     <网格id>/x<列>/<段> 或 <网格id>/z<行>/<段>，从 0 起；设施的 link 可以引用它。与 link 或前面网格的边完全重合的边
@@ -40,6 +43,33 @@
   - junctions[]（可选）是路口控制：id、phase、at、mode（lights、nolights、stop、default）和 approaches
     [{bearing, ban: ["left"|"right"|"straight"], crosswalk: "add"|"remove"}]，mode 与 approaches 至少给一个。ban 是该进口要禁的
     全部方向，空数组表示解除。原版逐车道手工连线做不到，不在总规里。
+
+建成后设置和删除（都可选）
+  - settings[]：id、phase、kind（tax、resource_tax、budget、fee、policy）、key、value、reason。key 依次是区划名（Residential 等，
+    桥没有总税率接口）、资源名、服务名、收费项名、政策名；value 依次是税率、税率、预算百分比（50–150）、收费、true/false。
+    带滑块的政策开启时另写 adjustment。贷款不写进方案。同一项多期都写时按最后一期的值核对。收费超过现值（后面分期超过前一期目标）5 倍按写错拦下。
+  - transit[] 的 type 是 bus、tram、metro、train、airplane、ship、ferry；货运写 cargo: true（只限 train、airplane、ship）。
+    stops 写设施编号，airplane、train、ship、ferry 还可写 "@x,z"：该处的外部连接（快照 outside_connections 里 50 m 内同类型的）。
+    airplane 和货运线走 /transit/routes/create，机场、货运站、港口本体照常用 facilities 建；客运 ship、ferry 要带
+    transitShipFerry 能力的桥。渔业、油轮航线和航道桥做不了。
+  - transit[] 可另写 vehicle（车型预制件名）、carriage（车厢）、vehicle_adjustment（车辆数滑块原始值，不是辆数）、
+    schedule（day、night、day_night）和 fare（整数，0 为免费），建线后各出一步。
+  - dezones[]（可选）退区：id、phase、rect [x0, z0, x1, z1]、from（框内允许清掉的区划名），可另写 demolish
+    [{prefab, at: [x, z]}]（照抄快照 buildings）。默认只清空地：框内长出的建筑须全部列进 demolish 先拆，拆建成区属 T0。
+    换类型 = dezones 加同期或以后的 zones。一次不超过 15 ha。
+  - removals[]：id、phase、kind（line、district）、name，删线另写 type。同期先删后建；改线写删旧线加同期建新线。
+  - districts[] 写了 existing（现名）即改现有行政区：rename 改名，polygon 改界。
+  - roadworks[]（可选）改现状道路：id、phase、action（replace、demolish）、segments [{prefab, from, to, controls?, y?, native?}]（照抄
+    road_graph，首尾相接，可用 segments 命令取；y 是两端高程，上下叠路时靠它分层）。replace 另写目标 prefab，from→to 是改后的
+    行车方向，翻向即同名对调。可写 with（同期配套新路，做一半不放开模拟；拆除线位上铺新路、或要靠本期新路接通时必写）和
+    net（road、track）。同一段只能改一次；一期只动一处快速路或主干路。
+  - upgrades[]（可选）是道路升级件：id、phase、upgrades、side（left、right、both，相对 from→to），目标写 links（方案新路）或
+    segments（现状路）。可用件见 UPGRADE_NAMES；UPGRADE_NAMES_NEW 那几种要带 roadUpgradeEdit 能力的桥。现装桥覆盖写，
+    一段路的升级写在一条里。
+  - 拆除、改建快速路和主干路（改前或改后是这两级），以及带 demolish 的退区，属 T0：approve 用 --t0 点名并用 --compare
+    附新旧两张对比图（png、jpg，同一编号写两次）。
+  - tiles[]：id、phase、tiles [[x, z], ...]（地块内任一点，单条最多 50 个），排在该期最前面。
+  次序：买地 → 删线删区和退区（先拆楼后退区） → 原有各步（行政区改名改界同行政区步骤，线路设置紧跟建线）→ settings。
 
 validate 的几何检查（阈值和出处见下面各常量的注释）
   - 快速路与其他道路同层相接：匝道、首尾相接、两幅单行高速并成一条照常放行，其余报错。
@@ -75,7 +105,11 @@ phase_steps 返回的步骤：{seq, op_id, source, route, params, expect}
     /districts 与 /districts/detail 按多边形找到分区，把编号补进 params。
   - 检查点步骤的 route 为 null：revision 加一、重采，full 体检为 NORMAL 才往下走。
   - expect.kind：net（from、to、mid）、building（at、rotation；岸边设施另有 tolerance_m）、interchange、
-    transit_stop、transit_line、district、district_policy、zone、extractor、extractor_area、sim、checkpoint、approach、junction。
+    transit_stop、transit_line、district、district_policy、zone、extractor、extractor_area、sim、checkpoint、approach、junction、
+    tiles、line_removed、district_removed、district_shape、district_renamed、line_setting、setting、dezone_demolish、dezone。
+  - 航线步骤 resolve.kind=route_stops：按现场认出各站的实体号补进 stops。
+  - 改建步骤一段现状路一步（<id>、<id>#2…，kind=roadwork_replace 或 roadwork_demolish），resolve.kind=cover 按现场
+    补路段编号，一步可能分几次发。次序：新路 → 换型 → 拆除 → 升级 → 路口控制；同期新路叠在待拆段上的，该段最先拆。
   - 同期新路的加宽不另出步骤：路段本身换成不对称预制件，expect.toward 写路口坐标（终点须朝它）。整段替换是 approach 步骤
     （/build/road/replace，resolve.kind=approach 补 roads 与 invert）。路口控制是 junction 步骤（mode 一步 <id>，进口一步 <id>#2，
     resolve.kind=junction 补路口和进口路段编号），排在本期道路全部修完、检查点之前。
@@ -88,8 +122,9 @@ phase_steps 返回的步骤：{seq, op_id, source, route, params, expect}
 用法
   city_plan.py validate --plan P --snapshot S [--phase N] [--out F]
   city_plan.py compare --plans A B C [--snapshot S] [--out F]
-  city_plan.py render-input --plan P --snapshot S [--out F]
-  city_plan.py approve --plan P --phases 1 --approved-by 市长 --evidence "……"
+  city_plan.py render-input --plan P --snapshot S [--only 改建或退区编号 --side old|new] [--out F]
+  city_plan.py segments --snapshot S --from x,z --to x,z [--out F]
+  city_plan.py approve --plan P --phases 1 --approved-by 市长 --evidence "……" [--t0 编号 --compare 编号=图片]
   city_plan.py check-built --plan P --base 已批准方案 --phases 1 2 [--approval F] [--out F]
       核对已开工各期在新方案里逐字未变，列出差异；有差异返回码 2。
 """
@@ -98,6 +133,7 @@ from __future__ import annotations
 import argparse
 import functools
 import hashlib
+import heapq
 import json
 import math
 import operator
@@ -107,7 +143,7 @@ import sys
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_city_systems  # noqa: E402
@@ -115,7 +151,7 @@ import audit_road_hierarchy  # noqa: E402
 import city_facts  # noqa: E402
 import source_contract as sc  # noqa: E402
 import consultation
-from _common import (CELL_M, CLASS_CN, clean_id, dist, dump_json, identity_of, load_json, norm_class, now_iso,  # noqa: E402
+from _common import (CELL_M, CLASS_CN, CLASS_ORDER, clean_id, dist, dump_json, identity_of, load_json, norm_class, now_iso,  # noqa: E402
                      point_in_polygon, polyline_length, r1, validate_identity)
 from audit_city_systems import (POLLUTION_BUFFER, TIA_DEFAULT_BOOTSTRAP_MAX_POP, TIA_DEFAULT_HARD_PCT,  # noqa: E402
                                 TIA_DEFAULT_MAX_BLOCKS, WATER_INTAKE_UPSTREAM_M)
@@ -139,6 +175,11 @@ SHORELINE_DEPTH_M = 0.2   # RequestHandlers.Placement.cs 的 PlaceShoreline
 ROAD_ACCESS_M = 8.4       # 游戏 RoadConnectionSystem：建筑正面中点到路边超过它就接不上路
 
 LEVEL_GAP_M = 5.0  # z_layer 每层相差 10 m，高差小于一半算同层
+# 认现状路时的分层高差：快照实测路段中间节点偏离两端连线最多约 7 m，再大才算另一层。
+DECK_APART_M = 8.0
+# 同一段路叠在一起须超过较短者的这一比例或这么长；实测共节点的两段互相伸出最长 59 m、占较短者 54%。
+RUNS_INTO_SHARE, RUNS_INTO_M = 0.6, 70.0
+COMPARE_SUFFIXES = (".png", ".jpg", ".jpeg")
 BUILT_OFFSET_M = 3.0  # 快照里的同名道路中段偏离不超过它，才算方案路段已建成；与 plan_executor 的回读容差一致
 ZONE_REACH_M = 6 * CELL_M - CELL_M  # 地块最深 6 格；路离矩形再远就没有整格落进去
 
@@ -253,7 +294,32 @@ DEAD_END_CLASSES = ("arterial", "collector")  # 支路、步行街尽端是正�
 
 NETS = ("road", "track", "power", "pipe", "path")
 PLACES = ("roadside", "shoreline", "free", "interchange", "stop")
-LINE_TYPES = ("bus", "tram", "metro", "train")
+LINE_TYPES = ("bus", "tram", "metro", "train", "airplane", "ship", "ferry")
+ROUTE_ONLY_TYPES = ("airplane", "ship", "ferry")  # 现装桥的列表端点未必认这些类型名，回读时不带 type 过滤
+OUTSIDE_TYPES = {"airplane": "Air", "ship": "Ship", "ferry": "Ship", "train": "Train"}  # 能接外部连接的线路 → 连接类型
+OUTSIDE_MATCH_M = 50.0
+STATION_REACH_M = 2 * CELL_M  # 站点设施按这个半径认现场建筑
+DEZONE_MAX_HA = 15.0  # 一次退区的上限，同 build_campaign.BATCH_HA
+GROWABLE_KINDS = ("residential", "commercial", "industrial", "office")  # 快照 buildings 的 kind
+# 地图自带的遗迹、奇石和地标拆了还不回去，按预制件名认。
+PROTECTED_PREFIXES = ("ruins",)
+PROTECTED_WORDS = ("landmark", "monument", "signature")
+ROADWORK_ACTIONS = ("replace", "demolish")
+ROADWORK_KINDS = ("roadwork_replace", "roadwork_demolish")
+UPGRADE_NAMES = ("grass", "trees", "wideSidewalk", "soundBarrier", "parking", "lighting", "medianGrass", "medianTrees")
+UPGRADE_NAMES_NEW = ("busLane", "bikeLane", "forbidBicycles", "zonesOff")  # 要带 roadUpgradeEdit 能力的桥
+UPGRADE_GENERAL = ("lighting", "medianGrass", "medianTrees")  # 整段一位，不分左右
+T0_CLASSES = ("expressway", "arterial")  # 这两级的拆除、降级，以及动地图自带的，批准时要点名
+STOP_ON_ROAD_M = 16.0  # 公交站离路段中线这么近，算在这段路上
+NOISE_REACH_M = 50.0   # 快速路旁这个距离内有住宅分区，宜装隔音屏（docs/manual/09）
+# 建成后设置和删除。贷款不在此列：每次由市长单独定。
+SETTING_KINDS = ("tax", "resource_tax", "budget", "fee", "policy")  # 也是发送次序：资源税按工业税的差额存，须排在税率后面
+REMOVAL_KINDS = ("line", "district")  # 下一批加道路和建筑
+BUDGET_RANGE = (50, 150)  # RequestHandlers.Economy.cs 的 HandleSetServiceBudget 钳到这个范围
+FEE_MAX_TIMES = 5  # 本项目的防写错上限，不是游戏上限：收费的滑块范围读不到，桥也不钳制
+TILES_MAX = 50  # RequestHandlers.MapTiles.cs 的单次购买上限
+SCHEDULES = {"day": "Day", "night": "Night", "day_night": "DayAndNight"}  # 方案写法 → /transit/lines 回读的 schedule
+LINE_SETTINGS = ("vehicle", "vehicle_adjustment", "schedule", "fare")  # transit[] 的可选字段，建线后各出一步
 UTILITY_READINGS = {"electricity": ("electricityMw", "transformerMw", "batteryMwh"), "water": ("waterCapacity",),
                     "sewage": ("sewageCapacity",)}
 UTILITY_SERVICES = tuple(UTILITY_READINGS)
@@ -283,6 +349,8 @@ EXTRACTOR_REACH_M = 500.0    # 清单读不到最大半径时，角点超过它�
 
 # 施工顺序。车站先于轨道：connect 靠吸附到车站自带的轨道端头接通。
 # 先加宽后控制：换路会丢掉进口上的禁转。
+R_TILES, R_REMOVE, R_SETTINGS = -2, -1, 100  # 买地最先，删除和退区其次，设置放在每期最后
+R_DEMOLISH_FIRST = -0.5  # 同期新路叠在待拆段上：买地、删除之后，铺路之前
 (R_INTERCHANGE, R_GATEWAY, R_TRUNK, R_GRID_MAJOR, R_STREET, R_GRID_MINOR, R_UTILITY, R_UTILITY_NET, R_WIDEN, R_CONTROL,
  R_CHECKPOINT, R_PUBLIC, R_STATION, R_DEPOT, R_TRACK, R_LINE, R_DISTRICT, R_ZONE, R_GROWTH) = range(19)
 
@@ -689,6 +757,53 @@ def _line_stops(line: dict[str, Any]) -> list[str]:
     return stops[:-1] if len(stops) >= 3 and stops[0] == stops[-1] else stops
 
 
+def outside_point(ref: str) -> Point | None:
+    """"@x,z" 指该处的外部连接；写法不对返回 None。"""
+    try:
+        x, z = (float(v) for v in ref.removeprefix("@").split(","))
+    except ValueError:
+        return None
+    return (x, z) if ref.startswith("@") and math.isfinite(x) and math.isfinite(z) else None
+
+
+def is_route(line: dict[str, Any]) -> bool:
+    """航空线和货运线走 /transit/routes/create，其余走 /transit/lines/create。"""
+    return line["type"] == "airplane" or bool(line.get("cargo"))
+
+
+def is_protected(prefab: Any) -> bool:
+    name = str(prefab).casefold()
+    return name.startswith(PROTECTED_PREFIXES) or any(word in name for word in PROTECTED_WORDS)
+
+
+def _rects_overlap(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
+    """两个轴向矩形有没有公共面积；贴边不算。"""
+    return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
+
+
+def _is_demolish(v: Any) -> bool:
+    return isinstance(v, list) and all(isinstance(e, dict) and _is_text(e.get("prefab")) and _is_xz(e.get("at")) for e in v)
+
+
+def _is_rect(v: Any) -> bool:
+    return (isinstance(v, list) and len(v) == 4 and all(map(_is_num, v))
+            and abs(v[2] - v[0]) >= CELL_M and abs(v[3] - v[1]) >= CELL_M)
+
+
+def _is_segments(v: Any) -> bool:
+    """现状路段清单：照抄 road_graph 的 prefab、start、end、controls。"""
+    return isinstance(v, list) and bool(v) and all(
+        isinstance(s, dict) and _is_text(s.get("prefab")) and _is_xz(s.get("from")) and _is_xz(s.get("to"))
+        and (s.get("controls") is None or isinstance(s["controls"], list) and len(s["controls"]) == 2
+             and all(map(_is_xz, s["controls"])))
+        and isinstance(s.get("native", False), bool)
+        and (s.get("y") is None or isinstance(s["y"], list) and len(s["y"]) == 2 and all(map(_is_num, s["y"]))) for s in v)
+
+
+def _is_texts(v: Any) -> bool:
+    return isinstance(v, list) and bool(v) and all(map(_is_text, v))
+
+
 def _is_water_edges(v: Any) -> bool:
     return isinstance(v, dict) and all(_is_xz(span) and span[0] <= span[1] for span in v.values())
 
@@ -718,15 +833,20 @@ _REQUIRED = {
     "facilities": {"service": _is_text, "place": _one_of(*PLACES)},
     "transit": {"type": _one_of(*LINE_TYPES), "stops": lambda v: isinstance(v, list) and all(map(_is_text, v))},
     "districts": {"polygon": lambda v: _is_polygon(v) and len(v) <= MAX_POLYGON_CORNERS},
-    "zones": {"zone": _is_text, "density": _one_of("low", "medium", "high"),
-              "rect": lambda v: isinstance(v, list) and len(v) == 4 and all(map(_is_num, v))
-              and abs(v[2] - v[0]) >= CELL_M and abs(v[3] - v[1]) >= CELL_M},
+    "zones": {"zone": _is_text, "density": _one_of("low", "medium", "high"), "rect": _is_rect},
     "reserves": {"kind": _one_of("waterfront", "green", "corridor"), "polygon": _is_polygon},
     "extractions": {"type": _one_of(*RESOURCE_TYPES), "variant": _is_text, "link": _is_text, "side": _one_of("left", "right"),
                     "t": _is_share, "polygon": lambda v: _is_polygon(v) and len(v) <= AREA_MAX_CORNERS},
     "resource_use": {"type": _one_of(*RESOURCE_TYPES), "use": _one_of(*RESOURCE_USES)},
     "widens": {"at": _is_xz, "bearing": _is_num, "prefab": _is_text, "length": _is_num},
     "junctions": {"at": _is_xz},
+    "settings": {"kind": _is_text, "key": _is_text, "value": lambda v: v is not None, "reason": _is_text},
+    "removals": {"kind": _one_of(*REMOVAL_KINDS), "name": _is_text},
+    "tiles": {"tiles": lambda v: isinstance(v, list) and 0 < len(v) <= TILES_MAX and all(map(_is_xz, v))},
+    "roadworks": {"action": _one_of(*ROADWORK_ACTIONS), "segments": _is_segments},
+    "upgrades": {"upgrades": lambda v: _is_texts(v) and len(set(v)) == len(v)
+                 and set(v) <= {*UPGRADE_NAMES, *UPGRADE_NAMES_NEW}},
+    "dezones": {"rect": _is_rect, "from": _is_texts},
 }
 _OPTIONAL = {
     "phases": {"population_add_max": lambda v: type(v) is int and v >= 0,
@@ -741,11 +861,18 @@ _OPTIONAL = {
               "major_x": lambda v: isinstance(v, list) and all(map(_is_num, v)),
               "major_z": lambda v: isinstance(v, list) and all(map(_is_num, v))},
     "facilities": {"rotation": _is_num, "prefab": _is_text, "link": _is_text},
-    "transit": {"depot": _is_text, "name": lambda v: _is_text(v) and len(v) <= 64},
-    "districts": {"policies": _is_policies},
+    "transit": {"depot": _is_text, "name": lambda v: _is_text(v) and len(v) <= 64,
+                "fare": lambda v: type(v) is int and v >= 0, "schedule": _one_of(*SCHEDULES), "vehicle": _is_text,
+                "carriage": _is_text, "vehicle_adjustment": _is_num, "cargo": lambda v: isinstance(v, bool)},
+    "districts": {"policies": _is_policies, "existing": _is_text, "rename": lambda v: _is_text(v) and len(v) <= 64},
+    "settings": {"adjustment": _is_num},
+    "removals": {"type": _one_of(*LINE_TYPES)},
     "reserves": {"z_layer": lambda v: v in sc.Z_LAYER_OFFSETS_M},
     "resource_use": {"phase": _is_int, "reason": _is_text},
     "junctions": {"mode": _one_of(*JUNCTION_MODES), "approaches": _is_approaches},
+    "roadworks": {"prefab": _is_text, "with": _is_texts, "net": _one_of("road", "track")},
+    "upgrades": {"side": _one_of("left", "right", "both"), "links": _is_texts, "segments": _is_segments},
+    "dezones": {"demolish": _is_demolish},
 }
 
 
@@ -785,6 +912,8 @@ def _format_errors(plan: dict[str, Any]) -> list[dict[str, Any]]:
                 bad("DUPLICATE_ID", f"编号 {label} 重复", label)
             seen.add(label)
             for field, valid in required.items():
+                if field == "polygon" and name == "districts" and item.get("existing") and item.get(field) is None:
+                    continue  # 只改名的现有行政区不用给框
                 if not valid(item.get(field)):
                     bad("BAD_FIELD", f"{label}.{field} 缺失或取值无效：{item.get(field)!r}", label)
             for field, valid in _OPTIONAL.get(name, {}).items():
@@ -852,9 +981,16 @@ def _format_errors(plan: dict[str, Any]) -> list[dict[str, Any]]:
         if item["use"] == "none" and not _is_text(item.get("reason")):
             bad("BAD_FIELD", f"{item['id']}.use 为 none 时须写 reason：为什么不开发", item["id"])
     for line in plan.get("transit", []):
-        for ref in [*line["stops"], *([line["depot"]] if line.get("depot") else [])]:
+        for ref in [*(r for r in line["stops"] if not r.startswith("@")), *([line["depot"]] if line.get("depot") else [])]:
             if ref not in facilities:
                 bad("UNKNOWN_REF", f"{line['id']} 引用的设施 {ref} 不存在", line["id"])
+        for ref in (r for r in line["stops"] if r.startswith("@")):
+            if outside_point(ref) is None:
+                bad("BAD_FIELD", f"{line['id']} 的站点 {ref} 须写成 @x,z", line["id"])
+            elif line["type"] not in OUTSIDE_TYPES:
+                bad("BAD_FIELD", f"{line['id']} 是 {line['type']} 线，不能接外部连接 {ref}", line["id"])
+        if line.get("cargo") and line["type"] not in ("train", "airplane", "ship"):
+            bad("BAD_FIELD", f"{line['id']}：{line['type']} 线没有货运，cargo 只用于 train、airplane、ship", line["id"])
         stops = _line_stops(line)
         if not 2 <= len(stops) <= 100:
             bad("BAD_FIELD", f"{line['id']} 须有 2–100 个站", line["id"])
@@ -869,7 +1005,105 @@ def _format_errors(plan: dict[str, Any]) -> list[dict[str, Any]]:
         if named and named != zone["density"]:
             bad("ZONE_DENSITY_MISMATCH", f"{zone['id']} 的区划名 {zone['zone']} 是 {named} 密度，density 却写 {zone['density']}",
                 zone["id"])
+    _check_change_fields(plan, bad)
+    _check_roadwork_fields(plan, bad)
+    _check_dezone_fields(plan, bad)
     return errors
+
+
+def _check_dezone_fields(plan: dict[str, Any], bad: Any) -> None:
+    for item in plan.get("dezones", []):
+        rect, cleared = _rect(item["rect"]), {name.casefold() for name in item["from"]}
+        x0, z0, x1, z1 = rect
+        near = x0 - ZONE_DEPTH_M, z0 - ZONE_DEPTH_M, x1 + ZONE_DEPTH_M, z1 + ZONE_DEPTH_M
+        for entry in item.get("demolish") or []:
+            x, z = _xz(entry["at"])
+            if not (near[0] <= x <= near[2] and near[1] <= z <= near[3]):
+                bad("BAD_FIELD", f"{item['id']}.demolish 的 {entry['prefab']} 离退区框超过 {ZONE_DEPTH_M:.0f} m，不归这次退区",
+                    item["id"])
+        for zone in plan.get("zones", []):
+            if zone["phase"] >= item["phase"] and zone["zone"].casefold() in cleared and _rects_overlap(rect, _rect(zone["rect"])):
+                bad("BAD_FIELD", f"{zone['id']} 在 {item['id']} 退区后又划回 {zone['zone']}，回读分不清退没退；换区划或缩小框",
+                    item["id"])
+
+
+def _check_roadwork_fields(plan: dict[str, Any], bad: Any) -> None:
+    links = {link["id"]: link for link in plan.get("links", [])}
+    grids = {grid["id"]: grid for grid in plan.get("grids", [])}
+    for item in plan.get("roadworks", []):
+        name, segments = item["id"], item["segments"]
+        if item["action"] == "replace" and not item.get("prefab"):
+            bad("BAD_FIELD", f"{name} 改建须写目标 prefab", name)
+        if any(dist(_xz(a["to"]), _xz(b["from"])) > SNAP_M for a, b in zip(segments, segments[1:])):
+            bad("BAD_FIELD", f"{name}.segments 须首尾相接：上一段的 to 就是下一段的 from", name)
+        for ref in item.get("with") or []:
+            road = links.get(ref) or grids.get(ref)
+            if road is None or road["phase"] != item["phase"]:
+                bad("UNKNOWN_REF", f"{name}.with 的 {ref} 须是同一期的新路（links 或 grids）", name)
+    for item in plan.get("upgrades", []):
+        name = item["id"]
+        if bool(item.get("links")) == bool(item.get("segments")):
+            bad("BAD_FIELD", f"{name} 的 links（方案新路）和 segments（现状路）须写一种", name)
+        for ref in item.get("links") or []:
+            link = links.get(ref)
+            if link is None or link["net"] != "road" or link["phase"] > item["phase"]:
+                bad("BAD_FIELD", f"{name}.links 的 {ref} 须是本期或更早的道路", name)
+
+
+def _check_change_fields(plan: dict[str, Any], bad: Any) -> None:
+    """建成后设置、删除和改现有行政区的字段组合。"""
+    knobs: set[tuple[Any, ...]] = set()
+    for item in plan.get("settings", []):
+        item_id, kind, value = item["id"], item["kind"], item["value"]
+        if kind == "loan":
+            bad("LOAN_NOT_ALLOWED", f"{item_id}：贷款不写进方案，每次由市长单独定", item_id)
+            continue
+        if kind not in SETTING_KINDS:
+            bad("BAD_FIELD", f"{item_id}.kind 只能是 {'、'.join(SETTING_KINDS)}", item_id)
+            continue
+        fits = isinstance(value, bool) if kind == "policy" else _is_num(value) and value >= 0 if kind == "fee" else _is_int(value)
+        if not fits:
+            bad("BAD_FIELD", f"{item_id}.value 取值无效：{value!r}（政策写 true/false，收费写非负数，其余写整数）", item_id)
+        if item.get("adjustment") is not None and (kind != "policy" or value is not True):
+            bad("BAD_FIELD", f"{item_id}.adjustment 只用于开启带滑块的政策", item_id)
+        knob = (item["phase"], kind, item["key"].casefold())
+        if knob in knobs:
+            bad("DUPLICATE_SETTING", f"{item_id}：第 {item['phase']} 期把 {kind} {item['key']} 写了两次", item_id)
+        knobs.add(knob)
+    removed: set[tuple[Any, ...]] = set()
+    for item in plan.get("removals", []):
+        if item["kind"] == "line" and not item.get("type"):
+            bad("BAD_FIELD", f"{item['id']} 删线路须写 type", item["id"])
+        target = (item["phase"], item["kind"], item.get("type") if item["kind"] == "line" else None, item["name"])
+        if target in removed:
+            bad("BAD_FIELD", f"{item['id']}：第 {item['phase']} 期把 {item['name']} 删了两次", item["id"])
+        removed.add(target)
+    for line in plan.get("transit", []):
+        if line.get("carriage") and not line.get("vehicle"):
+            bad("BAD_FIELD", f"{line['id']}.carriage 须和 vehicle 一起写", line["id"])
+        if line.get("vehicles") is not None:
+            bad("BAD_FIELD", f"{line['id']}.vehicles：桥不能按辆数设置车辆，只能写车辆数滑块的原始值 vehicle_adjustment", line["id"])
+        name = line.get("name") or line["id"]
+        if any(phase < line["phase"] and kind == "line" and (of, was) == (line["type"], name) for phase, kind, of, was in removed):
+            bad("BAD_FIELD", f"{line['id']} 与更早分期删掉的线路同名：改线须把删旧线和建新线放在同一期", line["id"])
+    edited: set[tuple[int, str]] = set()
+    for district in plan.get("districts", []):
+        item_id, existing = district["id"], district.get("existing")
+        if not existing:
+            if district.get("rename") is not None:
+                bad("BAD_FIELD", f"{item_id}.rename 只用于改现有行政区，须同时写 existing", item_id)
+            continue
+        if district.get("policies"):
+            bad("BAD_FIELD", f"{item_id} 改现有行政区只支持改名和改界，不带 policies", item_id)
+        if district.get("rename") is None and district.get("polygon") is None:
+            bad("BAD_FIELD", f"{item_id} 须给 rename（改名）或 polygon（改界）", item_id)
+        if district.get("rename") == existing:
+            bad("BAD_FIELD", f"{item_id}.rename 与 existing 相同", item_id)
+        if (district["phase"], existing) in edited:
+            bad("BAD_FIELD", f"{item_id}：第 {district['phase']} 期把行政区 {existing} 改了两次", item_id)
+        edited.add((district["phase"], existing))
+        if any(phase <= district["phase"] and kind == "district" and was == existing for phase, kind, _, was in removed):
+            bad("BAD_FIELD", f"{item_id} 要改的行政区 {existing} 在本期或更早已经删掉", item_id)
 
 
 # ------------------------------------------------------------------ 展开
@@ -1481,6 +1715,29 @@ def _facility_rank(plan: dict[str, Any], facility: dict[str, Any]) -> int:
     return R_PUBLIC
 
 
+def _route_stop(plan: dict[str, Any], ref: str, sites: dict[str, Site]) -> dict[str, Any]:
+    """执行器认这一站用的资料：外部连接只给位置，站点设施另给预制件和认建筑的半径。"""
+    if ref.startswith("@"):
+        return {"at": [_r(v) for v in outside_point(ref)]}
+    facility = next(f for f in plan["facilities"] if f["id"] == ref)
+    reach = STATION_REACH_M
+    if facility["place"] == "shoreline":
+        reach = max(reach, r1(_shore_reach(plan, facility["prefab"], sites[ref])))
+    return {"at": [_r(v) for v in sites[ref].at], "prefab": facility.get("prefab"), "reach": reach}
+
+
+def _dezone_steps(plan: dict[str, Any], item: dict[str, Any]) -> list[tuple[float, dict[str, Any]]]:
+    """清单里的楼一栋一步先拆，再整框退区。"""
+    x0, z0, x1, z1 = map(_r, _rect(item["rect"]))
+    out = [{"op_id": f"{item['id']}#{i}", "source": item["id"], "route": "/build/demolish", "params": {},
+            "expect": {"kind": "dezone_demolish", "prefab": entry["prefab"], "at": [_r(v) for v in entry["at"]]},
+            "resolve": {"kind": "building"}} for i, entry in enumerate(item.get("demolish") or [], 1)]
+    out.append({"op_id": item["id"], "source": item["id"], "route": "/build/zone",
+                "params": {"zone": "None", "x1": x0, "z1": z0, "x2": x1, "z2": z1},  # None 须照原样写，小写守卫按划区处理
+                "expect": {"kind": "dezone", "rect": [x0, z0, x1, z1], "from": item["from"]}, "resolve": {"kind": "dezone"}})
+    return [(R_REMOVE, step) for step in out]
+
+
 def _net_step(piece: Piece) -> dict[str, Any]:
     (x1, z1), control, (x2, z2) = piece.path
     params: dict[str, Any] = {"prefab": piece.prefab, "x1": _r(x1), "z1": _r(z1), "x2": _r(x2), "z2": _r(z2)}
@@ -1570,6 +1827,19 @@ def _join_targets(plan: dict[str, Any], phase: int, pieces: list[Piece], order: 
     return out
 
 
+def _setting_params(item: dict[str, Any]) -> dict[str, Any]:
+    kind, key, value = item["kind"], item["key"], item["value"]
+    if kind == "policy":
+        return {"name": key, "active": value, **({"adjustment": item["adjustment"]} if item.get("adjustment") is not None else {})}
+    name, field = {"tax": ("area", "rate"), "resource_tax": ("resource", "rate"), "budget": ("service", "percentage"),
+                   "fee": ("resource", "fee")}[kind]
+    return {name: key, field: value}
+
+
+_SETTING_ROUTES = {"tax": "/city/taxes/set", "resource_tax": "/city/taxes/resource", "budget": "/city/service-budgets/set",
+                   "fee": "/city/fees/set", "policy": "/city/policies/set"}
+
+
 def phase_steps(plan: dict[str, Any], phase: int) -> list[dict[str, Any]]:
     """把一期展开成有序步骤。只依赖方案文件，同一份批准过的方案每次展开结果相同。"""
     errors = _format_errors(plan)
@@ -1614,19 +1884,58 @@ def phase_steps(plan: dict[str, Any], phase: int) -> list[dict[str, Any]]:
                 ranked.append((R_CONTROL, {
                     "op_id": op_id, "source": junction["id"], "route": "/build/junction", "params": dict(params),
                     "expect": {**expect, field: junction[field]}, "resolve": {"kind": "junction"}}))
+    for item in mine("roadworks"):
+        ranked += _roadwork_steps(plan, item, order)
+    for item in mine("upgrades"):
+        ranked += [(R_WIDEN + 0.6, step) for step in _upgrade_steps(plan, item, pieces)]
+    for item in mine("dezones"):
+        ranked += _dezone_steps(plan, item)
     for facility in mine("facilities"):
         ranked.append((_facility_rank(plan, facility), _facility_step(plan, facility, sites[facility["id"]])))
     for line in mine("transit"):
-        stops = [[_r(sites[ref].at[0]), _r(sites[ref].at[1])] for ref in _line_stops(line)]
+        spots = [outside_point(ref) or sites[ref].at for ref in _line_stops(line)]
+        stops = [[_r(x), _r(z)] for x, z in spots]
         name = line.get("name") or line["id"]
-        params = {"type": line["type"], "name": name, "stops": ";".join(f"{x},{z}" for x, z in stops)}
-        reach = max(math.hypot(*sites[ref].size) / 2 for ref in line["stops"])
-        if reach > 60:  # 桥默认在 60 m 内找站台，大车站的站台可能更远
-            params["snapRadius"] = math.ceil(reach)
-        ranked.append((R_LINE, {"op_id": line["id"], "source": line["id"], "route": "/transit/lines/create",
-                                "params": params, "expect": {"kind": "transit_line", "type": line["type"],
-                                                             "name": name, "stops": stops}}))
+        expect = {"kind": "transit_line", "type": line["type"], "name": name, "stops": stops}
+        if is_route(line):  # 桥只收实体号，站点由执行器按现场认
+            cargo = {"cargo": bool(line.get("cargo"))}
+            step = {"route": "/transit/routes/create", "params": {"type": line["type"], **cargo, "name": name},
+                    "expect": {**expect, **cargo},
+                    "resolve": {"kind": "route_stops",
+                                "stops": [_route_stop(plan, ref, sites) for ref in _line_stops(line)]}}
+        else:
+            cargo = {}
+            params = {"type": line["type"], "name": name, "stops": ";".join(f"{x},{z}" for x, z in stops)}
+            reach = max((math.hypot(*sites[ref].size) / 2 for ref in line["stops"] if not ref.startswith("@")), default=0.0)
+            if reach > 60:  # 桥默认在 60 m 内找站台，大车站的站台可能更远
+                params["snapRadius"] = math.ceil(reach)
+            step = {"route": "/transit/lines/create", "params": params, "expect": expect}
+            if line["type"] in ("ship", "ferry"):
+                step["resolve"] = {"kind": "capability", "name": "transitShipFerry"}
+        ranked.append((R_LINE, {"op_id": line["id"], "source": line["id"], **step}))
+        for field in LINE_SETTINGS:
+            if line.get(field) is None:
+                continue
+            expect = {"kind": "line_setting", "type": line["type"], "name": name, "setting": field, "value": line[field], **cargo}
+            if field == "vehicle" and line.get("carriage"):
+                expect["carriage"] = line["carriage"]
+            route = "/transit/lines/vehicles/set" if field == "vehicle" else "/transit/lines/policies/set"
+            ranked.append((R_LINE, {"op_id": f"{line['id']}#{field}", "source": line["id"], "route": route,
+                                    "params": {}, "expect": expect}))
     for district in mine("districts"):
+        if existing := district.get("existing"):
+            item_id, rename = district["id"], district.get("rename")
+            if district.get("polygon"):  # 先改界后改名：改界时两个名字都认
+                polygon = _counterclockwise(district["polygon"])
+                ranked.append((R_DISTRICT, {
+                    "op_id": f"{item_id}#shape", "source": item_id, "route": "/build/district/reshape",
+                    "params": {"points": ";".join(f"{x},{z}" for x, z in polygon)},
+                    "expect": {"kind": "district_shape", "names": [existing, *([rename] if rename else [])], "polygon": polygon}}))
+            if rename:
+                ranked.append((R_DISTRICT, {
+                    "op_id": item_id, "source": item_id, "route": "/build/district/rename", "params": {"name": rename},
+                    "expect": {"kind": "district_renamed", "existing": existing, "name": rename}}))
+            continue
         polygon = _counterclockwise(district["polygon"])
         ranked.append((R_DISTRICT, {
             "op_id": district["id"], "source": district["id"], "route": "/build/district",
@@ -1650,13 +1959,30 @@ def phase_steps(plan: dict[str, Any], phase: int) -> list[dict[str, Any]]:
     lots = {lot["id"]: lot for lot in extraction_lots(plan)}
     for item in mine("extractions"):
         ranked += [(R_ZONE, step) for step in _extraction_steps(plan, lots[item["id"]], item, roads, pieces)]
+    for item in mine("tiles"):
+        points = [[_r(x), _r(z)] for x, z in item["tiles"]]
+        ranked.append((R_TILES, {"op_id": item["id"], "source": item["id"], "route": "/city/tiles/buy",
+                                 "params": {"tiles": ";".join(f"{x},{z}" for x, z in points)},
+                                 "expect": {"kind": "tiles", "points": points}}))
+    for item in mine("removals"):
+        expect = {"kind": f"{item['kind']}_removed", "name": item["name"]}
+        if item["kind"] == "line":
+            expect["type"] = item["type"]
+        route = "/transit/lines/delete" if item["kind"] == "line" else "/build/district/delete"
+        ranked.append((R_REMOVE, {"op_id": item["id"], "source": item["id"], "route": route, "params": {}, "expect": expect}))
+    for item in sorted(mine("settings"), key=lambda s: SETTING_KINDS.index(s["kind"])):
+        expect = {"kind": "setting", "setting": item["kind"], "key": item["key"], "value": item["value"]}
+        if item.get("adjustment") is not None:
+            expect["adjustment"] = item["adjustment"]
+        ranked.append((R_SETTINGS, {"op_id": item["id"], "source": item["id"], "route": _SETTING_ROUTES[item["kind"]],
+                                    "params": _setting_params(item), "expect": expect}))
     hours, k = float(spec.get("growth_window_hours") or 0), 0
     while hours > 1e-9:
         run, k = min(hours, SIM_RUN_MAX_HOURS), k + 1
         ranked.append((R_GROWTH, {"op_id": f"growth#{k}", "source": f"phase:{phase}", "route": "/sim/run",
                                   "params": {"hours": _r(run)}, "expect": {"kind": "sim", "hours": _r(run)}}))
         hours -= run
-    if any(rank > R_CHECKPOINT for rank, _ in ranked):
+    if any(R_CHECKPOINT < rank < R_SETTINGS for rank, _ in ranked):
         ranked.append((R_CHECKPOINT, {"op_id": "checkpoint", "source": f"phase:{phase}", "route": None, "params": {},
                                       "expect": {"kind": "checkpoint", "build_scope": "NORMAL"}}))
     ranked.sort(key=lambda item: item[0])
@@ -3322,26 +3648,149 @@ def _check_reserves(plan: dict[str, Any], pieces: list[Piece], sites: dict[str, 
                          reserve=reserve["id"])
 
 
+def tile_at(tiles: list[dict[str, Any]], p: Point) -> dict[str, Any] | None:
+    """这一点所在的地块。交界线上的点不认：桥按点买地会认到哪一块说不准。"""
+    return next((t for t in tiles
+                 if t["bounds"]["minX"] < p[0] < t["bounds"]["maxX"] and t["bounds"]["minZ"] < p[1] < t["bounds"]["maxZ"]), None)
+
+
+def _check_changes(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None, report: _Report) -> None:
+    """设置、删除、改行政区和买地对得上快照。线路的车辆、车型和票价范围快照里没有，施工时按现场核对。"""
+
+    def block(name: str, key: str, item: dict[str, Any]) -> Any:
+        found = snapshot.get(name)
+        found = found.get(key) if isinstance(found, dict) else None
+        if found is None:
+            report.error("DATA_MISSING", f"快照缺 {name}，无法核对 {item['id']}", [item["id"]], item["phase"], field=f"snapshot.{name}")
+        return found
+
+    for item in plan.get("settings", []):
+        item_id, kind, key, value = item["id"], item["kind"], item["key"], item["value"]
+
+        def judge(code: str, message: str, level: str = "error") -> None:
+            getattr(report, level)(code, f"{item_id}：{message}", [item_id], item["phase"])
+
+        if kind == "tax" and key.casefold() in ("total", "总税率"):
+            judge("UNKNOWN_SETTING", "桥没有总税率写接口，只能分 Residential、Commercial、Industrial、Office 设")
+            continue
+        source = {"tax": ("taxes", "taxRates"), "resource_tax": ("production", "resources"),
+                  "budget": ("service_budgets", "services"), "fee": ("fees", "fees"), "policy": ("policies", "policies")}[kind]
+        listed = block(*source, item)
+        if listed is None:
+            continue
+        rows = {str(name).casefold(): row for name, row in (
+            listed.items() if isinstance(listed, dict) else
+            ((r.get("resource" if kind == "resource_tax" else "name"), r) for r in listed))}
+        row = rows.get(key.casefold())
+        if row is None:
+            judge("UNKNOWN_SETTING", f"快照的 {source[0]} 里没有 {key}")
+            continue
+        limits = None
+        if kind in ("tax", "resource_tax"):
+            allowed = block("taxes", "allowedRange", item)
+            limits = allowed and (allowed.get("min"), allowed.get("max"))
+        elif kind == "budget":
+            limits = BUDGET_RANGE
+        elif kind == "fee":
+            # 分期逐级调的对照前一期的目标（免费那期不当基数）；更早分期的已经做过，不再拦。
+            steps = [s for s in plan["settings"] if s["kind"] == kind and s["key"].casefold() == key.casefold()
+                     and s["phase"] < item["phase"] and s["value"]]
+            last = max(steps, key=lambda s: s["phase"], default=None)
+            base, label = (last["value"], f"第 {last['phase']} 期目标") if last else (row.get("fee"), "现值")
+            past = phase is not None and item["phase"] < phase
+            if not past and base and value > base * FEE_MAX_TIMES:
+                judge("SETTING_OUT_OF_RANGE", f"{key} 的值 {value} 超过{label} {base:g} 的 {FEE_MAX_TIMES} 倍，按写错拦下；"
+                                              f"确要调这么高，分几期逐级调（每期不超过上一期的 {FEE_MAX_TIMES} 倍）或请市长在经济面板手工设")
+            judge("FEE_MAX_UNVERIFIED", "收费上限快照和桥都读不到，桥也不钳制；请对着经济面板的滑块核对", "warn")
+        else:
+            if row.get("locked"):
+                judge("POLICY_LOCKED", f"政策 {key} 还没解锁，施工时桥会拒绝", "warn")
+            slider = row.get("hasSlider")
+            if value and slider and item.get("adjustment") is None:
+                judge("BAD_FIELD", f"政策 {key} 带滑块，开启时须写 adjustment（不写桥会把滑块置 0）")
+            elif item.get("adjustment") is not None:
+                if not slider:
+                    judge("BAD_FIELD", f"政策 {key} 没有滑块，不能写 adjustment")
+                else:
+                    judge("SLIDER_RANGE_UNVERIFIED", "政策滑块的范围快照里没有，请对着面板核对", "warn")
+        if limits and limits[0] is not None and limits[1] is not None and not limits[0] <= value <= limits[1]:
+            judge("SETTING_OUT_OF_RANGE", f"{key} 的值 {value} 超出 {limits[0]}–{limits[1]}")
+        if kind == "resource_tax":
+            if row.get("tradable") is False or row.get("unit") == "count":
+                judge("RESOURCE_TAX_MAY_NOT_APPLY", f"{key} 是商业或办公类资源，桥只写工业税率，可能不起作用；"
+                                                    "对照经济面板的工业税滑块核对", "warn")
+            later = [s["id"] for s in plan["settings"] if s["kind"] == "tax" and s["key"].casefold() == "industrial"
+                     and s["phase"] > item["phase"]]
+            if later:
+                judge("RESOURCE_TAX_SHIFTS", f"更晚分期改工业税（{'、'.join(later)}）会把这项资源税一起平移，须在那一期重写", "warn")
+    for item in plan.get("removals", []):
+        item_id = item["id"]
+        if item["kind"] != "line":
+            continue
+        lines = block("transit_lines", "lines", item)
+        if lines is None:
+            continue
+        count = sum(line.get("name") == item["name"] and line.get("type") == item["type"] for line in lines)
+        if count > 1:
+            report.error("AMBIGUOUS_TARGET", f"{item_id}：有 {count} 条叫 {item['name']} 的 {item['type']} 线，分不清删哪条；先在游戏里改名",
+                         [item_id], item["phase"])
+        elif not count:
+            report.warn("TARGET_NOT_FOUND", f"{item_id}：快照里没有 {item['type']} 线 {item['name']}；若不是本工单已删掉或更早分期才建，施工时会停",
+                        [item_id], item["phase"])
+    present = {(line.get("type"), line.get("name")) for line in (snapshot.get("transit_lines") or {}).get("lines") or []}
+    replaced = {(i.get("type"), i["name"]) for i in plan.get("removals", []) if i["kind"] == "line"}
+    for line in plan.get("transit", []):
+        key = line["type"], line.get("name") or line["id"]
+        if any(line.get(field) is not None for field in LINE_SETTINGS) and key in present - replaced:
+            report.warn("LINE_NAME_EXISTS", f"{line['id']}：快照里已有同名线路，建线步会认成已建；站点对不上时线路设置会停，要换线就加删线条目",
+                        [line["id"]], line["phase"])
+    by_name = [(i, "removals") for i in plan.get("removals", []) if i["kind"] == "district"]
+    by_name += [(i, "districts") for i in plan.get("districts", []) if i.get("existing")]
+    seen = [item for item, _ in by_name if block("districts", "districts", item) is not None]
+    if seen:
+        report.warn("DISTRICT_NAMES_UNVERIFIED", "快照里没有行政区名字，施工时按现场名字核对，找不到或重名会停",
+                    [item["id"] for item in seen])
+    if plan.get("tiles"):
+        tiles = _map_tiles(snapshot)
+        if tiles is None:
+            return  # _check_tiles 报 DATA_MISSING
+        for item in plan["tiles"]:
+            found = [(p, tile_at(tiles, (p[0], p[1]))) for p in item["tiles"]]
+            if outside := [p for p, tile in found if tile is None]:
+                report.error("OUT_OF_MAP", f"{item['id']}：{outside} 不在任何地块里面（地图外或正好在交界线上）", [item["id"]], item["phase"])
+            if owned := [p for p, tile in found if tile and tile["owned"]]:
+                report.warn("TILE_ALREADY_OWNED", f"{item['id']}：{owned} 所在地块已经买过，不会重复买", [item["id"]], item["phase"])
+
+
 def _check_tiles(plan: dict[str, Any], pieces: list[Piece], sites: dict[str, Site], snapshot: dict[str, Any],
                  phase: int | None, report: _Report) -> None:
     tiles = _map_tiles(snapshot)
     if tiles is None:
         report.error("DATA_MISSING", "快照缺完整的地块清单 map_tiles，无法确认用地已购", field="snapshot.map_tiles")
         return
-    # 已购的排前面：落在交界线上的点算已购。
-    ordered = sorted(tiles, key=lambda t: not t["owned"])
-    unowned: dict[int, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
-    outside: dict[int, list[str]] = defaultdict(list)
-
     def name(tile: dict[str, Any]) -> str:
         entity = tile.get("entity") or {}
         return f"{entity.get('index')}:{entity.get('version')}"
+
+    bought: dict[str, int] = {}  # 方案要买的地块 → 最早买它的分期；那一期起算已购
+    for item in sorted(plan.get("tiles", []), key=lambda i: i["phase"]):
+        for x, z in item["tiles"]:
+            if tile := tile_at(tiles, (x, z)):
+                bought.setdefault(name(tile), item["phase"])
+
+    def owned(tile: dict[str, Any], element_phase: int) -> bool:
+        return tile["owned"] or name(tile) in bought and bought[name(tile)] <= element_phase
+
+    # 已购的排前面：落在交界线上的点算已购。
+    ordered = sorted(tiles, key=lambda t: (not t["owned"], name(t) not in bought))
+    unowned: dict[int, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    outside: dict[int, list[str]] = defaultdict(list)
 
     def use(p: Point, element: str, element_phase: int) -> None:
         for tile in ordered:
             b = tile["bounds"]
             if b["minX"] <= p[0] <= b["maxX"] and b["minZ"] <= p[1] <= b["maxZ"]:
-                if not tile["owned"]:
+                if not owned(tile, element_phase):
                     unowned[element_phase][name(tile)].add(element)
                 return
         outside[element_phase].append(element)
@@ -3357,7 +3806,7 @@ def _check_tiles(plan: dict[str, Any], pieces: list[Piece], sites: dict[str, Sit
         x0, z0, x1, z1 = _rect(zone["rect"])
         for tile in tiles:
             b = tile["bounds"]
-            if not tile["owned"] and b["minX"] < x1 and b["maxX"] > x0 and b["minZ"] < z1 and b["maxZ"] > z0:
+            if not owned(tile, zone["phase"]) and b["minX"] < x1 and b["maxX"] > x0 and b["minZ"] < z1 and b["maxZ"] > z0:
                 unowned[zone["phase"]][name(tile)].add(zone["id"])
         for p in ((x0, z0), (x1, z0), (x0, z1), (x1, z1)):
             if not any(t["bounds"]["minX"] <= p[0] <= t["bounds"]["maxX"]
@@ -4687,10 +5136,12 @@ def _check_dependencies(plan: dict[str, Any], roads: dict[str, tuple[int, str, P
         if f.get("link") in skipped:
             report.error("UNKNOWN_REF", f"{f['id']} 所依的 {f['link']} 过水不修", [f["id"]], f["phase"])
     for line in plan.get("transit", []):
-        late = [ref for ref in [*line["stops"], line.get("depot")] if ref and facilities[ref]["phase"] > line["phase"]]
+        late = [ref for ref in [*line["stops"], line.get("depot")]
+                if ref and not ref.startswith("@") and facilities[ref]["phase"] > line["phase"]]
         if late:
             report.error("DEPENDS_ON_LATER_PHASE", f"{line['id']} 用到的设施排在更晚的分期", [line["id"], *late], line["phase"])
-        if not line.get("depot"):
+        # 航空线和货船线不靠车辆段发车
+        if not line.get("depot") and not (line["type"] == "airplane" or line["type"] == "ship" and line.get("cargo")):
             report.warn("NO_DEPOT", f"{line['id']} 没有指定车辆段；没有同类型车辆段就不会发车", [line["id"]], line["phase"])
 
 
@@ -4801,6 +5252,676 @@ def _check_prefab_data(plan: dict[str, Any], pieces: list[Piece], roads: dict[st
     return sites
 
 
+# ------------------------------------------------------------------ 现状道路改建与升级
+
+def segment_points(seg: dict[str, Any]) -> list[list[float]]:
+    """现状路段清单里的一段 → [起点, (两个控制点,) 终点]。"""
+    return [list(map(float, p)) for p in (seg["from"], *(seg.get("controls") or []), seg["to"])]
+
+
+def points_path(points: list[list[float]]) -> Path3:
+    control = tuple(map(_xz, points[1:-1])) if len(points) == 4 else None
+    return _xz(points[0]), control, _xz(points[-1])
+
+
+def _segment_path(seg: dict[str, Any]) -> Path3:
+    return points_path(segment_points(seg))
+
+
+def roadwork_expect(item: dict[str, Any], seg: dict[str, Any]) -> dict[str, Any]:
+    out = {"kind": f"roadwork_{item['action']}", "path": segment_points(seg), "from_prefab": seg["prefab"],
+           "net": item.get("net", "road"), **_level_of(seg)}
+    return {**out, "prefab": item["prefab"]} if item["action"] == "replace" else out
+
+
+def _level_of(seg: dict[str, Any]) -> dict[str, Any]:
+    return {"y": seg["y"]} if seg.get("y") else {}
+
+
+def level_with(y: list[float] | None, road: dict[str, Any]) -> Callable[[float, float], bool]:
+    """segments 写了两端高程 y 时用来分层：线上 at 处和路上 f 处是不是同一层。缺高程就不分。"""
+    def same(at: float, f: float) -> bool:
+        have = _road_height(road, f)
+        return y is None or have is None or abs(have - (y[0] + (y[1] - y[0]) * at)) < DECK_APART_M
+    return same
+
+
+def _off_level(terrain: dict[str, Any] | None, piece: Piece, seg: dict[str, Any], line: list[Point]) -> bool:
+    """新路至少一端与待改的旧路上下错开 DECK_APART_M，回读能按高程分开两者。缺地形时把旧路当作贴地。"""
+    if not seg.get("y"):
+        return False
+    low, high = seg["y"]
+    for end, elev in ((piece.path[0], piece.e1), (piece.path[2], piece.e2)):
+        mine = None if terrain is None else _surface(terrain, end, elev)
+        gap = elev if mine is None else mine - (low + (high - low) * _nearest(line, end)[1])
+        if abs(gap) >= DECK_APART_M:
+            return True
+    return False
+
+
+def _stacked(a: list[float] | None, b: list[float] | None) -> bool:
+    """两段现状路各写了高程且上下错开：不是同一段。"""
+    return bool(a and b) and (min(a) - max(b) >= DECK_APART_M or min(b) - max(a) >= DECK_APART_M)
+
+
+def _boxes_apart(a: list[Point], b: list[Point], pad: float) -> bool:
+    """两条折线的外接框隔开超过 pad，不用逐点量了。"""
+    return any(min(p[i] for p in a) - max(p[i] for p in b) > pad or min(p[i] for p in b) - max(p[i] for p in a) > pad
+               for i in (0, 1))
+
+
+def _aligned(line: list[Point], points: list[Point], at: float, own: float = 0.5) -> int:
+    """points 在 own 处和 line 在 at 处的走向：同向 1，反向 -1，不平行 0。"""
+    u, v = _heading(points, own), _heading(line, at)
+    dot = u[0] * v[0] + u[1] * v[1]
+    return 0 if abs(dot) < PARALLEL_COS else 1 if dot > 0 else -1
+
+
+def _reach(at: float, ends: float) -> float:
+    """线上 at 处的容差：两端 ends，线性收到中点的 3 m。"""
+    return BUILT_OFFSET_M + (ends - BUILT_OFFSET_M) * abs(2 * at - 1)
+
+
+def road_along(line: list[Point], points: list[Point], same: Callable[[float, float], bool] | None = None,
+               ends: float = BUILT_OFFSET_M) -> int:
+    """一段路整段落在线上 3 m 内：同向 1，反向 -1；不在线上 0。same 按高程分层；ends 放宽线两端的容差。"""
+    if _boxes_apart(line, points, ends):
+        return 0
+    step = max(1.0, min(8.0, polyline_length(points) / 4))
+    for p, f in _samples(points, step):
+        gap, at = _nearest(line, p)
+        if gap > _reach(at, ends) or same and not same(at, f):
+            return 0
+    middle = _nearest(line, _along(points, 0.5))[1]
+    if ends > BUILT_OFFSET_M and not 0.0 < middle < 1.0:  # 放宽后整段在端头以外的短路不算
+        return 0
+    return _aligned(line, points, middle)
+
+
+def covers_line(line: list[Point], roads: list[list[Point]], ends: float = BUILT_OFFSET_M) -> bool:
+    """这些路合起来是否沿整条线都在 3 m 内。"""
+    step = max(1.0, min(16.0, polyline_length(line) / 4))
+    return all(any(_nearest(points, p)[0] <= _reach(f, ends) for points in roads) for p, f in _samples(line, step))
+
+
+def runs_into(line: list[Point], points: list[Point], same: Callable[[float, float], bool] | None = None) -> bool:
+    """points 这段路是否叠在线上。游戏里共节点的两段会顺着彼此伸出几十米，叠得不够长的不算。"""
+    if _boxes_apart(line, points, BUILT_OFFSET_M):
+        return False
+    length = polyline_length(line)
+    need = min(RUNS_INTO_SHARE * min(length, polyline_length(points)), RUNS_INTO_M)
+    count, hits = max(8, math.ceil(length / 4)), 0
+    for i in range(count):
+        at = (i + 0.5) / count
+        gap, f = _nearest(points, _along(line, at))
+        if gap <= BUILT_OFFSET_M and _aligned(line, points, at, f):
+            if same is not None and not same(at, f):  # 叠着的地方有一截在另一层：坡道或高架，不是原路
+                return False
+            hits += 1
+    return hits * length / count > need
+
+
+def direction_matters(from_prefab: str, prefab: str) -> bool:
+    """换完以后行车方向有没有讲究：单行、匝道、不对称路，或同一种路翻向。"""
+    return prefab == from_prefab or _is_oneway(prefab) or _is_ramp(prefab) or prefab in ASYM
+
+
+def roadwork_state(expect: dict[str, Any], roads: list[dict[str, Any]]) -> tuple[str, list[Any], list[Any]]:
+    """一段改建或拆除在这些现有路段上做到哪了：(状态, 已做的, 没做的)，后两项是 (路段, 同向 1 或反向 -1)。
+
+    built 做完，missing 一点没做，partial 做了一部分，deviated 线上是别的路、没有路，或原路已并进更长的一段。
+    游戏会在丁字接入处把原段切开，所以按“整段落在线上”认，可能对应多段。
+    """
+    line = _polyline(points_path(expect["path"]))
+    replacing = expect["kind"] == "roadwork_replace"
+    old, new = expect["from_prefab"].casefold(), str(expect.get("prefab") or "").casefold()
+    strict = replacing and direction_matters(expect["from_prefab"], expect["prefab"])
+    done, todo, lines = [], [], []
+    other = longer = False
+    for road in roads:
+        points, name = _road_points(road), str(road.get("prefab")).casefold()
+        same = level_with(expect.get("y"), road)  # 上下另一层的同名路不是这一段
+        sign = road_along(line, points, same)
+        if not sign:
+            longer |= name == old and runs_into(line, points, same)
+            continue
+        if replacing and name == new and (sign > 0 or not strict):
+            done.append((road, sign))
+        elif name == old:
+            todo.append((road, sign))
+        else:
+            other |= replacing
+            continue
+        lines.append(points)
+    if not replacing:
+        if longer:
+            return "deviated", done, todo
+        return "built" if not todo else "missing" if covers_line(line, lines) else "partial", done, todo
+    if other or not covers_line(line, lines):
+        return "deviated", done, todo
+    return "built" if not todo else "partial" if done else "missing", done, todo
+
+
+def sent_changes(plan: dict[str, Any], folder: str | Path, snapshot: dict[str, Any]) -> set[str]:
+    """本存档工单里已经发出过的改建、退区编号：现场对不上原样是做过了。编单和校验都传给 validate。"""
+    if not (plan.get("roadworks") or plan.get("dezones")):
+        return set()
+    kinds = (*ROADWORK_KINDS, "dezone_demolish", "dezone")
+    who, found = identity_of(snapshot), set()
+    for file in Path(folder).glob(f"{plan.get('proposal_id')}-p*.json"):
+        order = load_json(str(file))
+        if (order.get("save_id"), order.get("synthetic")) == (who["save_id"], who["synthetic"]):
+            found |= {s["source"] for s in order.get("steps") or []
+                      if s["expect"]["kind"] in kinds and (s["state"] != "pending" or s.get("was_sent"))}
+    return found
+
+
+def demolished_lines(plan: dict[str, Any], phase: int) -> list[list[Point]]:
+    """到第 phase 期为止要拆掉的现状道路线形。"""
+    return [_polyline(_segment_path(seg)) for item in plan.get("roadworks") or []
+            if item["action"] == "demolish" and item.get("net", "road") == "road" and item["phase"] <= phase
+            for seg in item["segments"]]
+
+
+def after_roadworks(plan: dict[str, Any], roads: list[dict[str, Any]], phase: int | None = None,
+                    net: str = "road") -> list[dict[str, Any]]:
+    """快照里的现有道路（或轨道）按 roadworks 改过以后的样子；给了 phase 只改到那一期。"""
+    works = [w for w in plan.get("roadworks") or [] if w.get("net", "road") == net and (phase is None or w["phase"] <= phase)]
+    if not works:
+        return roads
+    changed: dict[int, dict[str, Any] | None] = {}
+    for item in works:
+        for seg in item["segments"]:
+            expect = roadwork_expect(item, seg)
+            for road, sign in roadwork_state(expect, roads)[2]:
+                if item["action"] == "demolish":
+                    changed[id(road)] = None
+                    continue
+                after = {**road, "prefab": item["prefab"]}
+                if sign < 0 and direction_matters(seg["prefab"], item["prefab"]):
+                    for a, b in (("start", "end"), ("startNode", "endNode")):
+                        if a in road and b in road:
+                            after[a], after[b] = road[b], road[a]
+                    c = road.get("controls")
+                    if c and len(c) == 6:
+                        after["controls"] = [*c[3:], *c[:3]]
+                changed[id(road)] = after
+    return [new for road in roads if (new := changed.get(id(road), road)) is not None]
+
+
+def _snapshot_after(plan: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
+    if not plan.get("roadworks"):
+        return snapshot
+    out = dict(snapshot)
+    for block, net in (("road_graph", "road"), (sc.RAIL_GRAPH_BLOCK, "track")):
+        graph = snapshot.get(block)
+        if isinstance(graph, dict) and isinstance(graph.get("roads"), list):
+            out[block] = {**graph, "roads": after_roadworks(plan, [r for r in graph["roads"] if isinstance(r, dict)], net=net)}
+    return out
+
+
+def _road_rank(prefab: Any) -> str:
+    return "expressway" if _is_expressway(prefab) else norm_class(prefab)
+
+
+def _is_major(item: dict[str, Any]) -> bool:
+    """这条改建是否动到快速路或主干路（原来是，或改成是）。"""
+    names = [seg["prefab"] for seg in item["segments"]] + ([item["prefab"]] if item["action"] == "replace" else [])
+    return item.get("net") != "track" and any(_road_rank(name) in T0_CLASSES for name in names)
+
+
+def t0_items(plan: dict[str, Any]) -> list[tuple[str, int]]:
+    """须市长逐条点名并附新旧对比图的条目：(编号, 分期)。
+
+    拆除、改建快速路和主干路（改前或改后是这两级，含翻向和拓宽），以及要拆楼的退区。
+    """
+    out = [(item["id"], item["phase"]) for item in plan.get("roadworks") or [] if _is_major(item)]
+    return out + [(item["id"], item["phase"]) for item in plan.get("dezones") or [] if item.get("demolish")]
+
+
+def _t0_record(plan: dict[str, Any], named: list[str], images: dict[str, list[str]],
+               earlier: dict[str, Any]) -> dict[str, Any]:
+    """批准记录里的 T0 点名和对比图指纹；方案没有 T0 条目时不写这两项。"""
+    wanted = {item for item, _ in t0_items(plan)}
+    if unknown := sorted({*named, *images} - wanted):
+        raise ValueError(f"UNKNOWN_T0: {'、'.join(unknown)} 不是本方案的 T0 条目")
+    if not wanted:
+        return {}
+    if odd := [file for files in images.values() for file in files if Path(file).suffix.lower() not in COMPARE_SUFFIXES]:
+        raise ValueError(f"COMPARE_MISSING: 对比图须是 png 或 jpg，不收 {'、'.join(odd)}")
+    shas = {item: [hashlib.sha256(Path(file).read_bytes()).hexdigest() for file in files] for item, files in images.items()}
+    compare = {**(earlier.get("compare") or {}), **shas}
+    if bare := [item for item in named if not _two_images(compare, item)]:
+        raise ValueError(f"COMPARE_MISSING: {'、'.join(bare)} 须用 --compare 附新旧两张对比图（同一编号写两次）")
+    return {"t0": sorted({*(earlier.get("t0") or []), *named}), "compare": compare}
+
+
+def _two_images(compare: dict[str, Any], item: str) -> bool:
+    """这一条有没有两张不同的图（新、旧）。"""
+    return isinstance(compare.get(item), list) and len(set(compare[item])) >= 2
+
+
+def _presses(plan: dict[str, Any], piece: Piece, line: list[Point], prefab: str) -> bool:
+    """新路段是否顺着现状线叠上去（不先拆就铺不下）。横穿和首尾相接的不算。"""
+    reach = _half_width(plan, piece.prefab) + _half_width(plan, prefab) - ROAD_PRESS_TOLERANCE_M
+    hits, points = 0, piece.points
+    for p, f in _samples(points, 4.0):
+        gap, at = _nearest(line, p)
+        if gap < reach and 0.001 < at < 0.999 and abs(piece.elevation(f)) < LEVEL_GAP_M and _aligned(line, points, at, f):
+            hits += 1
+    return hits >= 3
+
+
+def _roadwork_steps(plan: dict[str, Any], item: dict[str, Any], order: list[Piece]) -> list[tuple[float, dict[str, Any]]]:
+    """一段现状路一步；换型在前，拆除在后。同期新路叠在待拆段上的，那一段提到最前面拆。"""
+    replacing, out = item["action"] == "replace", []
+    for i, seg in enumerate(item["segments"], 1):
+        rank, route = R_WIDEN, "/build/net/replace" if item.get("net") == "track" else "/build/road/replace"
+        if not replacing:
+            line = _polyline(_segment_path(seg))
+            first = any(piece.net == "road" and _presses(plan, piece, line, seg["prefab"]) for piece in order)
+            rank, route = R_DEMOLISH_FIRST if first else R_WIDEN + 0.3, "/build/demolish"
+        out.append((rank, {"op_id": item["id"] if i == 1 else f"{item['id']}#{i}", "source": item["id"], "route": route,
+                           "params": {"prefab": item["prefab"]} if replacing else {}, "expect": roadwork_expect(item, seg),
+                           "resolve": {"kind": "cover"}}))
+    return out
+
+
+def upgrade_prefabs(plan: dict[str, Any], seg: dict[str, Any], phase: int | None) -> list[str]:
+    """现状段升级时现场可能的预制件名：原样，或叠在它上面的换型目标。"""
+    line = _polyline(_segment_path(seg))
+    found = [seg["prefab"]]
+    for item in plan.get("roadworks") or []:
+        if item["action"] == "replace" and (phase is None or item["phase"] <= phase) \
+                and any(runs_into(line, _polyline(_segment_path(other))) for other in item["segments"]):
+            found.append(item["prefab"])
+    return found
+
+
+def _upgrade_steps(plan: dict[str, Any], item: dict[str, Any], pieces: list[Piece]) -> list[dict[str, Any]]:
+    """每段路一步。新增的四种另出步骤：桥不支持时只有它们做不了。"""
+    if item.get("links"):  # 新路端点可能被游戏吸到几米外，认路时两端按吸附距离放宽
+        targets = [(p.path, [p.prefab, *p.alt], {"loose": True}) for p in pieces if p.source in item["links"]]
+    else:
+        targets = [(_segment_path(seg), upgrade_prefabs(plan, seg, item["phase"]), _level_of(seg)) for seg in item["segments"]]
+    side, out = item.get("side", "both"), []
+    for group in (UPGRADE_NAMES, UPGRADE_NAMES_NEW):
+        names = [name for name in item["upgrades"] if name in group]
+        for path, prefabs, extra in targets if names else []:
+            a, control, b = path
+            corners = [] if control is None else control if isinstance(control[0], tuple) else [control]
+            expect = {"kind": "upgrade", "path": [[_r(p[0]), _r(p[1])] for p in (a, *corners, b)], "prefabs": prefabs,
+                      "upgrades": names, "side": side, **extra}
+            out.append({"op_id": f"{item['id']}#{len(out) + 1}" if out else item["id"], "source": item["id"],
+                        "route": "/build/upgrade", "params": {"upgrades": ",".join(names), "side": side}, "expect": expect,
+                        "resolve": {"kind": "cover"}})
+    return out
+
+
+def _outside_linked(roads: list[dict[str, Any]], pieces: list[Piece], outside: list[dict[str, Any]]) -> set[int]:
+    """这些现有道路和新路里，接得到外部连接的现有道路（按对象认）。只看连通，不分方向和高低。"""
+    groups = _Groups()
+    present, planned = _Nearby(), _Nearby()
+    for k, road in enumerate(roads):
+        present.add(k, _road_points(road))
+        groups.join(("road", k), ("node", road.get("startNode")))
+        groups.join(("road", k), ("node", road.get("endNode")))
+    for i, piece in enumerate(pieces):
+        planned.add(i, piece.points)
+    for i, piece in enumerate(pieces):
+        for end in (piece.path[0], piece.path[2]):
+            for k, _ in present.at(end):
+                groups.join(("piece", i), ("road", k))
+            for j, _ in planned.at(end):
+                groups.join(("piece", i), ("piece", j))
+    for k, road in enumerate(roads):
+        points = _road_points(road)
+        for end in (points[0], points[-1]):
+            for i, _ in planned.at(end):
+                groups.join(("road", k), ("piece", i))
+    for item in outside:
+        if "Road" in (item.get("types") or []):
+            node, at = item.get("node"), item["position"]
+            groups.join("outside", ("node", node["index"]) if node else ("gate", at["x"], at["z"]))
+            for k, _ in present.at((at["x"], at["z"])):
+                groups.join("outside", ("road", k))
+    top = groups.find("outside")
+    return {id(road) for k, road in enumerate(roads) if groups.find(("road", k)) == top}
+
+
+def _buildings(snapshot: dict[str, Any]) -> list[tuple[dict[str, Any], Box]]:
+    """现有建筑和它的占地框；缺占地尺寸的按中心点量。"""
+    block, out = snapshot.get("buildings"), []
+    for item in (block.get("buildings") or []) if isinstance(block, dict) else []:
+        at = item.get("position") or {}
+        if _is_num(at.get("x")) and _is_num(at.get("z")):
+            lot = item.get("lotMeters") or {}
+            wide, deep = lot.get("width"), lot.get("depth")
+            wide, deep = (wide, deep) if _is_num(wide) and _is_num(deep) else (0.0, 0.0)
+            out.append((item, _box((at["x"], at["z"]), float(item.get("facingDegrees") or 0), wide, deep)))
+    return out
+
+
+def _box_gap(box: Box, points: list[Point]) -> float:
+    return min(_segment_gap(box, a, b) for a, b in zip(points, points[1:]))
+
+
+def _check_roadworks(plan: dict[str, Any], pieces: list[Piece], snapshot: dict[str, Any], phase: int | None,
+                     reworked: frozenset[str] | set[str], report: _Report) -> None:
+    works = sorted(plan.get("roadworks") or [], key=lambda w: w["phase"])
+    if not works:
+        return
+    found = {"road": _existing_roads(snapshot), "track": _existing_tracks(snapshot)}
+    left_hand = city_facts.sections(snapshot).get("settings", {}).get("leftHandTraffic") is True
+    stops = [(s["position"]["x"], s["position"]["z"]) for s in (snapshot.get("transit_stops") or {}).get("stops") or []
+             if s.get("type") in ("bus", "tram", "taxi") and not s.get("outsideConnection")]
+    lines: list[tuple[str, list[Point], list[float] | None, set[int]]] = []
+    major: dict[int, list[str]] = defaultdict(list)
+    # 快照里已经建成的方案路段：它们是现场的路，不是“还要铺在待拆段上”的新路。
+    terrain = _usable_terrain(snapshot)
+    built = _built(pieces, "road", found["road"] or [], terrain)
+    for item in works:
+        name, no, net = item["id"], item["phase"], item.get("net", "road")
+        bad = _judge(report, phase, no)
+        finished = name in reworked or phase is not None and no < phase
+        roads = found[net]
+        if roads is None:
+            field = "road_graph.roads" if net == "road" else f"{sc.RAIL_GRAPH_BLOCK}.roads"
+            report.error("DATA_MISSING", f"快照缺 {field}，无法核对 {name}", [name], no, field=f"snapshot.{field}")
+            continue
+        if left_hand and item.get("prefab") in ASYM:
+            bad("WIDEN_LEFT_HAND", f"{name} 换成不对称道路；本城是左侧通行，不支持", [name], no)
+        if _is_major(item):
+            major[no].append(name)
+        unpaired: set[str] = set()  # 铺在拆除线上、却没写进 with 的本期新路
+        for i, seg in enumerate(item["segments"], 1):
+            label = f"{name} 第 {i} 段（{seg['prefab']} {seg['from']}→{seg['to']}）"
+            line = _polyline(_segment_path(seg))
+            state, done, todo = roadwork_state(roadwork_expect(item, seg), roads)
+            mine = {id(road) for road, _ in (*done, *todo)}
+            if clash := next((other for other, theirs, y, taken in lines if other != name
+                              and (mine & taken or runs_into(line, theirs) and not _stacked(seg.get("y"), y))), None):
+                bad("ROADWORK_CONFLICT", f"{label} 与 {clash} 改的是同一段路", [name, clash], no)
+            lines.append((name, line, seg.get("y"), mine))
+            # 同线位的同名新路：回读分不出哪条是旧路，除非 segments 写了 y 且新路在另一层。
+            # 更早分期贴地铺的那一条就是这段路本身（先建后改），不算。
+            names = {seg["prefab"].casefold(), *([item["prefab"].casefold()] if item["action"] == "replace" else [])}
+            if twins := sorted({p.source for p in pieces if p.net == net and names & {x.casefold() for x in p.prefabs}
+                                and (p.phase >= no or max(abs(p.e1), abs(p.e2)) >= LEVEL_GAP_M) and runs_into(line, p.points)
+                                and not _off_level(terrain, p, seg, line)}):
+                bad("ROADWORK_CONFLICT", f"{label} 的线位上另有同名新路 {'、'.join(twins[:6])}，认不出哪条是旧路；新路换一种预制件。"
+                    f"新旧不在同一层的，segments 写 y（两端高程，segments 命令会带上），且新路每一节至少一端与旧路上下差 {DECK_APART_M:.0f} m 以上",
+                    [name, *twins[:6]], no)
+            old = seg["prefab"]
+            if item["action"] == "replace" and (_is_oneway(old) or _is_ramp(old) or old in ASYM) \
+                    and direction_matters(old, item["prefab"]) and any(sign < 0 for _, sign in todo):
+                report.warn("ROADWORK_REVERSES", f"{label} 的 from→to 与现状行车方向相反，换完会翻向", [name], no)
+            hit = [road for road, _ in (*done, *todo)]
+            if any(road.get("partOfBuilding") for road in hit):
+                bad("ROADWORK_OWNED", f"{label} 属于建筑或立交，桥不让单独改", [name], no)
+            points = [_road_points(road) for road in hit]
+            if any(runs_into(a, b) for k, a in enumerate(points) for b in points[k + 1:]):
+                bad("ROADWORK_AMBIGUOUS", f"{label} 在快照里叠着两段路，认不出改哪一段；补上 controls 或换个取法，"
+                                          "上下两层的补 y（segments 命令会带上）", [name], no)
+            elif not finished:
+                if item["action"] == "replace" and seg["prefab"] == item["prefab"] and state == "built":
+                    bad("ROADWORK_SAME", f"{label} 的预制件和方向都没变；翻向要把 from、to 对调", [name], no)
+                elif state == "deviated" or item["action"] == "demolish" and state in ("built", "partial"):
+                    bad("ROADWORK_NOT_FOUND", f"{label} 在快照里找不到整段对得上的路", [name], no)
+            if net == "road" and _road_rank(seg["prefab"]) in T0_CLASSES and not seg.get("native") \
+                    and any(road.get("native") for road, _ in todo):
+                bad("ROADWORK_NATIVE_UNMARKED", f"{label} 是地图自带的快速路或主干路，segments 里须写 native: true", [name], no)
+            demolishing = item["action"] == "demolish"
+            stopless = demolishing or _is_expressway(item["prefab"]) or "pedestrian" in item["prefab"].casefold()
+            if stopless and any(_nearest(_road_points(road), p)[0] <= STOP_ON_ROAD_M for road, _ in todo for p in stops):
+                bad("ROADWORK_HAS_STOP", f"{label} 上有现状公交站；先改线撤站，否则"
+                    f"{'拆后' if demolishing else '换成 ' + item['prefab'] + ' 后'}线路丢站", [name], no)
+            if demolishing:
+                unpaired |= {p.source for p in pieces
+                             if p.net == net and p.phase == no and p.source not in (item.get("with") or [])
+                             and (runs_into(line, p.points) or net == "road" and _presses(plan, p, line, seg["prefab"]))}
+                for k, piece in enumerate(pieces):
+                    if k not in built and piece.net == "road" and piece.phase < no and _presses(plan, piece, line, seg["prefab"]):
+                        _judge(report, phase, piece.phase)(
+                            "DEPENDS_ON_LATER_PHASE", f"第 {piece.phase} 期的 {piece.source} 压在第 {no} 期才拆的 {name} 上",
+                            [piece.source, name], piece.phase)
+                        break
+        for widen in plan.get("widens") or []:
+            for seg in item["segments"]:
+                line = _polyline(_segment_path(seg))
+                for end, way in ((line[0], _heading(line, 0.0)), (line[-1], _heading(line, 1.0))):
+                    out = way if end == line[0] else (-way[0], -way[1])
+                    if dist(_xz(widen["at"]), end) <= SNAP_M and _off(_bearing(out), float(widen["bearing"])) <= APPROACH_DEG:
+                        bad("ROADWORK_CONFLICT", f"{name} 改的路段又被 {widen['id']} 加宽", [name, widen["id"]], no)
+        if unpaired:
+            bad("ROADWORK_WITH_MISSING", f"{name} 拆掉后原线位上铺 {'、'.join(sorted(unpaired)[:8])}，须写进 {name}.with"
+                                         "（成组，只做一半不放开模拟）", [name, *sorted(unpaired)[:8]], no)
+    for no, names in major.items():
+        if len(set(names)) > 1:
+            _judge(report, phase, no)("ROADWORK_ONE_AT_A_TIME",
+                                      f"第 {no} 期有 {len(set(names))} 处快速路或主干路改建；改建立交和主干路一次一座", names, no)
+    if found["road"] is not None:
+        _check_torn_down(plan, pieces, built, snapshot, found["road"], phase, report)
+        _check_replaced_width(plan, snapshot, works, phase, report)
+
+
+def _check_torn_down(plan: dict[str, Any], pieces: list[Piece], twins: dict[int, set[int]], snapshot: dict[str, Any],
+                     roads: list[dict[str, Any]], phase: int | None, report: _Report) -> None:
+    """拆路以后：原来接得到外部连接的路不能断，建筑不能没了唯一挨着的路。按每个拆路的分期分别看。"""
+    works = [w for w in plan.get("roadworks") or [] if w["action"] == "demolish" and w.get("net", "road") == "road"]
+    if not works:
+        return
+    outside = (snapshot.get("outside_connections") or {}).get("items") or []
+    before = _outside_linked(roads, [], outside)
+    facts = _fact_widths(snapshot)
+
+    def half(prefab: Any) -> float:
+        return (_road_width(plan, facts, str(prefab)) or 2 * CELL_M) / 2
+
+    gone: set[int] = set()
+    buildings = _buildings(snapshot)
+    for no in sorted({w["phase"] for w in works}):
+        names = [w["id"] for w in works if w["phase"] == no]
+        newly = {id(road): road for item in works if item["phase"] == no for seg in item["segments"]
+                 for road, _ in roadwork_state(roadwork_expect(item, seg), roads)[2]}
+        gone |= set(newly)
+        left = [road for road in roads if id(road) not in gone]
+        # 已建成、本身又被拆掉的方案路段不能再当作替代的路。
+        built = [p for k, p in enumerate(pieces) if p.net == "road" and p.phase <= no
+                 and not (k in twins and all(id(roads[j]) in gone for j in twins[k]))]
+        removed = [(_road_points(r), half(r.get("prefab")) + ROAD_ACCESS_M) for r in newly.values()]
+
+        def harm(extra: list[Piece]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+            """只靠 extra 这些新路接替时：(和外部连接断开的路, 没有挨着的路的建筑)。"""
+            after = _outside_linked(left, extra, outside)
+            lost = [road for road in left if id(road) in before and id(road) not in after]
+            nearby, lines, reach = _Nearby(), {}, {}
+            for key, points, width in [*((("road", k), _road_points(r), half(r.get("prefab"))) for k, r in enumerate(left)),
+                                       *((("piece", i), p.points, half(p.prefab)) for i, p in enumerate(extra))]:
+                nearby.add(key, points)
+                lines[key], reach[key] = points, width + ROAD_ACCESS_M
+            widest = max(reach.values(), default=0.0)
+            stranded = []
+            for item, box in buildings:
+                if not any(not _boxes_apart(points, [box[0]], limit + math.hypot(box[2], box[3]))
+                           and _box_gap(box, points) <= limit for points, limit in removed):
+                    continue
+                around = nearby.within(box[0], math.hypot(box[2], box[3]) + widest)
+                if not any(_box_gap(box, lines[key]) <= reach[key] for key, *_ in around):
+                    stranded.append(item)
+            return lost, stranded
+
+        bad = _judge(report, phase, no)
+        lost, stranded = harm(built)
+        if lost:
+            at = _along(_road_points(lost[0]), 0.5)
+            bad("ROADWORK_DISCONNECTS", f"拆掉 {'、'.join(names)} 后有 {len(lost)} 段路与外部连接断开，如 {lost[0].get('prefab')}"
+                                        f"（{at[0]:.0f}, {at[1]:.0f}）；同期补上连通的新路", names, no, count=len(lost))
+        listed = {ref for w in works if w["phase"] == no for ref in w.get("with") or []}
+        paired = [p for p in built if p.phase < no or p.source in listed]
+        if len(paired) < len(built):  # 靠本期新路接替的，这些路须写进 with
+            worse = [{id(x) for x in after} - {id(x) for x in now} for after, now in zip(harm(paired), (lost, stranded))]
+            if any(worse):
+                extra = sorted({p.source for p in built if p.phase == no and p.source not in listed})
+                bad("ROADWORK_WITH_MISSING", f"拆掉 {'、'.join(names)} 后要靠本期新路接替，with 里列的不够；"
+                                             f"把接替的新路写进 with，可选 {'、'.join(extra[:8])}", names, no)
+        for public in (True, False):
+            rows = [b for b in stranded if (b.get("kind") not in ("residential", "commercial", "industrial", "office")) == public]
+            if rows:
+                text = "、".join(f"{b.get('prefab')}({b['position']['x']:.0f}, {b['position']['z']:.0f})" for b in rows[:4])
+                (bad if public else report.warn)(
+                    "ROADWORK_STRANDS_BUILDINGS", f"拆掉 {'、'.join(names)} 后 {len(rows)} 座{'公共设施' if public else '自长建筑'}"
+                    f"没有挨着的路了：{text}", names, no, count=len(rows))
+
+
+def _check_replaced_width(plan: dict[str, Any], snapshot: dict[str, Any], works: list[dict[str, Any]], phase: int | None,
+                          report: _Report) -> None:
+    """换成更宽的路会压到两旁的现有建筑：合并成一条，写清栋数，市长批准时看得见。"""
+    facts = _fact_widths(snapshot)
+    buildings, pressed, names, unknown = _buildings(snapshot), {}, [], []
+    for item in works:
+        if item["action"] != "replace" or item.get("net") == "track" or phase is not None and item["phase"] < phase:
+            continue
+        new = _road_width(plan, facts, item["prefab"])
+        for seg in item["segments"]:
+            old = _road_width(plan, facts, seg["prefab"])
+            if new is None or old is None:
+                unknown.append(item["id"])
+                break
+            if new <= old:
+                continue
+            line = _polyline(_segment_path(seg))
+            for building, box in buildings:
+                if not _boxes_apart(line, [box[0]], new / 2 + math.hypot(box[2], box[3])) \
+                        and _box_gap(box, line) < new / 2 - ROAD_PRESS_TOLERANCE_M:
+                    pressed[id(building)] = building
+                    names.append(item["id"])
+    if pressed:
+        critical = sum(_is_critical(b.get("prefab")) for b in pressed.values())
+        ids = list(dict.fromkeys(names))
+        report.warn("ROADWORK_PRESSES_BUILDINGS",
+                    f"{'、'.join(ids)} 拓宽会压到现有建筑 {len(pressed)} 座" + (f"（其中关键设施 {critical} 座）" if critical else "")
+                    + "；普通建筑随改建拆除、不用还回去，关键设施拆了须重放，遗迹地标不许拆", ids, phase, count=len(pressed))
+    if unknown:
+        report.warn("ROADWORK_WIDTH_UNKNOWN", f"{'、'.join(dict.fromkeys(unknown))} 缺路宽数据，没法数两旁会压到几座建筑",
+                    list(dict.fromkeys(unknown)), phase)
+
+
+def _check_upgrades(plan: dict[str, Any], pieces: list[Piece], snapshot: dict[str, Any], phase: int | None,
+                    report: _Report) -> None:
+    """现装桥的升级是覆盖写：整段路的升级、禁转和斑马线一起重写，所以按覆盖写来查次序和重叠。"""
+    if "upgrades" not in plan:
+        return
+    roads = _existing_roads(snapshot) or []
+    entries: list[tuple[str, int, list[tuple[list[Point], list[float] | None]], set[int]]] = []
+    for item in sorted(plan["upgrades"], key=lambda u: u["phase"]):
+        name, no = item["id"], item["phase"]
+        bad = _judge(report, phase, no)
+        taken: set[int] = set()  # 认到的现状路：两条升级认到同一段就是重叠
+        if item.get("links"):
+            spans = [(p.points, None) for p in pieces if p.source in item["links"]]
+        else:
+            spans = []
+            for seg in item["segments"]:
+                line, y = _polyline(_segment_path(seg)), seg.get("y")
+                names = {p.casefold() for p in upgrade_prefabs(plan, seg, None)}
+                hits = [(road, points) for road in roads if str(road.get("prefab")).casefold() in names
+                        and road_along(line, points := _road_points(road), level_with(y, road))]
+                taken |= {id(road) for road, _ in hits}
+                found = [points for _, points in hits]
+                if not (found and covers_line(line, found)) and not (phase is not None and no < phase):
+                    bad("BAD_FIELD", f"{name}.segments 的 {seg['prefab']} {seg['from']}→{seg['to']} 在快照里找不到", [name], no)
+                if any(runs_into(line, _polyline(_segment_path(torn))) and not _stacked(y, torn.get("y"))
+                       for work in plan.get("roadworks") or []
+                       if work["action"] == "demolish" and work.get("net", "road") == "road" and work["phase"] <= no
+                       for torn in work["segments"]):
+                    bad("BAD_FIELD", f"{name} 升级的路段到第 {no} 期已经拆掉", [name], no)
+                spans.append((line, y))
+        if clash := next((other for other, _, theirs, held in entries if taken & held
+                          or any(runs_into(a, b) and not _stacked(y, z) for a, y in spans for b, z in theirs)), None):
+            bad("UPGRADE_OVERLAP", f"{name} 与 {clash} 升级同一段路；现装桥覆盖写，后一条会抹掉前一条，合成一条", [name, clash], no)
+        entries.append((name, no, spans, taken))
+        lines = [line for line, _ in spans]
+        ends = [end for line in lines for end in (line[0], line[-1])]
+        redone = [_xz(j["at"]) for j in plan.get("junctions") or [] if j["phase"] == no and j.get("approaches")]
+        for junction in plan.get("junctions") or []:
+            at = _xz(junction["at"])
+            if junction["phase"] < no and junction.get("approaches") and any(dist(at, end) <= SNAP_M for end in ends) \
+                    and not any(dist(at, other) <= SNAP_M for other in redone):
+                bad("UPGRADE_AFTER_JUNCTION", f"{name} 会抹掉 {junction['id']} 在第 {junction['phase']} 期设的禁转和斑马线；"
+                                              "本期补一条同一路口的 junctions 重设", [name, junction["id"]], no)
+        for work in plan.get("roadworks") or []:
+            if work["action"] == "replace" and work["phase"] > no and any(
+                    runs_into(line, _polyline(_segment_path(seg))) for line in lines for seg in work["segments"]):
+                report.warn("UPGRADE_BEFORE_REPLACE", f"{name} 升级的路段在第 {work['phase']} 期被 {work['id']} 换型，"
+                                                      "升级可能保不住", [name, work["id"]], no)
+    if newer := [u["id"] for u in plan["upgrades"] if set(u["upgrades"]) & set(UPGRADE_NAMES_NEW)]:
+        report.warn("UPGRADE_NEEDS_BRIDGE", f"{'、'.join(newer)} 含 {'、'.join(UPGRADE_NAMES_NEW)}，"
+                                            "现装桥不支持，施工时记下不做", newer)
+    quiet = {ref for u in plan["upgrades"] if "soundBarrier" in u["upgrades"] for ref in u.get("links") or []}
+    homes = [_rect(z["rect"]) for z in plan.get("zones") or [] if "residential" in str(z["zone"]).lower()]
+    loud = []
+    for piece in pieces:
+        if piece.net != "road" or piece.road_class != "expressway" or piece.source in quiet \
+                or phase is not None and piece.phase < phase:
+            continue
+        for x0, z0, x1, z1 in homes:
+            box = ((x0 + x1) / 2, (z0 + z1) / 2), (1.0, 0.0), (x1 - x0) / 2, (z1 - z0) / 2
+            if _box_gap(box, piece.points) < NOISE_REACH_M:
+                loud.append(piece.source)
+                break
+    if loud:
+        loud = list(dict.fromkeys(loud))
+        report.warn("NOISE_BARRIER_MISSING", f"快速路 {'、'.join(loud)} {NOISE_REACH_M:.0f} m 内有住宅分区，没有配 soundBarrier",
+                    loud)
+
+
+def existing_segments(snapshot: dict[str, Any], start: Point, end: Point) -> list[dict[str, Any]]:
+    """沿现状路网从 start 走到 end 的最短路段串，朝行进方向排好，直接填进 segments。"""
+    leaving: dict[Any, list[tuple[Any, dict[str, Any], bool]]] = defaultdict(list)
+    places: dict[Any, Point] = {}
+    for road in _existing_roads(snapshot) or []:
+        points = _road_points(road)
+        a, b = road["startNode"], road["endNode"]
+        places[a], places[b] = points[0], points[-1]
+        leaving[a].append((b, road, False))
+        leaving[b].append((a, road, True))
+    if not places:
+        raise ValueError("DATA_MISSING: 快照缺 road_graph.roads")
+    first, last = (min(places, key=lambda n: dist(places[n], p)) for p in (start, end))
+    queue, seen, order = [(0.0, 0, first, [])], set(), 0
+    while queue:
+        cost, _, node, path = heapq.heappop(queue)
+        if node == last:
+            break
+        if node in seen:
+            continue
+        seen.add(node)
+        for other, road, back in leaving[node]:
+            order += 1
+            heapq.heappush(queue, (cost + polyline_length(_road_points(road)), order, other, [*path, (road, back)]))
+    else:
+        path = []
+    if not path:
+        raise ValueError("NOT_FOUND: 这两点之间沿现状道路走不通")
+    if against := [road["prefab"] for road, back in path if back and (_is_oneway(road["prefab"]) or _is_ramp(road["prefab"]))]:
+        raise ValueError(f"ONEWAY_REVERSED: --from 到 --to 逆着单行方向（{against[0]} 等 {len(against)} 段）；对调 --from、--to "
+                         "再取，要翻向再把各段的 from、to 对调；两个方向混着的分开取")
+    out = []
+    for road, back in path:
+        a, b = (road["end"], road["start"]) if back else (road["start"], road["end"])
+        seg = {"prefab": road["prefab"], "from": [_r(a["x"]), _r(a["z"])], "to": [_r(b["x"]), _r(b["z"])]}
+        if c := road.get("controls"):
+            corners = [[_r(c[0]), _r(c[2])], [_r(c[3]), _r(c[5])]]
+            seg["controls"] = corners[::-1] if back else corners
+        if _is_num(a.get("y")) and _is_num(b.get("y")):
+            seg["y"] = [_r(a["y"]), _r(b["y"])]
+        if road.get("native"):
+            seg["native"] = True
+        out.append(seg)
+    return out
+
+
 def built_items(plan: dict[str, Any], snapshot: dict[str, Any]) -> set[str]:
     """快照里已经对得上现状路、轨道或建筑的方案条目编号（零散工单建的没有按期工单文件，只能这样认）。"""
     pieces, carried = _network(plan)
@@ -4811,15 +5932,92 @@ def built_items(plan: dict[str, Any], snapshot: dict[str, Any]) -> set[str]:
     lots = extraction_lots(plan)
     view = {**plan, "facilities": [*plan.get("facilities", []), *lots]} if lots else plan
     placed = _check_prefab_data(view, pieces, _roads_by_id(plan, carried), _Report())
+    for item in plan.get("roadworks") or []:
+        roads = _existing_tracks(snapshot) if item.get("net") == "track" else _existing_roads(snapshot)
+        if roads is not None and all(roadwork_state(roadwork_expect(item, seg), roads)[0] == "built" for seg in item["segments"]):
+            found.add(item["id"])
     return found | set(_standing(view, placed, snapshot)[0]) | _built_extractions(plan, placed, snapshot)
 
 
-def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None = None) -> dict[str, Any]:
+def _check_routes(plan: dict[str, Any], snapshot: dict[str, Any], report: _Report) -> None:
+    """外部连接站点在不在，以及现装桥建不了的线路。"""
+    listed = (snapshot.get("outside_connections") or {}).get("items") or []
+    for line in plan.get("transit", []):
+        name, no = line["id"], line["phase"]
+        if line["type"] in ("ship", "ferry") and not line.get("cargo"):
+            report.warn("LINE_NEEDS_BRIDGE", f"{name} 是客运 {line['type']} 线，现装桥建不了（要带 transitShipFerry 能力的桥），"
+                        "施工时会跳过", [name], no)
+        for ref in (r for r in line["stops"] if r.startswith("@")):
+            wanted, at = OUTSIDE_TYPES[line["type"]], outside_point(ref)
+            if not any(wanted in (item.get("types") or []) and dist(at, (item["position"]["x"], item["position"]["z"]))
+                       <= OUTSIDE_MATCH_M for item in listed):
+                report.error("OUTSIDE_NOT_FOUND", f"{name}：快照里 {ref} 处 {OUTSIDE_MATCH_M:.0f} m 内没有 {wanted} 类型的外部连接",
+                             [name], no)
+
+
+def same_building(entry: dict[str, Any], building: dict[str, Any]) -> bool:
+    """dezones.demolish 里的一条说的是不是快照里这座建筑：预制件同名、位置差不超过 1 m。"""
+    at = building["position"]
+    return (entry["prefab"].casefold() == str(building.get("prefab")).casefold()
+            and dist(_xz(entry["at"]), (at["x"], at["z"])) <= 1.0)
+
+
+def _check_dezones(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None,
+                   reworked: frozenset[str] | set[str], report: _Report) -> None:
+    dezones = plan.get("dezones") or []
+    block = snapshot.get("buildings")
+    listed_known = isinstance(block, dict) and isinstance(block.get("buildings"), list)
+    buildings = _buildings(snapshot) if dezones else []
+
+
+    for i, item in enumerate(dezones):
+        name, no, rect = item["id"], item["phase"], _rect(item["rect"])
+        x0, z0, x1, z1 = rect
+        bad = _judge(report, phase, no)
+        if (x1 - x0) * (z1 - z0) > DEZONE_MAX_HA * 1e4:
+            bad("DEZONE_TOO_LARGE", f"{name} 有 {(x1 - x0) * (z1 - z0) / 1e4:.1f} ha，一次最多退 {DEZONE_MAX_HA:g} ha；拆成几条",
+                [name], no)
+        for other in dezones[:i]:
+            if other["phase"] == no and _rects_overlap(rect, _rect(other["rect"])):
+                bad("DEZONE_OVERLAP", f"{name} 与同期的 {other['id']} 退区框重叠", [name, other["id"]], no)
+        for zone in plan.get("zones", []):
+            # 连续施工先做各期退区再放地，更早分期还没放的地会盖掉退区结果。给了 phase 时更早分期已经放过。
+            if zone["phase"] < no and (phase is None or zone["phase"] >= phase) and _rects_overlap(rect, _rect(zone["rect"])):
+                bad("DEZONE_OVERLAP", f"{name} 要退的是更早分期 {zone['id']} 还没放的地；直接改 {zone['id']}，或 --phase 到它建成之后",
+                    [name, zone["id"]], no)
+        entries = item.get("demolish") or []
+        if fixed := [e["prefab"] for e in entries if is_protected(e["prefab"])]:
+            report.error("DEMOLISH_PROTECTED", f"{name}.demolish 里有地图自带的遗迹或地标 {'、'.join(fixed)}，拆了还不回去", [name], no)
+        if name in reworked or phase is not None and no < phase:
+            continue  # 已经拆过、退过：框里现在的楼是后长的
+        if not listed_known:
+            report.error("DATA_MISSING", f"快照缺 buildings，无法核对 {name} 框内的建筑", [name], no, field="snapshot.buildings")
+            continue
+        other = [e["prefab"] for e in entries if _is_critical(e["prefab"])
+                 or any(same_building(e, b) and b.get("kind") not in GROWABLE_KINDS for b, _ in buildings)]
+        if other:
+            report.error("DEZONE_NOT_GROWABLE", f"{name}.demolish 只能列长出来的住宅、商业、工业和办公建筑，不能列 {'、'.join(other)}",
+                         [name], no)
+        area = ((x0 + x1) / 2, (z0 + z1) / 2), (1.0, 0.0), (x1 - x0) / 2, (z1 - z0) / 2
+        left = [b for b, box in buildings if b.get("kind") in GROWABLE_KINDS and not is_protected(b.get("prefab"))
+                and _overlaps(box, area) and not any(same_building(e, b) for e in entries)]
+        if left:
+            found = [{"prefab": b.get("prefab"), "at": [b["position"]["x"], b["position"]["z"]]} for b in left]
+            # 更晚分期的框里，城市走着还会长楼和升级；轮到那一期再卡。
+            add = report.warn if phase is not None and no > phase else report.error
+            add("DEZONE_BUILDINGS", f"{name} 框内有 {len(left)} 栋建筑没列进 demolish（{', '.join(str(b['prefab']) for b in found[:3])}"
+                f"{' 等' if len(found) > 3 else ''}）；退区默认只清空地，要拆就列进去（T0），否则缩小框", [name], no, buildings=found)
+
+
+def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None = None,
+             reworked: frozenset[str] | set[str] = frozenset()) -> dict[str, Any]:
     """离线检查总规。返回 {ok, errors[], warnings[], stats}，errors 为空才算通过。
 
     给了 phase 时，更晚分期用到的未购地块只作警告（以后再买），其余检查仍覆盖全部分期。
     不查的事：立交匝道与周边的碰撞、桥墩落点、公交寻路、长出的地块互相重叠，这些由游戏在预演和施工时判定。道路与现有建筑
     只按平面占地查，高架从高楼上方掠过、坡地上的挖填波及不到。
+
+    reworked 是工单里已经发出过的 roadworks、dezones 编号：现场对不上原样是做过了，不算找不到。
     """
     report = _Report()
     report.errors += _format_errors(plan)
@@ -4835,6 +6033,11 @@ def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None =
     pieces, carried = _base_network(plan)
     pieces, widened = _apply_widens(plan, pieces)
     roads = _roads_by_id(plan, carried)
+    _check_roadworks(plan, pieces, snapshot, phase, reworked, report)
+    _check_upgrades(plan, pieces, snapshot, phase, report)
+    _check_routes(plan, snapshot, report)
+    _check_dezones(plan, snapshot, phase, reworked, report)
+    snapshot = _snapshot_after(plan, snapshot)  # 以下净空、接合、平交和压占都在改后的路网上查
     # 开采区的占位建筑并进设施清单参与占地类检查（view、placed）；已经建成的不再查现场。其余检查仍只看方案设施。
     lots = extraction_lots(plan)
     view = {**plan, "facilities": [*plan.get("facilities", []), *lots]} if lots else plan
@@ -4900,6 +6103,7 @@ def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None =
     _check_tia(plan, population if _is_num(population) else None, phase, report)
     _check_reserves(view, pieces, placed, report)
     _check_tiles(view, pieces, placed, snapshot, phase, report)
+    _check_changes(plan, snapshot, phase, report)
     cover = _zone_cover(plan, pieces, existing, built)
     _check_zone_cover(plan, cover, phase, report)
     stats = plan_stats(plan, pieces, cover)
@@ -5273,14 +6477,37 @@ def compare(plans: list[dict[str, Any]], snapshot: dict[str, Any] | None = None)
 _ZONE_KINDS = ("residential", "commercial", "industrial", "office", "mixed")
 
 
-def render_input(plan: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
-    """现状快照叠加方案，转成 render_planning_map.py 的输入。"""
+def render_input(plan: dict[str, Any], snapshot: dict[str, Any], only: str | None = None,
+                 side: str | None = None) -> dict[str, Any]:
+    """现状快照叠加方案，转成 render_planning_map.py 的输入。
+
+    给 only（roadworks 或 dezones 编号）和 side（old、new）时出这一处的对比图：同一范围，old 是现状，new 是改后加配套新路，
+    退区的 new 是清掉以后加本期及以后划的区。
+    """
     errors = _format_errors(plan)
     if errors:
         raise ValueError(f"BAD_PLAN: {errors[0]['message']}")
     ours, theirs = identity_of(plan), identity_of(snapshot)
     if (ours["save_id"], ours["synthetic"]) != (theirs["save_id"], theirs["synthetic"]):
         raise ValueError("IDENTITY_MISMATCH: 方案与快照不属于同一个存档")
+    work, cleared, label = None, None, "拟建／未施工"
+    if only is None:
+        snapshot = _snapshot_after(plan, snapshot)  # 拟建图上要拆的路不再画
+    else:
+        work = next((w for w in plan.get("roadworks") or [] if w["id"] == only), None)
+        cleared = next((d for d in plan.get("dezones") or [] if d["id"] == only), None)
+        if work is None and cleared is None or side not in ("old", "new"):
+            raise ValueError("UNKNOWN_REF: --only 须是 roadworks 或 dezones 编号，--side 须是 old 或 new")
+        label = f"{only} {'现状' if side == 'old' else '改后（未施工）'}"
+        links, zones = set(), []
+        if side == "new" and work is not None:
+            links = set(work.get("with") or [])
+            snapshot = _snapshot_after({**plan, "roadworks": [work]}, snapshot)
+        elif side == "new":
+            zones = [z for z in plan.get("zones", []) if z["phase"] >= cleared["phase"]
+                     and _rects_overlap(_rect(z["rect"]), _rect(cleared["rect"]))]
+        plan = {**plan, "links": [link for link in plan.get("links", []) if link["id"] in links],
+                **{name: [] for name in ("grids", "facilities", "transit", "reserves", "widens")}, "zones": zones}
     view = sc.render_view(snapshot)
     pieces, carried = _network(plan)
     roads = _roads_by_id(plan, carried)
@@ -5290,7 +6517,7 @@ def render_input(plan: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, An
     transit = view.get("transit") or {}
     lines = [{"type": "rail", "points": p.points} for p in pieces if p.net == "track"]
     lines += [{"type": "rail" if t["type"] == "train" else t["type"], "name": t.get("name") or t["id"],
-               "points": [sites[ref].at for ref in t["stops"]]} for t in plan.get("transit", [])]
+               "points": [outside_point(ref) or sites[ref].at for ref in t["stops"]]} for t in plan.get("transit", [])]
     zones, notes = [], []
     for z in plan.get("zones", []):
         x0, z0, x1, z1 = _rect(z["rect"])
@@ -5306,23 +6533,55 @@ def render_input(plan: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, An
               for f in plan.get("facilities", []) if f["place"] != "stop"]
     everything = [p for piece in pieces for p in piece.points] + [s.at for s in sites.values()] \
         + [_xz(p) for z in zones for p in z["polygon"]]
+    if work is not None:
+        lines = [_polyline(_segment_path(seg)) for seg in work["segments"]]
+        everything = [p for line in lines for p in line]  # 两张图按同一组现状线取范围
+        verb = "拆" if work["action"] == "demolish" else f"改为 {work['prefab']}"
+        for seg, line in zip(work["segments"], lines):
+            x, z = _along(line, 0.5)
+            notes.append({"x": x, "z": z, "text": f"{only} {seg['prefab']} {verb}"})
+        lines = []
+    elif cleared is not None:
+        x0, z0, x1, z1 = _rect(cleared["rect"])
+        everything = [(x0, z0), (x1, z1)]  # 两张图按退区框取范围
+        zones.append({"kind": "other", "polygon": [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]})
+        listed = cleared.get("demolish") or []
+        note = f"{only} 退区后" if side == "new" else f"{only} 现状，拆 {len(listed)} 栋" if listed else f"{only} 现状，只清空地"
+        notes.append({"x": (x0 + x1) / 2, "z": z1 + 24, "text": note})
+        if side == "old":  # 要拆的楼按占地画出来，编号同工单步骤
+            for i, entry in enumerate(listed, 1):
+                at = _xz(entry["at"])
+                box = next((b for item, b in _buildings(snapshot) if dist(at, b[0]) <= 1.0
+                            and str(item.get("prefab")).casefold() == entry["prefab"].casefold()), None)
+                if box:
+                    a, b, c, d = _corners(box)
+                    zones.append({"kind": _ZONE_KINDS[0], "polygon": [list(a), list(b), list(d), list(c)]})
+                notes.append({"x": at[0], "z": at[1], "text": f"拆{i}"})
     frame = None
     if everything:
         x0, z0, x1, z1 = _bbox(everything)
         frame = {"x0": x0 - 200, "z0": z0 - 200, "x1": x1 + 200, "z1": z1 + 200}
+    stops = [*(transit.get("stops") or []), *stops]
+    if only is not None:  # 范围外的站名不会被裁掉，会把对比图撑得很大
+        stops = [s for s in stops if frame["x0"] <= s.get("x", math.inf) <= frame["x1"]
+                 and frame["z0"] <= s.get("z", math.inf) <= frame["z1"]]
     return {
         # 不带 revision：出图脚本据此按参考图处理，驾驶舱不会把拟建图当成现状图。
         "save_id": ours["save_id"], "run_id": ours["run_id"], "synthetic": ours["synthetic"],
-        "city": f"{plan.get('title') or plan['proposal_id']}（拟建／未施工）", "bounds": frame or view.get("bounds"),
+        "city": f"{plan.get('title') or plan['proposal_id']}（{label}）", "bounds": frame or view.get("bounds"),
         "terrain": view.get("terrain") or {}, "roads": [*(view.get("roads") or []), *planned_roads], "zones": zones,
-        "transit": {"lines": [*(transit.get("lines") or []), *lines], "stops": [*(transit.get("stops") or []), *stops]},
+        "transit": {"lines": [*(transit.get("lines") or []), *lines], "stops": stops},
         "annotations": notes,
     }
 
 
 def approve(plan: dict[str, Any], phases: list[int], approved_by: str, evidence: str,
-            previous: dict[str, Any] | None = None) -> dict[str, Any]:
-    """登记市长已作出的批准。方案没变时并入之前批准的分期，变了就只认这一次。"""
+            previous: dict[str, Any] | None = None, t0: list[str] | None = None,
+            compare_files: dict[str, list[str]] | None = None) -> dict[str, Any]:
+    """登记市长已作出的批准。方案没变时并入之前批准的分期，变了就只认这一次。
+
+    t0 是市长点名批的 T0 条目，compare_files 给每一条附新旧对比图，记文件指纹。
+    """
     if not clean_id(approved_by) or not clean_id(evidence):
         raise ValueError("APPROVAL_INCOMPLETE: 须写明批准人和证据（市长原话或记录位置）")
     known = {p["no"] for p in plan["phases"]}
@@ -5332,10 +6591,12 @@ def approve(plan: dict[str, Any], phases: list[int], approved_by: str, evidence:
     record = {"plan_sha256": sha, "phases": sorted(set(phases)), "approved_by": approved_by.strip(),
               "evidence": evidence.strip(), "approved_at": now_iso()}
     earlier = previous or {}
-    kept = earlier.get("phases", []) if earlier.get("plan_sha256") == sha else []
+    same = earlier.get("plan_sha256") == sha
+    kept = earlier.get("phases", []) if same else []
+    named = _t0_record(plan, t0 or [], compare_files or {}, earlier if same else {})
     return {"schema_version": 1, "proposal_id": plan["proposal_id"], "save_id": identity_of(plan)["save_id"],
             "synthetic": identity_of(plan)["synthetic"], **record, "phases": sorted({*kept, *record["phases"]}),
-            "records": [*earlier.get("records", []), record]}
+            "records": [*earlier.get("records", []), {**record, **named}], **named}
 
 
 def check_approval(plan: dict[str, Any], approval: dict[str, Any] | None, phase: int) -> str | None:
@@ -5349,6 +6610,15 @@ def check_approval(plan: dict[str, Any], approval: dict[str, Any] | None, phase:
     phases = approval.get("phases")
     if not isinstance(phases, list) or not _is_int(phase) or phase not in [p for p in phases if _is_int(p)]:
         return f"PHASE_NOT_APPROVED: 第 {phase} 期没有批准"
+    wanted = [item for item, no in t0_items(plan) if no == phase]
+    if wanted:
+        named = approval.get("t0") if isinstance(approval.get("t0"), list) else []
+        if unnamed := [item for item in wanted if item not in named]:
+            return (f"T0_APPROVAL_MISSING: {'、'.join(unnamed)} 拆改快速路、主干路或拆建成区，"
+                    "批准文件须点名（approve --t0）")
+        images = approval.get("compare") if isinstance(approval.get("compare"), dict) else {}
+        if bare := [item for item in wanted if not _two_images(images, item)]:
+            return f"COMPARE_MISSING: {'、'.join(bare)} 缺新旧两张对比图（approve --compare 编号=图片，旧、新各写一次）"
     return None
 
 
@@ -5358,7 +6628,8 @@ def frozen_differences(base: dict[str, Any], plan: dict[str, Any], phases: list[
     if not wanted <= {p["no"] for p in base["phases"]}:
         raise ValueError(f"UNKNOWN_PHASE: 已批准方案的分期是 {sorted(p['no'] for p in base['phases'])}")
     tables = {}
-    for name in ("phases", "links", "grids", "facilities", "zones", "districts", "transit", "extractions", "widens", "junctions"):
+    for name in ("phases", "links", "grids", "facilities", "zones", "districts", "transit", "extractions", "widens", "junctions",
+                 "settings", "removals", "tiles", "roadworks", "upgrades", "dezones"):
         key, at = ("no", "no") if name == "phases" else ("id", "phase")
         old, new = ({item[key]: item for item in side.get(name, [])} for side in (base, plan))
         ids = [i for i in dict.fromkeys([*old, *new]) if {old.get(i, {}).get(at), new.get(i, {}).get(at)} & wanted]
@@ -5396,6 +6667,12 @@ def main(argv: list[str] | None = None) -> int:
     for command in (p, r):
         command.add_argument("--plan", required=True)
         command.add_argument("--snapshot", required=True)
+    r.add_argument("--only", help="只出这一处改建或退区（roadworks、dezones 编号）的对比图，配 --side")
+    r.add_argument("--side", choices=("old", "new"), help="old 现状，new 改后")
+    s = sub.add_parser("segments", allow_abbrev=False, help="沿现状路网取两点之间的路段，填进 roadworks 或 upgrades")
+    s.add_argument("--snapshot", required=True)
+    s.add_argument("--from", dest="start", required=True, help="x,z")
+    s.add_argument("--to", dest="end", required=True, help="x,z")
     c = sub.add_parser("compare", allow_abbrev=False, help="并排对比多份方案")
     c.add_argument("--plans", nargs="+", required=True)
     c.add_argument("--snapshot", default=None, help="给了就附上各方案的校验结论")
@@ -5404,13 +6681,15 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--base", required=True, help="开工时依据的已批准方案")
     k.add_argument("--phases", type=int, nargs="+", required=True, help="已开工的分期")
     k.add_argument("--approval", default=None, help="批准文件（默认 --base 同目录的 <proposal_id>.approval.json）")
-    for command in (p, r, c, k):
+    for command in (p, r, c, k, s):
         command.add_argument("--out", "-o", default=None, help="输出 JSON 路径（默认标准输出）")
     a = sub.add_parser("approve", allow_abbrev=False, help="登记市长已作出的批准")
     a.add_argument("--plan", required=True)
     a.add_argument("--phases", type=int, nargs="+", required=True)
     a.add_argument("--approved-by", required=True)
     a.add_argument("--evidence", required=True)
+    a.add_argument("--t0", nargs="+", default=[], metavar="编号", help="市长点名批准的 T0 条目")
+    a.add_argument("--compare", action="append", default=[], metavar="编号=图片", help="T0 条目的新旧对比图，可重复")
     a.add_argument("--base", help="上次批准的方案原件；内容没变的分期不追溯会诊")
     a.add_argument("--without-consultation", metavar="市长原话", help="市长明确免会诊时写原话，会记进批准文件")
     args = parser.parse_args(argv)
@@ -5418,6 +6697,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "compare":
             dump_json(compare([load_plan(path) for path in args.plans],
                               load_json(args.snapshot) if args.snapshot else None), args.out)
+            return 0
+        if args.command == "segments":
+            ends = [_xz([float(v) for v in text.split(",")]) for text in (args.start, args.end)]
+            dump_json({"segments": existing_segments(load_json(args.snapshot), *ends)}, args.out)
             return 0
         plan = load_plan(args.plan)
         if args.command == "check-built":
@@ -5437,11 +6720,13 @@ def main(argv: list[str] | None = None) -> int:
                        "plan_sha256": plan_sha256(plan), "differences": differences}, args.out)
             return 2 if differences else 0
         if args.command == "validate":
-            result = validate(plan, load_json(args.snapshot), args.phase)
+            snapshot = load_json(args.snapshot)
+            orders = Path(args.plan).resolve().parent.parent / "work-orders"
+            result = validate(plan, snapshot, args.phase, sent_changes(plan, orders, snapshot))
             dump_json({"proposal_id": plan.get("proposal_id"), "plan_sha256": plan_sha256(plan), **result}, args.out)
             return 0 if result["ok"] else 2
         if args.command == "render-input":
-            dump_json(render_input(plan, load_json(args.snapshot)), args.out)
+            dump_json(render_input(plan, load_json(args.snapshot), args.only, args.side), args.out)
             return 0
         errors = _format_errors(plan)
         if errors:
@@ -5456,7 +6741,11 @@ def main(argv: list[str] | None = None) -> int:
                              "其中已批过的内容，带 --base <上次批准的方案原件> 再登记。缺：" + "；".join(missing))
         target = Path(args.plan).with_name(f"{plan['proposal_id']}.approval.json")
         previous = load_json(str(target)) if target.is_file() else None
-        approval = approve(plan, args.phases, args.approved_by, args.evidence, previous)
+        images: dict[str, list[str]] = defaultdict(list)
+        for pair in args.compare:
+            name, _, image = pair.partition("=")
+            images[name].append(image)
+        approval = approve(plan, args.phases, args.approved_by, args.evidence, previous, args.t0, images)
         # 批过的各期内容指纹跨版本保留；没到会诊门槛的另记，以后和新期合起来算。
         passed = consultation.approved_digests(plan, args.plan, base)
         small = dict((previous or {}).get("below_threshold") or {})

@@ -1908,6 +1908,108 @@ class FrozenPhaseTests(unittest.TestCase):
             self.assertIn("PHASE_NOT_APPROVED", unapproved["error"])
 
 
+class ChangeSettingTests(unittest.TestCase):
+    """建成后设置、删除、改现有行政区和买地。"""
+
+    DATA = {**snapshot(),
+            "taxes": {"allowedRange": {"min": -10, "max": 30}, "taxRates": {"Residential": {"rate": 10}, "Industrial": {"rate": 10}}},
+            "production": {"resources": [{"resource": "Grain"}]},
+            "service_budgets": {"services": [{"name": "Electricity", "budgetPercent": 100}]},
+            "fees": {"fees": {"Electricity": {"fee": 0.2, "sliderRange": {"min": 83626, "max": 0}}}},
+            "policies": {"policies": [{"name": "Taxi Starting Fee", "active": True, "adjustment": 10, "hasSlider": True, "locked": True}]},
+            "transit_lines": {"lines": [{"name": "旧线", "type": "bus"}]}, "districts": {"count": 1, "districts": []}}
+
+    def check(self, **changes) -> dict:
+        return city_plan.validate({**sample(), **changes}, self.DATA)
+
+    @staticmethod
+    def setting(item: str, kind: str, key: str, value, phase: int = 1, **extra) -> dict:
+        return {"id": item, "phase": phase, "kind": kind, "key": key, "value": value, "reason": "测试", **extra}
+
+    def test_settings_match_the_snapshot(self):
+        make = self.setting
+        fine = self.check(settings=[make("S1", "tax", "Residential", 12), make("S2", "resource_tax", "Grain", -10),
+                                    make("S3", "budget", "Electricity", 150), make("S4", "fee", "Electricity", 0.5),
+                                    make("S5", "policy", "Taxi Starting Fee", True, adjustment=12),
+                                    make("S6", "tax", "Residential", 9, phase=2)])
+        self.assertEqual(fine["errors"], [])
+        self.assertLessEqual({"FEE_MAX_UNVERIFIED", "POLICY_LOCKED"}, codes(fine, "warnings"))
+        for code, item in (("SETTING_OUT_OF_RANGE", make("S", "tax", "Residential", 31)),
+                           ("SETTING_OUT_OF_RANGE", make("S", "budget", "Electricity", 40)),
+                           ("UNKNOWN_SETTING", make("S", "tax", "Total", 12)),
+                           ("UNKNOWN_SETTING", make("S", "fee", "Parking", 1)),
+                           ("BAD_FIELD", make("S", "policy", "Taxi Starting Fee", True)),
+                           ("LOAN_NOT_ALLOWED", make("S", "loan", "city", 1000))):
+            with self.subTest(code=code, key=item["key"]):
+                self.assertEqual(codes(self.check(settings=[item])), {code})
+        twice = [make("S1", "tax", "Residential", 12), make("S2", "tax", "residential", 11)]
+        self.assertEqual(codes(self.check(settings=twice)), {"DUPLICATE_SETTING"})
+        missing = city_plan.validate({**sample(), "settings": [make("S", "tax", "Residential", 12)]}, snapshot())
+        self.assertIn("DATA_MISSING", codes(missing))
+
+    def test_fee_typos_and_non_industrial_resource_tax(self):
+        make = self.setting
+        self.assertEqual(self.check(settings=[make("S", "fee", "Electricity", 1.0)])["errors"], [])
+        self.assertEqual(codes(self.check(settings=[make("S", "fee", "Electricity", 1000000)])), {"SETTING_OUT_OF_RANGE"})
+        rows = [{"resource": "Grain", "unit": "weight", "tradable": True}, {"resource": "Meals", "unit": "weight", "tradable": False},
+                {"resource": "Software", "unit": "count", "tradable": True}]
+        data = {**self.DATA, "production": {"resources": rows}}
+        for key, flagged in (("Grain", False), ("Meals", True), ("Software", True)):
+            with self.subTest(key=key):
+                result = city_plan.validate({**sample(), "settings": [make("S", "resource_tax", key, 4)]}, data)
+                self.assertEqual("RESOURCE_TAX_MAY_NOT_APPLY" in codes(result, "warnings"), flagged)
+
+    def test_fee_steps_are_judged_against_the_previous_phase(self):
+        def fee(item: str, value: float, phase: int) -> dict:
+            return self.setting(item, "fee", "Electricity", value, phase=phase)
+
+        def found(settings: list, now: float = 0.2, phase: int | None = None) -> set:
+            data = {**self.DATA, "fees": {"fees": {"Electricity": {"fee": now}}}}
+            return codes(city_plan.validate({**sample(), "settings": settings}, data, phase))
+
+        staged = [fee("FEE1", 0.8, 1), fee("FEE2", 3.0, 2)]  # 现值 0.2，逐级都在 5 倍内
+        self.assertEqual(found(staged), set())
+        self.assertEqual(found([fee("FEE1", 0.8, 1), fee("FEE2", 4.5, 2)]), {"SETTING_OUT_OF_RANGE"})
+        # 第 1 期做完后现值被调低：编第 2 期不再按现值拦第 1 期，第 2 期对照第 1 期目标
+        self.assertEqual(found([fee("FEE1", 0.8, 1)], now=0.1, phase=2), set())
+        self.assertEqual(found(staged, now=0.1, phase=2), set())
+        self.assertEqual(found(staged, now=0.1, phase=1), {"SETTING_OUT_OF_RANGE"})  # 本期的照旧按现值拦
+        # 中间一期免费不能让后面的写错放过
+        self.assertEqual(found([fee("FEE1", 0, 1), fee("FEE2", 100, 2)]), {"SETTING_OUT_OF_RANGE"})
+
+    def test_removals_and_district_edits(self):
+        removal = {"id": "R", "phase": 2, "kind": "line", "type": "bus", "name": "旧线"}
+        self.assertEqual(self.check(removals=[removal], districts=[{"id": "D9", "phase": 2, "existing": "老城", "rename": "古城"}])["errors"], [])
+        twins = {**self.DATA, "transit_lines": {"lines": [{"name": "旧线", "type": "bus"}] * 2}}
+        self.assertEqual(codes(city_plan.validate({**sample(), "removals": [removal]}, twins)), {"AMBIGUOUS_TARGET"})
+        self.assertEqual(codes(self.check(removals=[{**removal, "phase": 1, "name": "东片区环线"}])), {"BAD_FIELD"})  # 先删后隔期建
+        self.assertEqual(codes(self.check(districts=[{"id": "D9", "phase": 1, "existing": "老城"}])), {"BAD_FIELD"})
+
+    def test_bought_tiles_count_as_owned_from_their_phase(self):
+        plan = sample()
+        plan["zones"].append({"id": "Z9", "phase": 2, "zone": "Residential Low", "density": "low", "rect": [640, 1000, 800, 1160]})
+        plan["nodes"].append({"id": "N10", "x": 610, "z": 1000})
+        plan["links"].append({"id": "L9", "phase": 2, "net": "road", "prefab": "Small Road", "from": "N9", "to": "N10"})
+        buy = {"id": "M", "phase": 2, "tiles": [[700, 2000]]}
+        self.assertNotIn("TILE_NOT_OWNED", codes(city_plan.validate({**plan, "tiles": [buy]}, self.DATA)))
+        late = {**plan, "tiles": [buy], "zones": [*plan["zones"][:-1], {**plan["zones"][-1], "phase": 1}]}
+        self.assertIn("TILE_NOT_OWNED", codes(city_plan.validate(late, self.DATA)))  # 第 1 期用地时还没买
+
+    def test_step_order_and_frozen_phases(self):
+        plan = sample()
+        plan["transit"][0].update(fare=3, schedule="day")
+        plan.update(tiles=[{"id": "M", "phase": 2, "tiles": [[700, 2000]]}],
+                    removals=[{"id": "R", "phase": 2, "kind": "line", "type": "bus", "name": "旧线"}],
+                    settings=[self.setting("S1", "resource_tax", "Grain", 3, phase=2), self.setting("S2", "tax", "Industrial", 12, phase=2)])
+        ops = [step["op_id"] for step in city_plan.phase_steps(plan, 2)]
+        self.assertEqual(ops[:2], ["M", "R"])
+        self.assertEqual(ops[-2:], ["S2", "S1"])  # 设置在最后，税率先于资源税
+        self.assertEqual(ops[ops.index("T1") + 1:ops.index("T1") + 3], ["T1#schedule", "T1#fare"])
+        later = copy.deepcopy(plan)
+        later["settings"][1]["value"] = 13
+        self.assertEqual([(d["kind"], d["id"]) for d in city_plan.frozen_differences(plan, later, [2])], [("settings", "S2")])
+
+
 class ApprovalTests(unittest.TestCase):
     def test_approval_follows_plan_content(self):
         plan = sample()
@@ -1925,6 +2027,518 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(city_plan.approve(moved, [2], "市长", "会议记录 5", approval)["phases"], [2])
         with self.assertRaisesRegex(ValueError, "APPROVAL_INCOMPLETE"):
             city_plan.approve(plan, [1], "市长", " ")
+
+
+# ------------------------------------------------------------------ 现状道路改建与升级
+
+def _old_road(index: int, prefab: str, a: tuple, b: tuple, nodes: tuple, **extra) -> dict:
+    return {"road": {"index": index, "version": 1}, "prefab": prefab, "startNode": nodes[0], "endNode": nodes[1],
+            "start": {"x": a[0], "y": 100, "z": a[1]}, "end": {"x": b[0], "y": 100, "z": b[1]}, "length": math.dist(a, b),
+            "partOfBuilding": False, "native": False, **extra}
+
+
+def old_town(*more: dict, buildings: list | None = None, stops: list | None = None) -> dict:
+    """高速端点 (-600, 0) 向北两段主干路，两条支路向东。"""
+    data = snapshot()
+    data["road_graph"]["roads"] += [_old_road(2, "Large Road", (-600, 0), (-600, 200), (2, 3)),
+                                    _old_road(3, "Large Road", (-600, 200), (-600, 400), (3, 4)),
+                                    _old_road(4, "Small Road", (-600, 200), (-400, 200), (3, 5)),
+                                    _old_road(5, "Small Road", (-600, 400), (-400, 400), (4, 6)), *more]
+    if buildings is not None:
+        data["buildings"] = {"buildings": buildings}
+    if stops is not None:
+        data["transit_stops"] = {"stops": stops}
+    return data
+
+
+def seg(prefab: str, a: tuple, b: tuple, **extra) -> dict:
+    return {"prefab": prefab, "from": list(a), "to": list(b), **extra}
+
+
+BRANCH = seg("Small Road", (-600, 200), (-400, 200))
+TOP = seg("Small Road", (-600, 400), (-400, 400))
+TRUNK = seg("Large Road", (-600, 0), (-600, 200))
+
+
+def work(item_id: str, action: str, *segments: dict, phase: int = 1, **extra) -> dict:
+    return {"id": item_id, "phase": phase, "action": action, "segments": list(segments), **extra}
+
+
+def rework_plan(*works: dict, **fields) -> dict:
+    plan = sample()
+    plan.update(nodes=[], links=[], grids=[], facilities=[], transit=[], districts=[], zones=[], reserves=[], resource_use=[],
+                roadworks=list(works), phases=[{"no": 1, "name": "一期"}, {"no": 2, "name": "二期"}])
+    plan.update(fields)
+    return plan
+
+
+def house(x: float, z: float, prefab: str = "EU_ResidentialLow01_L1_2x2", kind: str = "residential", facing: float = 0) -> dict:
+    return {"prefab": prefab, "kind": kind, "position": {"x": x, "z": z}, "facingDegrees": facing,
+            "lotMeters": {"width": 16, "depth": 16}}
+
+
+class RoadworkTests(unittest.TestCase):
+    def rework_codes(self, plan: dict, data: dict | None = None, level: str = "errors", **options) -> set[str]:
+        result = city_plan.validate(plan, data or old_town(), **options)
+        return {e["code"] for e in result[level] if e["code"].startswith(("ROADWORK", "UPGRADE", "DEPENDS", "BAD_FIELD",
+                                                                          "UNKNOWN_REF", "NOISE", "WIDEN"))}
+
+    def test_replace_flip_and_demolish_of_side_streets_pass(self) -> None:
+        plan = rework_plan(work("RW1", "replace", BRANCH, prefab="Medium Road"),
+                           work("RW2", "replace", seg("Small Road", (-400, 400), (-600, 400)), prefab="Small Road"),
+                           work("RW3", "demolish", BRANCH, phase=2))
+        plan["roadworks"].pop()
+        self.assertEqual(self.rework_codes(plan), set())
+        self.assertEqual(self.rework_codes(rework_plan(work("RW3", "demolish", TOP))), set())
+
+    def test_missing_same_or_uneditable_segments_are_refused(self) -> None:
+        cases = (
+            ("ROADWORK_NOT_FOUND", work("RW1", "demolish", seg("Small Road", (-600, 200), (-400, 260)))),
+            ("ROADWORK_NOT_FOUND", work("RW1", "replace", seg("Medium Road", (-600, 200), (-400, 200)), prefab="Large Road")),
+            ("ROADWORK_SAME", work("RW1", "replace", BRANCH, prefab="Small Road")),
+        )
+        for code, item in cases:
+            with self.subTest(code=code, item=item):
+                self.assertEqual(self.rework_codes(rework_plan(item)), {code})
+                # 更早分期的、或工单里已经发出过的，现场对不上原样是做过了
+                self.assertEqual(self.rework_codes(rework_plan(item), reworked={"RW1"}), set())
+                self.assertEqual(self.rework_codes(rework_plan(item), phase=2), set())
+        owned = old_town()
+        owned["road_graph"]["roads"][-2]["partOfBuilding"] = True
+        self.assertEqual(self.rework_codes(rework_plan(work("RW1", "demolish", BRANCH)), owned), {"ROADWORK_OWNED"})
+
+    def test_already_replaced_target_is_accepted(self) -> None:
+        data = old_town()
+        data["road_graph"]["roads"][-2]["prefab"] = "Medium Road"
+        self.assertEqual(self.rework_codes(rework_plan(work("RW1", "replace", BRANCH, prefab="Medium Road")), data), set())
+
+    def test_stacked_roads_are_ambiguous_unless_the_curve_tells_them_apart(self) -> None:
+        bowed = _old_road(6, "Small Road", (-600, 200), (-400, 200), (3, 5),
+                          controls=[-533, 100, 240, -466, 100, 240])
+        data = old_town(bowed)
+        straight = work("RW1", "demolish", BRANCH)
+        self.assertNotIn("ROADWORK_AMBIGUOUS", self.rework_codes(rework_plan(straight), data))
+        twin = _old_road(7, "Small Road", (-600, 200), (-400, 200), (3, 5))
+        self.assertIn("ROADWORK_AMBIGUOUS", self.rework_codes(rework_plan(straight), old_town(twin)))
+
+    def test_conflicts_and_one_major_work_per_phase(self) -> None:
+        twice = rework_plan(work("RW1", "replace", BRANCH, prefab="Medium Road"), work("RW2", "demolish", BRANCH, phase=2))
+        self.assertIn("ROADWORK_CONFLICT", self.rework_codes(twice))
+        upper = seg("Large Road", (-600, 200), (-600, 400))
+        two = rework_plan(work("RW1", "replace", TRUNK, prefab="Medium Road"), work("RW2", "replace", upper, prefab="Medium Road"))
+        self.assertEqual(self.rework_codes(two), {"ROADWORK_ONE_AT_A_TIME"})
+        two["roadworks"][1]["phase"] = 2
+        self.assertEqual(self.rework_codes(two), set())
+        widened = rework_plan(work("RW1", "replace", BRANCH, prefab="Medium Road"),
+                              widens=[{"id": "W1", "phase": 1, "at": [-600, 200], "bearing": 90,
+                                       "prefab": "Small Road Asymmetric", "length": 48}])
+        self.assertIn("ROADWORK_CONFLICT", self.rework_codes(widened))
+
+    def test_native_trunk_must_be_marked(self) -> None:
+        data = old_town()
+        data["road_graph"]["roads"][1]["native"] = True
+        plan = rework_plan(work("RW1", "replace", TRUNK, prefab="Large Road Oneway"))
+        self.assertIn("ROADWORK_NATIVE_UNMARKED", self.rework_codes(plan, data))
+        plan["roadworks"][0]["segments"][0]["native"] = True
+        self.assertNotIn("ROADWORK_NATIVE_UNMARKED", self.rework_codes(plan, data))
+
+    def test_cutting_the_city_off_is_refused_until_a_new_road_bridges_it(self) -> None:
+        cut = rework_plan(work("RW1", "demolish", TRUNK, phase=1))
+        self.assertIn("ROADWORK_DISCONNECTS", self.rework_codes(cut))
+        cut.update(nodes=[{"id": "A", "x": -600, "z": 0, "elev": 0}, {"id": "B", "x": -760, "z": 100, "elev": 0},
+                          {"id": "C", "x": -600, "z": 200, "elev": 0}],
+                   links=[{"id": "L1", "phase": 1, "net": "road", "prefab": "Small Road", "from": "A", "to": "B"},
+                          {"id": "L2", "phase": 1, "net": "road", "prefab": "Small Road", "from": "B", "to": "C"}])
+        self.assertNotIn("ROADWORK_DISCONNECTS", self.rework_codes(cut))
+
+    def test_buildings_left_without_a_street(self) -> None:
+        demolish = rework_plan(work("RW1", "demolish", TOP))
+        homes = old_town(buildings=[house(-480, 385)])
+        self.assertIn("ROADWORK_STRANDS_BUILDINGS", self.rework_codes(demolish, homes, "warnings"))
+        self.assertEqual(self.rework_codes(demolish, homes), set())
+        school = old_town(buildings=[house(-480, 385, "ElementarySchool01", "service/other")])
+        self.assertEqual(self.rework_codes(demolish, school), {"ROADWORK_STRANDS_BUILDINGS"})
+        corner = old_town(buildings=[house(-585, 385)])  # 西边还挨着主干路
+        self.assertNotIn("ROADWORK_STRANDS_BUILDINGS", self.rework_codes(demolish, corner, "warnings"))
+
+    def test_bus_stop_on_a_demolished_road(self) -> None:
+        stop = {"type": "bus", "position": {"x": -500, "z": 208}, "outsideConnection": False}
+        plan = rework_plan(work("RW1", "demolish", BRANCH))
+        self.assertIn("ROADWORK_HAS_STOP", self.rework_codes(plan, old_town(stops=[stop])))
+        self.assertNotIn("ROADWORK_HAS_STOP", self.rework_codes(plan, old_town(stops=[{**stop, "type": "train"}])))
+
+    def test_widening_over_buildings_is_one_warning_with_the_count(self) -> None:
+        data = old_town(buildings=[house(-520, 218), house(-480, 182), house(-440, 240)])
+        result = city_plan.validate(rework_plan(work("RW1", "replace", BRANCH, prefab="Large Road")), data)
+        found = [w for w in result["warnings"] if w["code"] == "ROADWORK_PRESSES_BUILDINGS"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["count"], 2)
+        self.assertIn("2 座", found[0]["message"])
+
+    def test_new_road_on_a_segment_demolished_later(self) -> None:
+        plan = rework_plan(work("RW1", "demolish", TOP, phase=2),
+                           nodes=[{"id": "A", "x": -600, "z": 400, "elev": 0}, {"id": "B", "x": -400, "z": 400, "elev": 0}],
+                           links=[{"id": "L1", "phase": 1, "net": "road", "prefab": "Medium Road", "from": "A", "to": "B"}])
+        self.assertIn("DEPENDS_ON_LATER_PHASE", self.rework_codes(plan))
+        plan["links"][0]["phase"] = 2
+        self.assertNotIn("DEPENDS_ON_LATER_PHASE", self.rework_codes(plan))
+        steps = city_plan.phase_steps(plan, 2)
+        self.assertEqual([s["op_id"] for s in steps][:2], ["RW1", "L1#1"])  # 不先拆就铺不下
+
+    def test_field_errors(self) -> None:
+        for item in (work("RW1", "move", BRANCH), work("RW1", "replace", BRANCH), work("RW1", "demolish"),
+                     work("RW1", "demolish", BRANCH, seg("Small Road", (-600, 400), (-400, 400)))):
+            with self.subTest(item=item):
+                self.assertEqual(self.rework_codes(rework_plan(item)), {"BAD_FIELD"})
+        self.assertEqual(self.rework_codes(rework_plan(work("RW1", "demolish", BRANCH, **{"with": ["L9"]}))), {"UNKNOWN_REF"})
+
+    def test_steps_order_and_determinism(self) -> None:
+        plan = rework_plan(
+            work("RW2", "demolish", TOP), work("RW1", "replace", BRANCH, seg("Small Road", (-400, 200), (-300, 200)),
+                                               prefab="Medium Road"),
+            upgrades=[{"id": "UP1", "phase": 1, "upgrades": ["trees", "busLane"], "side": "left", "segments": [BRANCH]}],
+            junctions=[{"id": "J1", "phase": 1, "at": [-600, 200], "mode": "stop"}])
+        steps = city_plan.phase_steps(plan, 1)
+        self.assertEqual([s["op_id"] for s in steps], ["RW1", "RW1#2", "RW2", "UP1", "UP1#2", "J1"])
+        self.assertEqual(steps, city_plan.phase_steps(copy.deepcopy(plan), 1))
+        self.assertEqual((steps[0]["route"], steps[0]["params"]), ("/build/road/replace", {"prefab": "Medium Road"}))
+        self.assertEqual(steps[2]["route"], "/build/demolish")
+        self.assertEqual(steps[3]["params"], {"upgrades": "trees", "side": "left"})
+        self.assertEqual(steps[3]["expect"]["prefabs"], ["Small Road", "Medium Road"])  # 换型后再升级
+        self.assertEqual(steps[4]["params"]["upgrades"], "busLane")
+
+    def test_t0_needs_names_and_compare_images(self) -> None:
+        plan = rework_plan(work("RW1", "demolish", TRUNK), work("RW2", "demolish", BRANCH),
+                           work("RW3", "replace", seg("Large Road", (-600, 200), (-600, 400)), prefab="Large Road Oneway",
+                                phase=2))
+        self.assertEqual(city_plan.t0_items(plan), [("RW1", 1), ("RW3", 2)])
+        lower = rework_plan(work("RW4", "replace", TRUNK, prefab="Medium Road"))
+        self.assertEqual(city_plan.t0_items(lower), [("RW4", 1)])
+        record = city_plan.approve(plan, [1, 2], "市长", "对话")
+        self.assertIn("T0_APPROVAL_MISSING", city_plan.check_approval(plan, record, 1))
+        self.assertIn("T0_APPROVAL_MISSING", city_plan.check_approval(plan, record, 2))
+        with self.assertRaisesRegex(ValueError, "COMPARE_MISSING"):
+            city_plan.approve(plan, [1], "市长", "对话", t0=["RW1"])
+        with self.assertRaisesRegex(ValueError, "UNKNOWN_T0"):
+            city_plan.approve(plan, [1], "市长", "对话", t0=["RW2"])
+        self.assertIn("COMPARE_MISSING", city_plan.check_approval(plan, {**record, "t0": ["RW1"]}, 1))
+        with tempfile.TemporaryDirectory() as folder:
+            images = [Path(folder) / "rw1-old.png", Path(folder) / "rw1-new.png"]
+            for image in images:
+                image.write_bytes(image.stem.encode())
+            signed = city_plan.approve(plan, [1], "市长", "对话", record, ["RW1"], {"RW1": list(map(str, images))})
+            again = city_plan.approve(plan, [2], "市长", "对话", signed)
+        self.assertIsNone(city_plan.check_approval(plan, signed, 1))
+        self.assertEqual(again["t0"], ["RW1"])
+        self.assertIsNone(city_plan.check_approval(plan, again, 1))
+        self.assertEqual(len(signed["compare"]["RW1"][0]), 64)
+        plain = city_plan.approve(sample(), [1], "市长", "对话")
+        self.assertFalse({"t0", "compare"} & set(plain))
+
+    def test_segments_compare_images_and_built_items(self) -> None:
+        data = old_town()
+        found = city_plan.existing_segments(data, (-400, 400), (-600, 0))
+        self.assertEqual([(s["prefab"], s["from"], s["to"]) for s in found], [
+            ("Small Road", [-400, 400], [-600, 400]), ("Large Road", [-600, 400], [-600, 200]),
+            ("Large Road", [-600, 200], [-600, 0])])
+        plan = rework_plan(work("RW1", "replace", BRANCH, prefab="Medium Road", **{"with": ["L1"]}),
+                           nodes=[{"id": "A", "x": -400, "z": 200, "elev": 0}, {"id": "B", "x": -200, "z": 200, "elev": 0}],
+                           links=[{"id": "L1", "phase": 1, "net": "road", "prefab": "Medium Road", "from": "A", "to": "B"}])
+        old, new = (city_plan.render_input(plan, data, "RW1", side) for side in ("old", "new"))
+        self.assertEqual(old["bounds"], new["bounds"])
+        prefabs = lambda view: sorted(str(r.get("prefab")) for r in view["roads"])  # noqa: E731
+        self.assertEqual(prefabs(old).count("Small Road"), 2)
+        self.assertEqual(prefabs(new).count("Small Road"), 1)
+        self.assertEqual(len(new["roads"]), len(old["roads"]) + 1)
+        with self.assertRaises(ValueError):
+            city_plan.render_input(plan, data, "RW9", "old")
+        self.assertNotIn("RW1", city_plan.built_items(plan, data))
+        data["road_graph"]["roads"][-2]["prefab"] = "Medium Road"
+        self.assertIn("RW1", city_plan.built_items(plan, data))
+
+
+def route_plan(*lines: dict) -> dict:
+    """样例加一座货运站和一座机场（第一期、沿路和空地）。"""
+    plan = sample()
+    plan["prefabs"].update({name: {"name": name, "building": {"lotMeters": {"width": 64, "depth": 48}}, "placement": {"flags": "RoadSide"}}
+                            for name in ("CargoTrainTerminal01", "Airport01")})
+    plan["facilities"] += [
+        {"id": "CARGO", "phase": 1, "service": "cargo", "prefab": "CargoTrainTerminal01", "place": "roadside", "link": "L2",
+         "side": "left", "t": 0.3},
+        {"id": "AIR", "phase": 1, "service": "airport", "prefab": "Airport01", "place": "free", "x": 1400, "z": 700, "rotation": 0}]
+    plan["transit"] = list(lines)
+    return plan
+
+
+def line(item_id: str, kind: str, *stops: str, phase: int = 2, **extra) -> dict:
+    return {"id": item_id, "phase": phase, "type": kind, "stops": list(stops), **extra}
+
+
+def with_outside() -> dict:
+    data = snapshot()
+    data["outside_connections"]["items"] += [
+        {"entity": {"index": 20 + i, "version": 1}, "types": [kind], "position": {"x": x, "y": 100, "z": z}, "node": None}
+        for i, (kind, x, z) in enumerate((("Air", 3000, 3000), ("Ship", 3000, -3000), ("Train", -3000, 2000)))]
+    return data
+
+
+class RoadworkLevelAndGroupTests(unittest.TestCase):
+    rework_codes = RoadworkTests.rework_codes
+
+    def test_same_road_on_the_line_needs_heights_and_the_group(self) -> None:
+        nodes = [{"id": "A", "x": -600, "z": 0, "elev": 10}, {"id": "B", "x": -600, "z": 200, "elev": 10}]
+        links = [{"id": "L1", "phase": 1, "net": "road", "prefab": "Large Road", "from": "A", "to": "B"}]
+
+        def found(segment: dict, **extra) -> set[str]:
+            return self.rework_codes(rework_plan(work("RW1", "demolish", segment, **extra), nodes=nodes, links=links))
+
+        self.assertIn("ROADWORK_CONFLICT", found(TRUNK, **{"with": ["L1"]}))
+        high = {**TRUNK, "y": [100, 100]}
+        self.assertNotIn("ROADWORK_CONFLICT", found(high, **{"with": ["L1"]}))
+        self.assertNotIn("ROADWORK_WITH_MISSING", found(high, **{"with": ["L1"]}))
+        self.assertIn("ROADWORK_WITH_MISSING", found(high))
+        # 旧路自己是高架（离地 10 m）：原位重建同名高架分不出新旧，改成地面路分得出。
+        deck = {**TRUNK, "y": [110, 110]}
+        self.assertIn("ROADWORK_CONFLICT", found(deck, **{"with": ["L1"]}))
+        nodes = [{**node, "elev": 0} for node in nodes]
+        self.assertNotIn("ROADWORK_CONFLICT", found(deck, **{"with": ["L1"]}))
+        self.assertIn("ROADWORK_CONFLICT", found(high, **{"with": ["L1"]}))
+
+    def test_detour_the_demolition_relies_on_must_be_in_the_group(self) -> None:
+        nodes = [{"id": "A", "x": -600, "z": 0, "elev": 0}, {"id": "B", "x": -600, "z": 200, "elev": 0}]
+        links = [{"id": "L1", "phase": 1, "net": "road", "prefab": "Small Road", "from": "A", "to": "B", "control": [-760, 100]}]
+
+        def found(**extra) -> set[str]:
+            return self.rework_codes(rework_plan(work("RW1", "demolish", TRUNK, **extra), nodes=nodes, links=links))
+
+        self.assertIn("ROADWORK_WITH_MISSING", found())
+        self.assertFalse({"ROADWORK_WITH_MISSING", "ROADWORK_DISCONNECTS"} & found(**{"with": ["L1"]}))
+
+    def test_heights_tell_stacked_roads_apart(self) -> None:
+        deck = _old_road(9, "Large Road", (-600, 0), (-600, 200), (20, 21))
+        deck["start"]["y"] = deck["end"]["y"] = 112
+        data = old_town(deck)
+        self.assertIn("ROADWORK_AMBIGUOUS", self.rework_codes(rework_plan(work("RW1", "demolish", TRUNK)), data))
+        low = rework_plan(work("RW1", "demolish", {**TRUNK, "y": [100, 100]}))
+        self.assertNotIn("ROADWORK_AMBIGUOUS", self.rework_codes(low, data))
+        self.assertEqual(city_plan.existing_segments(old_town(), (-600, 0), (-600, 200))[0]["y"], [100, 100])
+
+    def test_neighbours_running_past_the_shared_node_are_not_one_road(self) -> None:
+        a = _old_road(9, "Large Road", (-600, 600), (-400, 600), (30, 31))
+        b = _old_road(10, "Large Road", (-440, 600), (-240, 600), (31, 32))
+        first, second = seg("Large Road", (-600, 600), (-400, 600)), seg("Large Road", (-440, 600), (-240, 600))
+        plan = rework_plan(work("RW1", "replace", first, prefab="Large Road Divided"),
+                           work("RW2", "replace", second, prefab="Large Road Divided", phase=2))
+        self.assertNotIn("ROADWORK_CONFLICT", self.rework_codes(plan, old_town(a, b)))
+        gone = city_plan.roadwork_expect(work("RW1", "demolish", first), first)
+        self.assertEqual(city_plan.roadwork_state(gone, [b])[0], "built")
+        merged = _old_road(11, "Large Road", (-700, 600), (-200, 600), (30, 32))
+        self.assertEqual(city_plan.roadwork_state(gone, [merged])[0], "deviated")
+
+    def test_rebuilding_an_arterial_is_t0_and_needs_two_images(self) -> None:
+        plan = rework_plan(work("RW1", "replace", TRUNK, prefab="Large Road Divided"))
+        self.assertEqual(city_plan.t0_items(plan), [("RW1", 1)])
+        with tempfile.TemporaryDirectory() as folder:
+            old, new, note = (Path(folder) / name for name in ("old.png", "new.png", "note.txt"))
+            for file in (old, new, note):
+                file.write_bytes(file.stem.encode())
+            for files in ([old], [old, old], [old, note]):
+                with self.assertRaisesRegex(ValueError, "COMPARE_MISSING"):
+                    city_plan.approve(plan, [1], "市长", "对话", t0=["RW1"], compare_files={"RW1": list(map(str, files))})
+            signed = city_plan.approve(plan, [1], "市长", "对话", t0=["RW1"], compare_files={"RW1": [str(old), str(new)]})
+        self.assertIsNone(city_plan.check_approval(plan, signed, 1))
+        single = {**signed, "compare": {"RW1": signed["compare"]["RW1"][:1]}}
+        self.assertIn("COMPARE_MISSING", city_plan.check_approval(plan, single, 1))
+
+    def test_reversing_a_one_way_road_is_said_out_loud(self) -> None:
+        data = old_town(_old_road(9, "Small Road Oneway", (-600, 600), (-400, 600), (30, 31)))
+        back = seg("Small Road Oneway", (-400, 600), (-600, 600))
+        flip = rework_plan(work("RW1", "replace", back, prefab="Small Road Oneway"))
+        self.assertIn("ROADWORK_REVERSES", self.rework_codes(flip, data, "warnings"))
+        keep = rework_plan(work("RW1", "replace", seg("Small Road Oneway", (-600, 600), (-400, 600)),
+                                prefab="Medium Road Oneway"))
+        self.assertNotIn("ROADWORK_REVERSES", self.rework_codes(keep, data, "warnings"))
+        with self.assertRaisesRegex(ValueError, "ONEWAY_REVERSED"):
+            city_plan.existing_segments(data, (-400, 600), (-600, 600))
+
+    def test_replacing_into_a_road_without_stops_keeps_the_stop_check(self) -> None:
+        stop = {"type": "bus", "outsideConnection": False, "position": {"x": -600, "y": 100, "z": 100}}
+        for prefab in ("Highway", "Pedestrian Street"):
+            plan = rework_plan(work("RW1", "replace", TRUNK, prefab=prefab))
+            self.assertIn("ROADWORK_HAS_STOP", self.rework_codes(plan, old_town(stops=[stop])))
+
+
+class RouteTests(unittest.TestCase):
+    def route_codes(self, *lines: dict, level: str = "errors") -> set[str]:
+        result = city_plan.validate(route_plan(*lines), with_outside())
+        ids = {item["id"] for item in lines}
+        return {e["code"] for e in result[level] if ids & set(e["ids"])}
+
+    def test_type_and_cargo_choose_the_route(self) -> None:
+        cases = (("airplane", {}, "/transit/routes/create"), ("airplane", {"cargo": True}, "/transit/routes/create"),
+                 ("train", {"cargo": True}, "/transit/routes/create"), ("ship", {"cargo": True}, "/transit/routes/create"),
+                 ("train", {}, "/transit/lines/create"), ("ship", {}, "/transit/lines/create"),
+                 ("ferry", {}, "/transit/lines/create"))
+        for kind, extra, route in cases:
+            with self.subTest(kind=kind, extra=extra):
+                steps = city_plan.phase_steps(route_plan(line("RT1", kind, "CARGO", "@3000,3000", **extra)), 2)
+                step = next(s for s in steps if s["op_id"] == "RT1")
+                self.assertEqual(step["route"], route)
+                if route == "/transit/routes/create":
+                    self.assertEqual(step["params"], {"type": kind, "cargo": bool(extra), "name": "RT1"})
+                    terminal, outside = step["resolve"]["stops"]
+                    self.assertEqual((terminal["prefab"], outside), ("CargoTrainTerminal01", {"at": [3000.0, 3000.0]}))
+                else:
+                    self.assertEqual("resolve" in step, kind in ("ship", "ferry"))
+
+    def test_route_checks(self) -> None:
+        self.assertEqual(self.route_codes(line("RT1", "airplane", "AIR", "@3000,3010"),
+                                          line("RT2", "train", "CARGO", "@-3000,2000", cargo=True),
+                                          line("RT3", "ship", "CARGO", "@3000,-3000", cargo=True)), set())
+        for code, item in (("OUTSIDE_NOT_FOUND", line("RT1", "airplane", "AIR", "@3000,3100")),
+                           ("OUTSIDE_NOT_FOUND", line("RT1", "airplane", "AIR", "@3000,-3000")),
+                           ("BAD_FIELD", line("RT1", "bus", "F6", "@3000,3000")),
+                           ("BAD_FIELD", line("RT1", "airplane", "AIR", "@3000")),
+                           ("BAD_FIELD", line("RT1", "metro", "AIR", "CARGO", cargo=True)),
+                           ("BAD_FIELD", line("RT1", "ferry", "AIR", "CARGO", cargo=True)),
+                           ("UNKNOWN_REF", line("RT1", "airplane", "AIR", "NOPE"))):
+            with self.subTest(code=code, item=item):
+                self.assertIn(code, self.route_codes(item))
+        warned = self.route_codes(line("RT1", "airplane", "AIR", "@3000,3000"),
+                                  line("RT2", "ship", "CARGO", "@3000,-3000", cargo=True), level="warnings")
+        self.assertNotIn("NO_DEPOT", warned)
+        self.assertIn("NO_DEPOT", self.route_codes(line("RT1", "train", "CARGO", "@-3000,2000", cargo=True), level="warnings"))
+        self.assertIn("LINE_NEEDS_BRIDGE", self.route_codes(line("RT1", "ferry", "AIR", "CARGO"), level="warnings"))
+
+    def test_line_settings_of_a_route_remember_cargo(self) -> None:
+        plan = route_plan(line("RT1", "train", "CARGO", "@-3000,2000", cargo=True, schedule="night"))
+        step = next(s for s in city_plan.phase_steps(plan, 2) if s["op_id"] == "RT1#schedule")
+        self.assertIs(step["expect"]["cargo"], True)
+        self.assertNotIn("cargo", next(s for s in city_plan.phase_steps(sample(), 2) if s["op_id"] == "T1")["expect"])
+
+
+def dezone_plan(**item) -> dict:
+    plan = rework_plan()
+    plan["dezones"] = [{"id": "DZ1", "phase": 1, "rect": [0, 0, 160, 96], "from": ["EU Residential Low"], **item}]
+    return plan
+
+
+HOME = {"prefab": "EU_ResidentialLow01_L1_2x2", "at": [32, 40]}
+
+
+class DezoneTests(unittest.TestCase):
+    def dezone_codes(self, plan: dict, *buildings: dict, **options) -> set[str]:
+        data = old_town(buildings=list(buildings) or [house(32, 40)])
+        result = city_plan.validate(plan, data, **options)
+        return {e["code"] for e in result["errors"] if "DZ1" in e["ids"] or e["code"] == "BAD_FIELD"}
+
+    def test_listed_buildings_pass_and_the_rest_are_refused(self) -> None:
+        self.assertEqual(self.dezone_codes(dezone_plan(demolish=[HOME])), set())
+        self.assertEqual(self.dezone_codes(dezone_plan(), house(32, 40, kind="park")), set())  # 设施不占区划格
+        self.assertEqual(self.dezone_codes(dezone_plan(), house(400, 40)), set())  # 框外
+        for code, plan, buildings in (
+                ("DEZONE_BUILDINGS", dezone_plan(), [house(32, 40)]),
+                ("DEZONE_BUILDINGS", dezone_plan(demolish=[HOME]), [house(32, 40), house(166, 40)]),  # 占地伸进框里
+                ("DEMOLISH_PROTECTED", dezone_plan(demolish=[{"prefab": "SignatureHouse01", "at": [32, 40]}]),
+                 [house(32, 40, "SignatureHouse01")]),
+                ("DEZONE_NOT_GROWABLE", dezone_plan(demolish=[{"prefab": "ElementarySchool01", "at": [32, 40]}]),
+                 [house(32, 40, "ElementarySchool01", "service/other")]),
+                ("DEZONE_TOO_LARGE", dezone_plan(rect=[0, 0, 400, 400]), [house(900, 40)]),
+                ("BAD_FIELD", dezone_plan(rect=[0, 0, 4, 96]), [house(900, 40)]),
+                ("BAD_FIELD", dezone_plan(**{"from": []}), [house(900, 40)]),
+                ("BAD_FIELD", dezone_plan(demolish=[{"prefab": "X", "at": [900, 40]}]), [house(900, 40)])):
+            with self.subTest(code=code, buildings=buildings):
+                self.assertIn(code, self.dezone_codes(plan, *buildings))
+        # 已经发出过的、更早分期的，框里后长的楼不再算
+        self.assertEqual(self.dezone_codes(dezone_plan(), reworked={"DZ1"}), set())
+        self.assertEqual(self.dezone_codes(dezone_plan(), phase=2), set())
+        # 更晚分期的框里后长的楼只警告，不挡当前这一期
+        later = dezone_plan(phase=2)
+        self.assertEqual(self.dezone_codes(later, phase=1), set())
+        self.assertIn("DEZONE_BUILDINGS", codes(city_plan.validate(later, old_town(buildings=[house(32, 40)]), 1), "warnings"))
+
+    def test_overlaps(self) -> None:
+        twice = dezone_plan(demolish=[HOME])
+        twice["dezones"].append({"id": "DZ2", "phase": 1, "rect": [80, 0, 240, 96], "from": ["EU Residential Low"]})
+        result = city_plan.validate(twice, old_town(buildings=[house(32, 40)]))
+        self.assertIn("DEZONE_OVERLAP", codes(result))
+        later = dezone_plan(demolish=[HOME], phase=2)
+        later["zones"] = [{"id": "Z1", "phase": 1, "zone": "Commercial Low", "rect": [0, 0, 80, 80], "density": "low"}]
+        data = old_town(buildings=[house(32, 40)])
+        self.assertIn("DEZONE_OVERLAP", codes(city_plan.validate(later, data)))
+        self.assertNotIn("DEZONE_OVERLAP", codes(city_plan.validate(later, data, phase=2)))  # 那一期已经放过地
+        same = dezone_plan(demolish=[HOME])
+        same["zones"] = [{"id": "Z1", "phase": 1, "zone": "EU Residential Low", "rect": [0, 0, 80, 80], "density": "low"}]
+        self.assertIn("BAD_FIELD", codes(city_plan.validate(same, data)))
+
+    def test_demolish_comes_first_then_dezone_then_new_work(self) -> None:
+        plan = dezone_plan(demolish=[HOME])
+        plan["zones"] = [{"id": "Z1", "phase": 1, "zone": "Commercial Low", "rect": [0, 0, 80, 80], "density": "low"}]
+        plan["nodes"] = [{"id": "A", "x": -600, "z": 400}, {"id": "B", "x": -600, "z": 560}]
+        plan["links"] = [{"id": "L1", "phase": 1, "net": "road", "prefab": "Small Road", "from": "A", "to": "B"}]
+        steps = city_plan.phase_steps(plan, 1)
+        self.assertEqual([s["op_id"] for s in steps if s["route"]], ["DZ1#1", "DZ1", "L1#1", "Z1"])
+        self.assertEqual(steps[1]["params"], {"zone": "None", "x1": 0, "z1": 0, "x2": 160, "z2": 96})
+        self.assertEqual(steps, city_plan.phase_steps(plan, 1))
+
+    def test_demolishing_dezone_is_t0_and_has_comparison_maps(self) -> None:
+        self.assertEqual(city_plan.t0_items(dezone_plan()), [])
+        plan = dezone_plan(demolish=[HOME])
+        self.assertEqual(city_plan.t0_items(plan), [("DZ1", 1)])
+        approval = city_plan.approve(plan, [1], "市长", "对话")
+        self.assertTrue(city_plan.check_approval(plan, approval, 1).startswith("T0_APPROVAL_MISSING"))
+        with tempfile.TemporaryDirectory() as temp:
+            images = [Path(temp) / "dz-old.png", Path(temp) / "dz-new.png"]
+            for image in images:
+                image.write_bytes(image.stem.encode())
+            approval = city_plan.approve(plan, [1], "市长", "对话", t0=["DZ1"],
+                                         compare_files={"DZ1": list(map(str, images))})
+        self.assertIsNone(city_plan.check_approval(plan, approval, 1))
+        data = old_town(buildings=[house(32, 40)])
+        old, new = (city_plan.render_input(plan, data, only="DZ1", side=side) for side in ("old", "new"))
+        self.assertEqual(old["bounds"], new["bounds"])
+        self.assertEqual([n["text"] for n in old["annotations"]], ["DZ1 现状，拆 1 栋", "拆1"])
+        self.assertEqual([len(view["zones"]) for view in (old, new)], [2, 1])  # 现状图多画要拆的楼
+        self.assertEqual([n["text"] for n in new["annotations"]], ["DZ1 退区后"])
+        changed = dezone_plan(demolish=[HOME], rect=[0, 0, 160, 160])
+        self.assertEqual([d["kind"] for d in city_plan.frozen_differences(plan, changed, [1])], ["dezones"])
+
+
+class UpgradeValidateTests(unittest.TestCase):
+    def upgrade_codes(self, *upgrades: dict, level: str = "errors", **fields) -> set[str]:
+        result = city_plan.validate(rework_plan(upgrades=list(upgrades), **fields), old_town())
+        return {e["code"] for e in result[level] if e["code"].startswith(("UPGRADE", "BAD_FIELD", "NOISE"))}
+
+    def up(self, item_id: str = "UP1", phase: int = 1, names: tuple = ("trees",), **target) -> dict:
+        return {"id": item_id, "phase": phase, "upgrades": list(names), **(target or {"segments": [BRANCH]})}
+
+    def test_names_sides_and_targets(self) -> None:
+        self.assertEqual(self.upgrade_codes(self.up(names=("trees", "soundBarrier", "lighting"))), set())
+        for bad in (self.up(names=("tram",)), self.up(names=("tramStop",)), self.up(names=()), {**self.up(), "side": "up"},
+                    self.up(links=["L9"]), self.up(segments=[seg("Small Road", (0, 900), (200, 900))])):
+            with self.subTest(item=bad):
+                self.assertEqual(self.upgrade_codes(bad), {"BAD_FIELD"})
+        self.assertEqual(self.upgrade_codes(self.up(names=("busLane",)), level="warnings"), {"UPGRADE_NEEDS_BRIDGE"})
+
+    def test_overwriting_bridge_order_rules(self) -> None:
+        self.assertEqual(self.upgrade_codes(self.up(), self.up("UP2", 2, ("parking",))), {"UPGRADE_OVERLAP"})
+        self.assertEqual(self.upgrade_codes(self.up(), self.up("UP2", 2, segments=[TOP])), set())
+        light = {"id": "J1", "phase": 1, "at": [-600, 200], "approaches": [{"bearing": 90, "ban": ["left"]}]}
+        self.assertEqual(self.upgrade_codes(self.up(phase=2), junctions=[light]), {"UPGRADE_AFTER_JUNCTION"})
+        redo = {**light, "id": "J2", "phase": 2}
+        self.assertEqual(self.upgrade_codes(self.up(phase=2), junctions=[light, redo]), set())
+        later = [work("RW1", "replace", BRANCH, prefab="Medium Road", phase=2)]
+        self.assertEqual(self.upgrade_codes(self.up(), roadworks=later, level="warnings"), {"UPGRADE_BEFORE_REPLACE"})
+
+    def test_noise_barrier_warning_only_for_plans_with_upgrades(self) -> None:
+        fast = {"nodes": [{"id": "A", "x": -600, "z": 0, "elev": 0}, {"id": "B", "x": -600, "z": -600, "elev": 0}],
+                "links": [{"id": "H1", "phase": 1, "net": "road", "prefab": "Highway Oneway - 2 lanes", "from": "A", "to": "B"}],
+                "zones": [{"id": "Z1", "phase": 1, "zone": "EU Residential Low", "density": "low",
+                           "rect": [-576, -400, -480, -304]}]}
+        self.assertEqual(self.upgrade_codes(level="warnings", **fast), {"NOISE_BARRIER_MISSING"})
+        self.assertEqual(self.upgrade_codes(self.up("UP1", 1, ("soundBarrier",), links=["H1"]), level="warnings", **fast), set())
+        plain = city_plan.validate(rework_plan(**fast), old_town())
+        self.assertNotIn("NOISE_BARRIER_MISSING", {w["code"] for w in plain["warnings"]})
 
 
 class EndToEndTests(unittest.TestCase):

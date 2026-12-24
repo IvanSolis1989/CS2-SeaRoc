@@ -591,6 +591,18 @@ class P003PermissionAndLockTests(unittest.TestCase):
         self.assertIn("Write|Edit|MultiEdit|NotebookEdit", matchers)
         self.assertIn("Bash|PowerShell|WebFetch", matchers)
 
+    def test_shell_guard_tells_octal_loopback_from_readings(self) -> None:
+        """八进制环回写法以 0 开头；读数“发电 177.3 MW”不是地址（2026-12-25 实机误拦）。"""
+        def blocked(text: str) -> bool:
+            got = sync_agents.evaluate_claude_hook({"tool_name": "Bash", "agent_type": "", "tool_input": {"command": text}})
+            return got is not None
+
+        for lead in ("0", "00"):
+            for tail in (".1", ".0.1", ".0.0.1"):
+                self.assertTrue(blocked(f"wget http://{lead}{177}{tail}/ping"), lead + tail)
+        for reading in ("夜间发电 177.3 MW", "177.3", "用电 177.25，余量 12"):
+            self.assertFalse(blocked(f"python fill.py '{reading}'"), reading)
+
     def test_p0_03_atomic_work_order_lock_failures(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             lock = str(Path(td) / "work-order.lock")

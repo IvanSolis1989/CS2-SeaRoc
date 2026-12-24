@@ -629,7 +629,8 @@ def _command_touches_bridge(command: str) -> bool:
         return True
     if re.search(r"(?<![\w.])127(?:\.\d{1,3}){1,3}(?![\w.])", low):
         return True
-    if re.search(r"(?<![\w.])0?177(?:\.\d{1,3}){1,3}(?![\w.])", low):
+    # 八进制写法必须以 0 开头；不带 0 的 177.x 是十进制，多半是正文里的数值。
+    if re.search(r"(?<![\w.])0+177(?:\.\d{1,3}){1,3}(?![\w.])", low):
         return True
     # Numeric literals: decimal/hex/octal/binary forms equal to port 8642 or a packed 127.x address.
     for match in re.finditer(r"(?<![\w.])(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*)(?![\w.])", command):

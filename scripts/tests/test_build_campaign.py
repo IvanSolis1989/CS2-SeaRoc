@@ -21,7 +21,7 @@ import rollback_slots  # noqa: E402
 import run_audit  # noqa: E402
 import work_order_lock  # noqa: E402
 from test_city_plan import sample  # noqa: E402
-from test_plan_executor import SLOT, ExecutorCase, FakeCity, killed, now, xz  # noqa: E402
+from test_plan_executor import SLOT, ChangeCity, ExecutorCase, FakeCity, killed, now, setting, xz  # noqa: E402
 
 REAL_BASELINE = bc.Campaign.baseline
 REAL_REFRESH = bc.Campaign.refresh
@@ -297,6 +297,107 @@ class SkipTests(CampaignCase):
         self.assertEqual((done["code"], done["skipped"], len(self.zoned())), ("CAMPAIGN_DONE", {}, 3), done)
 
 
+class CampaignChangeCity(CampaignCity, ChangeCity):
+    pass
+
+
+class SettingsTests(CampaignCase):
+    def test_settings_run_at_the_end_of_each_phase_and_are_registered(self):
+        self.city = CampaignChangeCity()
+        self.prepare({**sample(), "settings": [setting("S1", "tax", "Office", 12), setting("S2", "budget", "Electricity", 110, phase=2)]})
+        with patch.object(bc.record_metrics, "DEMO", self.dir / "timeseries.jsonl"):
+            done = self.campaign()
+        self.assertEqual((done["code"], done["skipped"], self.city.taxes["Office"]), ("CAMPAIGN_DONE", {}, 12), done)
+        paths = [path for path, _ in self.city.formal()]
+        zoned = [i for i, path in enumerate(paths) if path == "/build/zone"]
+        tax, budget = paths.index("/city/taxes/set"), paths.index("/city/service-budgets/set")
+        self.assertTrue(zoned[0] < tax < zoned[-1] < budget, paths)  # 一期划完才调税，二期划完才调预算
+        recorded = [e for _, events, _ in self.refreshes for e in events or [] if e["type"] == "tax_fare"]
+        self.assertEqual(recorded, [{"type": "tax_fare", "name": "tax Office 10→12"}])
+        self.assertNotIn("interventions", done)
+        kinds = bc.estimate(city_plan.load_plan(self.plan_path), [1, 2])["kinds"]
+        self.assertEqual(kinds["setting"], 2)
+
+
+    LAST = [setting("S1", "tax", "Office", 12, phase=2)]
+    MADE = {"type": "tax_fare", "name": "tax Office 10→12"}
+
+    def registered(self) -> list:
+        return [e for _, events, _ in self.refreshes for e in events or [] if e["type"] == "tax_fare"]
+
+    def test_a_tax_change_in_the_last_phase_is_registered_before_finishing(self):
+        self.city = CampaignChangeCity()
+        self.prepare({**sample(), "settings": self.LAST})
+        with patch.object(bc.record_metrics, "DEMO", self.dir / "timeseries.jsonl"):
+            done = self.campaign()
+        self.assertEqual((done["code"], self.city.taxes["Office"], self.registered()), ("CAMPAIGN_DONE", 12, [self.MADE]), done)
+        self.assertNotIn("interventions", self.state())
+        self.assertNotIn("干预", "\n".join(bc.receipt(done)))
+
+    def test_a_stop_before_registration_gives_the_command_and_never_registers_twice(self):
+        for by_hand in (True, False):
+            with self.subTest(by_hand=by_hand):
+                self.setUp()
+                self.city = CampaignChangeCity()
+                self.prepare({**sample(), "settings": self.LAST})
+                metrics = self.dir / "timeseries.jsonl"
+                row = {"t": "2026-01", "frame": 0, "save_id": "sample-plan-save", "synthetic": True,
+                       "interventions": [{**self.MADE, "t": "2026-01", "frame": 0}]}  # 更早的一次同名调整不算登记过
+                metrics.write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+                real = bc.Campaign.refresh
+
+                def fails(job, revision, interventions=None):
+                    if any(e["type"] == "tax_fare" for e in interventions or []):
+                        raise pe.Halt("CAPTURE_INCOMPLETE", "采集断了")
+                    return real(job, revision, interventions)
+
+                with patch.object(bc.record_metrics, "DEMO", metrics):
+                    with patch.object(bc.Campaign, "refresh", fails):
+                        stopped = self.campaign()
+                    text = "\n".join(bc.receipt(stopped))
+                    self.assertEqual(stopped["code"], "CAPTURE_INCOMPLETE", stopped)
+                    self.assertIn("还没进时序", text)
+                    self.assertIn('capture_snapshot.py --save-id "sample-plan-save"', text)
+                    self.assertIn('--intervention "tax_fare:tax Office 10→12"', text)
+                    if by_hand:  # 照回执的命令登记
+                        later = {**row, "t": "2027-01", "frame": self.city.frame,
+                                 "interventions": [{**self.MADE, "t": "2027-01", "frame": self.city.frame}]}
+                        metrics.write_text(json.dumps(later, ensure_ascii=False) + "\n", encoding="utf-8")
+                    done = self.campaign()
+                self.assertEqual((done["code"], self.registered()), ("CAMPAIGN_DONE", [] if by_hand else [self.MADE]), done)
+                self.assertNotIn("interventions", self.state())
+
+    def test_a_cooling_setting_is_reported_and_sent_on_a_later_run(self):
+        self.city = CampaignChangeCity()
+        self.prepare({**sample(), "settings": [setting("S1", "tax", "Office", 12)]})
+        metrics = self.dir / "timeseries.jsonl"
+        def changed_in(month: str) -> None:  # 一期划完区是第 4 天（2027-04）；改干预时间来模拟冷却期满
+            metrics.write_text(json.dumps({"t": month, "save_id": "sample-plan-save", "synthetic": True,
+                                           "interventions": [{"type": "tax_fare", "name": "住宅税", "t": month}]}),
+                               encoding="utf-8")
+
+        changed_in("2027-03")
+        with patch.object(bc.record_metrics, "DEMO", metrics):
+            done = self.campaign()
+            self.assertEqual((done["code"], done["skipped"], self.city.taxes["Office"]),
+                             ("CAMPAIGN_PARTIAL", {"IN_COOLDOWN": 1}, 10), done)
+            self.assertIn("冷却期跳过的设置没有发", "\n".join(bc.receipt(done)))
+            changed_in("2026-10")
+            again = self.campaign()
+        self.assertEqual((again["code"], again["skipped"], self.city.taxes["Office"]), ("CAMPAIGN_DONE", {}, 12), again)
+
+    def test_receipt_never_cuts_an_intervention_in_half(self):
+        made = [f"tax_fare:resource_tax Resource{i} 10→12" for i in range(14)]
+        done = {"code": "CAMPAIGN_DONE", "reason": "", "simulation": {"released": True}, "built": 1, "steps": 1, "stage": "zoning",
+                "revision": 2, "skipped": {}, "failures": str(self.dir / "home" / "failures.json"), "pinned_slot": None,
+                "unverified": 0, "demolished": {}, "interventions": made}
+        lines = bc.receipt(done)
+        [line] = [line for line in lines if "干预" in line]
+        self.assertIn(f"共 14 条，全文见 {self.dir / 'home' / 'state.json'}", line)
+        self.assertLessEqual(len(lines), 15)
+        self.assertIn(made[0], "\n".join(bc.receipt({**done, "interventions": made[:1]})))
+
+
 class StopTests(CampaignCase):
     def test_unsettled_send_is_a_real_stop(self):
         self.prepare()
@@ -512,6 +613,18 @@ class RefreshTests(CampaignCase):
         self.assertEqual(stopped.exception.code, "NEEDS_MANUAL_CHECK")
         table = json.loads(job.table(3).read_text(encoding="utf-8"))
         self.assertTrue(table["items"] and all(item["conclusion"] == "未核" for item in table["items"]))
+
+
+    def test_a_registered_intervention_is_dropped_even_if_the_audit_then_fails(self):
+        self.prepare()
+        job = bc.Campaign(self.plan_path, self.plan_path.with_name("plan-a.approval.json"), [1, 2], transport=self.city)
+        job.state = {"save_id": "sample-plan-save", "synthetic": False, "interventions": ["tax_fare:x"], "interventions_from": 1}
+        with patch.object(bc.Campaign, "refresh", REAL_REFRESH), patch.object(bc.run_audit, "run", side_effect=OSError("盘满")), \
+                patch.object(bc.capture_snapshot, "capture", autospec=True, return_value=({}, {"ok": True})), \
+                patch.object(bc.capture_snapshot, "write_snapshot", autospec=True), \
+                patch.object(bc.record_metrics, "record", autospec=True), self.assertRaises(OSError):
+            job.refresh(3, [{"type": "tax_fare", "name": "x"}])
+        self.assertNotIn("interventions", job.state)  # 已经写进时序，不能再登记一遍
 
 
 class BlockedBeforeSettleTests(CampaignCase):
