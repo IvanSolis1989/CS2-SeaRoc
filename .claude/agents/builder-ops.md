@@ -65,9 +65,10 @@ tools: Read, Grep, Glob, Bash, mcp__cs2__*, mcp__cities2-kb__search_encyclopedia
 市长批准了连续的一批分期、模式是 `unlimited`、要一次走完时用；`finite` 仍逐期 `plan_executor.py`。其余前提与逐期施工相同（候选桥已实机验收），另需批准文件含所选各期、最近一次同身份的 full 体检快照与摘要、当前没有工单锁（程序自己取锁，不要代取）。
 
 - 先跑 `python scripts/build_campaign.py estimate --plan <方案> --phases 29-52`，把时长向市长讲明：道路和设施阶段从开工到结算游戏一直停着（含编单），要跑数小时，这一点与“短暂停”不同，须市长知情。
-- 再后台或在终端跑 `python scripts/build_campaign.py run --plan <方案> --approval <批准文件> --phases 29-52`；体检红灯带 `--gap-fill-approval`，分区政策免预演带 `--without-preview "依据"`；放量口径的改动写进批准文件的 `zoning_release`。停下后用同一条命令续办。进度看 `logs/campaign/<proposal_id>/progress.txt`。
-- 结果代码：`CAMPAIGN_DONE` 才是完工。`CAMPAIGN_PARTIAL` 是走完了但有没建成、延后或核对出问题的步骤，基准档继续固定，看 `failures.json`，排除原因后续办，不得报完工。`TOO_MANY_SKIPPED` 是骨架跳过过半，保持暂停，查共同原因。`NEEDS_MANUAL_CHECK` 按提示填核对表。`RELEASE_WAIT` 是放量条件等到上限仍不过，治堵或请市长改口径。`AUDIT_BLOCKED` 是体检红灯。`BASELINE_FAILED` 按回执处理未定的存档。`SIM_ADVANCED`、`SAVE_ROLLED_BACK` 是游戏被别人推进过或读了旧档，先核对现场。其余停工码与逐期施工相同，按回执原样交主控。
+- 再后台或在终端跑 `python scripts/build_campaign.py run --plan <方案> --approval <批准文件> --phases 29-52`；体检红灯带 `--gap-fill-approval`，分区政策免预演带 `--without-preview "依据"`；放量口径和放地节奏的改动写进批准文件的 `zoning_release`（键和范围见 05 册 §3.6，改了要写 `basis`）；`estimate` 加 `--approval <批准文件>` 按新节奏估时。停下后用同一条命令续办。进度看 `logs/campaign/<proposal_id>/progress.txt`。连续施工会另起一个 `campaign-…` 开头的 run_id，时序、体检和核对表都归在它名下；停下后单独采集或跑体检要用 `logs/snapshot/raw_latest.json` 里现在的 run_id，不要用开工前的，否则报 `IDENTITY_MISMATCH`。停在 `BASELINE_FAILED` 且说槽都被固定时，提示里列着每个槽由哪张工单固定，已验收的用 `rollback_slots.py unpin` 解开再续办。
+- 结果代码：`CAMPAIGN_DONE` 才是完工。`CAMPAIGN_PARTIAL` 是走完了但有没建成、延后或核对出问题的步骤，基准档继续固定，看 `failures.json`，排除原因后续办，不得报完工。`TOO_MANY_SKIPPED` 是骨架跳过过半，保持暂停，查共同原因。`NEEDS_MANUAL_CHECK` 按提示填核对表。`RELEASE_WAIT` 是放量条件等到上限仍不过，治堵或请市长改口径；`not_met` 是小学学位时加建或扩建小学后续办。`ZONING_RELEASE_INVALID` 是批准文件的 `zoning_release` 写错，按原因改后续办。`AUDIT_BLOCKED` 是体检红灯。`BASELINE_FAILED` 按回执处理未定的存档。`SIM_ADVANCED`、`SAVE_ROLLED_BACK` 是游戏被别人推进过或读了旧档，先核对现场。其余停工码与逐期施工相同，按回执原样交主控。
 - 回执须复核并上报：建成数；跳过或延后；“未核实 N 项”（接合或设施能不能用没核成，须逐项目视或 `verify`）；拆除记账及 `demolished.json`；固定着的基准档槽；放量时程序没查的项。
+- `MAYOR_HOLD` 是扣着等市长的步骤（会诊记录点名的，连同只靠扣着的路供路的分区、路口、加宽、升级；批准文件记过的改版后照扣。`run` 和连续施工都不发，此前发过、回读确认没建成的也不再发，其余照做）。回执的 `mayor_hold` 或“扣着等市长”一行原样交主控；不得改记录、拆成零散工单或手工补建。市长原话补进记录后用同一条命令续办即发。`HOLD_UNREADABLE` 是记录读不出或 `hold` 写错，交主控改。
 
 ## 先路后楼两阶段施工法（强制，防吸附偏移撞车）
 - **两阶段预演纪律**：仅向接口明示支持的工具传 `dryRun=true`，核对返回确为预演且覆盖工单要求。工单或既有规则要求预演时，若工具不支持预演或无法覆盖规定的检查，该步骤标 `[人工接管]`，停止该步和依赖步骤。对无预演参数的工具，须已有批准工单明确允许该步骤无需预演，且仍满足工单写锁、前置证据和落地验收要求，方可按批准步骤执行。

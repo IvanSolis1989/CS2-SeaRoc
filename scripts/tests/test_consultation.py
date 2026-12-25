@@ -39,7 +39,8 @@ class ConsultationTests(unittest.TestCase):
             self.dispatch(name, name)
         self.plan_path = self.root / "logs/plans/p.json"
         self.plan = {"proposal_id": "p", "phases": [{"no": 1}, {"no": 2}], "nodes": [{"id": "A", "x": 0, "z": 0}, {"id": "B", "x": 4000, "z": 0}],
-                     "links": [{"id": "L", "phase": 1, "net": "road", "from": "A", "to": "B"}], "grids": [], "facilities": [], "transit": [],
+                     "links": [{"id": "L", "phase": 1, "net": "road", "prefab": "Small Road", "from": "A", "to": "B"}], "grids": [],
+                     "facilities": [], "transit": [],
                      "zones": [{"id": "Z", "phase": 2, "zone": "Industrial Manufacturing", "density": "low", "rect": [0, 0, 600, 600]}]}
 
     def dispatch(self, agent_id: str, kind: str, text: str = BOOK, asked: dict | None = None, failed: bool = False,
@@ -274,6 +275,38 @@ class ConsultationTests(unittest.TestCase):
                 self.assertEqual(approve()[0], 0)
             self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["records"][-1]["consultation"],
                              {"file": "f", "sha256": "s", "agents": ["road-network-agent"]})
+            # 登记成不成都带清单；扣着的编号记进批准文件，以后改记录文字也不放行。
+            condition = {"text": "加出口要市长定", "resolved": "x", "state": "等答复", "hold": ["Z"]}
+            cs.record_path(self.plan, self.plan_path).write_text(json.dumps(
+                {"entries": [{"agent": "road-network-agent", "phases": [1, 2], "conditions": [condition]}]}, ensure_ascii=False),
+                encoding="utf-8")
+            code, text = approve("--without-consultation", "这次免会诊")
+            self.assertEqual((code, json.loads(text)["mayor"]["count"]), (0, 1), text)
+            last = json.loads(target.read_text(encoding="utf-8"))["records"][-1]
+            self.assertEqual((list(last["mayor_hold"]), last["consultation"]["waived"]), (["Z"], "这次免会诊"))
+            del condition["hold"]  # 免会诊只免各局的会诊，没答复又没扣的市长事项照样挡
+            cs.record_path(self.plan, self.plan_path).write_text(json.dumps(
+                {"entries": [{"agent": "road-network-agent", "phases": [1, 2], "conditions": [condition]}]}, ensure_ascii=False),
+                encoding="utf-8")
+            self.plan["zones"][0]["rect"] = [0, 0, 700, 600]
+            code, text = approve("--without-consultation", "这次免会诊")
+            self.assertEqual(code, 2)
+            self.assertIn("否则不能登记", text)
+            condition.update(state="已答复", quote="认可出口", date="2026-12-24", release=True)
+            cs.record_path(self.plan, self.plan_path).write_text(json.dumps(
+                {"entries": [{"agent": "road-network-agent", "phases": [1, 2], "conditions": [condition]}]}, ensure_ascii=False),
+                encoding="utf-8")
+            code, text = approve("--without-consultation", "这次免会诊")  # 删了 hold 放不开，要说出来
+            self.assertEqual(code, 2)
+            self.assertIn("曾扣住 Z", text)
+            self.assertIn("曾扣住 Z", cs.pending(self.plan, self.plan_path)[0])
+            condition["hold"] = ["Z"]
+            cs.record_path(self.plan, self.plan_path).write_text(json.dumps(
+                {"entries": [{"agent": "road-network-agent", "phases": [1, 2], "conditions": [condition]}]}, ensure_ascii=False),
+                encoding="utf-8")
+            code, text = approve("--without-consultation", "这次免会诊")
+            self.assertEqual(code, 0, text)
+            self.assertIn("认可出口", json.loads(text)["mayor"]["answered"][0])
 
     def test_approved_content_is_not_asked_again_and_small_batches_add_up(self):
         zone = lambda no, x: {"id": f"Z{no}", "phase": no, "zone": "EU Residential Low", "density": "low", "rect": [x, 0, x + 400, 300]}
@@ -363,6 +396,270 @@ class ConsultationTests(unittest.TestCase):
         self.assertEqual(cs.fresh_phases(self.plan, [1, 2], self.plan_path, kept), [2])
         with self.assertRaisesRegex(ValueError, "BASE_NOT_APPROVED"):
             cs.approved_base(self.plan, self.plan_path, self.plan, city_plan.plan_sha256)
+
+
+class MayorItemTests(unittest.TestCase):
+    """条件了没了结看 state；风向未知的退界自动成为要市长定的事；扣着的项目没有市长原话不放行。"""
+
+    setUp, dispatch, write, problems = (ConsultationTests.setUp, ConsultationTests.dispatch, ConsultationTests.write,
+                                        ConsultationTests.problems)
+
+    def condition(self, text: str = "第 2 期前请市长定", **item) -> dict:
+        record = self.write()
+        record["entries"][0].update(verdict="有条件同意", conditions=[{"text": text, "resolved": "市长定之前不建不划", **item}])
+        cs.record_path(self.plan, self.plan_path).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        return record
+
+    def homes_next_to_industry(self, x: float = 900) -> None:
+        self.plan["zones"].append({"id": "R", "phase": 2, "zone": "Residential Low", "density": "low", "rect": [x, 0, x + 300, 300]})
+
+    def test_the_wording_of_resolved_settles_nothing(self):
+        (self.plan_path.parent / "p-delegation.md").write_text(
+            "市长原话：「全部交给你自己规划建设」。\n主控执行口径：路口由主控代核。", encoding="utf-8")
+        said = {"state": "已答复", "quote": "全部交给你自己规划建设", "date": "2026-12-24", "delegation": "p-delegation.md",
+                "release": True}
+        for name, change, word in (
+                ("只有处理文字", {}, "没写 state"),
+                ("写成和市长无关却没理由", {"state": "已处理"}, "要写 reason"),
+                ("写成和市长无关并说了理由", {"state": "已处理", "reason": "是施工次序"}, None),
+                ("还没答复也没扣", {"state": "等答复"}, "否则不能登记"),
+                ("扣住整类", {"state": "等答复", "hold": ["zones:2"]}, None),
+                ("扣住单个编号", {"state": "等答复", "hold": ["Z"]}, None),
+                ("扣了那一期没有的", {"state": "等答复", "hold": ["zones:1"]}, "认不出"),
+                ("答复没有原话", {"state": "已答复"}, "原话 quote 和日期"),
+                ("市长本人答复", {"state": "已答复", "quote": "按这个来", "date": "2026-12-24", "release": True}, None),
+                ("按委托代办", said, None),
+                ("拿主控自己的话当委托", {**said, "quote": "路口由主控代核"}, "整句一致"),
+                ("代办不许代办的事", {**said, "text": "高密路口通畅要市长签字"}, "委托书不能代办"),
+                ("答复没写放不放行", {"state": "已答复", "quote": "建吧", "date": "2026-12-24"}, "要写 release"),
+                ("市长不同意却没扣", {"state": "已答复", "quote": "不建", "date": "2026-12-24", "release": False}, "要写 hold"),
+                ("几件事有一件没了结", {"parts": [{"text": "接路", "state": "已答复", "quote": "批了", "date": "2026-12-24", "release": True},
+                                        {"text": "弃水要市长定", "state": "等答复"}]}, "第 2 项还没答复"),
+                ("到期了还挂着", {"state": "未到时候", "until": 2}, "现在到了")):
+            with self.subTest(name):
+                self.condition(**change)
+                found = self.problems()
+                if word is None:
+                    self.assertEqual(found, [])
+                else:
+                    self.assertTrue(any(word in p for p in found), found)
+        self.condition(state="未到时候", until=2)  # 只登记第 1 期时还没到
+        self.assertTrue(any("比本条覆盖的期晚" in p for p in self.problems((1,))))  # 推到本条覆盖的期之后要写理由
+        self.condition(state="未到时候", until=2, reason="第 2 期才划区")
+        self.assertEqual(self.problems((1,)), [])
+        self.assertIn("推迟到第2期：第 2 期才划区", cs.pending(self.plan, self.plan_path)[0])
+        self.plan["nodes"][1]["x"] = 800  # 不到会诊门槛的小期，没答复的市长事项照样挡
+        self.condition(state="等答复")
+        self.assertTrue(any("否则不能登记" in p for p in self.problems((1,))))
+
+    def test_unknown_wind_setback_needs_the_mayor(self):
+        self.homes_next_to_industry()
+        self.plan["nodes"] += [{"id": "C", "x": 0, "z": 3000}, {"id": "D", "x": 4000, "z": 3000}]
+        self.plan["links"].append({"id": "Away", "phase": 1, "net": "road", "prefab": "Small Road", "from": "C", "to": "D"})
+        file = cs.record_path(self.plan, self.plan_path)
+        record = self.write()
+        del record["setbacks"]
+        file.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        self.assertTrue(any("第 2 期退界" in p and "300 m" in p for p in self.problems()))
+        item = cs.template(self.plan, [1, 2], self.plan_path)["setbacks"]
+        self.assertEqual((item[0]["phases"], item[0]["nearest_m"], item[0]["state"]), ([2], 300.0, "等答复"))
+        for name, change, word in (
+                ("模板原样", {}, "否则不能登记"),
+                ("扣住冲突一侧", {"hold": ["zones:2"]}, None),
+                ("扣住路，沿路分区跟着扣", {"hold": ["L"]}, None),
+                ("扣的是别的东西", {"hold": ["Away"]}, "没扣住"),
+                ("当成不用问", {"state": "不用问", "reason": "远着呢"}, "只能写已答复"),
+                ("市长认可了", {"state": "已答复", "quote": "按现在的距离建", "date": "2026-12-24", "release": True}, None),
+                ("退界不许代办", {"state": "已答复", "quote": "全部交给你", "date": "2026-12-24", "release": True,
+                                "delegation": "p-delegation.md", "text": "照建"}, "不能代办")):
+            with self.subTest(name):
+                record = json.loads(file.read_text(encoding="utf-8"))
+                record["setbacks"] = [{**item[0], **change}]
+                file.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+                found = self.problems()
+                self.assertEqual(found, []) if word is None else self.assertTrue(any(word in p for p in found), found)
+        self.plan["zones"][1]["rect"] = [800, 0, 1100, 300]  # 问过以后又靠近了
+        self.assertTrue(any("要重新问" in p for p in self.problems()))
+
+    def test_wind_readings_and_mines_decide_what_counts(self):
+        plan = {**self.plan, "zones": [{"id": "R", "phase": 2, "zone": "Residential Low", "rect": [900, 0, 1200, 300]}],
+                "extractions": [{"id": kind, "phase": 1, "type": kind, "polygon": [[0, 0], [400, 0], [400, 200]]}
+                                for kind in ("ore", "forestry")]}
+        self.assertEqual(city_plan.wind_setbacks(plan), {2: [(500.0, "ore", "R")]})  # 林业只有噪声
+        for speed, expected in ((1.0, {}), (0.01, {2: [(500.0, "ore", "R")]})):  # 有可信风向就按基础缓冲，风太弱仍算未知
+            climate = {"windGrid": [{"x": 0, "z": 0, "wind": {"speed": speed, "towardDegrees": 90}}], "prevailingWind": {"speed": 1.0}}
+            self.assertEqual(city_plan._unknown_wind_pairs(plan, *city_plan._pollution_ends(plan, {}), climate), expected)
+
+    def test_holds_lift_only_on_the_mayors_words(self):
+        plan = {**self.plan, "facilities": [{"id": "F", "phase": 2, "place": "roadside", "link": "L", "t": 0.5}],
+                "transit": [{"id": "T", "phase": 2, "stops": ["F", "@0,0"]}]}
+        plan["links"] = [{**plan["links"][0], "prefab": "Small Road"}]
+        file = cs.record_path(plan, self.plan_path)
+        said = {"state": "已答复", "quote": "建吧", "date": "2026-12-24"}
+
+        def held(approval=None, **item):
+            file.write_text(json.dumps({"entries": [{"agent": "road-network-agent", "phases": [1, 2], "conditions": [
+                {"text": "接路要市长定", "resolved": "x", **item}]}]}, ensure_ascii=False), encoding="utf-8")
+            return sorted(cs.active_holds(plan, self.plan_path, 1, approval or {}))
+
+        self.assertEqual(held(state="等答复", hold=["L"]), ["F", "L", "T", "Z"])  # 沿路的设施、停它的线路、只靠它的分区跟着扣
+        self.assertEqual(held(**said, hold=["L"], release=True), [])
+        self.assertEqual(held(**said, hold=["L"], release=False), ["F", "L", "T", "Z"])
+        approved = {"records": [{"plan_sha256": city_plan.plan_sha256(plan), "mayor_hold": {"L": "接路"}}]}
+        self.assertEqual(held(approved, state="已处理", reason="改了说法"), ["F", "L", "T", "Z"])  # 登记时扣的，删 hold 不放行
+        self.assertEqual(held(approved, **said, hold=["L"], release=True), [])
+        with self.assertRaisesRegex(ValueError, "HOLD_INVALID"):
+            held(state="等答复", hold=["zone:1"])
+        plan["title"] = "方案改版"  # 指纹变了，登记时扣过、现在还在的编号照样扣
+        self.assertEqual(held(approved, state="已处理", reason="改了说法"), ["F", "L", "T", "Z"])
+        del plan["links"][0], plan["facilities"][0]  # 删掉的编号不再扣
+        self.assertEqual(held(approved, state="已处理", reason="改了说法"), [])
+
+    def test_badly_written_items_still_block_and_are_listed(self):
+        ask = {"text": "机场净空请市长定", "resolved": "x", "state": "已处理", "reason": "已转达"}
+        for name, entry in (
+                ("parts 是空列表", {"phases": [1, 2], "conditions": [{**ask, "parts": []}]}),
+                ("parts 里是字符串", {"phases": [1, 2], "conditions": [{**ask, "parts": ["请市长定"]}]}),
+                ("条件是字符串", {"phases": [1, 2], "conditions": ["机场净空请市长定"]}),
+                ("分期写成字符串", {"phases": ["1", "2"], "conditions": [ask]}),
+                ("没写分期", {"conditions": [ask]})):
+            with self.subTest(name):
+                record = {"entries": [{"agent": "aviation-maritime-agent", **entry}]}
+                cs.record_path(self.plan, self.plan_path).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+                self.assertTrue(any("格式不合格" in p for p in self.problems((1,))), self.problems((1,)))
+                self.assertIn("格式不合格", cs.pending(self.plan, self.plan_path)[0])
+
+    def test_a_hold_must_reach_the_phases_being_registered(self):
+        self.plan["zones"].append({"id": "Later", "phase": 3, "zone": "Industrial Manufacturing", "rect": [3000, 0, 3300, 300]})
+        self.plan["phases"].append({**self.plan["phases"][-1], "no": 3})
+        self.condition(state="等答复", hold=["Later"])
+        self.assertTrue(any("没扣到本次登记的新期" in p for p in self.problems()), self.problems())
+
+    def test_a_refusal_already_held_does_not_block_the_other_phases(self):
+        """一条管第 1、2 期、只扣第 1 期一项；第 1 期登记时扣上了，市长答“不建”后第 2 期照常登记。"""
+        self.plan["zones"].append({"id": "First", "phase": 1, "zone": "Industrial Manufacturing", "rect": [3000, 0, 3300, 300]})
+        entry = {"agent": "road-network-agent", "phases": [1, 2], "conditions": [
+            {"text": "第 1 期这块工业请市长定", "resolved": "x", "state": "已答复", "quote": "这个不建", "date": "2026-12-24",
+             "release": False, "hold": ["First"]}]}
+        cs.record_path(self.plan, self.plan_path).write_text(json.dumps({"entries": [entry]}, ensure_ascii=False), encoding="utf-8")
+        about = lambda: [p for p in self.problems((2,)) if "没扣到" in p]
+        registered = {"phases": [1], "records": [{"phases": [1]}]}
+        with mock.patch.object(cs, "approval_of", return_value=registered):
+            self.assertTrue(about())
+        registered["records"][0]["mayor_hold"] = {"First": "工业"}
+        with mock.patch.object(cs, "approval_of", return_value=registered):
+            self.assertEqual(about(), [])
+
+    def test_a_state_written_beside_parts_is_not_dropped(self):
+        condition = {"text": "出口要市长定", "resolved": "x", "state": "等答复", "parts": [{"text": "接路", "state": "已处理", "reason": "照做"}]}
+        record = {"entries": [{"agent": "road-network-agent", "phases": [1, 2], "conditions": [condition]}]}
+        cs.record_path(self.plan, self.plan_path).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        self.assertTrue(any("还没答复" in p for p in self.problems()), self.problems())
+
+    def test_only_words_plainly_not_the_mayors_are_refused_and_why_is_said(self):
+        said = {"state": "已答复", "date": "2026-12-24", "release": True}
+        for quote in ("没意见", "没问题", "同意，清单里的都建", "可以，建好告知我", "行，不用等待答复就建", "无异议"):
+            with self.subTest(quote):
+                self.condition(**said, quote=quote)
+                self.assertEqual(self.problems(), [])
+        for quote, why in (("市长定之前不建不划", "自称"), ("未回复", "处理说法"), ("默认同意", "处理说法"), ("已请示", "处理说法"),
+                           ("尚无回应", "处理说法"), ("TBD", "占位符"), ("TODO: 补原话", "占位符"), ("。。。", "不足 2 个字")):
+            with self.subTest(quote):
+                self.condition(**said, quote=quote)
+                self.assertTrue(any(why in p for p in self.problems()), self.problems())
+        for text in ("列入需人类审批项", "开工前报人类审批", "划区前要用户拍板"):
+            with self.subTest(text):
+                self.condition(text=text, state="已处理")
+                self.assertTrue(any("要写 reason" in p for p in self.problems()), self.problems())
+
+    def test_mayor_items_are_checked_apart_from_the_bureaus(self):
+        outsider = next(a for a in cs.BUREAUS if a not in cs.needs(self.plan, {1, 2})[1])
+        ask = {"text": "机场净空请市长定", "resolved": "x", "state": "等答复"}
+        for name, agent, phases, condition in (
+                ("应请名单外的局", outsider, [1, 2], ask),
+                ("不需要它的那一期", "eco-resilience-agent", [1], ask),
+                ("名单外且没写 state", outsider, [1, 2], {"text": "机场净空请市长定", "resolved": "x"}),
+                ("只在处理栏提到市长", outsider, [1], {"text": "机场净空", "resolved": "市长已定", "state": "已处理"}),
+                ("人类市长审批", outsider, [1], {"text": "按人类市长审批", "resolved": "x", "state": "已处理"}),
+                ("拆项抵不掉原文", outsider, [1], {"text": "资源用途请市长定；退界也要报", "resolved": "x", "parts": [
+                    {"text": "资源用途", "state": "已答复", "quote": "按这个来", "date": "2026-12-24", "release": True},
+                    {"text": "退界", "state": "已处理"}]})):
+            with self.subTest(name):
+                record = self.write()
+                record["entries"].append({"agent": agent, "phases": phases, "conditions": [condition]})
+                cs.record_path(self.plan, self.plan_path).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+                self.assertTrue(self.problems())
+        record = self.condition(state="等答复")  # 同一局重新会诊追加了一条，旧条目里没了结的照样算
+        record["entries"].append({**record["entries"][0], "verdict": "同意", "conditions": []})
+        cs.record_path(self.plan, self.plan_path).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        self.assertTrue(any("否则不能登记" in p for p in self.problems()))
+        self.assertTrue(any("第 2 期前请市长定" in line for line in cs.pending(self.plan, self.plan_path)))
+
+    def test_only_a_real_answer_counts(self):
+        answer = {"state": "已答复", "quote": "认可 508 米", "date": "2026-12-24", "release": True}
+        for change in ({"quote": "已列清单"}, {"quote": "待市长答复"}, {"quote": "TODO"}, {"quote": "—"}, {"quote": "x"},
+                       {"date": "9999-01-01"}, {"date": "2026-12-24 还没问"}):
+            with self.subTest(change):
+                self.condition(**{**answer, **change})
+                self.assertTrue(any("原话 quote" in p for p in self.problems()))
+        self.condition(**answer)
+        self.assertEqual(self.problems(), [])
+        self.assertIn("市长原话「认可 508 米」（2026-12-24）", cs.answered(self.plan, self.plan_path, [1, 2])[0])
+        words = "市长原话：「全部交给你自己规划建设」。"
+        delegated = {**answer, "quote": "全部交给你自己规划建设"}
+        for name, file, body, text, word in (
+                ("半句不算", "p-delegation.md", words, "开工次序请市长定", "整句一致"),
+                ("别的方案的委托书", "other-delegation.md", words, "开工次序请市长定", "本方案或同一存档"),
+                ("同一存档", "other-delegation.md", "save_id=s1 " + words, "开工次序请市长定", None),
+                ("退界", "p-delegation.md", words, "退界照建请市长定", "不能代办"),
+                ("拆地标", "p-delegation.md", words, "拆掉地图地标请市长定", "不能代办"),
+                ("提交推送", "p-delegation.md", words, "提交推送请市长定", "不能代办"),
+                ("地标商业楼", "p-delegation.md", words, "地标商业楼的配套路口次序请市长定", None),
+                ("提交运营方案", "p-delegation.md", words, "公交提交运营方案前的微调请市长定", None),
+                ("推送通知", "p-delegation.md", words, "车站推送通知，T0 以外，请市长定", None)):
+            with self.subTest(name):
+                self.plan["save_id"] = "s1"
+                (self.plan_path.parent / file).write_text(body, encoding="utf-8")
+                quote = "全部交给你" if name == "半句不算" else delegated["quote"]
+                self.condition(text, **{**delegated, "quote": quote, "delegation": file})
+                found = self.problems()
+                self.assertEqual(found, []) if word is None else self.assertTrue(any(word in p for p in found), found)
+
+    def test_a_hold_has_to_keep_something_back(self):
+        plan = self.plan
+        plan["nodes"] += [{"id": "C", "x": 0, "z": 2000}, {"id": "D", "x": 4000, "z": 2000}]
+        plan["links"] += [{"id": "M", "phase": 2, "net": "road", "prefab": "Small Road", "from": "C", "to": "D"}]
+        plan["zones"] += [{"id": "Far", "phase": 2, "zone": "Commercial Low", "rect": [0, 2010, 200, 2050]}]
+        plan.update(junctions=[{"id": "J", "phase": 2, "at": [0, 2000]}],
+                    upgrades=[{"id": "U", "phase": 2, "links": ["M"], "upgrades": ["trees"]}])
+        self.condition(state="等答复", hold=["M"])
+        # 只靠 M 供路的分区、M 上的路口和升级跟着扣；沿 L 的分区 Z 不扣
+        self.assertEqual(sorted(cs.active_holds(plan, self.plan_path, 2, {})), ["Far", "J", "M", "U"])
+        order = self.root / "logs/work-orders/p-p1.json"
+        order.write_text(json.dumps({"steps": [{"source": "L", "route": "/build/road/connect", "state": "ok"}]}), encoding="utf-8")
+        record = self.write()
+        record["entries"][0].update(verdict="有条件同意", conditions=[
+            {"text": "第 2 期请市长定", "resolved": "x", "state": "等答复", "hold": ["L"]}])
+        cs.record_path(plan, self.plan_path).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        plan["zones"][0]["rect"] = [0, 5000, 100, 5100]  # 不靠 L
+        self.assertTrue(any("等于没扣" in p for p in self.problems((2,))))
+        order.unlink()
+        for no, link in enumerate(plan["links"][:2], 1):
+            link.update(phase=2, ramp=True)
+        self.condition(state="等答复", hold=["L"])
+        self.assertTrue(any("要整组扣" in p and "M" in p for p in self.problems((2,))), self.problems((2,)))
+        self.condition(state="等答复", hold=["L", "M"])
+        self.assertFalse(any("整组" in p for p in self.problems((2,))))
+
+    def test_pending_lists_what_the_mayor_still_has_to_answer(self):
+        self.homes_next_to_industry()
+        self.condition("监狱要不要建，市长定", state="等答复", hold=["Z"])
+        lines = cs.pending(self.plan, self.plan_path)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("路网局：监狱要不要建，市长定｜扣着：Z", lines[0])
+        self.assertIn("第2期 退界：污染源离住宅、学校、医院最近 300 m（Z 对 R）", lines[1])
+        self.condition("监狱要不要建，市长定", state="不用问", reason="本版不建")
+        self.assertIn("主控认定不用问（本版不建）", cs.pending(self.plan, self.plan_path)[0])
 
 
 if __name__ == "__main__":

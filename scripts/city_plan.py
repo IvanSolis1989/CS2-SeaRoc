@@ -4283,12 +4283,8 @@ def _check_collisions(plan: dict[str, Any], sites: dict[str, Site], built: dict[
             add(code, f"{f['id']} {text}：{'、'.join(names[:5])}", [f["id"]], f["phase"], count=len(names))
 
 
-def _check_pollution(plan: dict[str, Any], sites: dict[str, Site], snapshot: dict[str, Any], phase: int | None,
-                     report: _Report) -> None:
-    """方案里的污染源对住宅、学校、医院和取水口的退界。判断交给体检，缓冲、下风向和取水口的数值只有那一份。
-
-    设施按中心点（与体检的建筑坐标一致），分区框按最近的一点。
-    """
+def _pollution_ends(plan: dict[str, Any], sites: dict[str, Site]) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]:
+    """（污染源, 受体）：污染源是（编号, 期, 类别, 只有噪声, 矩形），受体是（编号, 期, 类别, 取水来源, 矩形）。"""
     sources: list[tuple[str, int, str, bool, tuple[float, float, float, float]]] = []
     receptors: list[tuple[str, int, str, str | None, tuple[float, float, float, float]]] = []
     for f in plan.get("facilities", []):
@@ -4313,20 +4309,78 @@ def _check_pollution(plan: dict[str, Any], sites: dict[str, Site], snapshot: dic
             sources.append((zone["id"], zone["phase"], "industry", False, _rect(zone["rect"])))
         elif any(word in name for word in ("residential", "housing", "mixed")):
             receptors.append((zone["id"], zone["phase"], "residential", None, _rect(zone["rect"])))
+    return sources, receptors
 
+
+def _rect_gap(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> tuple[Point, Point]:
+    """两个矩形上相距最近的两点；设施是退化成一点的矩形。"""
+    (ax0, az0, ax1, az1), (bx0, bz0, bx1, bz1) = a, b
+    ax, bx = (ax1, bx0) if ax1 < bx0 else (ax0, bx1) if bx1 < ax0 else (max(ax0, bx0),) * 2
+    az, bz = (az1, bz0) if az1 < bz0 else (az0, bz1) if bz1 < az0 else (max(az0, bz0),) * 2
+    return (ax, az), (bx, bz)
+
+
+def _confirmed_climate(snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
+    """人对过表的气象读数；没对过表（或没给快照）就是 None，按风向未知处理。"""
+    if snapshot is None or "climate" not in city_facts.confirmed_sections(snapshot):
+        return None
+    return city_facts.sections(snapshot).get("climate")
+
+
+def _unknown_wind_pairs(plan: dict[str, Any], sources: list[tuple[Any, ...]], receptors: list[tuple[Any, ...]],
+                        climate: dict[str, Any] | None) -> dict[int, list[tuple[float, str, str]]]:
+    """风向没有可信读数时，离住宅、学校、医院不足 1000 m 的空气污染源（05、09 册）。按完工期分组，近的在前。
+
+    矿石和石油开采区按地块外框算进来（11 册：有地面和空气污染）。
+    """
+    mines = [(e["id"], e["phase"], "industry", False,
+              (min(x for x, _ in e["polygon"]), min(z for _, z in e["polygon"]),
+               max(x for x, _ in e["polygon"]), max(z for _, z in e["polygon"])))
+             for e in plan.get("extractions", []) if e.get("type") in ("ore", "oil") and e.get("polygon")]
+    found: dict[int, list[tuple[float, str, str]]] = defaultdict(list)
+    for source in [*sources, *mines]:
+        if source[2] not in audit_city_systems.AIR_KINDS or source[3]:
+            continue
+        for receptor in receptors:
+            if receptor[2] == "water_intake":
+                continue
+            a, b = _rect_gap(source[4], receptor[4])
+            distance = math.dist(a, b)
+            if distance < audit_city_systems.WIND_UNKNOWN_BUFFER_M and (
+                    climate is None or city_facts._local_wind(climate, *a) is None):
+                found[max(source[1], receptor[1])].append((r1(distance), source[0], receptor[0]))
+    return {no: sorted(rows) for no, rows in sorted(found.items())}
+
+
+def wind_setbacks(plan: dict[str, Any], snapshot: dict[str, Any] | None = None) -> dict[int, list[tuple[float, str, str]]]:
+    """不做整套校验，只算 _unknown_wind_pairs，会诊清单用。缺数据放不下的设施由 validate 报错，这里跳过。"""
+    lots = [f for f in plan.get("facilities", []) if f["place"] not in ("stop", "interchange")]
+    roads, sites = _roads_by_id(plan) if lots else {}, {}
+    for facility in lots:
+        try:
+            sites[facility["id"]] = _site(plan, facility, roads)
+        except (DataMissing, KeyError):
+            continue
+    return _unknown_wind_pairs(plan, *_pollution_ends(plan, sites), _confirmed_climate(snapshot))
+
+
+def _check_pollution(plan: dict[str, Any], sites: dict[str, Site], snapshot: dict[str, Any], phase: int | None,
+                     report: _Report, done: set[int] | frozenset[int] = frozenset()) -> None:
+    """方案里的污染源对住宅、学校、医院和取水口的退界。判断交给体检，缓冲、下风向和取水口的数值只有那一份。
+
+    设施按中心点（与体检的建筑坐标一致），分区框按最近的一点。
+    """
+    sources, receptors = _pollution_ends(plan, sites)
     pairs = []
     for source in sources:
         # 只是预筛：比体检最远可能用到的距离还宽。
         reach = max(2 * POLLUTION_BUFFER.get(source[2], 400.0), WATER_INTAKE_UPSTREAM_M)
         for receptor in receptors:
-            (ax0, az0, ax1, az1), (bx0, bz0, bx1, bz1) = source[4], receptor[4]
-            # 两个矩形上相距最近的两点；设施是退化成一点的矩形。
-            ax, bx = (ax1, bx0) if ax1 < bx0 else (ax0, bx1) if bx1 < ax0 else (max(ax0, bx0),) * 2
-            az, bz = (az1, bz0) if az1 < bz0 else (az0, bz1) if bz1 < az0 else (max(az0, bz0),) * 2
-            if math.hypot(bx - ax, bz - az) < reach:
-                pairs.append((source, receptor, (ax, az), (bx, bz)))
+            a, b = _rect_gap(source[4], receptor[4])
+            if math.dist(a, b) < reach:
+                pairs.append((source, receptor, a, b))
 
-    climate = city_facts.sections(snapshot).get("climate") if "climate" in city_facts.confirmed_sections(snapshot) else None
+    climate = _confirmed_climate(snapshot)
     found: dict[tuple[str, str, int], list[tuple[float, float, str, str]]] = defaultdict(list)
     for start in range(0, len(pairs), 200):  # 体检是源与受体全配对，分批并隔开，只有成对的那个会命中
         chunk = pairs[start:start + 200]
@@ -4354,6 +4408,20 @@ def _check_pollution(plan: dict[str, Any], sites: dict[str, Site], snapshot: dic
         add(code, f"{len(rows)} 对污染源离受体太近，最近的是 {source} 对 {receptor}：{distance:.0f} m < {limit:.0f} m{wind}",
             [item for row in rows for item in row[2:]], at_phase, count=len(rows),
             pairs=[{"source": s, "receptor": t, "distance_m": d, "min_m": m} for d, m, s, t in rows[:20]])
+    # 上面按类别分条；这里每期再合成一条要市长定的事，consultation.py 的清单用同一份算法。
+    near = _unknown_wind_pairs(plan, sources, receptors, climate)
+    if old := {no: near.pop(no) for no in sorted(near) if no in done}:  # 已开工或已过的期只汇总成一条
+        (distance, source, receptor), count = min(row for rows in old.values() for row in rows), sum(map(len, old.values()))
+        report.warn("WIND_SETBACK_UNCONFIRMED",
+                    f"风向没有可信读数：已开工或已过的第 {'、'.join(map(str, old))} 期里，污染源与住宅、学校、医院最近 "
+                    f"{distance:.0f} m（{source} 对 {receptor}），共 {count} 对不足 1000 m。要市长认可或读风向面板",
+                    [source, receptor], count=count, nearest_m=distance, phases=list(old))
+    for at_phase, rows in near.items():
+        distance, source, receptor = rows[0]
+        report.warn("WIND_SETBACK_UNCONFIRMED",
+                    f"风向没有可信读数：污染源与住宅、学校、医院最近 {distance:.0f} m（{source} 对 {receptor}），"
+                    f"共 {len(rows)} 对不足 1000 m。手册要求风向未知按 1000 m 退界，要市长认可或读风向面板",
+                    [source, receptor], at_phase, count=len(rows), nearest_m=distance)
 
 
 def _check_signal_spacing(graph: Any, pieces: list[Piece], report: _Report, lit: dict[Any, bool]) -> None:
@@ -6015,7 +6083,8 @@ def _check_dezones(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | 
 
 
 def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None = None,
-             reworked: frozenset[str] | set[str] = frozenset()) -> dict[str, Any]:
+             reworked: frozenset[str] | set[str] = frozenset(),
+             done: frozenset[int] | set[int] = frozenset()) -> dict[str, Any]:
     """离线检查总规。返回 {ok, errors[], warnings[], stats}，errors 为空才算通过。
 
     给了 phase 时，更晚分期用到的未购地块只作警告（以后再买），其余检查仍覆盖全部分期。
@@ -6023,6 +6092,7 @@ def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None =
     只按平面占地查，高架从高楼上方掠过、坡地上的挖填波及不到。
 
     reworked 是工单里已经发出过的 roadworks、dezones 编号：现场对不上原样是做过了，不算找不到。
+    done 是已开工或已过的期号，它们的风向退界提醒合成一条。
     """
     report = _Report()
     report.errors += _format_errors(plan)
@@ -6062,7 +6132,7 @@ def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None =
     _check_zone_facilities(plan, sites, phase, report)
     _check_groundwater(plan, sites, snapshot, built_sites, phase, report)
     _check_collisions(view, placed, built_sites, others, phase, report)
-    _check_pollution(plan, sites, snapshot, phase, report)
+    _check_pollution(plan, sites, snapshot, phase, report, done)
     _check_pieces(plan, pieces, terrain, report)
     _check_dependencies(view, roads, report)
     joined = _check_network(plan, pieces, snapshot, sites, terrain, report)
@@ -6699,8 +6769,11 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--t0", nargs="+", default=[], metavar="编号", help="市长点名批准的 T0 条目")
     a.add_argument("--compare", action="append", default=[], metavar="编号=图片", help="T0 条目的新旧对比图，可重复")
     a.add_argument("--base", help="上次批准的方案原件；内容没变的分期不追溯会诊")
-    a.add_argument("--without-consultation", metavar="市长原话", help="市长明确免会诊时写原话，会记进批准文件")
+    a.add_argument("--without-consultation", metavar="市长原话", help="市长明确免会诊时写原话，会记进批准文件；市长事项照查")
+    a.add_argument("--snapshot", help="气象读数对过表时按读到的风向判退界；不给按风向未知算")
     args = parser.parse_args(argv)
+    mayor: list[str] = []  # 要给市长看的清单，登记成不成都带出来
+    said: list[str] = []  # 本次按市长已经答复放行的
     try:
         if args.command == "compare":
             dump_json(compare([load_plan(path) for path in args.plans],
@@ -6730,7 +6803,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "validate":
             snapshot = load_json(args.snapshot)
             orders = Path(args.plan).resolve().parent.parent / "work-orders"
-            result = validate(plan, snapshot, args.phase, sent_changes(plan, orders, snapshot))
+            result = validate(plan, snapshot, args.phase, sent_changes(plan, orders, snapshot),
+                              consultation.passed_phases(plan, args.plan))
             dump_json({"proposal_id": plan.get("proposal_id"), "plan_sha256": plan_sha256(plan), **result}, args.out)
             return 0 if result["ok"] else 2
         if args.command == "render-input":
@@ -6742,11 +6816,19 @@ def main(argv: list[str] | None = None) -> int:
         base = consultation.approved_base(load_json(args.base), args.plan, plan, plan_sha256) if args.base else None
         consulted = {"problems": [], "required": False}
         if not identity_of(plan)["synthetic"]:  # 演练方案不会诊
-            consulted = consultation.check(plan, args.phases, args.plan, base=base)
-        missing, waived = consulted["problems"], (args.without_consultation or "").strip()
-        if missing and not waived:
-            raise ValueError(f"CONSULTATION_INCOMPLETE: 第 {'、'.join(map(str, consulted['phases']))} 期要会诊（{'、'.join(consulted['major'])}）。"
-                             "其中已批过的内容，带 --base <上次批准的方案原件> 再登记。缺：" + "；".join(missing))
+            snapshot = consultation.load_snapshot(args.snapshot, plan)
+            consulted = consultation.check(plan, args.phases, args.plan, base=base, snapshot=snapshot)
+            mayor = consultation.pending(plan, args.plan, args.phases, snapshot)
+            said = consultation.answered(plan, args.plan, consulted.get("phases", []))
+        unsettled = consulted.get("mayor_problems") or []
+        missing = [p for p in consulted["problems"] if p not in unsettled]
+        waived = (args.without_consultation or "").strip()
+        if unsettled or missing and not waived:  # 免会诊只免各局的会诊
+            head = ("免会诊只免各局的会诊，市长事项照查。缺：" if waived else
+                    f"要会诊（{'、'.join(consulted['major'])}）。其中已批过的内容，带 --base <上次批准的方案原件> 再登记。缺："
+                    if consulted["major"] else "有要市长定的事没了结：")
+            raise ValueError(f"CONSULTATION_INCOMPLETE: 第 {'、'.join(map(str, consulted['phases']))} 期" + head
+                             + "；".join(unsettled if waived else consulted["problems"]))
         target = Path(args.plan).with_name(f"{plan['proposal_id']}.approval.json")
         previous = load_json(str(target)) if target.is_file() else None
         images: dict[str, list[str]] = defaultdict(list)
@@ -6764,18 +6846,22 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 small.update({str(no): consultation.phase_digest(plan, no) for no in consulted["phases"]})
         approval.update(approved_phases={**passed, **now}, below_threshold=small)
-        if consulted["required"]:
-            approval["records"][-1]["consultation"] = (
-                {"waived": waived, "missing": missing} if missing else
-                {"file": consulted["file"], "sha256": consulted["sha256"], "agents": sorted(consulted["agents"])})
+        if waived and not identity_of(plan)["synthetic"]:
+            approval["records"][-1]["consultation"] = {"waived": waived, "missing": missing}
+        elif consulted["required"]:
+            approval["records"][-1]["consultation"] = {"file": consulted["file"], "sha256": consulted["sha256"],
+                                                       "agents": sorted(consulted["agents"])}
+        if held := consultation.registered_holds(plan, args.plan):
+            approval["records"][-1]["mayor_hold"] = held
         dump_json(approval, str(target))
         outlook = _Report()
         _check_tia(plan, None, None, outlook)
         dump_json({"ok": True, "file": str(target), "phases": approval["phases"], "plan_sha256": approval["plan_sha256"],
-                   "warnings": [w for w in outlook.warnings if w["phase"] in args.phases]})
+                   "warnings": [w for w in outlook.warnings if w["phase"] in args.phases],
+                   "mayor": {"count": len(mayor), "items": mayor, "answered": said}})
         return 0
     except (OSError, ValueError) as exc:
-        dump_json({"ok": False, "error": str(exc)})
+        dump_json({"ok": False, "error": str(exc), **({"mayor": {"count": len(mayor), "items": mayor}} if mayor else {})})
         return 2
 
 

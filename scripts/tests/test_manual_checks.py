@@ -135,6 +135,109 @@ class TrafficReadingTests(AuditCase):
         self.assertFalse(readings["abnormal"])
 
 
+class RepeatedQueueTests(AuditCase):
+    """低流畅长排队连着两次读到同一处才算红灯。每次结果写回总索引，下一次从那里读上一次。"""
+
+    def at(self, hours, data, *, load=None, **extra):
+        frame = 1_000_000 + int(hours * 262144 / 24)
+        data["state"]["simulation"]["frameIndex"] = frame
+        if load:  # (第几次读档, 读进来时的帧是起点后几游戏小时)
+            data["state"]["session"] = {"sessionGuid": "s", "loadGeneration": load[0],
+                                        "loadedFrameIndex": 1_000_000 + int(load[1] * 262144 / 24)}
+        result = self.audit(data, **extra)
+        (self.dir / "out").mkdir(exist_ok=True)
+        (self.dir / "out" / "audit_summary.json").write_text(json.dumps(result), encoding="utf-8")
+        return result
+
+    def red(self, result):
+        return result["traffic_readings"]["abnormal"]
+
+    @staticmethod
+    def jam(index=22, x=None):
+        data = city(queues=((index, 15, 8),))
+        if x is not None:
+            data["vehicles"]["queueHeads"][0]["location"]["position"]["x"] = x
+        return data
+
+    def test_first_sighting_is_watched_and_the_second_is_red(self):
+        others = self.blind(city(), TRAFFIC)
+        confirmed = [*others, TRAFFIC]
+        self.at(0, city())
+        for hours in (1, 1, 1.2):  # 暂停时重跑、隔得太近再跑，都不算第二次
+            watched = self.at(hours, self.jam(), manual_confirmed_metrics=confirmed)
+            self.assertEqual((self.red(watched), watched["build_allowed"], watched["traffic_fix_allowed"],
+                              watched["traffic_readings"]["low_flow_queues"]), (False, True, False, 0))
+            seen, = watched["traffic_readings"]["low_flow_watch"]
+            self.assertEqual((seen["entity"]["index"], seen["previous_reading"]["hours_ago"]), (22, hours))
+        warning, = [w for w in watched["policy_warnings"] if w["code"] == "TRAFFIC_LOW_FLOW_WATCH"]
+        self.assertIn("待观察", warning["message"])
+        item, = [o for o in watched["observability"] if o["metric"] == TRAFFIC]
+        self.assertIn(warning["message"], item["manual_check_hint"])
+
+        again = self.at(2, self.jam(), manual_confirmed_metrics=others)
+        self.assertEqual((self.red(again), again["build_allowed"], again["traffic_fix_allowed"]), (True, False, True))
+        self.assertNotIn("low_flow_watch", again["traffic_readings"])
+        self.assertEqual([p["entity"]["index"] for p in again["traffic_fix"][0]["places"]], [22])
+
+    def test_without_a_comparable_reading_one_sighting_is_red(self):
+        for label, earlier in (("没有上一次", ()), ("上一次太近", (0.6,)), ("上一次超过 6 小时", (-6,))):
+            with self.subTest(label):
+                (self.dir / "out" / "audit_summary.json").unlink(missing_ok=True)
+                for hours in earlier:
+                    self.at(hours, city())
+                self.assertTrue(self.red(self.at(1, self.jam())))
+                self.assertTrue(self.red(self.at(1, self.jam())))  # 同一帧重跑还是这一次
+        missing = city()
+        del missing["vehicles"]["queueHeads"]
+        (self.dir / "out" / "audit_summary.json").unlink()
+        self.at(0, missing)  # 队首没读到的那次不能当“没堵”
+        self.assertTrue(self.red(self.at(1, self.jam())))
+
+    def test_a_place_keeps_its_identity_within_sixty_metres(self):
+        for label, data, red in (("改路换了实体号，挪了 50 米", self.jam(99, x=72.0), True),
+                                 ("挪了 70 米的另一处", self.jam(99, x=92.0), False),
+                                 ("同一实体号，队首挪远了", self.jam(x=400.0), True)):
+            with self.subTest(label):
+                (self.dir / "out" / "audit_summary.json").unlink(missing_ok=True)
+                self.at(0, self.jam())
+                self.assertEqual(self.red(self.at(1, data)), red)
+
+    def test_a_current_bottleneck_or_an_unread_earlier_flow_needs_no_second_sighting(self):
+        self.at(0, city())
+        blocked = city(bottlenecks=(22,), queues=((22, 15, 8),))
+        self.assertEqual(self.at(1, blocked)["traffic_readings"]["low_flow_queues"], 1)
+        unread = self.jam()
+        unread["traffic"]["worstRoads"] = []
+        (self.dir / "out" / "audit_summary.json").unlink()
+        self.at(0, unread)
+        self.assertTrue(self.red(self.at(1, self.jam())))
+
+    def test_records_from_a_reloaded_save_are_void(self):
+        # 没有读档身份时按帧号：读旧档后帧号变小，之前的记录作废。
+        self.at(5, city())
+        self.at(0, city())
+        self.assertFalse(self.red(self.at(1, self.jam())))
+        (self.dir / "out" / "audit_summary.json").unlink()
+        self.at(5, city())
+        self.assertTrue(self.red(self.at(4, self.jam())))
+        # 有读档身份时，读档后没体检就跑过了旧帧号，那条记录也不能用。
+        (self.dir / "out" / "audit_summary.json").unlink()
+        self.at(1, city(), load=(1, -10))
+        self.assertTrue(self.red(self.at(2, self.jam(), load=(2, 0))))
+        # 同一次读档里拿旧快照复查，不冲掉新记录。
+        (self.dir / "out" / "audit_summary.json").unlink()
+        self.at(3, self.jam(), load=(1, -10))
+        self.at(1, city(), load=(1, -10))
+        self.assertTrue(self.red(self.at(4, self.jam(), load=(1, -10))))
+
+    def test_another_save_or_drill_does_not_overwrite_the_record(self):
+        self.at(0, city())
+        self.options["timeseries"] = self.dir / "none.jsonl"
+        self.at(0.5, self.jam(), save_id="other-save")
+        self.at(0.7, city(), save_id="")  # 提前退出的结果也带着记录
+        self.assertFalse(self.red(self.at(1, self.jam())))
+
+
 class ManualCheckFileTests(AuditCase):
     def check(self, rows, *, save_id=IDENTITY["save_id"], **extra):
         return self.audit(city(), manual_check_file={"save_id": save_id, "items": rows}, **extra)

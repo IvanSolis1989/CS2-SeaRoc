@@ -81,6 +81,7 @@ AIR_KINDS = {"industry", "heavy_industry", "landfill", "incinerator", "power_pla
 WATER_RISK_KINDS = {"industry", "heavy_industry", "landfill", "incinerator", "sewage", "power_plant"}
 WATER_INTAKE_BUFFER_M = 500.0  # 不分上下游的红线
 WATER_INTAKE_UPSTREAM_M = 1000.0  # 上游加看一段，参考 HJ 338-2018 河流一级保护区上游长度，只提示不拦
+WIND_UNKNOWN_BUFFER_M = 1000.0  # 风向读不到时，空气污染源按 max(基础缓冲, 这个值)，见 09 册 §3.2
 NOISE_BUFFER = {
     "expressway": 50.0, "highway": 50.0, "arterial": 50.0, "collector": 30.0, "local": 20.0,
     "rail": 50.0, "railway": 50.0, "train": 50.0, "wind_turbine": 300.0, "commercial": 30.0,
@@ -1054,7 +1055,6 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
         except (TypeError, ValueError):
             wind = None
     wind_unknown = wind is None
-    wind_unknown_buffer_m = 1000.0
     wide_buffer_sources = 0
     pollution_violations = 0
     checked_pairs = 0
@@ -1071,7 +1071,7 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
         noise_only = s.get("noise_only") is True  # 水坝、核电站这类只有噪声，不污染水和空气
         source_wind = s.get("downwind_deg", wind)  # 桥给出污染源所在地的风时用它，山谷里和全图平均不同
         conservative_wind_unknown = bool(source_wind is None and kind in AIR_KINDS and not noise_only)
-        effective_buf = max(base_buf, wind_unknown_buffer_m) if conservative_wind_unknown else base_buf
+        effective_buf = max(base_buf, WIND_UNKNOWN_BUFFER_M) if conservative_wind_unknown else base_buf
         wide_buffer_sources += conservative_wind_unknown
         for r in receptors:
             checked_pairs += 1
@@ -1102,7 +1102,7 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
                         "distance_m": r1(d), "buffer_m": effective_buf}
                 if conservative_wind_unknown:
                     ents.update({"base_buffer_m": base_buf, "wind_unknown": True,
-                                 "buffer_basis": f"wind_unknown_max_base_{wind_unknown_buffer_m:.0f}m"})
+                                 "buffer_basis": f"wind_unknown_max_base_{WIND_UNKNOWN_BUFFER_M:.0f}m"})
                     detail = (f"{kind} 污染源至 {r['kind']} {r['id']} 距离 {r1(d)} m < 风向未知保守缓冲 {effective_buf:.0f} m"
                               f"（基础缓冲 {base_buf:.0f} m）")
                     fix = "风向未知按 max(基础缓冲,1000 m) 保守退界；人工核对主导风向后可复核，但禁止先按基础半径放行住宅/学校/医院"

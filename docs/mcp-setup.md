@@ -223,6 +223,8 @@ npm --prefix (Join-Path $cs2FactsCheckout 'mcp-server') test
 
 要换的只有 Mod 目录里的 `CS2MCP.dll`，同名的 `CS2MCP.pdb` 一起换。备份放在 Mods 目录**外面**，免得游戏把两份都加载。在 PowerShell 里依次执行：
 
+把第三行的 `<REPO_ROOT>` 换成仓库的实际路径。
+
 ```powershell
 $mod = "$env:USERPROFILE\AppData\LocalLow\Colossal Order\Cities Skylines II\Mods\CS2MCP"
 $bak = "$env:USERPROFILE\Documents\CS2MCP-backup\searoc.5"

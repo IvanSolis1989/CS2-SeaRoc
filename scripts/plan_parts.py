@@ -796,7 +796,7 @@ def _validate(plan: dict[str, Any], snapshot: dict[str, Any], plan_path: str | P
     """和编单同一口径：工单里发出过的改建、退区不按没做过的报。base 是并入分块前的总规。"""
     folder = Path(plan_path).resolve().parent.parent / "work-orders"
     reworked = cp.sent_changes(plan, folder, snapshot) | (cp.sent_changes(base, folder, snapshot) if base else set())
-    return cp.validate(plan, snapshot, reworked=reworked)
+    return cp.validate(plan, snapshot, reworked=reworked, done=consultation.passed_phases(plan, plan_path))
 
 
 def _categories(plan: dict[str, Any], snapshot: dict[str, Any], agent: str) -> dict[str, Any]:

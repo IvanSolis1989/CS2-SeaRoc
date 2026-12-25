@@ -1668,6 +1668,10 @@ class SiteCheckTests(unittest.TestCase):
                 ("公园不算污染源", self.plan({"id": "P", "x": 0, "z": 300}, zones=({"id": "Z", "rect": [100, 260, 180, 340]},)), {})):
             with self.subTest(name):
                 self.assertEqual(self.found(city_plan.validate(plan, self.built()), *codes_here), expected)
+        near = self.plan(plant, zones=({"id": "Z", "rect": [600, 260, 680, 340]},))
+        for done, phase in ((set(), 1), ({1}, None)):  # 已开工或已过的期合成一条，不逐期列
+            warnings = city_plan.validate(near, self.built(), done=done)["warnings"]
+            self.assertEqual([w.get("phase") for w in warnings if w["code"] == "WIND_SETBACK_UNCONFIRMED"], [phase])
 
     def test_signal_spacing_on_collectors_and_arterials(self):
         def crossed(spine: str, gap: int) -> dict:

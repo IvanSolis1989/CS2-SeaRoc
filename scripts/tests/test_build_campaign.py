@@ -9,6 +9,7 @@ import sys
 import unittest
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -477,7 +478,8 @@ class StopTests(CampaignCase):
         self.assertEqual((self.zoned(), stopped["reason"]["not_met"]), ([], ["行驶车辆"]))
         path = self.plan_path.with_name("plan-a.approval.json")
         approval = json.loads(path.read_text(encoding="utf-8"))
-        path.write_text(json.dumps({**approval, "zoning_release": {"driving_vehicles_max": 2000}}), encoding="utf-8")
+        release = {"driving_vehicles_max": 2000, "basis": "市长批准"}
+        path.write_text(json.dumps({**approval, "zoning_release": release}), encoding="utf-8")
         sent = len(self.built_requests())
         done = self.campaign()
         self.assertEqual(done["code"], "CAMPAIGN_DONE", done)
@@ -1015,9 +1017,233 @@ class HonestReportTests(CampaignCase):
         self.assertTrue(any(line.startswith("拆除记账") for line in lines) and any(line.startswith("未核实") for line in lines), lines)
 
 
+class PaceCase(CampaignCase):
+    """批准文件 zoning_release 的放地节奏。"""
+
+    def pace(self, **release) -> None:
+        path = self.plan_path.with_name("plan-a.approval.json")
+        approval = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**approval, "zoning_release": {"basis": "市长批准", **release}}), encoding="utf-8")
+
+    def released(self) -> list[int]:
+        """每批划区发出时的帧。"""
+        frames: list[int] = []
+        post = self.city.post
+
+        def record(path: str, q: dict):
+            if path == "/build/zone" and "dryRun" not in q:
+                frames.append(self.city.frame)
+            return post(path, q)
+        self.city.post = record
+        return frames
+
+
+class PaceTests(PaceCase):
+    def test_interval_keeps_batches_apart_without_waiting_for_the_next_day(self):
+        self.prepare()
+        self.pace(interval_hours=6, batch_ha=2)  # 第 2 期的两块分成两批
+        frames = self.released()
+        done = self.campaign()
+        self.assertEqual((done["code"], len(self.zoned())), ("CAMPAIGN_DONE", 3), done)
+        hours = (frames[2] - frames[1]) / pe.FRAMES_PER_HOUR
+        self.assertTrue(5.8 <= hours < 15, hours)  # 默认节奏要到第二天晚上
+
+    def test_evening_only_decides_the_hour_of_release(self):
+        for release, hours in (({"evening_only": False}, range(12, 16)), ({"evening_only": True, "interval_hours": 2}, range(19, 24))):
+            with self.subTest(release=release):
+                self.setUp()
+                self.prepare()
+                self.pace(**release)
+                done = self.campaign()
+                self.assertEqual((done["code"], len(self.city.zoned_at)), ("CAMPAIGN_DONE", 3), done)
+                self.assertLessEqual(set(self.city.zoned_at), set(hours), self.city.zoned_at)
+
+    def test_housing_waits_out_the_hours_the_executor_refuses(self):
+        self.prepare()
+        self.city.population = 9000
+        self.city.frame = int(1 * pe.FRAMES_PER_HOUR)  # 从凌晨开始
+        self.raw.write_text(json.dumps(self.city.snapshot(1), ensure_ascii=False), encoding="utf-8")
+        self.pace(interval_hours=1)
+        done = self.campaign()
+        self.assertEqual(done["code"], "CAMPAIGN_DONE", done)
+        self.assertGreaterEqual(self.city.zoned_at[0], 8, self.city.zoned_at)
+
+    def test_bottleneck_allowance_reaches_the_executor_and_deadlocks_never_do(self):
+        self.prepare()
+        self.city.population, self.city.bottlenecks = 9000, 2
+        stopped = self.campaign()
+        self.assertEqual((stopped["code"], self.zoned()), ("RELEASE_WAIT", []), stopped)
+        self.pace(bottlenecks_max=1)
+        over = self.campaign()
+        self.assertEqual((over["code"], self.zoned()), ("RELEASE_WAIT", []), over)
+        self.pace(bottlenecks_max=2)
+        done = self.campaign()
+        self.assertEqual((done["code"], len(self.zoned())), ("CAMPAIGN_DONE", 3), done)
+
+    def test_deadlock_still_stops_with_every_setting_relaxed(self):
+        self.prepare()
+        self.pace(bottlenecks_max=7, interval_hours=1, driving_per_1000=200)
+        post = self.city.post
+
+        def jams(path: str, q: dict):
+            if path == "/build/zone":
+                self.city.deadlocks = 1
+            return post(path, q)
+        self.city.post = jams
+        stopped = self.campaign()
+        self.assertEqual((stopped["code"], self.zoned()), ("STOP_LINE", ["Residential Low"]), stopped)
+
+    def test_vehicles_per_thousand_take_the_stricter_of_the_two(self):
+        self.prepare()
+        self.city.population, self.city.driving = 40000, 1000  # 默认绝对值 800 会拦
+        for release, code in (({"driving_per_1000": 20}, "RELEASE_WAIT"),
+                              ({"driving_per_1000": 30, "driving_vehicles_max": 900}, "RELEASE_WAIT"),
+                              ({"driving_per_1000": 30}, "CAMPAIGN_DONE")):
+            with self.subTest(release=release):
+                self.pace(**release)
+                done = self.campaign()
+                self.assertEqual(done["code"], code, done)
+
+    def test_a_batch_stopped_halfway_still_counts_for_the_interval(self):
+        self.prepare()
+        self.pace(interval_hours=6)
+        post, sent = self.city.post, []
+
+        def breaks(path: str, q: dict):
+            if path == "/build/zone" and "dryRun" not in q:
+                sent.append(self.city.frame)
+                if len(sent) == 3:  # 第 2 期这一批的第一块已经划下去
+                    raise pe.Halt("BRIDGE_ERROR", "x")
+            return post(path, q)
+        self.city.post = breaks
+        stopped = self.campaign()
+        state = json.loads(next(self.plan_path.parent.parent.glob("campaign/*/state.json")).read_text(encoding="utf-8"))
+        self.assertEqual((stopped["code"], state["released_at"]), ("BRIDGE_ERROR", sent[1]), stopped)
+
+    def test_a_batch_turned_back_unsent_does_not_start_a_new_interval(self):
+        self.prepare()
+        self.pace(interval_hours=6)
+        frames, refused, real = self.released(), [], bc.Campaign.run_steps
+
+        def busy_once(job, order, slot, base):
+            if not refused and any(bc._kind(s) == "zone" and base(s) for s in order["steps"] if s["state"] != "ok"):
+                if job.state.get("released_at") == job.frame:  # 只拦分批放地那次，不拦补建
+                    refused.append(self.city.frame)
+                    return {"code": "ZONING_BUSY"}
+            return real(job, order, slot, base)
+        with patch.object(bc.Campaign, "run_steps", busy_once):
+            done = self.campaign()
+        self.assertEqual(done["code"], "CAMPAIGN_DONE", done)
+        self.assertLess((frames[0] - refused[0]) / pe.FRAMES_PER_HOUR, 3)
+
+    def test_a_slow_queue_counts_only_when_the_same_road_stays_jammed(self):
+        self.prepare()
+        readings = []
+        real = pe._city_readings
+
+        def jumping(bridge):  # 每次读数堵在另一处
+            readings.append(1)
+            return {**real(bridge), "slow_queues": 1, "slow_places": [len(readings)]}
+        self.pace(interval_hours=2)
+        with patch.object(pe, "_city_readings", jumping):
+            done = self.campaign()
+        self.assertEqual(done["code"], "CAMPAIGN_DONE", done)
+
+    def test_the_same_jam_holds_and_old_approvals_count_a_single_reading(self):
+        self.prepare()
+        real = pe._city_readings
+        with patch.object(pe, "_city_readings", lambda bridge: {**real(bridge), "slow_queues": 1, "slow_places": [7]}):
+            self.pace(interval_hours=2)
+            stopped = self.campaign()
+        self.assertEqual((stopped["code"], stopped["reason"]["not_met"]), ("RELEASE_WAIT", ["低速长排队"]), stopped)
+
+    def test_bad_settings_stop_before_anything_is_built(self):
+        self.prepare()
+        for release in ({"intervall_hours": 6}, {"interval_hours": "6"}, {"interval_hours": 0}, {"batch_ha": -1},
+                        {"batch_ha": 5000}, {"housing_ha": 20}, {"evening_only": 1}, {"bottlenecks_max": 8},
+                        {"bottlenecks_max": 1.5}, {"driving_per_1000": True}, {"deadlocks_max": 5},
+                        {"interval_hours": 6, "basis": " "}):
+            with self.subTest(release=release):
+                self.pace(**release)
+                refused = self.campaign()
+                self.assertEqual((refused["code"], self.city.posts), ("ZONING_RELEASE_INVALID", []), refused)
+
+
+class SchoolTests(PaceCase):
+    def school(self, seats) -> None:
+        """小学还空 seats() 个学位；每 100 人有 14 个适龄。"""
+        get = self.city.__class__.__call__
+
+        def call(city, *, method, url, **more):
+            if "/city/facts" in url and "education" in url:
+                body = {"schemaVersion": 1, "sections": {"education": {"ok": True, "data": {"levels": [
+                    {"level": "elementary", "eligible": 1260, "capacity": 1260 + seats()}]}}}}
+                return {"status": 200, "body": json.dumps(body)}
+            return get(city, method=method, url=url, **more)
+        patcher = patch.object(self.city.__class__, "__call__", call)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.city.population = 9000
+
+    def test_homes_without_seats_wait_and_come_back(self):
+        self.prepare()
+        self.pace(interval_hours=2)
+        self.school(lambda: 100000 if self.city.frame > 60 * pe.FRAMES_PER_HOUR else 0)
+        done = self.campaign()
+        self.assertEqual((done["code"], done["built"]), ("CAMPAIGN_DONE", done["steps"]), done)
+        self.assertEqual(self.zoned()[0], "Commercial Low")  # 住宅顺延，岗位区照放
+        self.assertEqual(len(self.zoned()), 3)
+
+    def test_only_the_homes_that_do_not_fit_wait_and_fresh_ones_stay_reserved(self):
+        self.prepare()
+        self.school(lambda: 250)
+        job = bc.Campaign(self.plan_path, self.plan_path.with_name("plan-a.approval.json"), self.phases, transport=self.city)
+        job.rules, job.frame = {"interval_hours": 2}, int(100 * pe.FRAMES_PER_HOUR)
+        who = {"save_id": "sample-plan-save", "run_id": "x", "wo_id": "seats", "synthetic": True, "revision": 1}
+        held = work_order_lock.acquire(**who, lock_path=self.lock_path)  # 读数要持锁
+        job.bridge.token = held["token"]
+        job.state = {"school_pending": {"fresh": [job.frame - 1000, 60], "old": [job.frame - int(7 * pe.FRAMES_PER_HOUR), 60]}}
+        self.assertEqual(job.school_room()[0], 190)  # 7 小时前放的已经算在适龄人数里
+        batch = [{"op_id": op, "expect": {"kind": "zone", "zone": zone}} for op, zone in
+                 (("a", "Residential Low"), ("b", "Residential Low"), ("c", "Commercial Low"), ("d", "Residential Low"))]
+        with patch.object(job, "students", lambda step, ratio: {"a": 100, "b": 100, "d": 80}[step["op_id"]]), \
+                patch.object(job, "progress"):
+            kept, counted = job.within_school_seats(1, batch)
+        self.assertEqual(([s["op_id"] for s in kept], counted), (["a", "c", "d"], {"a": 100, "d": 80}))
+        self.assertEqual((list(job.state["postponed"]), job.state["held"]), (["b"], {"1": None}))
+
+    def test_never_enough_seats_says_so_and_zones_only_jobs(self):
+        self.prepare()
+        self.pace(interval_hours=2)
+        self.school(lambda: 0)
+        stopped = self.campaign()
+        self.assertEqual((stopped["code"], stopped["reason"]["not_met"]), ("RELEASE_WAIT", ["小学学位"]), stopped)
+        self.assertEqual(self.zoned(), ["Commercial Low"])
+
+    def test_old_approval_ignores_seats_and_missing_data_is_reported(self):
+        self.prepare()
+        self.school(lambda: 0)
+        done = self.campaign()
+        self.assertEqual((done["code"], len(self.zoned())), ("CAMPAIGN_DONE", 3), done)
+
+    def test_unreadable_seats_keep_the_pace_and_say_unchecked(self):
+        self.prepare()
+        self.pace(interval_hours=2)
+        done = self.campaign()  # 假桥没有 /city/facts
+        self.assertEqual((done["code"], len(self.zoned())), ("CAMPAIGN_DONE", 3), done)
+        self.assertIn("小学学位没核成", "\n".join(bc.receipt(done)))
+
+
 class UnitTests(unittest.TestCase):
     def zone(self, op: str, name: str, ha: float) -> dict:
         return {"op_id": op, "expect": {"kind": "zone", "zone": name, "rect": [0, 0, 100, ha * 100]}}
+
+    def test_small_cities_are_not_held_to_per_thousand_caps(self):
+        rules = {"driving_per_1000": 30, "stopped_per_1000": 2, "stopped_vehicles_max": 40}
+        for population, driving, stopped in ((0, 800, 40), (4999, 800, 40), (5000, 150, 10), (None, 0, 0)):
+            with self.subTest(population=population):
+                lines = bc._release_lines(rules, population)
+                self.assertEqual((lines["driving_vehicles_max"], lines["stopped_vehicles_max"]), (driving, stopped))
 
     def test_batches_keep_the_manual_limits_and_put_offices_last(self):
         steps = [self.zone("o", "Office Low", 2), self.zone("a", "Residential Low", 3), self.zone("b", "Residential Low", 3),
@@ -1040,6 +1266,59 @@ class UnitTests(unittest.TestCase):
                 ("SAVE_ROLLED_BACK", "", "net", False), ("RESTORE_PENDING", {}, "net", False)):
             with self.subTest(code=code, reason=reason, kind=kind):
                 self.assertIs(pe._skippable(pe.Halt(code, reason), kind), ok)
+
+
+class MayorHoldTests(CampaignCase):
+    def record(self, **item) -> None:
+        self.plan_path.with_name("plan-a.consultation.json").write_text(json.dumps({"entries": [{
+            "agent": "industry-resources-agent", "phases": [2], "conditions": [{"text": "退界要市长认可", "resolved": "x", **item}]}]},
+            ensure_ascii=False), encoding="utf-8")
+
+    def test_held_zone_waits_while_the_rest_is_built_and_zoned(self):
+        self.prepare()
+        self.record(state="等答复", hold=["Z3"])
+        done = self.campaign()
+        self.assertEqual((done["code"], done["skipped"]), ("CAMPAIGN_PARTIAL", {"MAYOR_HOLD": 1}), done)
+        self.assertEqual(self.zoned(), ["Residential Low", "Commercial Low"])
+        lines = bc.receipt(done)
+        self.assertLessEqual(len(lines), 15)
+        self.assertIn("扣着等市长：产业局：退界要市长认可（Z3）。全部见 consultation.py pending", lines)
+        self.record(state="已答复", quote="认可", date="2026-12-24", hold=["Z3"], release=True)
+        done = self.campaign()
+        self.assertEqual((done["code"], done.get("mayor_hold")), ("CAMPAIGN_DONE", None), done)
+        self.assertEqual(self.zoned()[-1], "Residential Medium")
+
+    def test_zone_sent_but_not_done_is_not_resent_once_held(self):
+        self.prepare()
+        post = self.city.post
+
+        def stuck(path: str, q: dict):
+            if path == "/build/zone" and q["zone"] == "Residential Medium":
+                self.city.next = [never]
+            return post(path, q)
+
+        def never(build):
+            self.city.busy = True
+            raise pe.bridge_guard.BridgeTransportError("BRIDGE_TIMEOUT", "bridge request timed out")
+
+        self.city.post = stuck
+        self.assertEqual(self.campaign()["code"], "STEP_UNKNOWN")
+        self.city.post, self.city.busy = post, False
+        sent = len(self.zoned())
+        self.record(state="等答复", hold=["Z3"])
+        done = self.campaign()
+        self.assertEqual((done["code"], done["skipped"], len(self.zoned())), ("CAMPAIGN_PARTIAL", {"MAYOR_HOLD": 1}, sent), done)
+
+    def test_a_phase_whose_whole_ramp_group_is_held_is_not_half_built(self):
+        def step(source: str, held: bool) -> dict:
+            return {"op_id": source, "source": source, "work": "road", "expect": {"kind": "net", "prefab": "Highway"},
+                    "state": "pending" if held else "ok", "result": {"blocked": {"code": pe.MAYOR_HOLD}} if held else {}}
+
+        links = [{"id": name, "ramp": True} for name in ("A", "B", "C")]
+        job = SimpleNamespace(plan={"links": links}, excluded=lambda s: None)
+        bc.Campaign.check_group(job, [{"steps": [step("A", False)]}, {"steps": [step("B", True), step("C", True)]}])
+        with self.assertRaisesRegex(pe.Halt, "只建了"):  # 一期里只扣了一部分，仍按半套停
+            bc.Campaign.check_group(job, [{"steps": [step("A", False)]}, {"steps": [step("B", True), step("C", False)]}])
 
 
 if __name__ == "__main__":

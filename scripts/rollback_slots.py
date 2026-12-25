@@ -457,7 +457,7 @@ class Rollback:
         before = listed()
         free = [name for name in SLOTS if not self.ledger["slots"].get(name, {}).get("pinned_by")]
         if not free:
-            raise Stop("NO_FREE_SLOT", "五个槽都被固定；先 unpin 不再对照的槽")
+            raise Stop("NO_FREE_SLOT", f"五个槽都被固定；先 unpin 不再对照的槽。{self._pins()}")
         slot = min(free, key=lambda n: (n in before, _when(before.get(n, {}).get("lastModified"))))
         old, started = before.get(slot, {}), _now()
         self.unconfirmed = True  # 发出去就算未定：POST 途中被打断时请求可能已经到了桥
@@ -519,7 +519,7 @@ class Rollback:
         # 重名时说不清会覆盖哪一份，批准了也不用。
         rest = [n for n in SLOTS if n != newest.get(_city(lock)) and not slots.get(n, {}).get("pinned_by") and len(files.get(n, [])) < 2]
         if not rest:
-            raise Stop("NO_FREE_SLOT", "五个槽里除了本城最近一份基准，其余都被固定或有重名；先 unpin 不再对照的槽")
+            raise Stop("NO_FREE_SLOT", f"五个槽里除了本城最近一份基准，其余都被固定或有重名；先 unpin 不再对照的槽。{self._pins()}")
         good = [n for n in rest if n in clean]
         if good:
             return min(good, key=lambda n: (n in newest.values(), n in files and not slots[n]["abandoned"],
@@ -833,6 +833,12 @@ class Rollback:
         if pending["slot"] == HOLD:
             result["next"] = "保留档已存好，读档还没有发出；重新执行 restore"
         return result
+
+    def _pins(self) -> str:
+        """每个固定着的槽是谁固定的、存于哪一帧：看得出哪些工单已经验收、可以 unpin。"""
+        held = [f"{name} 由 {s['pinned_by']} 固定（{s['city_name']}，r{s['revision']}，帧 {s['frame']}）"
+                for name, s in sorted(self.ledger["slots"].items()) if name in SLOTS and s.get("pinned_by")]
+        return "现在固定着：" + "；".join(held) + "。对应工单已验收的用 unpin --slot <槽名> --wo-id <工单号> 解开" if held else ""
 
     def _pin(self, slot: str, wo_id: str, before: str | None, after: str | None,
              approval: dict[str, str] | None = None) -> dict[str, Any]:

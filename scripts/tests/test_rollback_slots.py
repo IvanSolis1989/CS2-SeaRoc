@@ -248,7 +248,9 @@ class SaveTests(RollbackCase):
         for slot in (S3, S4, S5):
             self.office("pin", slot, "WO-1")
         sent = len(self.game.posts)
-        self.refused("NO_FREE_SLOT", 2, self.job("save", wo="WO-7"))  # 只剩最近一份
+        full = self.job("save", wo="WO-7")  # 只剩最近一份
+        self.refused("NO_FREE_SLOT", 2, full)
+        self.assertIn(f"{S1} 由 WO-1 固定", full["reason"])  # 说得出哪个槽归谁
         self.assertEqual(len(self.game.posts), sent)
         self.office("unpin", S1, "WO-1")
         self.assertEqual(self.job("save", wo="WO-7")["slot"], S1)

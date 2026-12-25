@@ -2379,6 +2379,16 @@ class ZoningGateTests(ExecutorCase):
                 kept = [s["result"].get("zone_anyway", {}).get("code") for s in self.order()["steps"] if s["route"] == "/build/zone"]
                 self.assertEqual(kept, [code] * 2)
 
+    def test_campaign_bottleneck_allowance_never_covers_deadlocks(self):
+        for name, jams, locks, result in (("在容许内", 3, 0, ("PHASE_DONE", 2)), ("超出容许", 4, 0, ("ZONING_BUSY", 0)),
+                                          ("有死锁", 0, 1, ("ZONING_BUSY", 0))):
+            with self.subTest(name):
+                self.setUp()
+                self.ready()
+                self.city.bottlenecks, self.city.deadlocks = jams, locks
+                done = self.run_order(bottlenecks_max=3)
+                self.assertEqual((done["code"], self.zones()), result, done)
+
     def test_gate_is_for_sending_only_and_the_reason_survives_a_recompile(self):
         self.ready()
         self.city.game_time = "2027-01-04 21:00"
@@ -4484,6 +4494,121 @@ class ChangeTests(ExecutorCase):
                 result = self.run_order(without_preview=BASIS, keep_going=True)
                 self.assertEqual(bool(self.sent("/city/tiles/buy")), bought, result)
                 self.assertEqual(self.city.taxes["Office"], 10)
+
+
+class MayorHoldTests(NewBridgeCase):
+    def record(self, **item) -> None:
+        self.plan_path.with_name("plan-a.consultation.json").write_text(json.dumps({"entries": [{
+            "agent": "industry-resources-agent", "phases": [1], "conditions": [{"text": "接路要市长定", "resolved": "x", **item}]}]},
+            ensure_ascii=False), encoding="utf-8")
+
+    def test_held_road_stays_out_of_the_batch_until_the_mayor_answers(self):
+        plan = self.small_plan()
+        plan["nodes"].append({"id": "N9", "x": 480, "z": 240})
+        plan["links"].append({"id": "L3", "phase": 1, "net": "road", "prefab": "Small Road", "from": "N3", "to": "N9"})
+        self.write_plan(plan)
+        self.record(state="等答复", hold=["L3"])
+        self.compile()
+        done = self.run_order()
+        self.assertEqual((done["code"], done["mayor_hold"]), ("PHASE_DONE", {"产业局：接路要市长定": ["L3#1"]}), done)
+        self.assertEqual([[op.split("#")[0] for op in batch] for batch in self.batches()], [["L1", "L2"]])
+        self.assertEqual({s["source"]: s["state"] for s in self.order()["steps"]}, {"L1": "ok", "L2": "ok", "L3": "pending"})
+        self.record(state="已答复", quote="接上", date="2026-12-24", hold=["L3"], release=True)
+        done = self.run_order()  # 同一张工单、同一份批准，原话补上就照发
+        self.assertEqual((done["code"], done.get("mayor_hold"), done.get("blocked")), ("PHASE_DONE", None, None), done)
+        self.assertEqual(done["states"], {"ok": len(self.order()["steps"])})
+
+    def test_batch_sent_but_not_built_is_not_resent_once_held(self):
+        plan = self.small_plan()
+        plan["nodes"].append({"id": "N9", "x": 480, "z": 240})
+        plan["links"].append({"id": "L3", "phase": 1, "net": "road", "prefab": "Small Road", "from": "N3", "to": "N9"})
+        self.write_plan(plan)
+        self.compile()
+        stuck_once(self.city)
+        self.assertEqual(self.run_order()["code"], "STEP_UNKNOWN")
+        self.record(state="等答复", hold=["L3"])  # 结果未定之后才扣上
+        self.city.busy = False
+        done = self.run_order()
+        self.assertEqual((done["code"], done["mayor_hold"]), ("PHASE_DONE", {"产业局：接路要市长定": ["L3#1"]}), done)
+        self.assertEqual([[op.split("#")[0] for op in batch] for batch in self.batches()], [["L1", "L2", "L3"], ["L1", "L2"]])
+
+
+def stuck_once(city) -> None:
+    """下一次正式请求：没建成、回执超时、工具一直忙，结果未定。"""
+    def reply(build):
+        city.busy = True
+        return timeout(built=False)(build)
+
+    city.next = [reply]
+
+
+class MayorHoldSendTests(ExecutorCase):
+    """此前发过、没建成的步骤，之后被扣住：回读确认没建成就不再发；已经建成的照常记完成。"""
+
+    record = MayorHoldTests.record
+
+    def held_after_unknown(self, hold: str) -> dict:
+        stuck_once(self.city)
+        self.assertEqual(self.run_order()["code"], "STEP_UNKNOWN")
+        self.record(state="等答复", hold=[hold])
+        self.city.busy = False
+        return self.run_order()
+
+    def states(self) -> dict:
+        return {s["source"]: (s["state"], (s["result"].get("blocked") or {}).get("code")) for s in self.order()["steps"]}
+
+    def test_single_road_not_resent_and_the_stop_names_what_is_held(self):
+        self.start()
+        done = self.held_after_unknown("L1")
+        self.assertEqual(len(self.city.formal()), 1)
+        self.assertEqual(self.states()["L1"], ("pending", pe.MAYOR_HOLD))
+        # 下游 L2 接不上，原因里先说上游扣着
+        self.assertEqual(done["code"], "NOT_JOINED", done)
+        self.assertIn("L1（产业局：接路要市长定）", done["reason"]["mayor_hold"])
+
+    def test_built_after_timeout_is_recorded_even_if_held(self):
+        self.start()
+        self.city.next = [timeout(built=True)]
+        self.city.busy = True
+        self.assertEqual(self.run_order()["code"], "STEP_UNKNOWN")
+        self.record(state="等答复", hold=["L1"])
+        self.city.busy = False
+        done = self.run_order()
+        self.assertEqual((done["code"], self.states()["L1"]), ("PHASE_DONE", ("ok", None)), done)
+
+    def test_hold_beats_the_retry_limit(self):
+        self.start()
+        stuck_once(self.city)
+        self.run_order()
+        self.city.busy = False
+        stuck_once(self.city)
+        self.run_order()  # 第二次也没建成：次数用完
+        self.record(state="等答复", hold=["L2"])
+        self.record(state="等答复", hold=["L1"])
+        self.city.busy = False
+        done = self.run_order()
+        self.assertEqual((self.states()["L1"], len(self.city.formal())), (("pending", pe.MAYOR_HOLD), 2), done)
+
+    def test_setting_sent_but_not_applied_is_not_resent_once_held(self):
+        self.city = ChangeCity()
+        patcher = patch.object(pe.record_metrics, "DEMO", self.dir / "timeseries.jsonl")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        plan = self.small_plan(settings=[setting("S", "tax", "Office", 7)])
+        plan["phases"][1].update(growth_window_hours=0)
+        self.start(plan)
+        stuck_once(self.city)
+        stuck = self.city.next[0]
+        self.city.next = [lambda build: build(), lambda build: build(), stuck]  # 两条路照建，税率这一发结果未定
+        self.assertEqual(self.run_order(without_preview=BASIS)["code"], "STEP_UNKNOWN")
+        sent = len(self.city.formal())
+        self.assertEqual((self.states()["S"][0], self.city.taxes["Office"]), ("unknown", 10))
+        self.record(state="等答复", hold=["S"])
+        self.city.busy = False
+        done = self.run_order(without_preview=BASIS)
+        self.assertEqual((done["code"], done.get("mayor_hold"), len(self.city.formal())),
+                         ("PHASE_DONE", {"产业局：接路要市长定": ["S"]}, sent), done)
+
 
 if __name__ == "__main__":
     unittest.main()

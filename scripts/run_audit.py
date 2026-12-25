@@ -34,9 +34,11 @@
   ok              总门禁 = build_allowed（禁止把 T1/breached/盲区包装成绿灯）
 快照不完整或结构不合格时，city_health_ok 等健康结论为 null（未评估），只报采数类阻断。
 快照里有瓶颈、死锁或低流畅长排队时，交通盲区项直接记 MANUAL_ABNORMAL，不接受“已确认”。
+低流畅长排队要连续两次读数都在同一处才算（或没有可比的上一次读数）；只出现这一次的列为待观察。
+每次的读数记在总索引的 traffic_history 里，下一次体检从 --out 指向的旧结果读回。
 """
 from __future__ import annotations
-import argparse, json, sys, time, traceback, uuid
+import argparse, json, math, sys, time, traceback, uuid
 from pathlib import Path
 from typing import Any
 
@@ -342,14 +344,107 @@ def _metric_tokens(raw: Any) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(tokens)), errors
 
 
-# 交通读数超线：瓶颈、死锁有一处就算；低流畅路段要同时排着长队才算。
+# 交通读数超线：瓶颈、死锁有一处就算；低流畅路段要同时排着长队，且上一次可比读数同一处也堵才算。
 TRAFFIC_METRIC = "traffic_v_c_queue_lanes_speed"
 JAM_FLOW_PERCENT = 25   # 流畅度低于此值
 JAM_QUEUE_VEHICLES = 10  # 排队不少于此数
+JAM_SAME_PLACE_M = 60  # 实体号（含版本）相同，或水平距离不超过此值，算同一处；初值，待市长确认
+JAM_REPEAT_HOURS = (0.5, 6.0)  # 上一次读数早这么多游戏小时才可比；初值，待市长确认
+FRAMES_PER_HOUR = forecast_trends.FRAMES_PER_MONTH / 24
 
 
-def _traffic_readings(data: Any) -> dict[str, Any]:
-    """游戏自己报的瓶颈、死锁和长排队。没读到的项记 None，不当 0；abnormal 只凭读到的数。"""
+def _xz(spot: dict[str, Any]) -> tuple[float, float] | None:
+    position = spot.get("position")
+    if not isinstance(position, dict):
+        return None
+    x, z = position.get("x"), position.get("z")
+    return (x, z) if source_contract._finite_num(x) and source_contract._finite_num(z) else None
+
+
+def _same_place(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """改路会换实体号，所以位置相近也算。"""
+    if isinstance(a.get("entity"), dict) and a["entity"] == b.get("entity"):
+        return True
+    p, q = _xz(a), _xz(b)
+    return p is not None and q is not None and math.dist(p, q) <= JAM_SAME_PLACE_M
+
+
+def _clock(data: Any) -> dict[str, Any]:
+    """快照的模拟帧和读档身份；读不到帧号时 frame 为 None，本次不比较也不记录。"""
+    state = data.get("state") if isinstance(data, dict) else None
+    state = state if isinstance(state, dict) else {}
+    sim = state.get("simulation") if isinstance(state.get("simulation"), dict) else {}
+    session = state.get("session") if isinstance(state.get("session"), dict) else {}
+    load = [session.get("sessionGuid"), session.get("loadGeneration")]
+    frame, loaded = sim.get("frameIndex"), session.get("loadedFrameIndex")
+    return {"frame": frame if source_contract._finite_num(frame) else None,
+            "game_time": sim.get("gameDateTime"),
+            "load": None if None in load else load,
+            "loaded_frame": loaded if source_contract._finite_num(loaded) else None}
+
+
+def _traffic_history(path: Path) -> dict[str, Any]:
+    """上一份总索引里的读数记录。读不出就当没有，长排队按没有可比读数算红灯。"""
+    try:
+        history = load_json(str(path))["traffic_history"] if path.is_file() else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return history if isinstance(history, dict) else {}
+
+
+def _comparable(entries: Any, clock: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """返回（仍要保留的记录，可比的上一次读数）。
+
+    读过旧档后，存档帧之后的旧记录作废；没有读档身份时，帧号比本次大的一律作废。
+    同一次读档里帧号比本次大，说明本次用的是旧快照，记录不动。
+    """
+    frame = clock["frame"]
+    entries = [e for e in entries if isinstance(e, dict) and source_contract._finite_num(e.get("frame"))
+               and isinstance(e.get("jammed"), list)] if isinstance(entries, list) else []
+    if frame is None:
+        return entries, None
+    low, high = (hours * FRAMES_PER_HOUR for hours in JAM_REPEAT_HOURS)
+
+    def abandoned(e: dict[str, Any]) -> bool:
+        if clock["load"] is None or e.get("load") is None or clock["loaded_frame"] is None:
+            return e["frame"] > frame
+        return e["load"] != clock["load"] and e["frame"] > clock["loaded_frame"]
+
+    entries = [e for e in entries if not abandoned(e)]
+    prior = max((e for e in entries if low <= frame - e["frame"] <= high), key=lambda e: e["frame"], default=None)
+    # 相隔太近的几次全留着：它们以后才可比，也不能顶掉现在这一条。
+    return ([prior] if prior else []) + [e for e in entries if frame - e["frame"] < low], prior
+
+
+def _remember(entries: list[dict[str, Any]], clock: dict[str, Any],
+              jammed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """记下本次读数。同一帧的两次合并，暂停时重跑不会抹掉堵过的地方。"""
+    same = [spot for e in entries if e["frame"] == clock["frame"] for spot in e["jammed"]]
+    merged = jammed + [spot for spot in same if spot not in jammed]
+    return [e for e in entries if e["frame"] != clock["frame"]] + [
+        {**{key: clock[key] for key in ("frame", "game_time", "load")}, "jammed": merged}]
+
+
+def _watch_text(watch: list[dict[str, Any]]) -> str:
+    def place(row: dict[str, Any]) -> str:
+        where = _xz(row)
+        at = f" ({where[0]:.0f},{where[1]:.0f})" if where else ""
+        return (f"{row.get('prefab') or row.get('kind')}{at} 排队 {row['vehiclesQueued']} 辆、"
+                f"流畅度 {row['flowPercent']:g}%")
+
+    last = watch[0]["previous_reading"]
+    more = f"等 {len(watch)} 处" if len(watch) > 5 else ""
+    return (f"待观察（本次未算红灯，也不算正常）：{'；'.join(map(place, watch[:5]))}{more}。"
+            f"上一次可比读数在 {last['hours_ago']:g} 游戏小时前（{last['game_time'] or '游戏时间未读到'}），"
+            f"同一处没堵；下一次还堵就算红灯。")
+
+
+def _traffic_readings(data: Any, previous: dict[str, Any] | None = None) -> dict[str, Any]:
+    """游戏自己报的瓶颈、死锁和长排队。没读到的项记 None，不当 0；abnormal 只凭读到的数。
+
+    previous 是可比的上一次读数；它没记着同一处时，这次的低流畅长排队进 watch，不计数。
+    jammed 是本次要记下来给下一次比的地点，队首没读到时为 None。
+    """
     def block(holder: Any, name: str) -> dict[str, Any]:
         value = holder.get(name) if isinstance(holder, dict) else None
         return value if isinstance(value, dict) else {}
@@ -386,6 +481,13 @@ def _traffic_readings(data: Any) -> dict[str, Any]:
         for node in (road.get("startNode"), road.get("endNode")):
             if isinstance(node, int):
                 node_flows[node] = min(flow, node_flows.get(node, flow))
+    # 瓶颈和死锁现在就算堵；长排队落在这些地方不用再等第二次。
+    hard = [{"kind": item.get("kind"), "entity": item.get("owner"), "position": item.get("position")}
+            for item in rows(bottlenecks.get("items"))]
+    hard += [{k: spot.get(k) for k in ("kind", "entity", "position")}
+             for item in rows(deadlocks.get("items")) for spot in rows(item.get("locations"))]
+    jammed_now = list(hard)
+    watch: list[dict[str, Any]] = []
     long_queues: list[dict[str, Any]] = []
     low_flow: int | None = None
     unread = False  # 有长队查不到流畅度
@@ -406,17 +508,32 @@ def _traffic_readings(data: Any) -> dict[str, Any]:
             row = {**{k: where.get(k) for k in ("kind", "entity", "prefab", "position")},
                    "vehiclesQueued": queued, "flowPercent": flow}
             jammed = flow is not None and flow < JAM_FLOW_PERCENT
-            low_flow += jammed
-            if key is None or key not in marked:  # 瓶颈表里没有的长排队单独列出
+            spot = {k: where.get(k) for k in ("kind", "entity", "position")}
+            if jammed or (flow is None and kind in ("road", "junction")):  # 没读到流畅度的，下次按堵过算
+                jammed_now.append(spot)
+            listed = key is None or key not in marked  # 瓶颈表里没有的长排队单独列出
+            if listed:
                 long_queues.append(row)
-                if jammed:
+            if not jammed:
+                continue
+            identified = isinstance(spot["entity"], dict) or _xz(spot) is not None
+            if previous is None or not identified or any(
+                    _same_place(spot, seen) for seen in [*hard, *rows(previous["jammed"])]):
+                low_flow += 1
+                if listed:
                     places.append({"source": "low_flow_queue", **row})
+            else:
+                row["watch"] = True
+                watch.append({**row, "previous_reading": {k: previous.get(k)
+                                                          for k in ("frame", "game_time", "hours_ago")}})
         if unread and not low_flow:  # 一条超线的都没认出来，又有长队没读到流畅度：不能报 0
             low_flow = None
     counts = {"bottlenecks": number(bottlenecks.get("count")), "deadlocks": number(deadlocks.get("count")),
               "low_flow_queues": low_flow}
     return {"abnormal": any(counts.values()), **counts, "places": places,
-            "long_queues_outside_bottlenecks": long_queues}
+            "long_queues_outside_bottlenecks": long_queues,
+            **({"low_flow_watch": watch} if watch else {}),
+            "jammed": jammed_now if isinstance(vehicles.get("queueHeads"), list) else None}
 
 
 # 核对表里的结论 -> 处理方式；没写结论与“未核”相同。
@@ -630,7 +747,19 @@ def _bridge_offline_result(*, suite: str, input_label: str, identity: dict[str, 
     return res
 
 
-def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = None,
+def run(*, previous_summary: str | Path | None = None, **options: Any) -> dict[str, Any]:
+    """跑一次体检。previous_summary 是上一份总索引（默认 out_dir 里的 audit_summary.json）。
+
+    结果带着读数记录往下传，写回同一个文件即可；提前退出的结果也原样带上，不冲掉记录。
+    """
+    history = _traffic_history(Path(previous_summary or
+                                    Path(options.get("out_dir", DEFAULT_OUT_DIR)) / DEFAULT_SUMMARY.name))
+    result = _run(history=history, **options)
+    result.setdefault("traffic_history", history)
+    return result
+
+
+def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", mode_arg: str | None = None,
         state_profile: str | Path = DEFAULT_PROFILE, city: str | None = None,
         timeseries: str | Path = DEFAULT_TIMESERIES, out_dir: str | Path = DEFAULT_OUT_DIR,
         input_label: str = "stdin", save_id: str | None = None, run_id: str | None = None,
@@ -792,11 +921,21 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
         abnormal_tokens.remove("game_economy_mode_unlock_all")
         manual_errors_pre.append("MODE_MUST_BE_LOCKED:game_economy_mode_unlock_all")
     manual_confirmed_at = now_iso()
-    jam = _traffic_readings(data)
+    clock = _clock(data)
+    history_key = f"{eff_save_id}|{'synthetic' if syn else 'live'}"  # 演练数据和正式数据各记各的
+    kept, previous = _comparable(history.get(history_key), clock)
+    if previous:
+        previous = {**previous, "hours_ago": round((clock["frame"] - previous["frame"]) / FRAMES_PER_HOUR, 1)}
+    jam = _traffic_readings(data, previous)
+    jammed_now = jam.pop("jammed")
+    watch = jam.get("low_flow_watch") or []
+    watch_text = _watch_text(watch) if watch else None
     jam_text = "快照读数超线（" + "，".join(
         f"{name} {'未读到' if jam[key] is None else jam[key]}" for key, name in (
             ("bottlenecks", "瓶颈"), ("deadlocks", "死锁"),
             ("low_flow_queues", f"流畅度低于 {JAM_FLOW_PERCENT}% 且排队不少于 {JAM_QUEUE_VEHICLES} 辆的路段"))) + "）"
+    if watch:
+        jam_text += f"；另有 {len(watch)} 处低流畅长排队待观察"
 
     # BRIDGE_OFFLINE is evaluated before any old profile/timeseries/snapshot is consumed.
     if offline:
@@ -1291,6 +1430,15 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
             "detail": "全城覆盖核验通过，道路及返回的路网图均为空，既有道路曲线复核不适用。",
         }
 
+    # 通过契约校验的读数才能当下一次的“上一次”。
+    if schema_ok and not identity_errors and clock["frame"] is not None and jammed_now is not None:
+        history = {**history, history_key: _remember(kept, clock, jammed_now)}
+    if watch_text:
+        policy_warnings.append({"code": "TRAFFIC_LOW_FLOW_WATCH", "source": "snapshot", "message": watch_text})
+        if TRAFFIC_METRIC in all_obs:  # 人工核对表带着这句，核对的人看得到
+            hint = all_obs[TRAFFIC_METRIC].get("manual_check_hint")
+            all_obs[TRAFFIC_METRIC]["manual_check_hint"] = f"{hint or ''} {watch_text}".strip()
+
     non_forecast_health_fail = sorted(
         name for name, st in steps.items()
         if assessed and name != "forecast" and isinstance(st, dict)
@@ -1497,6 +1645,7 @@ def run(*, data: dict[str, Any], suite: str = "full", mode_arg: str | None = Non
             "manual_proxy_items": manual_proxy_items,
             "health_evaluated": assessed,
             "traffic_readings": {k: v for k, v in jam.items() if k != "places"},  # 堵点位置在 traffic_fix 里
+            "traffic_history": history,
             "build_scope": "LIFELINES_FIRST" if bootstrap_requirements else "NORMAL",
             "bootstrap_requirements": bootstrap_requirements,
             **gap,
@@ -1631,7 +1780,8 @@ def main(argv: list[str] | None = None) -> int:
               synthetic=args.synthetic, bridge_offline=args.bridge_offline,
               manual_confirmed_metrics=args.manual_check_confirm,
               manual_abnormal_metrics=args.manual_check_abnormal, revision=args.revision,
-              manual_check_file=load_json(args.manual_check_file) if args.manual_check_file else None)
+              manual_check_file=load_json(args.manual_check_file) if args.manual_check_file else None,
+              previous_summary=args.out)
     dump_json(res, args.out)
     if res.get("ok"):
         return 0
