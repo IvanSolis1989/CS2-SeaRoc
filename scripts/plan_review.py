@@ -19,6 +19,12 @@ FIRST = {
     "FACILITY_HEIGHT_UNKNOWN": "高架从设施上过，够不够高没有核",
     "FACILITY_IN_WATER": "占地有一部分在水里",
     "FACILITY_MAY_HIT_BUILDING": "可能压到现有建筑",
+    "PIER_ON_ROAD": "桥墩或墩顶横梁碰到桥下的路，预演拒绝",
+    "PIER_LEFT_ON_ROAD": "前一段或旁边旧高架的墩压着路，可能挡住新的一段",
+    "PIER_ON_FACILITY": "桥墩落在设施占地里，多半过不了预演",
+    "PYLON_HIT": "压到现有高压铁塔，预演拒绝",
+    "CABLE_SNAPS_TO_LINE": "地缆会接到架空线上，埋深作废，地面鼓起土棱",
+    "CABLE_DEPTH_UNKNOWN": "碰到读不到埋深的地缆，净空没有核",
     "RAMP_THROAT": "匝道合流口多半被游戏按路面重叠拒绝",
     "ROAD_EDGE_ON_ZERO": "路缘压在坐标零线上，可能建不成",
     "PREFAB_LOCKED": "没解锁，建不了",
@@ -33,6 +39,7 @@ FIRST = {
     "SNAP_CONFLICT": "端点可能吸到另一层的路上",
     "INTERCHANGE_END_MISSED": "没接上立交的路端",
     "EXPRESSWAY_AT_GRADE": "快速路和别的路平着相交",
+    "PATH_AT_GRADE": "步道平着穿过快速路、铁路、主干路或带灯的路",
     "NOT_LEVEL_HERE": "两条路在这里接不上",
     "PARALLEL_TOO_CLOSE": "落在对方路面里的路会被游戏丢掉且不报错",
     "END_INSIDE_ROAD": "端点落在别的路面里，接不上",
@@ -55,38 +62,41 @@ FIRST = {
     "FACILITY_NO_ROAD": "门口没有路，建成用不了",
     "UTILITY_NOT_CONNECTED": "水电设施没接上管网",
     "SHORELINE_ROAD_GAP": "离路太远，水电接不上",
+    "SHORE_FLOOD_RISK": "水面太陡，建成可能被淹毁",
     "GROUNDWATER_POLLUTED": "会抽到污染的水",
     "DEPOT_NO_TRACK": "没接轨，车进不去",
     "DEPOT_UNVERIFIED": "接不接得到轨道没有核",
     "NO_DEPOT": "没有车辆段，线路不发车",
     "GATEWAY_FAR": "接不到外部连接",
+    "PATH_END_LOOSE": "步道端头没接上，建成没人能走",
+    "PATH_DETOUR": "天桥太绕，建成多半没人走",
+    "PATH_TUNNEL_SHALLOW": "地道太浅，可能建成露天的沟",
+    "PATH_PIER_ON_ROAD": "天桥一跨过不了路面，桥墩可能落在路上",
     "ROAD_DEAD_END": "干路建完是断头",
     "ROAD_UNUSED": "建完没有车走",
     # 数据缺，有检查没做：0 错误不等于没问题
     "DATA_MISSING": "缺数据，有检查没做",
     "RAIL_NOT_CHECKED": "缺现有轨道，相关检查没做",
+    "PYLON_NOT_CHECKED": "缺现有架空线，铁塔和地缆检查没做",
 }
 # 只在这一条碰到关键设施时才先看；压到自长建筑照拆，不算。
 IF_CRITICAL = {"ROAD_ON_BUILDING": "路面压到现有关键设施，拆了要重放", "ROADWORK_PRESSES_BUILDINGS": "拓宽压到现有关键设施，拆了要重放"}
 # 看过、定为只计数的警告：施工时有人核、只影响效率或观感、或只是说明。
 LATER = frozenset("""
-APPROACH_NOT_WIDENED ARTERIAL_INTERSECTION_SPACING_LOW BAN_NO_EFFECT BASE_SNAPSHOT_CHANGED BRIEF_MISSING CATEGORY_MISSING
+APPROACH_NOT_WIDENED ARTERIAL_INTERSECTION_SPACING_LOW BAN_NO_EFFECT BASE_SNAPSHOT_CHANGED BRIEF_MISSING CABLE_SHALLOW CATEGORY_MISSING
 CATEGORY_REASON_MISSING CURVE_SLOWS_TRAFFIC CURVE_TOO_TIGHT DENSIFY_LATER DEZONE_BUILDINGS DISTRICT_NAMES_UNVERIFIED
 DISTRICT_POLICY_UNVERIFIED DOWNWIND_POLLUTION_RISK EDGE_SHARED ESTIMATE_MISSING EXTRACTION_STEEP FACILITY_ON_ZONED_LAND
 FACILITY_OVERLAP FACILITY_REPLACES_BUILDING FEE_MAX_UNVERIFIED GROUNDWATER_LOW INTERCHANGE_ENDS_UNVERIFIED LABOR_SHORT
-LOCAL_DIRECTLY_CONNECTS_ARTERIAL MOVABLE_BRIDGE_ONLY NOISE_BARRIER_MISSING NOT_SCHEDULED POLLUTION_BUFFER_VIOLATION RAIL_CROSSES_ROAD
+LOCAL_DIRECTLY_CONNECTS_ARTERIAL MOVABLE_BRIDGE_ONLY NOISE_BARRIER_MISSING NOT_SCHEDULED PIER_NOT_CHECKED POLLUTION_BUFFER_VIOLATION RAIL_CROSSES_ROAD
 RESOURCE_TAX_MAY_NOT_APPLY
 RESOURCE_THIN RESOURCE_UNDER_ZONE RESOURCE_USE_MISSING RESOURCE_USE_UNBUILT ROADS_LEAVE_STRIP ROADWORK_ONE_AT_A_TIME ROAD_KINK
 ROAD_OVER_FACILITY ROAD_SHARP_ANGLE ROAD_WAITS_LINK RUINS_TOO_CLOSE SERVICE_FLOOR SHORELINE_NOT_FOUND SHORT_LINK_SPILLBACK_RISK
-SIGNAL_SPACING_LOW SINGLE_POINT_OF_FAILURE_BRIDGE SLIDER_RANGE_UNVERIFIED SLOPE_INSIDE TIA_REQUIRED TILE_ALREADY_OWNED
+SIGNAL_SPACING_LOW SINGLE_POINT_OF_FAILURE_BRIDGE SLIDER_RANGE_UNVERIFIED SLOPE_INSIDE STATION_OVER_CABLE TIA_REQUIRED TILE_ALREADY_OWNED
 TILE_NOT_OWNED WATER_INTAKE_CONTAMINATION_RISK WIDEN_EXIT_NARROWER WIDEN_SHORT
 WIDEN_WHOLE_SEGMENT WIND_SETBACK_UNCONFIRMED ZONE_OFF_ROAD
 ZONE_ON_FACILITY ZONE_OVERLAP ZONE_UNVERIFIED
 """.split())
 TEXT_MAX = 130  # 一句话说明的长度
-# 编工单时只拦自己那一期的错误：更晚分期的到那一期再拦，现在挡着只会耽误无关的施工。
-# 登记不看校验错误，要靠审核员在登记前把 review_first 清掉。
-OWN_PHASE = frozenset({"ROAD_HITS_FACILITY", "TRACK_INTO_DEPOT", "FACILITY_NO_ROAD", "RUINS_TOO_CLOSE"})
 
 
 class Phases(int):
@@ -183,12 +193,6 @@ def result(report: Any, stats: dict[str, Any] | None, phase: int | None) -> dict
             + "。更早分期还有些检查直接跳过，没建的期不能据此当作没问题")
         out["downgraded"] = {"count": len(rows), "note": note, "items": rows}
     return {**out, "errors": report.errors, "warnings": report.warnings, "stats": stats}
-
-
-def blocks(error: dict[str, Any], phase: int) -> bool:
-    """这条错误要不要拦住第 phase 期编工单。净空只有“凑不出坡度”这一种（带 why）按自己那一期算。"""
-    own = error["code"] in OWN_PHASE or error["code"] == "CLEARANCE_TOO_LOW" and "why" in error
-    return not (own and error["phase"] is not None and error["phase"] > phase)
 
 
 def text(checked: dict[str, Any]) -> str:

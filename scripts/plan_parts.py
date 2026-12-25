@@ -8,6 +8,8 @@
    "zone_fill": [{"id", "phase", "zone", "density", "rect": [x0, z0, x1, z1]}],   只给用地和产业两局
    "mayor": [{"text", "phases": [期号…], "state": "等答复"或"未到时候", "hold"/"until"…}],
             要市长定的事，字段同会诊记录的条件（见 consultation.py 文件头）。分块只能提问，市长的答复在会诊记录里填
+   "tia": [{"facilities": [设施编号…], "result": "NOT_APPLICABLE" 或 "APPLICABLE", "basis": 为什么}…],
+          本局的车站、码头、机场、货运站、大学、大医院要不要做 TIA（见 docs/tia-admission.md）。只交认定、不改方案也行
    "notes": 给审核员看的说明}
 集合是 nodes、links、grids、facilities、transit、zones、districts、reserves、extractions、resource_use、junctions、widens、roadworks、upgrades、dezones、
 settings、removals、tiles、category_use（必查清单里不做的类别及理由，归属见 plan_completeness.py）。哪个条目归
@@ -32,6 +34,7 @@ merge 成功后自动做两件事，不用人填：
     用 --agent-id 写明（角色要对得上，而且那次派单做过这份方案）。
   分块里的 mayor 并进 <proposal_id>.consultation.json（"from": "part"），别局被拒时也照记；了结在那里写，分块以后改版或删掉都不撤销。
     记录里的 hold 点名了新方案里没有的编号时，列在结果的 mayor_stale。
+  分块里的 tia 并进同一份记录的 "tia"，记下局名、派单编号、时间和设施的内容指纹；设施以后改了，认定自动失效。
 """
 from __future__ import annotations
 
@@ -92,7 +95,7 @@ NAMED_OWNERS = ((consultation.PORT, AVIATION), (re.compile(r"cargo|freight", re.
                 (re.compile(r"parking", re.I), PARKING), (consultation.TOURISM, TOURISM))
 SERVICE_OWNERS = (
     (r"road_maintenance", TRAFFIC),
-    (r"(bus|tram|subway|metro|train|taxi|monorail)(_\w+)?", TRANSIT),
+    (r"(bus|tram|subway|metro|train|taxi|monorail|transit|transport)(_\w+)?", TRANSIT),
     (r"(industry|extraction|resource|agriculture|farming|forestry|mining|oil)(_\w+)?", INDUSTRY),
     (r"electricity|water|sewage|garbage|telecom|post", UTILITY),
     (r"education|healthcare|deathcare|park|park_maintenance|welfare", PUBLIC),
@@ -103,7 +106,7 @@ SERVICE_OWNERS = (
 COLLECTIONS = ("nodes", "links", "grids", "facilities", "transit", "zones", "districts", "reserves", "extractions",
                "resource_use", "category_use", "junctions", "widens", "settings", "removals", "tiles", "roadworks", "upgrades",
                "dezones")
-PART_KEYS = {"agent", "base_sha256", "set", "remove", "zone_fill", "mayor", "notes"}
+PART_KEYS = {"agent", "base_sha256", "set", "remove", "zone_fill", "mayor", "tia", "notes"}
 MASTER_KEYS = {"schema_version", "proposal_id", "save_id", "run_id", "synthetic", "revision", "title", "note",
                "base_snapshot_sha256", "phases", "prefabs", "target"}
 
@@ -394,6 +397,7 @@ def assemble(plan: dict[str, Any], parts: dict[str, dict[str, Any]], plan_path: 
     if not refused:  # 放在最后：hold 可以点名本次新增的和 zone_fill 展开出的编号
         for agent, part in sorted(parts.items()):
             _check_mayor(agent, part, merged, refused)
+            _check_tia(agent, part, merged, refused, plan_path)
     return merged, changes, summary, list(refused)
 
 
@@ -428,6 +432,31 @@ def _check_mayor(agent: str, part: dict[str, Any], merged: dict[str, Any], refus
     for n, item in enumerate(items, 1):
         for message in _mayor_errors(item, merged):
             refused.add([agent], f"mayor 第 {n} 条", message)
+
+
+def _check_tia(agent: str, part: dict[str, Any], merged: dict[str, Any], refused: _Refusals, plan_path: str | Path) -> None:
+    items = part.get("tia") or []
+    if not isinstance(items, list):
+        refused.add([agent], "tia", "须是数组")
+        return
+    facilities, asked = {f["id"]: f for f in merged.get("facilities") or []}, set(consultation.tia_facilities(merged))
+    asked |= {row.get("facility") for row in consultation.tia_rows(merged, plan_path)}  # 登记过的，改成别的设施后也要能改认定
+    seen: set[str] = set()
+    for n, item in enumerate(items, 1):
+        label, ids = f"tia 第 {n} 条", item.get("facilities") if isinstance(item, dict) else None
+        if not (isinstance(ids, list) and ids and all(map(cp._is_text, ids)) and cp._is_text(item.get("basis"))
+                and item.get("result") in consultation.TIA_RESULTS):
+            refused.add([agent], label, f"须有 facilities（设施编号列表）、result（{'或'.join(consultation.TIA_RESULTS)}）和 basis（为什么）")
+            continue
+        for item_id in ids:
+            if item_id not in asked:
+                refused.add([agent], label, f"的 {item_id} {'不在这里认定' if item_id in facilities else '方案里没有'}：只收车站、码头、机场、货运站、大学、大医院，"
+                                            "高密分区、商业加密和地标照旧走 TIA")
+            elif (who := owner("facilities", facilities[item_id])) != agent:
+                refused.add([agent], label, f"的 {item_id} 归 {who or '（归属表认不出）'} 认定，写在这里不算：从本局分块里删掉")
+            elif item_id in seen:
+                refused.add([agent], label, f"的 {item_id} 在分块里认定了两次：只留一处")
+            seen.add(item_id)
 
 
 # ------------------------------------------------------------------ zone_fill
@@ -1015,10 +1044,8 @@ def _agent_ids(plan: dict[str, Any], plan_path: Path, folder: Path, agents: list
         run = agent_runs.read(agent_id, home)
         if not run or run[0] != agent:
             raise ValueError(f"BAD_AGENT_ID: 派单 {agent_id} " + (f"实际派的是 {run[0]}，不是 {agent}" if run else "找不到记录"))
-        ours = re.compile(rf"(?<![\w-]){re.escape(str(plan.get('proposal_id')))}\.")
-        part = f"{folder.name}/{agent}.json"
-        if not any(ours.search(asked) and agent_runs._touched(asked, part) for asked, _ in run[1]):
-            raise ValueError(f"BAD_AGENT_ID: 派单 {agent_id} 没写过也没 check 过本局这份分块 {part}")
+        if not agent_runs.worked_on(run[1], plan.get("proposal_id"), agent):
+            raise ValueError(f"BAD_AGENT_ID: 派单 {agent_id} 没写过也没 check 过本局这份分块 {folder.name}/{agent}.json")
     digests = {agent: hashlib.sha256((folder / f"{agent}.json").read_bytes()).hexdigest() for agent in agents}
     last = {row["agent"]: row for row in consultation.merge_log(plan, plan_path) if row.get("agent_id")}
     ids = {agent: given.get(agent) or (last[agent]["agent_id"] if last.get(agent, {}).get("part_sha256") == digests[agent] else "")
@@ -1058,6 +1085,35 @@ def _add_mayor_items(plan: dict[str, Any], plan_path: Path, merged: dict[str, An
     return added
 
 
+def _add_tia(plan: dict[str, Any], plan_path: Path, merged: dict[str, Any], parts: dict[str, dict[str, Any]],
+             ids: dict[str, str], now: str) -> tuple[int, set[str]]:
+    """分块里的 TIA 认定逐座追加进会诊记录，一字没变的不重复记。返回（新记几座, 登记后仍认不出派单的局）。"""
+    asked = [(agent, item, item_id) for agent, part in sorted(parts.items()) for item in part.get("tia") or []
+             for item_id in item["facilities"]]
+    if not asked:
+        return 0, set()
+    file = consultation.record_path(plan, plan_path)
+    record = load_json(str(file)) if file.is_file() else {"proposal_id": plan.get("proposal_id")}
+    rows = record.setdefault("tia", [])
+    # 设施取合并后的（别局改不了）；路取合并前的，别局同时改了路也认得出来，只有这次新修的路才取合并后的。
+    facilities = {f["id"]: f for f in merged.get("facilities") or []}
+    roads = {**consultation.tia_roads(merged), **consultation.tia_roads(plan)}
+    added, unknown = 0, set()
+    for agent, item, item_id in asked:
+        row = {"facility": item_id, "result": item["result"], "basis": item["basis"], "agent": agent, "agent_id": ids.get(agent, ""),
+               "date": now, "facility_sha256": consultation.facility_digest(merged, facilities[item_id], roads)}
+        last = next((r for r in reversed(rows) if (r.get("facility"), r.get("agent")) == (item_id, agent)), {})
+        if any(last.get(key) != row[key] for key in ("result", "basis", "facility_sha256")) \
+                or row["agent_id"] not in ("", last.get("agent_id")):
+            rows.append(row)
+            last, added = row, added + 1
+        if not last.get("agent_id"):
+            unknown.add(agent)
+    if added:
+        dump_json(record, str(file))
+    return added, unknown
+
+
 def _stale_holds(plan_path: Path, merged: dict[str, Any]) -> list[str]:
     """会诊记录里 hold 点名、新方案里却没有的编号：不改记录，这一期登记和施工都会被拦。"""
     file = consultation.record_path(merged, plan_path)
@@ -1083,7 +1139,8 @@ def merge(plan: dict[str, Any], plan_path: str | Path, snapshot: dict[str, Any],
                 **({"mayor_unrecorded": f"还没记下：{'；'.join(waiting)}。合并成功时再记"} if waiting else {})}
     before, after = _validate(plan, snapshot, plan_path), _validate(merged, snapshot, plan_path, plan)
     touched = _touched_by(plan, merged, changes)
-    ids, digests = _agent_ids(plan, plan_path, folder, sorted(touched), agent_ids or {}, home)
+    ids, digests = _agent_ids(plan, plan_path, folder, sorted({*touched, *(agent for agent, part in parts.items() if part.get("tia"))}),
+                             agent_ids or {}, home)
     _write(out, merged)  # 按行缩进写出，各局和主控能分段读
     problems = distribute(merged, after)
     for stale in folder.glob("*.problems.json"):
@@ -1094,6 +1151,7 @@ def merge(plan: dict[str, Any], plan_path: str | Path, snapshot: dict[str, Any],
     mayor = len(_add_mayor_items(plan, plan_path, merged, parts))
     stale = _stale_holds(plan_path, merged)
     now = datetime.now().isoformat(timespec="seconds")
+    judged, unknown = _add_tia(plan, plan_path, merged, parts, ids, now)
     with (folder / consultation.MERGE_LOG).open("a", encoding="utf-8") as log:
         for agent, mine in sorted(touched.items()):
             log.write(json.dumps({
@@ -1101,10 +1159,10 @@ def merge(plan: dict[str, Any], plan_path: str | Path, snapshot: dict[str, Any],
                 "base_sha256": cp.plan_sha256(plan), "plan_sha256": cp.plan_sha256(merged), **mine,
                 "phase_sha256": {str(no): [consultation.phase_digest(plan, no), consultation.phase_digest(merged, no)]
                                  for no in mine["phases"]}}, ensure_ascii=False, separators=(",", ":")) + "\n")
-    unmatched = [agent for agent in sorted(touched) if not ids.get(agent)]
-    return {"ok": True, "agent_ids": {agent: ids.get(agent, "") for agent in sorted(touched)}, "mayor_added": mayor,
+    unmatched = sorted({agent for agent in touched if not ids.get(agent)} | unknown)
+    return {"ok": True, "agent_ids": ids, "mayor_added": mayor, **({"tia_added": judged} if judged else {}),
             **({"mayor_stale": stale, "mayor_stale_how": "在会诊记录里把这些 hold 改成现在的编号，或删掉并写明结论"} if stale else {}),
-            **({"unmatched": unmatched, "unmatched_how": "采用新方案前重跑 merge，带 --agent-id 局=派单编号"} if unmatched else {}), "out": str(out), "base_sha256": cp.plan_sha256(plan), "plan_sha256": cp.plan_sha256(merged),
+            **({"unmatched": unmatched, "unmatched_how": "采用新方案前重跑 merge，带 --agent-id 局=派单编号；报 OUT_IS_APPROVED 时 --out 换个文件名"} if unmatched else {}), "out": str(out), "base_sha256": cp.plan_sha256(plan), "plan_sha256": cp.plan_sha256(merged),
             "changes": _counts(changes), "zone_fill": fills,
             "before": {level: len(before[level]) for level in ("errors", "warnings")},
             "after": {level: len(after[level]) for level in ("errors", "warnings")},

@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 import shutil
 import sys
 import tempfile
@@ -750,6 +751,7 @@ class PreflightTests(ExecutorCase):
         with self.assertRaises(pe.Halt) as caught:
             self.compile(2)
         self.assertEqual(caught.exception.code, "EARLIER_PHASE_INCOMPLETE")
+        self.assertRegex(caught.exception.reason, r"第 1 期 \d+ 段（")
         for step in pe._plan_steps(sample(), 1):
             if step["expect"]["kind"] == "net":
                 self.city.build(step["route"], {k: str(v) for k, v in step["params"].items()})
@@ -937,7 +939,7 @@ class LabelTests(ExecutorCase):
             self.assertIn(code, {e["code"] for e in caught.exception.reason})
 
     def test_a_later_phase_error_does_not_stop_this_phase(self):
-        """第 2 期的车站门口没路：第 1 期照编，轮到第 2 期才拦；更早的老检查照旧全拦。"""
+        """第 2 期的车站门口没路：第 1 期照编，轮到第 2 期才拦。"""
         plan = self.small_plan()
         plan["prefabs"]["SubwayStation01"] = {"building": {"lotMeters": {"width": 48, "depth": 48}, "flags": "RequireRoad"},
                                               "geometry": {"size": {"y": 5.0}}, "service": {}}
@@ -949,8 +951,56 @@ class LabelTests(ExecutorCase):
         with self.assertRaises(pe.Halt) as caught:
             self.compile(2)
         self.assertEqual((caught.exception.code, [e["code"] for e in caught.exception.reason]), ("PLAN_INVALID", ["FACILITY_NO_ROAD"]))
-        stop = lambda code, **extra: pe.plan_review.blocks({"code": code, "phase": 2, **extra}, 1)
-        self.assertEqual([stop("CLEARANCE_TOO_LOW", why="接车站"), stop("CLEARANCE_TOO_LOW"), stop("RUINS_OVERLAP")], [False, True, True])
+        plan["facilities"].append({**plan["facilities"][0], "id": "S2", "x": 310})  # 两座站叠在一起，也是第 2 期自己的事
+        self.write_plan(plan)
+        self.assertIn(("FACILITY_OVERLAP", 2), {(e["code"], e["phase"]) for e in self.compile()["later_errors"]})
+        for field, value, code in (("prefab", "没给资料的", "DATA_MISSING"), ("x", "写错", "BAD_FIELD")):  # 这两种第 1 期也编不了
+            plan["facilities"][1][field] = value
+            self.write_plan(plan)
+            with self.assertRaisesRegex(pe.Halt, code):
+                self.compile()
+
+    def test_an_error_of_this_phase_is_not_carried_off_by_a_later_road(self):
+        """第 1 期主干路平着穿过快速路；第 2 期又有一条路接到同一个路口，整份校验会把错误记到第 2 期。"""
+        plan = self.small_plan()
+        plan["prefabs"]["Highway Oneway - 2 lanes"] = {"network": {"width": 16, "maxSlope": 0.1, "layers": "Road"}}
+        at = {"HW": (300, 300), "HM": (600, 300), "HE": (900, 300), "AN": (600, 600), "AS": (600, 0), "LW": (300, 600)}
+        plan["nodes"] += [{"id": key, "x": x, "z": z} for key, (x, z) in at.items()]
+        plan["links"] += [{"id": key, "phase": no, "net": "road", "prefab": prefab, "from": a, "to": b} for key, no, prefab, a, b in (
+            ("H1", 1, "Highway Oneway - 2 lanes", "HW", "HM"), ("H2", 1, "Highway Oneway - 2 lanes", "HM", "HE"),
+            ("A1", 1, "Large Road", "AN", "HM"), ("A2", 1, "Large Road", "HM", "AS"), ("L9", 2, "Large Road", "LW", "HM"))]
+        self.write_plan(plan)
+        snapshot = self.city.snapshot(self.revision)
+        whole = [(e["code"], e["phase"]) for e in pe.city_plan.validate(plan, snapshot, 1)["errors"]]
+        self.assertIn(("EXPRESSWAY_AT_GRADE", 2), whole)
+        self.assertNotIn(("EXPRESSWAY_AT_GRADE", 1), whole)
+        with self.assertRaisesRegex(pe.Halt, "EXPRESSWAY_AT_GRADE"):
+            self.compile()
+
+    def test_later_roadworks_neither_hide_an_error_nor_slip_through(self):
+        """现有快速路第 2 期才拆，第 1 期的路平着穿过它：整份校验看的是拆完的路网，查不出来。旧线位上第 2 期铺同名新路，由第 2 期来拦。"""
+        cross = [[-600, -300], [0, -300]]
+        plan = self.small_plan()
+        plan["prefabs"]["Highway Twoway - 2 lanes"] = {"network": {"width": 24, "maxSlope": 0.1, "layers": "Road"}}
+        plan["phases"] = [{"no": no, "name": f"第 {no} 期", "growth_window_hours": 0, "population_add_max": 500} for no in (1, 2)]
+        work = {"id": "RW", "phase": 2, "action": "demolish", "segments": [
+            {"prefab": "Highway Twoway - 2 lanes", "from": cross[0], "to": cross[1]}]}
+        self.city.add_net("Highway Twoway - 2 lanes", [tuple(p) for p in cross])
+        node = lambda key, x, z: {"id": key, "x": x, "z": z}
+        plan["nodes"] += [node("C1", -300, 0), node("C2", -300, -600)]
+        plan["links"].append({"id": "X", "phase": 1, "net": "road", "prefab": "Large Road", "from": "C1", "to": "C2"})
+        plan["roadworks"] = [work]
+        snapshot = self.city.snapshot(self.revision)
+        self.write_plan(plan)
+        self.assertNotIn("EXPRESSWAY_AT_GRADE", {e["code"] for e in pe.city_plan.validate(plan, snapshot, 1)["errors"]})
+        with self.assertRaisesRegex(pe.Halt, "EXPRESSWAY_AT_GRADE"):
+            self.compile()
+        plan["links"].pop()
+        plan["nodes"] += [node("T1", *cross[0]), node("T2", *cross[1])]
+        plan["links"].append({"id": "SAME", "phase": 2, "net": "road", "prefab": "Highway Twoway - 2 lanes", "from": "T1", "to": "T2"})
+        self.write_plan(plan)
+        clash = lambda no: [e["phase"] for e in pe.city_plan.validate(plan, snapshot, no)["errors"] if e["code"] == "ROADWORK_CONFLICT"]
+        self.assertEqual((clash(1), clash(2)), ([2], [2]))
 
     def test_hubs_and_big_facilities_are_listed_for_a_tia_ruling(self):
         plan = self.small_plan()
@@ -963,6 +1013,77 @@ class LabelTests(ExecutorCase):
         self.write_plan(plan)
         listed = [w["ids"] for w in self.compile()["warnings"] if w["code"] == "TIA_APPLICABILITY"]
         self.assertEqual(listed, [["University01", "Hospital01"]])
+
+    def test_stations_are_known_by_what_they_are_not_by_the_lines_that_stop(self):
+        kinds = {"ST": ("subway_station", "SubwayStation01"), "RAIL": ("transit", "TrainStation01"), "CARGO": ("freight", "CargoTrainTerminal01"),
+                 "AIR": ("airport", "InternationalAirport01"), "PORT": ("harbor", "Harbor01"), "PIER": ("ferry", "FerryStop01"),
+                 "HUB": ("transit", "PublicTransportHub01"), "FAKE": ("subway_depot", "SubwayStation01"),  # 类别写成车辆段也免不掉
+                 "SPACED": ("train_depot", "Train Station"), "UNI": ("education", "University01"), "HOS": ("healthcare", "RS_Hospital01"),  # 没有读数
+                 "YARD": ("subway_depot", "SubwayYard01"), "BOATS": ("ferry", "FerryDepot01"), "BUSES": ("bus_depot", "BusDepot01"),
+                 "POL": ("police", "PoliceStation01"), "PUMP": ("water", "WaterPumpingStation01"), "SUB": ("electricity", "TransformerStation02")}
+        plan = {"facilities": [{"id": name, "phase": 1, "service": service, "prefab": prefab, "place": "free"} for name, (service, prefab) in kinds.items()]
+                + [{"id": "B1", "phase": 1, "service": "bus", "place": "stop"}, {"id": "ODD", "phase": 1, "service": "odd", "prefab": "Odd", "place": "free"}],
+                "transit": [{"id": "M", "stops": ["B1"], "depot": "YARD"}, {"id": "M2", "stops": ["B1"], "depot": "ST"}], "prefabs": {}, "proposal_id": "plan-a"}
+        self.assertEqual(pe.consultation.tia_facilities(plan), ["ST", "RAIL", "CARGO", "AIR", "PORT", "PIER", "HUB", "FAKE", "SPACED", "UNI", "HOS"])
+        # 登记里提到过的，类别认不出来也要判；别的期不算。
+        self.plan_path.with_name("plan-a.consultation.json").write_text(json.dumps({"tia": [{"facility": "ODD", "result": "APPLICABLE"}]}), encoding="utf-8")
+        self.assertEqual(pe.consultation.tia_due(plan, self.plan_path, [1]), ["ST", "RAIL", "CARGO", "AIR", "PORT", "PIER", "HUB", "FAKE", "SPACED", "UNI", "HOS", "ODD"])
+        self.assertEqual(pe.consultation.tia_due(plan, self.plan_path, [2]), [])
+
+    def test_a_station_without_a_valid_exemption_needs_a_receipt(self):
+        plan = self.small_plan()
+        plan["prefabs"]["SubwayStation01"] = {"building": {"lotMeters": {"width": 48, "depth": 40}}, "service": {}}
+        plan["facilities"] = [{"id": "S1", "phase": 1, "service": "subway_station", "prefab": "SubwayStation01", "place": "free", "x": 100, "z": 60, "rotation": 0}]
+        self.write_plan(plan)
+        self.audit()
+        self.start(plan)
+        self.assertEqual(self.run_order()["code"], "CHECKPOINT")
+        self.next_revision()
+        site = lambda x, radius=60: {"proposal_types": ["hub"], "junction_site": {"x": x, "z": 60, "radius": radius}}
+        self.assertEqual((self.run_order()["code"], self.city.buildings), ("TIA_REQUIRED", []))  # 没登记
+        self.plan_path.with_name("plan-a.consultation.json").write_text(json.dumps({"tia": [
+            {"facility": "S1", "agent": "transit-rail-agent", "result": "APPLICABLE", "basis": "换乘站", "date": "2026-01-02T10:00:00"}]}), encoding="utf-8")
+        for name, options, code in (("没有回执", {}, "TIA_REQUIRED"), ("只圈住中心", {"tia_receipt": self.receipt(**site(100, 12))}, "TIA_SITE_MISMATCH"), ("回执是高密住宅的", {"tia_receipt": self.receipt()}, "TIA_DENIED"),
+                                    ("取样地块没盖住", {"tia_receipt": self.receipt(**site(900))}, "TIA_SITE_MISMATCH")):
+            with self.subTest(name):
+                self.assertEqual((self.run_order(**options)["code"], self.city.buildings), (code, []))
+        self.assertEqual(self.run_order(tia_receipt=self.receipt(**site(100)))["code"], "PHASE_DONE")
+        self.assertEqual(len(self.city.buildings), 1)
+
+    def test_a_registered_not_applicable_ruling_leaves_the_warning(self):
+        plan = self.small_plan()
+        plan["prefabs"]["University01"] = {"building": {"lotMeters": {"width": 48, "depth": 40}}, "service": {"educationLevel": 4}}
+        place = {"phase": 1, "service": "education", "prefab": "University01", "place": "free", "z": 60, "rotation": 0}
+        plan["facilities"] = [{"id": "U1", "x": 60, **place}, {"id": "U2", "x": 160, **place}]
+        self.write_plan(plan)
+        row = {"facility": "U1", "agent": "public-services-agent", "agent_id": "a1", "result": "NOT_APPLICABLE", "basis": "校门前路口不受影响",
+               "date": "2026-01-02T10:00:00", "facility_sha256": pe.consultation.facility_digest(plan, plan["facilities"][0])}
+        self.plan_path.with_name("plan-a.consultation.json").write_text(json.dumps({"tia": [row]}), encoding="utf-8")
+        with patch.object(pe.consultation.agent_runs, "read", return_value=("public-services-agent", [(json.dumps(
+                {"file_path": "plans/plan-a.parts/public-services-agent.json", "content": "{}"}), "")])):
+            [warning] = [w for w in self.compile()["warnings"] if w["code"] == "TIA_APPLICABILITY"]
+        self.assertEqual(warning["ids"], ["U2"])
+        self.assertIn("还没登记", warning["message"])
+
+
+class SaveTests(unittest.TestCase):
+    def test_a_file_someone_is_reading_is_replaced_after_a_short_wait(self):
+        for busy, saved in ((2, True), (99, False)):
+            with self.subTest(busy=busy), tempfile.TemporaryDirectory() as folder:
+                path, real, tries, waited = Path(folder) / "order.json", os.replace, [], []
+
+                def replace(a, b):
+                    tries.append(b)
+                    if len(tries) <= busy:
+                        raise PermissionError(13, "拒绝访问")
+                    real(a, b)
+                with patch.object(pe.os, "replace", replace), patch.object(pe.time, "sleep", waited.append):
+                    if saved:
+                        pe._save(path, {"steps": []})
+                    else:
+                        self.assertRaises(PermissionError, pe._save, path, {"steps": []})
+                self.assertEqual((path.is_file(), len(waited) == len(tries) - 1), (saved, True))
+                self.assertLess(sum(waited), 2)
 
 
 class CheckpointTests(ExecutorCase):
@@ -2315,6 +2436,33 @@ class DemolitionTests(ExecutorCase):
         stopped = self.run_order()
         self.assertEqual(stopped["code"], "RESTORE_PENDING", stopped)
         self.assertIn("平交", stopped["reason"]["missing"][0]["problem"])
+
+    def test_planned_ramp_into_a_road_is_not_a_level_crossing(self):
+        """匝道按方案汇入普通预制件做的地下快速路，把那条路切开又接回：不算平交。没登记、没建成、不在那一处的照旧拦。"""
+        def edge(n: int, prefab: str, a: tuple, b: tuple, ends: tuple) -> dict:
+            return {"road": {"index": n, "version": 1}, "prefab": prefab, "flowPercent": 50, "startNode": ends[0], "endNode": ends[1],
+                    "start": {"x": a[0], "y": 0, "z": a[1]}, "end": {"x": b[0], "y": 0, "z": b[1]}, "length": 100}
+        graph = {"complete": True, "roads": [edge(1, "Large Road", (-100, 0), (0, 0), (1, 2)), edge(2, "Large Road", (0, 0), (148, 0), (2, 3)),
+                                             edge(3, "Highway Oneway - 2 lanes", (10, -60), (0, 0), (4, 2))],
+                 "junctions": [{"node": {"index": n}, "position": {"x": x, "y": 0, "z": 0}} for n, x in ((1, -100), (2, 0), (3, 148))]}
+        site = type("Site", (), {"around": lambda self, line: graph})()
+        record = {"kind": "road", "prefab": "Large Road", "at": [84, 0], "line": [[20, 0], [148, 0]], "at_grade": [[-100, 0]]}
+        ramp = "Highway Oneway - 2 lanes"
+        for name, prefab, state, at, passes in (("按方案接上", ramp, "ok", [0, 0], True), ("那一步没建成", ramp, "failed", [0, 0], False),
+                                                ("方案接在别处", ramp, "ok", [60, 0], False), ("没登记", ramp, "ok", None, False),
+                                                ("登记的是普通路口", "Medium Road", "ok", [0, 0], False)):
+            with self.subTest(name):
+                order = {"steps": [{"op_id": "R#1", "state": state, "expect": {"kind": "net", "prefab": prefab}}],
+                         "joints": {"meet": [{"op": "R#1", "other": "M#1", "prefab": "Large Road", "at": at}] if at else []}}
+                self.assertEqual(pe._restore_problem(site, order, record) is None, passes)
+                # 没还清的条目带到了后面两期：接头和建成的那一步都记在第 1 期的工单里。
+                who = {"plan": str(self.plan_path), "proposal_id": "plan-a", "save_id": "s", "synthetic": True}
+                folder = self.dir / "work-orders"
+                folder.mkdir(exist_ok=True)
+                (folder / "plan-a-p1.json").write_text(json.dumps({**order, **who, "phase": 1}), encoding="utf-8")
+                later = {**who, "phase": 3, "steps": [], "joints": {"meet": []}}
+                self.assertEqual(pe._restore_problem(site, later, record) is None, passes)
+                self.assertIsNotNone(pe._restore_problem(site, {**later, "save_id": "别的存档"}, record))
 
     def test_lost_outside_connection_or_bus_stop_is_not_restored(self):
         self.growing()
@@ -3824,7 +3972,7 @@ class BlockedLinkCity(RoadworkCity):
     def post(self, path: str, q: dict):
         if path == "/build/preview/road/connect" and float(q.get("z1", 0)) == 300:
             self.posts.append((path, q))
-            return 200, {"verdict": "blocked", "problems": ["x"]}
+            return 200, {"verdict": "blocked", "problems": ["x"], **getattr(self, "answer", {})}
         return super().post(path, q)
 
 
@@ -3864,6 +4012,28 @@ class RoadworkGroupAndLevelTests(RoadworkCase):
         out = self.run_order(keep_going=True)
         self.assertEqual(out["blocked"], {"L9#1": "PREVIEW_BLOCKED", "RW1": "DEPENDENCY_PENDING"}, out)
         self.assertEqual(self.sent("/build/demolish"), [])
+
+    def test_skipped_step_keeps_every_preview_error(self) -> None:
+        """reason 只留得下第一条报错；撞了什么、几处，要从 errors 看全，续跑后还在。"""
+        error = {"type": "OverlapExisting", "position": {"x": -2316.0, "y": 449.512, "z": 2222.004},
+                 "entity": {"index": 919822, "version": 3, "prefab": "Medium Road"}, "previewPrefab": "Vertical Pillar 01"}
+        road = {"type": "InvalidShape", "position": None, "entity": None, "previewPrefab": "Large Road"}
+        for errors, count, kept in (([error, road], 2, 2), ([error] * 25, 31, 20), ([], 0, 0)):
+            with self.subTest(errors=len(errors)):
+                self.setUp()
+                self.city = BlockedLinkCity()
+                self.city.answer = {"errors": errors, "errorCount": count}
+                nodes = [{"id": "A", "x": -600, "z": 300}, {"id": "B", "x": -400, "z": 300}]
+                self.start(self.small_plan(nodes=nodes, links=[{"id": "L9", "phase": 1, "net": "road", "prefab": "Small Road", "from": "A", "to": "B"}]))
+                self.assertEqual(self.run_order(keep_going=True)["blocked"], {"L9#1": "PREVIEW_BLOCKED"})
+                why = self.order()["steps"][0]["result"]["blocked"]
+                self.assertLessEqual(len(why["reason"]), 300)
+                self.assertEqual((len(why.get("errors", [])), why.get("error_count", 0)), (kept, count))
+                if kept:
+                    self.assertEqual(why["errors"][0], {"type": "OverlapExisting", "position": [-2316.0, 449.51, 2222.0], "entity": 919822,
+                                                        "hits": "Medium Road", "previewPrefab": "Vertical Pillar 01"})
+                    self.assertEqual(self.run_order(keep_going=True, max_ops=1)["blocked"], {"L9#1": "PREVIEW_BLOCKED"})
+                    self.assertEqual(self.order()["steps"][0]["result"]["blocked"]["error_count"], count)
 
     def test_upgrade_follows_a_new_road_whose_end_was_snapped(self) -> None:
         self.city = SnappedEndCity()
@@ -4075,6 +4245,9 @@ class RouteRunTests(ExecutorCase):
     def setUp(self) -> None:
         super().setUp()
         self.city = RouteCity()
+        exempt = patch.object(pe.consultation, "tia_due", return_value=[])  # 这里只测线路，站点当作都有有效的“不适用”认定
+        exempt.start()
+        self.addCleanup(exempt.stop)
 
     def plan(self, *lines: dict) -> dict:
         stations = [("CARGO", TERMINAL, "cargo", 200, 200), ("AIR", AIRPORT, "airport", 600, 500), ("QUAY", QUAY, "harbor", 900, 200)]

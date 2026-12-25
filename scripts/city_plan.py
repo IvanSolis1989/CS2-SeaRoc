@@ -106,6 +106,8 @@ validate 的几何检查（阈值和出处见下面各常量的注释）
     与分区、道路、设施、其他开采区、现有建筑和留白的重叠。已经建成的开采区只再查与分区的重叠（资源会采减）。
   - 分区压住富集的沃土、矿石、石油给警告；全案分区 100 ha 以上、某类富集资源没写用法也没画开采区的给警告。
     stats.resources 是逐类对账：富集、可建、方案开发、被分区压住和还空着的公顷数。
+  - 步道、天桥、地道（net=path，见 plan_footpath.py）：跨路、跨轨净空不够，平着穿过快速路和铁路，坡度超限，抬起的节点离路中线
+    不到 8 m：报错；平着穿过主干路或带灯的路型、端头没接上、地道太浅、桥墩可能落在路上、连上下坡比平面过街绕太多：警告。压到设施、从设施上下穿过同道路。
   - 路口控制：找不到节点、不足三条腿、高速路口设灯或停车、同期重复、进口找不到、禁转把某个进口或出口堵死，报错。进口加宽：
     预制件不对、长度不是 8 的倍数或超过进口链、两头重叠，报错；过短、出口车道变少、整段替换，警告。四车道以上的灯控路口
     进口道没有加宽的合并给一条 APPROACH_NOT_WIDENED 警告。
@@ -164,6 +166,8 @@ import audit_road_hierarchy  # noqa: E402
 import city_facts  # noqa: E402
 import plan_clearance  # noqa: E402
 import plan_completeness  # noqa: E402
+import plan_footpath  # noqa: E402
+import plan_piers  # noqa: E402
 import plan_review  # noqa: E402
 import source_contract as sc  # noqa: E402
 import consultation
@@ -187,9 +191,11 @@ WATER_DEPTH_M = 0.05
 WATER_APPROACH_M, WATER_END_M, WATER_BRIDGE_ELEV_M = 45.0, 20.0, 5.0
 SIM_RUN_MAX_HOURS = 96.0  # RequestHandlers.Meta.cs 的 SimRun
 MAX_POLYGON_CORNERS = 32  # RequestHandlers.Meta.cs 的 CreateDistrict
+SHORE_FALL = 0.015  # 岸边水面每米落差超过这么多，按平均水位定高的岸边建筑容易被淹；单城样本，初值，待市长确认
 SHORELINE_DEPTH_M = 0.2   # RequestHandlers.Placement.cs 的 PlaceShoreline
 ROAD_ACCESS_M = 8.4       # 游戏 RoadConnectionSystem：建筑正面中点到路边超过它就接不上路
 
+PORTAL_BEND_M = 48.0  # 隧道口、桥头游戏自己调坡，建成后与方案对不上的长度上限；单城三段是 5、17、43 m，初值，待市长确认
 LEVEL_GAP_M = 5.0  # z_layer 每层相差 10 m，高差小于一半算同层
 # 认现状路时的分层高差：快照实测路段中间节点偏离两端连线最多约 7 m，再大才算另一层。
 DECK_APART_M = 8.0
@@ -203,12 +209,19 @@ CUBIC_TOLERANCE_M = 0.5  # 三次曲线拆成二次小段的最大偏差；执�
 SMOOTH_COS = math.cos(math.radians(1.0))  # 合并小段时，端头切线偏离原曲线不超过 1 度
 # 以下几何依据读自游戏（Steam build 26983845）的 Game.dll 反编译结果和 resources.assets 里的原版预制件。
 # 各类路网的竖向占用（NetPiecePrefab.m_HeightRange 按构造求并集，即 NetGeometryData.m_DefaultHeightRange、
-# m_ElevatedHeightRange）：(地面底, 高架底, 隧道底, 车辆顶, 隧道顶)。/prefabs/info 不返回它，模组预制件按同类取值。
+# m_ElevatedHeightRange）：(地面底, 高架底, 隧道底, 车辆或行人顶, 隧道顶)。/prefabs/info 不返回它，模组预制件按同类取值。
 # 高差不够上层底减下层顶时，CourseSplitSystem 的 IsOver/IsUnder 看还差多少：差得比现有高差少，仍按立体交叉处理，再由
-# ApplyLimitRange 把新路抬高或压低到够为止（受坡度限制，做不到时预演失败）；差得更多就并成路口或报碰撞。
+# ApplyLimitRange 把新路抬高或压低到够为止（受坡度限制，做不到时预演失败）；差得更多就并成路口或报碰撞。每段起点、终点的标高先定死，
+# 端头附近让不动 [实测: 单城，地铁的分段节点挨着地缆，差 3.8 m、要 4 m，单段和成批预演都报 OverlapExisting]。
 NET_HEIGHTS_M = {"road": (-0.4, -2.0, -2.0, 5.0, 6.0), "tram": (-0.4, -2.0, -2.0, 5.0, 6.0),
-                 "subway": (-0.4, -2.0, -1.7, 4.5, 5.0), "train": (-0.4, -2.5, -2.0, 6.5, 7.0)}
+                 "subway": (-0.4, -2.0, -1.7, 4.5, 5.0), "train": (-0.4, -2.5, -2.0, 6.5, 7.0),
+                 "path": (-0.2, -1.0, -1.0, 2.0, 3.0),
+                 # 地缆的管身高出线位：高压 1–5 m（宽 8 m），低压 6–7 m。它按隧道算，只和地下的路、轨道互相碰。水管、污水管走同一套判断，高度另算，没有查。
+                 "cable": (1.0, 1.0, 1.0, 5.0, 5.0), "cable_low": (6.0, 6.0, 6.0, 7.0, 7.0)}
+CABLE_SPARE_M = 2.0  # 快照读不到地缆的高程，按方案的埋深推：净空只多出这么点就提醒。初值，待市长确认
+DECK_BLUR_M = 0.5    # _deck 与实测高程的误差中位数上限；凑不凑得够差在这以内的不报错
 DEEP_DECK_M = {"DrawBridge01": -4.0, "DrawBridge02": -3.7, "DrawBridge03": -6.7}  # 桥身更厚的原版桥
+WET_DEPTH_M = 0.2        # CourseSplitSystem.CourseHeightData：水深到这么多，抬起的路要高出水面两倍 ELEVATION_LIMIT_M
 ELEVATION_LIMIT_M = 4.0  # NetGeometryData.m_ElevationLimit：离地达到它才是高架或隧道
 # 轨道最急弯：ValidationHelpers.ValidateLane 在 TrackLane.m_Curviness > TrackLaneData.m_MaxCurviness 时报 TightCurve。
 # 原版车道的 m_MaxCurviness 为火车 1.8、地铁 2.5、有轨电车 10（度/米），半径下限是它的倒数。
@@ -315,6 +328,7 @@ OD_REACH_M = 400.0  # 住宅和就业地点离路口超过它，当作还没通�
 ROUTE_SLACK = 0.05  # 走这条路比最快路线多花不到 5%，也算有车走
 
 NETS = ("road", "track", "power", "pipe", "path")
+UNPHASED = ("phases", "nodes", "reserves", "resource_use", "category_use")  # 不按分期建的部分
 PLACES = ("roadside", "shoreline", "free", "interchange", "stop")
 LINE_TYPES = ("bus", "tram", "metro", "train", "airplane", "ship", "ferry")
 ROUTE_ONLY_TYPES = ("airplane", "ship", "ferry")  # 现装桥的列表端点未必认这些类型名，回读时不带 type 过滤
@@ -881,6 +895,7 @@ _REQUIRED = {
                  and set(v) <= {*UPGRADE_NAMES, *UPGRADE_NAMES_NEW}},
     "dezones": {"rect": _is_rect, "from": _is_texts},
 }
+PHASED = frozenset(_REQUIRED) - set(UNPHASED)  # 条目都写 phase 的部分
 _OPTIONAL = {
     "phases": {"population_add_max": lambda v: type(v) is int and v >= 0,
                "growth_window_hours": lambda v: _is_num(v) and v >= 0},
@@ -965,7 +980,7 @@ def _format_errors(plan: dict[str, Any]) -> list[dict[str, Any]]:
             for field, valid in _OPTIONAL.get(name, {}).items():
                 if item.get(field) is not None and not valid(item[field]):
                     bad("BAD_FIELD", f"{label}.{field} 取值无效：{item[field]!r}", label)
-            if name not in ("phases", "nodes", "reserves", "resource_use", "category_use") and item.get("phase") not in phases:
+            if name not in UNPHASED and item.get("phase") not in phases:
                 bad("BAD_FIELD", f"{label}.phase 不在 phases 里：{item.get('phase')!r}", label)
     if errors:
         return errors
@@ -1476,7 +1491,8 @@ def _all_pieces(plan: dict[str, Any]) -> list[Piece]:
     for link in plan.get("links", []):
         path, e1, e2 = _link_path(plan, link)
         road_class = link.get("class") or norm_class(link["prefab"])
-        rank = {"track": R_TRACK, "power": R_UTILITY_NET, "pipe": R_UTILITY_NET}.get(link["net"], R_STREET)
+        # 步道排在同期道路后面修：端头要接的人行道得先有。
+        rank = {"track": R_TRACK, "power": R_UTILITY_NET, "pipe": R_UTILITY_NET, "path": R_UTILITY_NET}.get(link["net"], R_STREET)
         if link["net"] == "road" and gateways & {link["from"], link["to"]}:
             rank = R_GATEWAY
         elif link["net"] == "road" and road_class in ("expressway", "arterial"):
@@ -1595,12 +1611,16 @@ def _hosts(pieces: list[Piece], nearby: _Nearby, i: int, end: Point, elev: float
 
 
 def _build_order(pieces: list[Piece]) -> list[Piece]:
-    """端点落在另一条同层的路中段的，要等那条路先修好才能接上。"""
+    """端点落在另一条同层的路中段的，要等那条路先修好才能接上。
+    步道先修抬得最高、埋得最深的一段：坡道先单独建成，悬空的那头朝着路，会被游戏接到旁边人行道上，跨越段再接就报 SteepSlope。"""
     nearby: dict[str, _Nearby] = defaultdict(_Nearby)
     for i, piece in enumerate(pieces):
         nearby[piece.net].add(i, piece.points)
     done: set[int] = set()
     order: list[Piece] = []
+
+    def lift(i: int) -> float:
+        return min(abs(pieces[i].e1), abs(pieces[i].e2))
 
     def emit(i: int) -> None:
         if i in done:
@@ -1609,6 +1629,11 @@ def _build_order(pieces: list[Piece]) -> list[Piece]:
         for end, elev in ((pieces[i].path[0], pieces[i].e1), (pieces[i].path[2], pieces[i].e2)):
             for host, _ in _hosts(pieces, nearby[pieces[i].net], i, end, elev):
                 emit(host)
+            if pieces[i].net == "path":
+                for j, _, at in nearby["path"].close(end):
+                    if (lift(j) > lift(i) and abs(pieces[j].elevation(at) - elev) < LEVEL_GAP_M
+                            and min(dist(end, e) for e in (pieces[j].path[0], pieces[j].path[2])) < SNAP_M):
+                        emit(j)
         order.append(pieces[i])
 
     for i in range(len(pieces)):
@@ -1888,6 +1913,14 @@ _SETTING_ROUTES = {"tax": "/city/taxes/set", "resource_tax": "/city/taxes/resour
                    "fee": "/city/fees/set", "policy": "/city/policies/set"}
 
 
+def upto(plan: dict[str, Any], last: int) -> dict[str, Any]:
+    """只留到第 last 期为止要建的内容。留白照留：现在压上去，以后就建不成了。没有路用到的节点一并去掉。"""
+    kept = {key: [item for item in value if item["phase"] <= last] if key in PHASED else value for key, value in plan.items()}
+    used = {link[end] for link in kept.get("links", []) for end in ("from", "to")}
+    return {**kept, "phases": [spec for spec in plan["phases"] if spec["no"] <= last],
+            "nodes": [node for node in plan.get("nodes", []) if node["id"] in used]}
+
+
 def layout(plan: dict[str, Any]) -> tuple[list[Piece], dict[str, Any], dict[str, Any], dict[str, Site]]:
     """展开步骤时各期共用的部分：整张路网、进口加宽、设施可引用的路、设施落点。大方案算一遍要几秒，逐期展开时只算一次。"""
     errors = _format_errors(plan)
@@ -2136,6 +2169,19 @@ def _shore_cells(terrain: dict[str, Any], p: Point, radius: float) -> set[bool]:
     return found
 
 
+def _shore_fall(terrain: dict[str, Any], p: Point) -> float:
+    """p 旁边的水面每米落差多少：周围 3×3 格里相邻两格深水的水面高差。"""
+    res, low, cell = terrain["resolution"], float(terrain["worldMin"]), float(terrain["cellSize"])
+    col, row = (min(res - 1, max(0, int((v - low) / cell))) for v in p)
+    level = {}
+    for i in range(max(0, col - 1), min(res, col + 2)):
+        for j in range(max(0, row - 1), min(res, row + 2)):
+            depth = float(terrain["waterDepths"][j * res + i])
+            if depth > 1:  # 浅滩的水面跟着地面走，不算
+                level[i, j] = float(terrain["heights"][j * res + i]) + depth
+    return max((abs(y - level[near]) for (i, j), y in level.items() for near in ((i + 1, j), (i, j + 1)) if near in level), default=0.0) / cell
+
+
 def _usable_terrain(snapshot: dict[str, Any]) -> dict[str, Any] | None:
     terrain = snapshot.get("terrain")
     if not isinstance(terrain, dict):
@@ -2220,15 +2266,26 @@ def _relief(terrain: dict[str, Any], p: Point) -> float:
 def _deck(terrain: dict[str, Any] | None, piece: Piece, fraction: float, p: Point) -> float | None:
     """方案路段完工后的路面高程，开工前后都用它算。
 
-    与桥 NetworkTopology.HeightAt 同一公式：两端都抬起的路不低于两端连线，都下沉的不高于它，其余沿地面走。
+    取自 CourseSplitSystem.CourseHeightData，与长短无关：
+      - 贴地的沿地面走。
+      - 抬起的在两端路面之间走直线；地面高过这条直线，或直线离水面不到 8 m 时，跟着地面或水面以上 8 m 走。
+      - 两端都在地下的，按较浅一头的埋深跟着地面走，不高于两端连线。
+      - 一端贴地、一端下沉的沿地面走，不高于两端连线。
+    [实测: 单城 4000 多个已建取样点，误差中位 0.2–0.5 m] 没有算：只抬一头又不足 4 m 时，游戏会降得更快；坡度上限带来的抬高。
     """
     ground = None if terrain is None else _surface(terrain, p, piece.elevation(fraction))
-    if ground is None or min(piece.e1, piece.e2) <= 1 and max(piece.e1, piece.e2) >= -1:
+    if ground is None or max(abs(piece.e1), abs(piece.e2)) <= 1:
         return ground
     a, b = _surface(terrain, piece.path[0], piece.e1), _surface(terrain, piece.path[2], piece.e2)
     if a is None or b is None:
         return ground
-    return (max if piece.e1 > 0 else min)(ground, a + (b - a) * fraction)
+    line, bare, high = a + (b - a) * fraction, _surface(terrain, p, 0.0), max(piece.e1, piece.e2)
+    if high <= 1:
+        return min(bare + high if high < -1 else bare, line)
+    if min(piece.e1, piece.e2) < -1:
+        return line
+    depth = _water_depth(terrain, p)
+    return max(line, bare + depth + 2 * ELEVATION_LIMIT_M if depth >= WET_DEPTH_M else bare)
 
 
 def _rise(terrain: dict[str, Any] | None, a: Piece, at: float, b: Piece, theirs: float, p: Point) -> float:
@@ -2287,14 +2344,31 @@ def _built(pieces: list[Piece], net: str, existing: list[dict[str, Any]], terrai
 
     def same(piece: Piece, spots: list[tuple[Point, float, list[tuple[int, float]]]], heights: list[list[float]]) -> bool:
         """沿途高度是否对得上：按 _deck 算，或按两端高程连成的直线算（快照只有两端高程）。"""
-        def level(p: Point, f: float, k: int, at: float) -> bool:
-            y, deck = height(k, at), _deck(terrain, piece, f, p)
-            if deck is None or math.isnan(y):
-                return True
-            gap = min(abs(y - want) for want in (deck, *(a + (b - a) * f for a in heights[0] for b in heights[1])))
-            # 坡地误差大，正下方贴着地面的老街也可能在误差内；抬升段要更像方案的高度，而不是更像地面。
-            return gap < LEVEL_GAP_M + _relief(terrain, p) and (abs(piece.elevation(f)) < LEVEL_GAP_M or gap < abs(y - _surface(terrain, p, 0.0)))
-        return all(any(level(p, f, k, at) for k, at in hits) for p, f, hits in spots)
+        seen: list[tuple[float, int, float, float]] = []  # 抬升处各取样点：(长度比例, 现有路段, 离方案高度, 离地面)
+        for p, f, hits in spots:
+            deck, found = _deck(terrain, piece, f, p), []
+            for k, y in ((k, height(k, at)) for k, at in hits):
+                if deck is None or math.isnan(y):
+                    break
+                found.append((min(abs(y - want) for want in (deck, *(a + (b - a) * f for a in heights[0] for b in heights[1]))), k, y))
+            else:
+                gap, k, y = min(found)
+                if gap >= LEVEL_GAP_M + _relief(terrain, p):
+                    return False
+                if abs(piece.elevation(f)) >= LEVEL_GAP_M:
+                    seen.append((f, k, gap, abs(y - _surface(terrain, p, 0.0))))
+        def fits(rows: list[tuple[float, int, float, float]]) -> bool:
+            planned, ground = (sum(row[n] for row in rows) for n in (2, 3))
+            return planned < ground or planned == ground == 0
+
+        # 坡地误差大，正下方贴着地面的老街也可能在误差内：抬升处要更像方案的高度，而不是更像地面。整段和每条现有路段都要比：
+        # 只建了一半时，另一半的老街会被建好的那半盖过去。隧道口、桥头游戏会自己调坡，只有贴地那一头可以有一小截更像地面。
+        if not fits(seen):
+            return False
+        odd = {k for k in {row[1] for row in seen} if not fits([row for row in seen if row[1] == k])}
+        off, on = [row[0] for row in seen if row[1] in odd], [row[0] for row in seen if row[1] not in odd]
+        return not off or bool(on) and (max(off) - min(off)) * _length(piece.path) <= PORTAL_BEND_M and (
+            abs(piece.e1) < LEVEL_GAP_M and max(off) < min(on) or abs(piece.e2) < LEVEL_GAP_M and min(off) > max(on))
 
     def mine(line: list[Point], k: int) -> bool:
         """两端附近和交叉处也会碰到同名的别的路：中点落在方案线上、走向又一致的才是它自己。"""
@@ -2963,9 +3037,11 @@ def _check_ramp_throats(pieces: list[Piece], built: dict[int, set[int]], terrain
 
 
 def _net_kind(plan: dict[str, Any], net: str, prefab: str) -> str:
-    """road、tram、subway 或 train。轨道先看 /prefabs/info 的 network.layers，没有才按名字认，认不出按火车从严。"""
-    if net == "road":
-        return "road"
+    """road、path、cable、cable_low、tram、subway 或 train。轨道先看 /prefabs/info 的 network.layers，没有才按名字认，认不出按火车从严。"""
+    if net in ("road", "path"):
+        return net
+    if net == "power":
+        return "cable_low" if "low-voltage" in prefab.lower() else "cable"
     layers = str(((plan.get("prefabs", {}).get(prefab) or {}).get("network") or {}).get("layers") or "").lower()
     for text in (layers, prefab.lower()):
         for kind, words in (("train", ("traintrack", "train")), ("subway", ("subway", "metro", "地铁")), ("tram", ("tram", "有轨"))):
@@ -3001,15 +3077,19 @@ class _Other:
 
 
 def _check_layers(plan: dict[str, Any], pieces: list[Piece], existing: list[dict[str, Any]],
-                  tracks: list[dict[str, Any]] | None, terrain: dict[str, Any] | None, contacts: list[Contact],
-                  built: dict[int, set[int]], ramps: tuple[set[str], set[int]], sites: dict[str, Site], phase: int | None,
-                  report: _Report) -> None:
-    """路网之间的净空、轨道平交，轨道在节点处能否接通，以及新路与别的路贴得太近。tracks 是现有轨道，None 表示快照里没有。"""
+                  tracks: list[dict[str, Any]] | None, cables: list[dict[str, Any]], terrain: dict[str, Any] | None,
+                  contacts: list[Contact], built: dict[int, set[int]], ramps: tuple[set[str], set[int]], sites: dict[str, Site],
+                  phase: int | None, report: _Report, raised: dict[str, Piece] | None = None) -> None:
+    """路网之间的净空、轨道平交，轨道在节点处能否接通，新路与别的路贴得太近，以及地下的路、轨道与地缆的净空。
+
+    tracks 是现有轨道，None 表示快照里没有；cables 是现有地缆，快照不带高程，埋深按方案里对应的那一段算；
+    raised 是线头标高可能不按方案的地缆，见 plan_piers.raised_cables。
+    """
     def half(prefab: Any) -> float:
         try:
             return _prefab_number(plan, prefab, "network", "width") / 2
         except DataMissing:
-            return CELL_M  # 现有道路的宽度不在方案里，按 16 m 宽估算
+            return CELL_M / 2 if "ground cable" in str(prefab).casefold() else CELL_M  # 现有道路的宽度不在方案里，按 16 m 宽估算
 
     current = {"road": existing, "rail": tracks or []}
     built = {**built, **_built(pieces, "track", current["rail"], terrain)}
@@ -3026,6 +3106,15 @@ def _check_layers(plan: dict[str, Any], pieces: list[Piece], existing: list[dict
             lines.add((what, k), _road_points(road))
     widest = max((half(prefab) for prefab in {pieces[i].prefab for i in mine}
                   | {r.get("prefab") for items in current.values() for r in items}), default=0.0)
+    # 地缆单独登记：它不和路、轨道相接，也不并成路口，只查上下够不够。
+    cabled = _built(pieces, "power", cables, None)
+    current["cable"], twins["cable"] = cables, _twins(pieces, cabled, "power")
+    laying = [i for i, p in enumerate(pieces) if p.net == "power" and p.prefab.casefold().endswith("voltage ground cable") and i not in cabled]
+    wires = _Nearby()
+    for i in laying:
+        wires.add(("piece", i), pieces[i].points)
+    for k, wire in enumerate(cables):
+        wires.add(("cable", k), _road_points(wire))
 
     def look(piece: Piece, key: tuple[str, int], fraction: float, p: Point, mine: float) -> _Other | None:
         what, k = key
@@ -3045,7 +3134,8 @@ def _check_layers(plan: dict[str, Any], pieces: list[Piece], existing: list[dict
         if found is None or twin and twin.base == piece.base:
             return None
         prefab = str(road.get("prefab"))
-        return _Other(_road_name(road), prefab, "road" if what == "road" else _net_kind(plan, "track", prefab),
+        name = twin.source if what == "cable" and twin else _road_name(road)
+        return _Other(name, prefab, _net_kind(plan, {"rail": "track", "cable": "power"}.get(what, what), prefab),
                       _is_expressway(prefab) or norm_class(prefab) == "arterial",
                       _is_ramp(prefab) or what == "road" and k in ramps[1],
                       piece.phase, found[0], found[1], elev + found[0], _road_height(road, fraction), host)
@@ -3126,6 +3216,74 @@ def _check_layers(plan: dict[str, Any], pieces: list[Piece], existing: list[dict
         if key not in low or (level, -gap) < (low[key][2], -low[key][0]):
             low[key] = gap, need, level, p, abs(other.above)
 
+    def past(j: int) -> bool:
+        return phase is not None and pieces[j].phase < phase
+
+    # 与地缆有关的，每对只留最差的一处：(能否报错误, 差多少, 高差, 至少要多少, 位置, 平面离开多远就不碰, 错误的原因, 地缆浅了以后的高差)。
+    wired: dict[tuple[str, str, int], tuple[bool, float, float, float, Point, float, str, float | None]] = {}
+    unread: dict[int, dict[str, Point]] = defaultdict(dict)  # 分期 → 碰到不知道埋深的地缆的路和轨道
+
+    def fixed(rows: list[tuple[int, float]], lack: float) -> bool:
+        """离段端头太近，按坡度凑不出 lack 米。每段两头的标高动工时就写死了，紧挨端头的一点都让不动。"""
+        last = max(pieces[j].phase for j, _ in rows)  # 分属两期时后建的来让，与 stuck 同
+        moving = [(j, f) for j, f in rows if not past(j) and pieces[j].phase == last]
+        def room(j: int, f: float) -> float:
+            try:
+                return _prefab_number(plan, pieces[j].prefab, "network", "maxSlope") * min(f, 1 - f) * _length(pieces[j].path)
+            except DataMissing:
+                return math.inf  # 缺坡度上限由 validate 统一报
+        return bool(moving) and all(lack > room(j, f) + 0.05 for j, f in moving)
+
+    def by_cable(i: int, kind: str, at: float, key: tuple[str, int], theirs: float, p: Point, apart: float) -> None:
+        """路、轨道与地缆在平面上重叠。地缆在隧道状态时只碰地下的，地面路和高架不算。
+
+        只按完工后的高程比：坡地上 elev 一样，实际可以差几十米。线头标高说不准的地缆，按方案埋深和按线头贴地各算一次，
+        两种都不够才报错误。
+        """
+        piece = pieces[i]
+        other = look(piece, key, theirs, p, at)
+        if other is None:
+            if key[0] == "cable" and key[1] not in twins["cable"] and piece.elevation(at) < -1:
+                unread[piece.phase].setdefault(piece.source, p)
+            return
+        if apart >= half(piece.prefab) + half(other.prefab):
+            return
+        mine = kind.startswith("cable")
+        wire = piece if mine else other.host[0] if other.host else None
+        deep = wire is None or min(wire.e1, wire.e2) <= -ELEVATION_LIMIT_M
+        elev, ground, deck = piece.elevation(at), None if terrain is None else _surface(terrain, p, 0.0), _deck(terrain, piece, at, p)
+        if mine:
+            elev = min(other.elev, other.height - ground) + other.blur if None not in (other.height, ground) else other.elev
+        elif deck is not None:
+            elev = min(elev, deck - ground)
+        if deep and elev >= -1:
+            return
+        far = other.height if other.height is not None else _deck(terrain, *other.host, p) if other.host else None
+        above = other.above if deck is None or far is None else far - deck
+        loose, lifted = (raised or {}).get(wire.op_id) if wire and (mine or other.height is None) else None, None
+        if loose and None not in (deck, far):
+            lift = _deck(terrain, loose, at if mine else other.host[1], p) - (deck if mine else far)
+            if lift > DECK_BLUR_M:
+                lifted = above + (-lift if mine else lift)
+        me, it = (kind, piece.elevation(at), piece.prefab), (other.kind, other.elev, other.prefab)
+        rows = [(need - abs(gap), abs(gap), need) for gap in (above, lifted) if gap is not None
+                for need in [_clearance(me, it) if gap > 0 else _clearance(it, me)]]
+        lack, gap, need = min(rows)
+        worst = math.inf if lifted is not None and above * lifted < 0 else max(rows)[0]
+        if worst <= -CABLE_SPARE_M:
+            return
+        why = ""
+        if deep and "cable" in (kind, other.kind) and lack > 0:  # 低压地缆没有实机样本，只提醒
+            if lack > gap + max(other.blur, DECK_BLUR_M):
+                why = "差得太多，预演会报 OverlapExisting"
+            elif fixed([(i, at), *([(key[1], theirs)] if key[0] == "piece" else [])], lack):
+                why = "这里紧挨着路段的端头，端头标高是写死的，游戏让不动，预演会报 OverlapExisting"
+        row = (bool(why), worst, rows[0][1], rows[0][2], p, half(piece.prefab) + half(other.prefab), why,
+               None if lifted is None else 0.0 if above * lifted < 0 else abs(lifted))
+        where = pair(piece, other)
+        if where not in wired or row[:2] > wired[where][:2]:
+            wired[where] = row
+
     bridged: dict[int, list[tuple[float, Point, Point]]] = defaultdict(list)
     for ((what, i), at), (host, theirs) in contacts:
         if what == "piece" and at in (0.0, 1.0):
@@ -3195,14 +3353,22 @@ def _check_layers(plan: dict[str, Any], pieces: list[Piece], existing: list[dict
                     if gap < half(other.prefab):
                         inside[piece.source, other.name, other.phase] = end
 
+    for i in [*mine, *laying]:
+        piece, points = pieces[i], pieces[i].points
+        kind, width, index = _net_kind(plan, piece.net, piece.prefab), half(piece.prefab), wires if piece.net != "power" else lines
+        rows = [(key, _along(points, at), at, theirs, 0.0) for key, at, theirs in index.crossings(points)]
+        n = max(1, math.ceil(_length(piece.path) / 4.0))
+        rows += [(key, p, k / n, theirs, gap) for k in range(n + 1) for p in [_along(points, k / n)]
+                 for key, gap, theirs in index.within(p, width + (widest if index is lines else CELL_M))]
+        for key, p, at, theirs, gap in rows:
+            if index is wires or key[0] != "piece":  # 方案里没建的路、轨道从它们那边查，不用再查一次
+                by_cable(i, kind, at, key, theirs, p, gap)
+
     def spot(p: Point) -> list[float]:
         return [r1(p[0]), r1(p[1])]
 
     def ids(a: str, b: str) -> tuple[list[str], dict[str, Any]]:
         return ([a, b], {}) if b in planned else ([a], {"existing": [b]})
-
-    def past(j: int) -> bool:
-        return phase is not None and pieces[j].phase < phase
 
     def same_level(j: int, side: float, key: tuple[str, int], fraction: float) -> bool:
         other = look(pieces[j], key, fraction, pieces[j].path[2 if side else 0], side)
@@ -3236,15 +3402,30 @@ def _check_layers(plan: dict[str, Any], pieces: list[Piece], existing: list[dict
                 extra["why"] = note
         (_judge(report, phase, no) if level == "stuck" else report.error if hard else report.warn)(
             "CLEARANCE_TOO_LOW", f"{a} 与 {b} 上下层只差 {gap:.1f} m，净空至少要 {need:.1f} m（按原版预制件的桥身和车辆高度）；"
-            + (f"按 elev 算差 {told:.1f} m，但两端都抬升的路中段走直线，不随地面起伏，请在相交处附近加节点写明 elev；" if told - gap > 1 else "")
+            + (f"按 elev 算差 {told:.1f} m，但抬起的路中段走直线，两端都在地下的按较浅一头的埋深走，请在相交处附近加节点写明 elev；" if told - gap > 1 else "")
             + (f"凑不够：{note}。挪站、改线，或把交点移远" if level == "stuck" else
                "游戏会自动抬高或压低新路来凑够，坡度不够时预演会失败；想省事就把 elev 调到够"
                + (f"。{note}，只能靠另一条路让" if note else "") if level == "warn" else
                "差得太多，游戏会把两条路并成路口或拒绝。请调整 elev，整层相差 10 m 最稳妥"),
             who, no, gap_m=r1(gap), need_m=r1(need), at=spot(p), **extra)
+    for (a, b, no), (hard, _, gap, need, p, reach, why, lifted) in wired.items():
+        who, extra = ids(a, b)
+        if lifted is not None:
+            extra["raised_gap_m"] = r1(lifted)
+        text = why if hard else (f"够了，但余量不到 {CABLE_SPARE_M:g} m（初值，待市长确认），以预演为准" if gap < need + CABLE_SPARE_M else "按方案的埋深够了") if gap >= need \
+            else "按方案的埋深不够" if lifted is not None else "差得不多，后修的一方在段中间也许会自动让够（读自游戏程序，未实机验证），以预演为准"
+        (_judge(report, phase, no) if hard else report.warn)(
+            "CLEARANCE_TOO_LOW", f"{a} 与 {b} 在地下上下只差 {gap:.1f} m（按轨面、路面和地缆线位算，埋深按方案推，快照读不到地缆高程），至少要 {need:.1f} m；{text}"
+            + ("" if lifted is None else f"。这条地缆的线头接在电厂、变电站或架空线上，标高可能跟着变浅，浅到贴地时这里"
+               + (f"上下差 {lifted:.1f} m" if lifted else "会从对方高度穿过") + "，先读现场高程")
+            + f"。在相交处附近加节点写明 elev，错开到 {need + CABLE_SPARE_M:.1f} m 以上，或中线平面离开 {math.ceil(reach)} m 以上",
+            who, no, gap_m=r1(gap), need_m=r1(need), at=spot(p), **extra)
+    for no, spots in sorted(unread.items()):
+        report.warn("CABLE_DEPTH_UNKNOWN", f"第 {no} 期有 {len(spots)} 条地下的路或轨道碰到方案里没有的现有地缆，读不到它埋多深，净空没有核："
+                    + "、".join(f"{name}({p[0]:.0f}, {p[1]:.0f})" for name, p in list(spots.items())[:6]) + "。以预演为准", list(spots), no, count=len(spots))
     for (a, b, no), (gap, p) in skewed.items():
         who, extra = ids(a, b)
-        report.warn("NOT_LEVEL_HERE", f"{a} 与 {b} 在相交处写的 elev 差不到半层，路面却差约 {gap:.0f} m（两端都抬升的路中段走直线，不随地面起伏），不会在这里相接；"
+        report.warn("NOT_LEVEL_HERE", f"{a} 与 {b} 在相交处写的 elev 差不到半层，路面却差约 {gap:.0f} m（抬起的路中段走直线，两端都在地下的按较浅一头的埋深走），不会在这里相接；"
                     "要相接就在相交处给两条路加同一个节点", who, no, gap_m=r1(gap), at=spot(p), **extra)
     for (a, b, no), (why, p) in rail.items():
         who, extra = ids(a, b)
@@ -3667,7 +3848,7 @@ def _check_pieces(plan: dict[str, Any], pieces: list[Piece], terrain: dict[str, 
     low: dict[tuple[str, int], list[str]] = defaultdict(list)
     tight: dict[tuple[str, int, str], list[dict[str, Any]]] = defaultdict(list)
     bumpy: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
-    wanted = {link["id"]: link["z_layer"] for link in plan.get("links", []) if link.get("z_layer")}
+    wanted = {link["id"]: (link["z_layer"], link["phase"]) for link in plan.get("links", []) if link.get("z_layer")}
     span: dict[str, list[float]] = defaultdict(list)
     for piece in pieces:
         key = piece.source, piece.phase
@@ -3678,7 +3859,7 @@ def _check_pieces(plan: dict[str, Any], pieces: list[Piece], terrain: dict[str, 
             level, radius, least = _curve_limit(plan, piece)
             if radius < least:
                 tight[(*key, level)].append({"op_id": piece.op_id, "radius_m": r1(radius), "min_m": r1(least)})
-        if terrain is None or piece.net not in ("road", "track"):
+        if terrain is None or piece.net not in ("road", "track", "path"):
             continue
         ends = (piece.path[0], piece.e1), (piece.path[2], piece.e2)
         if any(-LEVEL_GAP_M < e <= 0 and _water_depth(terrain, p) > WATER_DEPTH_M for p, e in ends):
@@ -3717,10 +3898,10 @@ def _check_pieces(plan: dict[str, Any], pieces: list[Piece], terrain: dict[str, 
                      [source], phase, ops=ops)
     for (source, phase), ops in low.items():
         report.warn("WATER_CROSSING_AT_GRADE", f"{source} 以地面高度过水；跨水桥请给两岸节点设抬升", [source], phase, ops=ops)
-    for link, layer in wanted.items():
+    for link, (layer, no) in wanted.items():
         offset = sc.Z_LAYER_OFFSETS_M[layer]
         if not min(span[link]) - LEVEL_GAP_M < offset < max(span[link]) + LEVEL_GAP_M:
-            report.error("Z_LAYER_MISMATCH", f"{link} 标为 {layer}，但两端节点的 elev 不在这一层；施工按 elev 执行", [link])
+            report.error("Z_LAYER_MISMATCH", f"{link} 标为 {layer}，但两端节点的 elev 不在这一层；施工按 elev 执行", [link], no)
 
 
 def _check_grid_water(plan: dict[str, Any], terrain: dict[str, Any], report: _Report) -> None:
@@ -4069,6 +4250,14 @@ def _check_facilities(plan: dict[str, Any], pieces: list[Piece], sites: dict[str
                                     half(piece.prefab))]]) for piece in ground]
     boxes: dict[str, Box] = {}
     placed = [f for f in plan.get("facilities", []) if f["id"] in sites and f["place"] != "stop"]
+    steep: dict[int, dict[str, float]] = defaultdict(dict)
+    for f in placed if terrain is not None else ():
+        if f["place"] == "shoreline" and (fall := _shore_fall(terrain, sites[f["id"]].at)) >= SHORE_FALL:
+            steep[f["phase"]][f["id"]] = fall
+    for no, falls in sorted(steep.items()):
+        report.warn("SHORE_FLOOD_RISK", f"第 {no} 期 {'、'.join(falls)} 旁边的水面很陡（每 100 m 落差约 {max(falls.values()) * 100:.1f} m）。游戏把岸边建筑的地基"
+                    "定在周围水面的平均高度，水面再高出 0.5 m 就开始淹毁，水位自己也会涨落。换到水面平缓的岸段，或改用不靠这处水体的设施；"
+                    "已经建的每轮看有没有 Water damage", list(falls), no, fall_per_100m=r1(max(falls.values()) * 100))
     for f in placed:
         site, reach = sites[f["id"]], math.hypot(*sites[f["id"]].size) / 2
         boxes[f["id"]] = _lot_box(f, site)
@@ -4164,9 +4353,13 @@ def _point_gap(box: Box, p: Point) -> float:
 
 
 def _check_scenery(plan: dict[str, Any], pieces: list[Piece], sites: dict[str, Site], snapshot: dict[str, Any],
-                   laid: dict[int, set[int]], built_sites: dict[str, dict[str, Any]], phase: int | None,
+                   terrain: dict[str, Any] | None, laid: dict[int, set[int]], built_sites: dict[str, dict[str, Any]], phase: int | None,
                    report: _Report) -> None:
-    """还没建的道路、轨道、设施和分区离地图自带的遗迹、奇石、地标有多远。隧道段不算。"""
+    """还没建的道路、轨道、设施和分区离地图自带的遗迹、奇石、地标有多远。埋深够的隧道段不算；山谷里写得深、实际露头的照样算。"""
+    def covered(piece: Piece, f: float, p: Point) -> bool:
+        deck = _deck(terrain, piece, f, p)
+        return max(piece.elevation(f), -math.inf if deck is None else deck - _surface(terrain, p, 0.0)) <= -LEVEL_GAP_M
+
     block = snapshot.get("buildings")
     items = block.get("buildings") if isinstance(block, dict) else None
     if not isinstance(items, list):
@@ -4198,7 +4391,7 @@ def _check_scenery(plan: dict[str, Any], pieces: list[Piece], sites: dict[str, S
             near[item_id, n] = gap, at_phase, hard and ruins[n][3]
 
     for i, piece in enumerate(pieces):
-        if piece.net not in ("road", "track") or i in laid:
+        if piece.net not in ("road", "track", "path") or i in laid:
             continue
         try:
             half = _prefab_number(plan, piece.prefab, "network", "width") / 2
@@ -4206,8 +4399,10 @@ def _check_scenery(plan: dict[str, Any], pieces: list[Piece], sites: dict[str, S
             half = 0.0  # 缺宽度由 validate 统一报
         for n, (_, box, radius, _) in enumerate(ruins):
             if _nearest(piece.points, box[0])[0] < radius + half + SCENERY_CLEAR_M:
-                gaps = [_point_gap(box, p) - half for p, f in _samples(piece.points, 2.0) if piece.elevation(f) > -LEVEL_GAP_M]
-                note(piece.source, n, min(gaps, default=math.inf), piece.phase)
+                gaps = [_point_gap(box, p) - half for p, f in _samples(piece.points, 2.0) if not covered(piece, f, p)]
+                gap = min(gaps, default=math.inf)
+                if piece.net != "path" or gap < -0.5:  # 步道本来就是去看遗迹的，挨近不算，压到占地才报
+                    note(piece.source, n, gap, piece.phase)
 
     areas = [(f["id"], f["phase"], _lot_box(f, sites[f["id"]]), f["place"] != "interchange")
              for f in plan.get("facilities", []) if f["id"] in sites and f["place"] != "stop" and f["id"] not in built_sites]
@@ -4965,12 +5160,13 @@ def _check_road_press(plan: dict[str, Any], pieces: list[Piece], roads: dict[str
                       existing: list[dict[str, Any]], terrain: dict[str, Any] | None, built_roads: dict[int, set[int]],
                       built_sites: dict[str, dict[str, Any]], others: list[dict[str, Any]] | None, pressed: set[tuple[str, str]],
                       phase: int | None, report: _Report) -> None:
-    """还没建的道路路面压到现有建筑，或方案里还没建的设施占地。抬升或下沉满一层的部分不算。"""
+    """还没建的道路、步道路面压到现有建筑，或方案里还没建的设施占地。抬升或下沉满一层的部分不算。"""
     nearby, joined, half = _Nearby(), _Nearby(), {}
     for i, piece in enumerate(pieces):
-        if piece.net != "road":
+        if piece.net not in ("road", "path"):
             continue
-        joined.add((i, None), piece.points)
+        if piece.net == "road":
+            joined.add((i, None), piece.points)
         if i not in built_roads and (phase is None or piece.phase >= phase):
             nearby.add(i, piece.points)
             half[i] = _half_width(plan, piece.prefab)
@@ -5010,11 +5206,12 @@ def _check_road_press(plan: dict[str, Any], pieces: list[Piece], roads: dict[str
         return out
 
     closed = {i: closed_ends(i) for i in half}
+    path_ends = plan_footpath.dead_ends(pieces)
     # 沿路设施与它所挂的路由放置公式保证贴边；挂在重合网格边上时，实际挨着的是替它的那条路。
     hung = {f["id"]: {f["link"], road_beside(roads, f)[0]} for f in plan.get("facilities", [])
             if f["id"] in sites and f["place"] in ("roadside", "stop")}
 
-    def hits(box: Box, own: set[str]) -> dict[tuple[str, int], float]:
+    def hits(box: Box, own: set[str], prefab: Any) -> dict[tuple[str, int], float]:
         """(道路, 分期) → 压进占地框的米数（半宽减中线到框的距离）。"""
         found: dict[tuple[str, int], float] = {}
         corners = _corners(box)
@@ -5022,13 +5219,15 @@ def _check_road_press(plan: dict[str, Any], pieces: list[Piece], roads: dict[str
             piece = pieces[i]
             if piece.base in own:
                 continue
+            doors = plan_footpath.station_doors(path_ends, prefab, box) if piece.net == "path" else []
             marks = list(_samples(piece.points, 16.0))
             # 整个占地都在某个有别的路面盖住的端点外侧时，靠近那一端的小段不算。
             beyond = [end for end, (ux, uz) in closed[i]
                       if all((x - end[0]) * ux + (z - end[1]) * uz > 0 for x, z in corners)]
             for (a, fa), (b, fb) in zip(marks, marks[1:]):
                 if abs(piece.elevation((fa + fb) / 2)) >= LEVEL_GAP_M or any(
-                        min(dist(a, end), dist(b, end)) < END_REACH_M for end in beyond):
+                        min(dist(a, end), dist(b, end)) < END_REACH_M for end in beyond) or any(
+                        min(dist(a, end), dist(b, end)) < SNAP_M for end in doors):
                     continue
                 depth = half[i] - _segment_gap(box, a, b)
                 key = piece.source, piece.phase
@@ -5057,7 +5256,7 @@ def _check_road_press(plan: dict[str, Any], pieces: list[Piece], roads: dict[str
         at = position["x"], position["z"]
         box = _box(at, float(item.get("facingDegrees") or 0), wide, deep)
         grown = is_growable(item.get("prefab"), item.get("kind"))
-        for key, depth in hits(box, hung.get(built_ids.get(id(item)), set())).items():
+        for key, depth in hits(box, hung.get(built_ids.get(id(item)), set()), item.get("prefab")).items():
             if grown:
                 report.raze(item, key[1])
                 continue
@@ -5071,7 +5270,7 @@ def _check_road_press(plan: dict[str, Any], pieces: list[Piece], roads: dict[str
         if f["id"] not in sites or f["id"] in built_sites or f["place"] in ("stop", "interchange"):
             continue
         site = sites[f["id"]]
-        for (source, no), depth in hits(_lot_box(f, site), hung.get(f["id"], set())).items():
+        for (source, no), depth in hits(_lot_box(f, site), hung.get(f["id"], set()), f["prefab"]).items():
             if (f["id"], source) not in pressed:
                 found[source, no].append({"id": f["id"], "prefab": f["prefab"], "at": [r1(site.at[0]), r1(site.at[1])],
                                           "depth_m": r1(depth), "facility_phase": f["phase"],
@@ -5700,7 +5899,7 @@ def _check_prefab_data(plan: dict[str, Any], pieces: list[Piece], roads: dict[st
         if name and name not in known:
             missing[f"prefabs[{name}]"].append(source)
     for piece in pieces:
-        if piece.net in ("road", "track") and piece.prefab in known:
+        if piece.net in ("road", "track", "path") and piece.prefab in known:
             for field in ("width", "maxSlope"):
                 try:
                     _prefab_number(plan, piece.prefab, "network", field)
@@ -6138,12 +6337,14 @@ def _check_roadworks(plan: dict[str, Any], pieces: list[Piece], snapshot: dict[s
             # 同线位的同名新路：回读分不出哪条是旧路，除非 segments 写了 y 且新路在另一层。
             # 更早分期贴地铺的那一条就是这段路本身（先建后改），不算。
             names = {seg["prefab"].casefold(), *([item["prefab"].casefold()] if item["action"] == "replace" else [])}
-            if twins := sorted({p.source for p in pieces if p.net == net and names & {x.casefold() for x in p.prefabs}
+            if twins := sorted({(p.source, p.phase) for p in pieces if p.net == net and names & {x.casefold() for x in p.prefabs}
                                 and (p.phase >= no or max(abs(p.e1), abs(p.e2)) >= LEVEL_GAP_M) and runs_into(line, p.points)
                                 and not _off_level(terrain, p, seg, line)}):
-                bad("ROADWORK_CONFLICT", f"{label} 的线位上另有同名新路 {'、'.join(twins[:6])}，认不出哪条是旧路；新路换一种预制件。"
+                last = max(no, min(at for _, at in twins))  # 归两样里后做的那一期，由它来拦
+                _judge(report, phase, last)(
+                    "ROADWORK_CONFLICT", f"{label} 的线位上另有同名新路 {'、'.join(source for source, _ in twins[:6])}，认不出哪条是旧路；新路换一种预制件。"
                     f"新旧不在同一层的，segments 写 y（两端高程，segments 命令会带上），且新路每一节至少一端与旧路上下差 {DECK_APART_M:.0f} m 以上",
-                    [name, *twins[:6]], no)
+                    [name, *(source for source, _ in twins[:6])], last)
             old = seg["prefab"]
             if item["action"] == "replace" and (_is_oneway(old) or _is_ramp(old) or old in ASYM) \
                     and direction_matters(old, item["prefab"]) and any(sign < 0 for _, sign in todo):
@@ -6184,7 +6385,8 @@ def _check_roadworks(plan: dict[str, Any], pieces: list[Piece], snapshot: dict[s
                 for end, way in ((line[0], _heading(line, 0.0)), (line[-1], _heading(line, 1.0))):
                     out = way if end == line[0] else (-way[0], -way[1])
                     if dist(_xz(widen["at"]), end) <= SNAP_M and _off(_bearing(out), float(widen["bearing"])) <= APPROACH_DEG:
-                        bad("ROADWORK_CONFLICT", f"{name} 改的路段又被 {widen['id']} 加宽", [name, widen["id"]], no)
+                        last = max(no, widen["phase"])
+                        _judge(report, phase, last)("ROADWORK_CONFLICT", f"{name} 改的路段又被 {widen['id']} 加宽", [name, widen["id"]], last)
         if unpaired:
             bad("ROADWORK_WITH_MISSING", f"{name} 拆掉后原线位上铺 {'、'.join(sorted(unpaired)[:8])}，须写进 {name}.with"
                                          "（成组，只做一半不放开模拟）", [name, *sorted(unpaired)[:8]], no)
@@ -6519,7 +6721,7 @@ def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None =
     review_first 是要先看的条目，others 是其余按代码的计数，见 plan_review.py。
     给了 phase 时，更早分期当作已经建成，本来是错误的降成警告并记进 downgraded；更晚分期用到的未购地块只作警告（以后再买），
     其余检查仍覆盖全部分期。phase 也可以是 plan_review.Phases，一次严查几期。
-    不查的事：立交匝道与周边的碰撞、桥墩落点、公交寻路、长出的地块互相重叠，这些由游戏在预演和施工时判定。道路与现有的
+    不查的事：原版整座立交的匝道与周边的碰撞、特种桥的桥墩落点、公交寻路、长出的地块互相重叠、步道穿过分区框，这些由游戏在预演和施工时判定。道路与现有的
     自长建筑只按平面占地查，坡地上的挖填波及不到。
 
     reworked 是工单里已经发出过的 roadworks、dezones 编号：现场对不上原样是做过了，不算找不到。
@@ -6594,14 +6796,19 @@ def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None =
         _check_widens(plan, widened, *full_and_at, snapshot, existing, terrain, phase, report)
         _check_unwidened(plan, pieces, junction_map, graph[3], lit, snapshot, phase, report)
     laid = {**built, **_built(pieces, "track", tracks or [], terrain)}  # 现场已按方案修好的路和轨道
-    _check_scenery(view, pieces, placed, snapshot, laid, built_sites, phase, report)
+    _check_scenery(view, pieces, placed, snapshot, terrain, laid, built_sites, phase, report)
     _check_road_press(view, pieces, roads, placed, existing, terrain, built, built_sites, others, pressed, phase, report)
     plan_clearance.check_over_facilities(view, pieces, placed, roads, existing, tracks, terrain, laid, built_sites, others, phase,
                                          report)
+    plan_piers.check_piers(plan, pieces, existing, tracks, snapshot, terrain, laid, placed, built_sites, others, phase, report)
+    plan_piers.check_power(view, pieces, snapshot, terrain, laid, placed, built_sites, others, phase, report)
     reached = plan_clearance.check_depot_ends(plan, pieces, sites, snapshot, tracks, laid, built_sites, phase, report)
     slope = _slope_at(terrain) if terrain else None
     _check_extractions(plan, view, placed, snapshot, terrain, slope, pieces, existing, others, phase, report)
-    _check_layers(plan, pieces, existing, tracks, terrain, contacts, built, ramps, sites, phase, report)
+    cables = plan_piers.power_edges(snapshot, "ground cable")
+    raised = plan_piers.raised_cables(plan, pieces, snapshot, placed, built_sites, others)
+    _check_layers(plan, pieces, existing, tracks, cables, terrain, contacts, built, ramps, sites, phase, report, raised)
+    plan_clearance.check_station_cables(plan, pieces, sites, snapshot, tracks, cables, terrain, built_sites, phase, report, raised)
     _check_same_ends(pieces, report)
     _check_zero_edges(plan, pieces, existing, laid, contacts, report)
     _check_covered(pieces, report)
@@ -6641,6 +6848,7 @@ def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None =
                                             level_gap=LEVEL_GAP_M)
     if waiting is not None:
         stats["unscheduled"] = waiting
+    plan_footpath.check(plan, pieces, sites, existing, tracks, terrain, laid, others, ramps[0], junction_map if joined else None, phase, report)
     if joined and not clipped:
         _check_unused(plan, pieces, existing, snapshot, sites, terrain, contacts, built, built_sites, ramps[0], phase, report)
     return plan_review.result(report, stats, phase)
@@ -6744,9 +6952,22 @@ def _check_extractions(plan: dict[str, Any], view: dict[str, Any], sites: dict[s
     unbounded: list[str] = []
     ground = [p for p in pieces if p.net == "road" and max(abs(p.e1), abs(p.e2)) < LEVEL_GAP_M]
     zones = [(z["id"], _rect(z["rect"])) for z in plan.get("zones", [])]
+    when = {item["id"]: item["phase"] for name in ("zones", "facilities", "extractions") for item in plan.get(name, [])}
+    when.update((piece.source, piece.phase) for piece in pieces)
     for n, item in enumerate(plan["extractions"]):
         item_id, no, kind = item["id"], item["phase"], item["type"]
         judge = _judge(report, phase, no)
+
+        def clash(text: str, hits: dict[str, str]) -> None:
+            """压住的东西各归各的期：两样里后建的那一期。"""
+            parts: dict[int, dict[str, str]] = defaultdict(dict)
+            for key, what in hits.items():
+                parts[max(no, when.get(key, no))][key] = what
+            for at, part in sorted(parts.items()):
+                listed = "、".join(f"{what} {key}" for key, what in list(part.items())[:5])
+                _judge(report, phase, at)("EXTRACTION_OVERLAP", f"{item_id}{text}的开采区压住 {len(part)} 处：{listed}。挪动或缩小多边形",
+                                          [item_id, *(key for key, what in part.items() if what in ("分区", "设施", "开采区", "规划道路"))], at)
+
         polygon = [_xz(p) for p in item["polygon"]]
         outline, box = polygon + polygon[:1], _bbox(polygon)
         site = sites.get(item_id)
@@ -6759,7 +6980,7 @@ def _check_extractions(plan: dict[str, Any], view: dict[str, Any], sites: dict[s
                 hits[zone_id] = "分区"
         if item_id not in wanted:
             if hits:
-                judge("EXTRACTION_OVERLAP", f"{item_id}（已建成）的开采区压住分区 {'、'.join(list(hits)[:5])}", [item_id, *hits], no)
+                clash("（已建成）", hits)
             continue
 
         match = None
@@ -6865,9 +7086,7 @@ def _check_extractions(plan: dict[str, Any], view: dict[str, Any], sites: dict[s
             if height is None or surface is None or abs(height - surface) < LEVEL_GAP_M + _relief(terrain, middle):
                 hits[f"{road.get('prefab')}({middle[0]:.0f}, {middle[1]:.0f})"] = "现有道路"
         if hits:
-            listed = "、".join(f"{what} {key}" for key, what in list(hits.items())[:5])
-            judge("EXTRACTION_OVERLAP", f"{item_id} 的开采区压住 {len(hits)} 处：{listed}。挪动或缩小多边形",
-                  [item_id, *(key for key, what in hits.items() if what in ("分区", "设施", "开采区", "规划道路"))], no)
+            clash(" ", hits)
         for reserve in plan.get("reserves", []):
             if abs(sc.Z_LAYER_OFFSETS_M[reserve.get("z_layer") or "0m"]) < LEVEL_GAP_M:
                 held = [_xz(p) for p in reserve["polygon"]]
@@ -7340,8 +7559,13 @@ def main(argv: list[str] | None = None) -> int:
         dump_json(approval, str(target))
         outlook = _Report()
         _check_tia(plan, None, None, outlook)
+        outlook.warnings = [w for w in outlook.warnings if w["phase"] in args.phases]
+        roads = Counter(piece.phase for piece in _base_network(plan)[0] if piece.net == "road")
+        for no in sorted(no for no in roads if no not in approval["phases"] and no < max(args.phases)):
+            outlook.warn("EARLIER_PHASE_UNAPPROVED", f"第 {no} 期没有登记，却排着 {roads[no]} 段路：不先建完，后面各期都编不了单。"
+                         "已经建成的不用管；不打算先建的，改到后面的期", (), no)
         dump_json({"ok": True, "file": str(target), "phases": approval["phases"], "plan_sha256": approval["plan_sha256"],
-                   "warnings": [w for w in outlook.warnings if w["phase"] in args.phases],
+                   "warnings": outlook.warnings,
                    "mayor": {"count": len(mayor), "items": mayor, "answered": said}})
         return 0
     except (OSError, ValueError) as exc:

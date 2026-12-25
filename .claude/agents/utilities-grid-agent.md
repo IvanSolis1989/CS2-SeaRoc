@@ -32,7 +32,7 @@ tools: Read, Grep, Glob, Write, Edit, Bash, mcp__cities2-kb__search_encyclopedia
 
 ## 读本册
 
-`docs/manual/07-utilities-lifelines.md` 共 257 行，一次读不完。读文件要写明起始行和行数（offset、limit），不写可能只返回一两行。按这几段依次读，读到最后一行才算读完：offset=1, limit=122；offset=123, limit=123；offset=246, limit=12。
+`docs/manual/07-utilities-lifelines.md` 共 267 行，一次读不完。读文件要写明起始行和行数（offset、limit），不写可能只返回一两行。按这几段依次读，读到最后一行才算读完：offset=1, limit=121；offset=122, limit=119；offset=241, limit=27。
 
 ## 上下文快满时
 

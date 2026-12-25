@@ -58,6 +58,14 @@ class AuditLifelineContractTests(unittest.TestCase):
         self.assertEqual(self.electricity_alerts(result), ["city_systems"])
         self.assertFalse(result["steps"]["city_systems"]["health_ok"])
 
+    def test_flooded_buildings_are_listed_whether_damaged_or_lost(self):
+        def icon(kind: str, x: float) -> dict:
+            return {"type": kind, "location": {"x": x, "y": 385.2, "z": 1484.2}, "target": {"index": 1, "version": 1, "prefab": "WaterPumpingStation01"}}
+        data = {"notifications": {"total": 2, "returned": 2, "notifications": [icon("Water Damage", 478.6), icon("Water Destroyed", 484.6)]}}
+        self.assertEqual(run_audit._water_damage(data), [
+            {"prefab": "WaterPumpingStation01", "at": (478.6, 1484.2), "state": "受损"},
+            {"prefab": "WaterPumpingStation01", "at": (484.6, 1484.2), "state": "已毁"}])
+
 
 if __name__ == "__main__":
     unittest.main()

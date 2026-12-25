@@ -1,6 +1,6 @@
 # 科研论文索引（docs/papers）
 
-- 数量：**145 篇完整原文**。2026-12-23 按 8 个领域补入 79 篇，优先选综述、因果识别可靠的主流期刊论文；原有 66 篇多为 MDPI 开放期刊、偏交通，经济财政、住房、公安和港航此前几乎空白。
+- 数量：**149 篇完整原文**。2026-12-25 补入人行天桥使用率 4 篇。2026-12-23 按 8 个领域补入 79 篇，优先选综述、因果识别可靠的主流期刊论文；原有 66 篇多为 MDPI 开放期刊、偏交通，经济财政、住房、公安和港航此前几乎空白。
 - 原文（PDF、HTML、XML、TXT）只留本地，不入库。清单、哈希、DOI、版本和验证证据见 `docs/papers/sources.json`；概念笔记见 `docs/papers/reading-notes/`；每篇读了哪些部分见 `docs/standards/READING_LEDGER.json`。工作稿、预印本和作者接受稿的数字可能与期刊定稿不同，引用时看版本。
 - CS2 转换遵循 `docs/standards/COLLATION_RULES.md` 与 `docs/standards/CS2_CONVERSION_MAP.md`：论文只提供概念/机制/证据，不得把回归系数、问卷/模型数值直接写成游戏硬阈值；不可映射项标 `excluded_non_cs2`/`参考概念`。
 - 档案错配已清理（2026-12-20）：原误名 `Freight_Macroscopic_Fundamental_Diagram_1.pdf` 实为 Fuad et al. 2022 DQN 信号控制论文，已按实际题名 `Adaptive_Deep_Q_Network_Traffic_Control_Fuad_2022_Sustainability.pdf` 归档；选题 16「Freight MFD」正确原文未取得合法公开全文，登记为来源缺口（`sources.json` `known_gaps`），04 不引用 Freight MFD。
@@ -152,6 +152,10 @@
 | 143 | `Wastewater_discharge_downstream_drinking_water_Ruyle_2025_PNAS.xml` | High organofluorine concentrations in municipal wastewater affect downstream drinking water supplies for millions of Americans（2025；Proceedings of the National Academy of Sciences；DOI 10.1073/pnas.2417156122；published） | 污水厂出水进入下游饮用水源，常规处理去除有限：支撑排污口必须在取水口下游。污染物为PFAS类，只取空间关系。 | 全读 75% |
 | 144 | `Power_plants_housing_values_rents_Davis_2011_REStat.pdf` | The Effect of Power Plants on Local Housing Values and Rents: Evidence from Restricted Census Microdata（2011；The Review of Economics and Statistics；DOI 10.1162/rest_a_00119；working_paper） | 电厂周边2英里房价与租金下降：支撑电厂远离住宅的地价代价判断。 | 全读 82% |
 | 145 | `WtE_incineration_housing_market_China_Nie_2024_WarwickWP.pdf` | Does emissions data disclosure of Waste-to-Energy incineration plants mitigate NIMBYism concerns? Evidence from the housing market（2024；Warwick Economics Research Papers (正式版 Journal of Environmental Economics and Management 2025)；DOI 10.1016/j.jeem.2025.103207；working_paper） | 焚烧厂周边房价梯度(邻避)与信息公开的缓解作用：支撑焚烧厂远离住宅、地价受损判断。工作稿数值与JEEM正式版不同，引用时标明版本。 | 全读 72% |
+| 146 | `PedestrianOverpass_EscalatorUsageRatio_Onelcin_2018_PajES.pdf` | Investigation of illegal road users’ behavior at overpass locations and the effect of an escalator on the overpass usage ratio（2018；Pamukkale University Journal of Engineering Sciences 24(6):1100-1106；DOI 10.5505/pajes.2018.65188；published） | 两座天桥的用时比和使用率；说明1.5倍只能提醒。 | 全读 98% |
+| 147 | `Footbridge_or_SignalizedCrossing_Skandami_2020_TransTransportSci.pdf` | Choosing footbridge or signalized crossing in an urban area: what triggers pedestrians?（2020；Transactions on Transport Sciences 11(3):37-51；DOI 10.5507/tots.2020.013；published） | 近处有灯控过街时天桥少有人走。 | 全读 88% |
+| 148 | `Overpass_BeforeAfter_Izmir_Alver_2026_CETRA.pdf` | Comparative analysis of pedestrian crossing behaviour before and after the construction of a pedestrian overpass（2026；CETRA 2026 会议论文集 807-814；DOI 10.5592/CO/CETRA.2026.1914；published） | 新天桥建成前后的使用情况；地面仍可走时约一半人走桥。 | 全读 100% |
+| 149 | `OverpassUtilization_Iligan_Opon_2024_EASR.pdf` | Structural equation modeling of the factors influencing pedestrians’ overpass utilization preference: A case study in Iligan City, Philippines（2024；Engineering and Applied Science Research 51(4):482-494；DOI 10.14456/easr.2024.45；published） | 有隔离与无隔离天桥的使用率差别。 | 全读 84% |
 
 ## 想收但没有合法免费全文的论文
 

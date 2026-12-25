@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-23T10:21:53Z",
+  "generated_at": "2026-12-25T10:16:10Z",
   "rules": {
     "full_read_required": "full_read 按章节如实登记：complete=有关章节全读，selective=选读，scan=扫读；percent 是全读字数占比，not_full 列出没有全读的章节，cited_extra 是手册引用前另外核对过的段落。没读过的章节不得用来支撑手册条款。",
     "notes_dir": "docs/standards/reading-notes/ 与 docs/papers/reading-notes/",
@@ -6265,6 +6265,73 @@
         ],
         "reviewed_at": "2026-12-23"
       }
+    },
+    "docs/standards/SJG70-2020_深圳市人行天桥和连廊设计标准.pdf": {
+      "source_id": "SJG 70-2020",
+      "target_file": "docs/standards/SJG70-2020_深圳市人行天桥和连廊设计标准.pdf",
+      "status_declared": "full",
+      "bytes": 47477984,
+      "sha256": "2622eaedda6cebb2e71bb1fe98d54a34835269155af34c351f5e2b1b4a3ef1a7",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 45,
+        "unit_kind": "pages",
+        "substantive_units": 36,
+        "chars": 25374,
+        "output": "docs/standards/_extracted/SJG70-2020_深圳市人行天桥和连廊设计标准.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "percent": 98,
+        "chapters": 8,
+        "not_full": [
+          "条文说明与附录A的示例图（未逐张看图）"
+        ],
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-pedestrian-overpass.md"
+        ],
+        "reviewed_at": "2026-12-25"
+      }
+    },
+    "docs/standards/沪规划资源政2024-522_上海市市政交通工程规划设计技术规范.pdf": {
+      "source_id": "沪规划资源政〔2024〕522号",
+      "target_file": "docs/standards/沪规划资源政2024-522_上海市市政交通工程规划设计技术规范.pdf",
+      "status_declared": "full",
+      "bytes": 180887,
+      "sha256": "fe0280480a1fdd2c8f8624b36f23902c2b1e532d1638289d7a8726fd4806e08f",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 7,
+        "unit_kind": "pages",
+        "substantive_units": 6,
+        "chars": 2684,
+        "output": "docs/standards/_extracted/沪规划资源政2024-522_上海市市政交通工程规划设计技术规范.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "percent": 100,
+        "chapters": 13,
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-pedestrian-overpass.md"
+        ],
+        "reviewed_at": "2026-12-25"
+      }
+    },
+    "gap::CJJ 69-95": {
+      "source_id": "CJJ 69-95",
+      "target_file": "",
+      "status_declared": "gap",
+      "extraction": {
+        "method": "gap",
+        "status": "gap"
+      },
+      "full_read": {
+        "status": "gap"
+      }
     }
   },
   "papers": {
@@ -11583,6 +11650,119 @@
           "docs/papers/reading-notes/2026-12-utilities.md"
         ],
         "reviewed_at": "2026-12-23"
+      }
+    },
+    "docs/papers/PedestrianOverpass_EscalatorUsageRatio_Onelcin_2018_PajES.pdf": {
+      "source_id": "Investigation of illegal road users’ behavior at overpass locations and the effect of an escalator on the overpass usage ratio",
+      "target_file": "docs/papers/PedestrianOverpass_EscalatorUsageRatio_Onelcin_2018_PajES.pdf",
+      "status_declared": "full",
+      "bytes": 754417,
+      "sha256": "964fab5ac91cb56834902c4fe0ab9e541619557e24a192db9ba0fa12c19ea9fa",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 7,
+        "unit_kind": "pages",
+        "substantive_units": 7,
+        "chars": 39236,
+        "output": "docs/papers/_extracted/PedestrianOverpass_EscalatorUsageRatio_Onelcin_2018_PajES.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "percent": 98,
+        "chapters": 5,
+        "not_full": [
+          "图1–6（未逐张看图，数据以正文和表为准）"
+        ],
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-pedestrian-overpass.md"
+        ],
+        "reviewed_at": "2026-12-25"
+      }
+    },
+    "docs/papers/Footbridge_or_SignalizedCrossing_Skandami_2020_TransTransportSci.pdf": {
+      "source_id": "Choosing footbridge or signalized crossing in an urban area: what triggers pedestrians?",
+      "target_file": "docs/papers/Footbridge_or_SignalizedCrossing_Skandami_2020_TransTransportSci.pdf",
+      "status_declared": "full",
+      "bytes": 823593,
+      "sha256": "ea6358710c57a89e4a4ac32efcffcea8f288260bb7fee41769817b4928347ef5",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 15,
+        "unit_kind": "pages",
+        "substantive_units": 15,
+        "chars": 59238,
+        "output": "docs/papers/_extracted/Footbridge_or_SignalizedCrossing_Skandami_2020_TransTransportSci.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "percent": 88,
+        "chapters": 5,
+        "not_full": [
+          "参考文献（扫读部分）"
+        ],
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-pedestrian-overpass.md"
+        ],
+        "reviewed_at": "2026-12-25"
+      }
+    },
+    "docs/papers/Overpass_BeforeAfter_Izmir_Alver_2026_CETRA.pdf": {
+      "source_id": "Comparative analysis of pedestrian crossing behaviour before and after the construction of a pedestrian overpass",
+      "target_file": "docs/papers/Overpass_BeforeAfter_Izmir_Alver_2026_CETRA.pdf",
+      "status_declared": "full",
+      "bytes": 490102,
+      "sha256": "5c9489e59c8dda00f272c0f1bd74a0d606168bec4688276396ecb2b413646c9d",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 8,
+        "unit_kind": "pages",
+        "substantive_units": 8,
+        "chars": 18625,
+        "output": "docs/papers/_extracted/Overpass_BeforeAfter_Izmir_Alver_2026_CETRA.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "percent": 100,
+        "chapters": 4,
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-pedestrian-overpass.md"
+        ],
+        "reviewed_at": "2026-12-25"
+      }
+    },
+    "docs/papers/OverpassUtilization_Iligan_Opon_2024_EASR.pdf": {
+      "source_id": "Structural equation modeling of the factors influencing pedestrians’ overpass utilization preference: A case study in Iligan City, Philippines",
+      "target_file": "docs/papers/OverpassUtilization_Iligan_Opon_2024_EASR.pdf",
+      "status_declared": "full",
+      "bytes": 1766796,
+      "sha256": "b646d2499a1c39b0d5779bf022905823378acfdb22546cfb766a62677e3dfb16",
+      "extraction": {
+        "method": "pymupdf_text_layer",
+        "format": "pdf",
+        "units": 13,
+        "unit_kind": "pages",
+        "substantive_units": 13,
+        "chars": 64354,
+        "output": "docs/papers/_extracted/OverpassUtilization_Iligan_Opon_2024_EASR.txt",
+        "status": "extracted_text_layer"
+      },
+      "full_read": {
+        "status": "complete",
+        "percent": 84,
+        "chapters": 6,
+        "not_full": [
+          "参考文献（扫读）"
+        ],
+        "note_files": [
+          "docs/standards/reading-notes/2026-12-pedestrian-overpass.md"
+        ],
+        "reviewed_at": "2026-12-25"
       }
     }
   }

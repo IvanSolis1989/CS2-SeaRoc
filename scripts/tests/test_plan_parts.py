@@ -501,6 +501,116 @@ class PlanPartsTests(unittest.TestCase):
         self.assertEqual(self.merge()["mayor_added"], 0)
         self.assertEqual(consultation.check(self.plan, [2], self.path, home=self.root / "home")["mayor_problems"], [])
 
+    def tia_part(self, *items, role: str = pp.TRANSIT, agent_id: str = "", **body) -> dict:
+        """交一份带 tia 的分块并合并；给了 agent_id 就留一条写过它的派单记录。"""
+        folder = self.path.parent / "p.parts"
+        folder.mkdir(exist_ok=True)
+        (folder / f"{role}.json").write_text(json.dumps({"agent": role, **self.part(tia=list(items), **body)}), encoding="utf-8")
+        if agent_id:
+            self.dispatch(agent_id, ("Write", {"file_path": f"logs/plans/p.parts/{role}.json", "content": "{}"}), role=role)
+        self.path.write_text(json.dumps(self.plan), encoding="utf-8")
+        return pp.merge(self.plan, self.path, self.snapshot, self.path.parent / "new.json")
+
+    def rulings(self, plan: dict | None = None) -> tuple[dict, dict]:
+        plan = plan or self.plan
+        return consultation.tia_rulings(plan, self.path, ["S1"])
+
+    def with_station(self) -> dict:
+        self.plan["facilities"] += [{"id": name, "phase": 2, "service": "subway_station", "place": "roadside", "prefab": "SubwayStation01",
+                                     "link": "L2", "t": t, "side": "left"} for name, t in (("S2", 0.1), ("S1", 0.5))]
+        self.plan["prefabs"]["SubwayStation01"] = {"building": {"lotMeters": {"width": 24, "depth": 16}}, "service": {}}
+        self.plan["transit"] = [{"id": "M", "phase": 2, "type": "metro", "stops": ["S1", "S2"]}]
+        return {"facilities": ["S1"], "result": "NOT_APPLICABLE", "basis": "普通中间站，不带商业和高密分区"}
+
+    def test_a_part_with_only_a_tia_ruling_is_merged_into_the_record(self):
+        ruling = self.with_station()
+        self.assertIn("还没登记", self.rulings()[1]["S1"])
+        result = self.tia_part(ruling)
+        self.assertEqual((result["ok"], result["tia_added"], result["unmatched"]), (True, 1, [pp.TRANSIT]), result)
+        self.assertEqual(result["plan_sha256"], result["base_sha256"])  # 方案没变，批准照旧有效
+        self.assertIn("认不出登记的派单", self.rulings()[1]["S1"])
+        result = self.tia_part(ruling, agent_id="judge")
+        self.assertEqual((result["tia_added"], "unmatched" in result, result["agent_ids"]), (1, False, {pp.TRANSIT: "judge"}))
+        row = json.loads(consultation.record_path(self.plan, self.path).read_text(encoding="utf-8"))["tia"][-1]
+        self.assertEqual((row["facility"], row["agent"], row["agent_id"], row["result"]), ("S1", pp.TRANSIT, "judge", "NOT_APPLICABLE"))
+        self.assertIn("普通中间站", self.rulings()[0]["S1"])
+        self.assertNotIn("tia_added", self.tia_part(ruling))  # 原样重交不重复记
+        self.assertEqual(consultation.merge_log(self.plan, self.path), [])  # 没改方案，不算编过这一期
+
+    def test_only_the_owner_rules_on_a_facility_that_needs_one(self):
+        ruling = self.with_station()
+        for role, item, words in ((pp.ROAD, ruling, f"归 {pp.TRANSIT} 认定，写在这里不算"),
+                                  (pp.TRANSIT, {**ruling, "facilities": ["F1"]}, "不在这里认定"),
+                                  (pp.TRANSIT, {**ruling, "facilities": ["Z1"]}, "方案里没有"),
+                                  (pp.TRANSIT, {**ruling, "facilities": ["S1", "S1"]}, "两次"),
+                                  (pp.TRANSIT, {**ruling, "result": "不适用"}, "须有 facilities"), (pp.TRANSIT, {**ruling, "basis": " "}, "须有 facilities")):
+            with self.subTest(words=words):
+                refused = pp.assemble(self.plan, {role: self.part(agent=role, tia=[item])}, self.path, self.snapshot)[3]
+                self.assertIn(words, "\n".join(r["message"] for r in refused))
+        # 登记过的编号，后来改成不用认定的设施，也要能改认定，否则一直推迟、解不开。
+        who = pp.owner("facilities", next(f for f in self.plan["facilities"] if f["id"] == "F1"))
+        consultation.record_path(self.plan, self.path).write_text(json.dumps({"tia": [{"facility": "F1", "result": "APPLICABLE"}]}), encoding="utf-8")
+        self.assertEqual(pp.assemble(self.plan, {who: self.part(agent=who, tia=[{**ruling, "facilities": ["F1"]}])}, self.path, self.snapshot)[3], [])
+        kinds = {"train_station": ("TrainStation01", pp.TRANSIT), "bus_station": ("BusStation01", pp.TRANSIT), "transport": ("Harbor01", pp.AVIATION),
+                 "airport": ("Airport01", pp.AVIATION), "train": ("CargoTrainTerminal01", pp.FREIGHT), "education": ("University01", pp.PUBLIC),
+                 "healthcare": ("Hospital01", pp.PUBLIC)}
+        self.assertEqual({service: pp.owner("facilities", {"service": service, "prefab": prefab}) for service, (prefab, _) in kinds.items()},
+                         {service: who for service, (_, who) in kinds.items()})
+
+    def test_a_ruling_stops_counting_when_the_facility_changes(self):
+        ruling = self.with_station()
+        self.tia_part(ruling, agent_id="judge")
+        station, link = self.plan["facilities"][-1], self.plan["links"][1]
+
+        def ruled(**changes) -> dict:
+            plan = copy.deepcopy(self.plan)
+            plan["facilities"][-1].update(changes.get("station", {}))
+            plan["links"][1].update(changes.get("link", {}))
+            plan["nodes"][2].update(changes.get("node", {}))
+            return self.rulings(plan)[1]
+        self.assertEqual([ruled(), ruled(station={"phase": 1}), ruled(link={"phase": 1})], [{}, {}, {}])  # 只挪期次不算改
+        for change in ({"station": {"prefab": "SubwayStation02"}}, {"station": {"t": 0.6}}, {"station": {"side": "right"}},
+                       {"station": {"link": "L1"}}, {"link": {"prefab": "Medium Road"}}, {"node": {"z": 330}}):
+            with self.subTest(change=change):
+                self.assertIn("改过", ruled(**change)["S1"])
+        self.assertEqual((station["t"], link["prefab"]), (0.5, "Small Road"))
+        # 路网局同一次合并里换了这条路：认定是看着旧路下的，不算。
+        self.submit(set={"links": [{**link, "prefab": "Medium Road"}]})
+        self.tia_part({**ruling, "basis": "重写一遍"}, agent_id="again")
+        self.assertIn("改过", self.rulings(json.loads((self.path.parent / "new.json").read_text(encoding="utf-8")))[1]["S1"])
+
+        # 轨交局这次自己也挪了站，路还是看着旧的下的结论，同样不算；路没动的照算。
+        moved = {"facilities": [{**station, "t": 0.55}]}
+        for road, words in ((link, None), ({**link, "prefab": "Medium Road"}, "改过")):
+            with self.subTest(road=road["prefab"]):
+                self.submit(set={"links": [{**road, "phase": 1}]})
+                self.tia_part({**ruling, "basis": f"挪站以后 {road['prefab']}"}, agent_id="moved", set=moved)
+                cleared, waiting = self.rulings(json.loads((self.path.parent / "new.json").read_text(encoding="utf-8")))
+                self.assertEqual(list(cleared), [] if words else ["S1"], waiting)
+                self.assertIn(words or "", waiting.get("S1", ""))
+
+    def test_contradicting_or_foreign_rulings_do_not_count(self):
+        ruling = self.with_station()
+        self.tia_part(ruling, agent_id="judge")
+        file = consultation.record_path(self.plan, self.path)
+        [good] = json.loads(file.read_text(encoding="utf-8"))["tia"]
+        self.dispatch("roadman", ("Bash", {"command": "x"}), role=pp.ROAD)
+        self.dispatch("other", ("Write", {"file_path": f"logs/plans/other.parts/{pp.TRANSIT}.json", "content": "{}"}), role=pp.TRANSIT)
+        self.dispatch("reader", ("Read", {"file_path": f"logs/plans/p.parts/{pp.TRANSIT}.json"}), role=pp.TRANSIT)
+        no = {**good, "result": "APPLICABLE", "basis": "站前要加路口"}
+        early, late = "2026-01-01T08:00:00", "2026-01-02T08:00:00"
+        for rows, words in (([{**good, "date": early}, {**no, "date": late}], "取得 TIA 回执"),
+                            ([{**no, "date": early}, {**good, "date": late}], None),
+                            ([{**good, "date": late}, {**no, "date": late}], "矛盾"), ([good, {**no, "date": "前天"}], "矛盾"),
+                            ([{**good, "agent": pp.ROAD, "agent_id": "roadman"}], "不是对口局"),
+                            ([{**good, "agent_id": "roadman"}], "实际派的是"), ([{**good, "agent_id": "nosuch"}], "找不到记录"),
+                            ([{**good, "agent_id": "other"}], "没写过也没 check 过"), ([{**good, "agent_id": "reader"}], "没写过也没 check 过")):
+            with self.subTest(words=words):
+                file.write_text(json.dumps({"tia": rows}), encoding="utf-8")
+                cleared, waiting = self.rulings()
+                self.assertEqual(list(cleared), [] if words else ["S1"])
+                self.assertIn(words or "", waiting.get("S1", ""))
+
     def test_a_refused_merge_records_no_mayor_items_and_a_vanished_hold_is_named(self):
         road = {"id": "L9", "phase": 2, "net": "road", "prefab": "Small Road", "from": "N3", "to": "N2"}
         ask = {"text": "新路要市长定", "phases": [2], "state": "等答复", "hold": ["L9"]}

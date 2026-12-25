@@ -3472,6 +3472,106 @@
         "06"
       ],
       "status": "full"
+    },
+    {
+      "id": "pedestrianoverpass_escalatorusageratio_onelcin_2018_pajes",
+      "topic": "人行天桥使用率",
+      "title": "Investigation of illegal road users’ behavior at overpass locations and the effect of an escalator on the overpass usage ratio",
+      "authors": "Önelçin P, Alver Y",
+      "year": 2018,
+      "journal": "Pamukkale University Journal of Engineering Sciences 24(6):1100-1106",
+      "doi": "10.5505/pajes.2018.65188",
+      "doi_url": "https://doi.org/10.5505/pajes.2018.65188",
+      "pdf_url": "https://dergipark.org.tr/tr/download/article-file/598854",
+      "source_page_url": "https://dergipark.org.tr/tr/pub/pajes/issue/40976/498391",
+      "target_file": "docs/papers/PedestrianOverpass_EscalatorUsageRatio_Onelcin_2018_PajES.pdf",
+      "format": "pdf",
+      "bytes": 754417,
+      "sha256": "964fab5ac91cb56834902c4fe0ab9e541619557e24a192db9ba0fa12c19ea9fa",
+      "page_count": 7,
+      "oa_status": "open",
+      "oa_license": "cc-by-nc",
+      "version": "published",
+      "cs2_mechanism": "两座天桥的用时比和使用率；说明1.5倍只能提醒。",
+      "manuals": [
+        "03"
+      ],
+      "status": "full"
+    },
+    {
+      "id": "footbridge_or_signalizedcrossing_skandami_2020_transtransportsci",
+      "topic": "人行天桥使用率",
+      "title": "Choosing footbridge or signalized crossing in an urban area: what triggers pedestrians?",
+      "authors": "Skandami MO, Anapali IS, Basbas S",
+      "year": 2020,
+      "journal": "Transactions on Transport Sciences 11(3):37-51",
+      "doi": "10.5507/tots.2020.013",
+      "doi_url": "https://doi.org/10.5507/tots.2020.013",
+      "pdf_url": "https://www.tots.upol.cz/pdfs/tot/2020/03/04.pdf",
+      "source_page_url": "https://tots.upol.cz/artkey/tot-202003-0004_choosing-footbridge-or-signalized-crossing-in-an-urban-area-what-triggers-pedestrians.php",
+      "target_file": "docs/papers/Footbridge_or_SignalizedCrossing_Skandami_2020_TransTransportSci.pdf",
+      "format": "pdf",
+      "bytes": 823593,
+      "sha256": "ea6358710c57a89e4a4ac32efcffcea8f288260bb7fee41769817b4928347ef5",
+      "page_count": 15,
+      "oa_status": "open",
+      "oa_license": "cc-by",
+      "version": "published",
+      "cs2_mechanism": "近处有灯控过街时天桥少有人走。",
+      "manuals": [
+        "03"
+      ],
+      "status": "full"
+    },
+    {
+      "id": "overpass_beforeafter_izmir_alver_2026_cetra",
+      "topic": "人行天桥使用率",
+      "title": "Comparative analysis of pedestrian crossing behaviour before and after the construction of a pedestrian overpass",
+      "authors": "Alver Y, Onelcin P, Odabasi E, Karatas Y, Açıkgöz E",
+      "year": 2026,
+      "journal": "CETRA 2026 会议论文集 807-814",
+      "doi": "10.5592/CO/CETRA.2026.1914",
+      "doi_url": "https://doi.org/10.5592/CO/CETRA.2026.1914",
+      "pdf_url": "https://cetra.grad.hr/archive/cetra2026papers/1914.pdf",
+      "source_page_url": "https://doi.org/10.5592/CO/CETRA.2026.1914",
+      "target_file": "docs/papers/Overpass_BeforeAfter_Izmir_Alver_2026_CETRA.pdf",
+      "format": "pdf",
+      "bytes": 490102,
+      "sha256": "5c9489e59c8dda00f272c0f1bd74a0d606168bec4688276396ecb2b413646c9d",
+      "page_count": 8,
+      "oa_status": "open",
+      "oa_license": "cc-by",
+      "version": "published",
+      "cs2_mechanism": "新天桥建成前后的使用情况；地面仍可走时约一半人走桥。",
+      "manuals": [
+        "03"
+      ],
+      "status": "full"
+    },
+    {
+      "id": "overpassutilization_iligan_opon_2024_easr",
+      "topic": "人行天桥使用率",
+      "title": "Structural equation modeling of the factors influencing pedestrians’ overpass utilization preference: A case study in Iligan City, Philippines",
+      "authors": "Opon JG, Unde FL, Oliva KAA, Bas ANT, Masalig RO, Florendo CMS, Liwanag FD, Bagares RP",
+      "year": 2024,
+      "journal": "Engineering and Applied Science Research 51(4):482-494",
+      "doi": "10.14456/easr.2024.45",
+      "doi_url": "https://doi.org/10.14456/easr.2024.45",
+      "pdf_url": "https://ph01.tci-thaijo.org/index.php/easr/article/download/255400/172466",
+      "source_page_url": "https://ph01.tci-thaijo.org/index.php/easr/article/view/255400",
+      "target_file": "docs/papers/OverpassUtilization_Iligan_Opon_2024_EASR.pdf",
+      "format": "pdf",
+      "bytes": 1766796,
+      "sha256": "b646d2499a1c39b0d5779bf022905823378acfdb22546cfb766a62677e3dfb16",
+      "page_count": 13,
+      "oa_status": "open",
+      "oa_license": "cc-by-nc-nd",
+      "version": "published",
+      "cs2_mechanism": "有隔离与无隔离天桥的使用率差别。",
+      "manuals": [
+        "03"
+      ],
+      "status": "full"
     }
   ],
   "known_gaps": [
