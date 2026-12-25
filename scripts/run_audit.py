@@ -438,6 +438,13 @@ def _unpowered(data: dict[str, Any]) -> int:
                 if r.get("type") == "Electricity Notification"})
 
 
+def _water_damage(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """被水淹的建筑：正在受损的和已经毁掉的。从受损到毁掉可能不到几分钟，两次采集之间就过去了，所以毁掉的也列。"""
+    states = {"Water Damage": "受损", "Water Destroyed": "已毁"}
+    return [{"prefab": (r.get("target") or {}).get("prefab"), "at": _xz({"position": r.get("location")}), "state": states[r["type"]]}
+            for r in source_contract._notification_rows(data) if r.get("type") in states]
+
+
 def _watch_text(watch: list[dict[str, Any]]) -> str:
     def place(row: dict[str, Any]) -> str:
         where = _xz(row)
@@ -604,6 +611,20 @@ def _manual_file_filled(path: Path) -> bool:
         return any(str(item.get("conclusion") or "").strip() not in ("", "未核") for item in load_json(path)["items"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return True
+
+
+def _summary_outdated(summary: Any, out: str) -> str | None:
+    """已有更新的快照、体检摘要还是上一轮的：这时出表，表头会印成旧的 revision，填完才被拒收。"""
+    if not isinstance(summary, dict):
+        return None
+    for path in dict.fromkeys((Path(str(summary.get("input") or "")), Path(out).with_name("raw_latest.json"))):
+        snapshot = load_json(str(path)) if path.is_file() else {}
+        if not isinstance(snapshot, dict) or any(snapshot.get(key) != summary.get(key) for key in ("save_id", "synthetic")):
+            continue
+        ours, theirs = str(summary.get("revision")), str(snapshot.get("revision"))
+        if ours.isdigit() and theirs.isdigit() and int(theirs) > int(ours):
+            return f"{out} 是 revision {ours} 的体检，{path} 已经是 {theirs}：先用新快照跑一次 full 体检，再出核对表"
+    return None
 
 
 def manual_check_template(summary: Any) -> dict[str, Any]:
@@ -1696,6 +1717,7 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
             "health_evaluated": assessed,
             "traffic_readings": {k: v for k, v in jam.items() if k != "places"},  # 堵点位置在 traffic_fix 里
             "traffic_history": history,
+            "water_damage": _water_damage(data),
             "build_scope": "LIFELINES_FIRST" if bootstrap_requirements else "NORMAL",
             "bootstrap_requirements": bootstrap_requirements,
             **gap,
@@ -1809,7 +1831,10 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.manual_check_template:
         try:
-            table = manual_check_template(load_json(args.out))
+            summary = load_json(args.out)
+            if stale := _summary_outdated(summary, args.out):
+                raise ValueError(stale)
+            table = manual_check_template(summary)
         except (OSError, ValueError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1

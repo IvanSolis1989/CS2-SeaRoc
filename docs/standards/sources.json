@@ -4356,6 +4356,40 @@
       "source_page_url": "http://yyj.moa.gov.cn/bjwj/201904/t20190419_6197423.htm",
       "validation_evidence": "农业农村部页面只有通知正文可读；规范与大纲为CEB版式附件，无法提取条文，未作依据。",
       "status": "gap"
+    },
+    {
+      "standard_id": "SJG 70-2020",
+      "title": "深圳市人行天桥和连廊设计标准（地方标准）",
+      "target_file": "docs/standards/SJG70-2020_深圳市人行天桥和连廊设计标准.pdf",
+      "source_url": "http://zjj.sz.gov.cn/attachment/1/1682/1682453/7386659.pdf",
+      "format": "pdf",
+      "bytes": 47477984,
+      "sha256": "2622eaedda6cebb2e71bb1fe98d54a34835269155af34c351f5e2b1b4a3ef1a7",
+      "page_count": 45,
+      "validation_evidence": "深圳市住房和建设局网站附件；PDF 1.7，45页，无密码，有文字层。封面、目录、正文1–8章、附录A、标准汇总、条文说明至第38页齐全；分段续传后字节数与服务器给出的总长一致。是否有后续修订未核实。",
+      "license_or_access_note": "政府网站免费公开；版权归发布机关，仅本地使用",
+      "status": "full"
+    },
+    {
+      "standard_id": "沪规划资源政〔2024〕522号",
+      "title": "上海市市政交通工程规划设计技术规范（地方文件）",
+      "target_file": "docs/standards/沪规划资源政2024-522_上海市市政交通工程规划设计技术规范.pdf",
+      "source_url": "https://ghzyj.sh.gov.cn/cmsres/17/17870bee88ae47b19bbcdbcba38e0296/9dbb7a436b2ca3f4fa818881273c76cd.pdf",
+      "format": "pdf",
+      "bytes": 180887,
+      "sha256": "fe0280480a1fdd2c8f8624b36f23902c2b1e532d1638289d7a8726fd4806e08f",
+      "page_count": 7,
+      "validation_evidence": "上海市规划和自然资源局网站附件；7页，无密码，有文字层。印发通知、第一至十三条、印发页齐全。",
+      "license_or_access_note": "政府网站免费公开；版权归发布机关，仅本地使用",
+      "status": "full"
+    },
+    {
+      "standard_id": "CJJ 69-95",
+      "title": "城市人行天桥与人行地道技术规范",
+      "target_file": null,
+      "source_page_url": "https://ebook.chinabuilding.com.cn/zbooklib/book/detail/show?bookID=56177&SiteID=1",
+      "validation_evidence": "只见第三方标准站转载，按规则不取；官方平台查询未返回结果，现行状态仅有第三方标注。其强制性条文按住建部公告2021年第68号附件2（转载件）随GB 55011-2021实施废止，条号待核官网原件。正文可向中国建筑工业出版社购买。",
+      "status": "gap"
     }
   ],
   "supplemental_files": [

@@ -174,6 +174,12 @@ def _touched(asked: str, suffix: str) -> int:
     return int(suffix in text and bool(re.search(r"plan_parts\.py\b.*?\bcheck\b", text, re.S)))
 
 
+def worked_on(calls: Calls, proposal_id: Any, role: str) -> bool:
+    """这次派单有没有写过，或用 plan_parts check 查过这份方案里 role 的分块（只读过不算）。"""
+    ours = re.compile(rf"(?<![\w-]){re.escape(str(proposal_id))}\.")
+    return any(ours.search(asked) and _touched(asked, f"{proposal_id}.parts/{role}.json") for asked, _ in calls)
+
+
 def _recent(roles: set[str], since: float, home: Path) -> Iterator[tuple[float, str, str, Callable[[], Calls]]]:
     """since 之后还有记录的子 agent 派单：（时间，角色，编号，读它的工具调用）。只认这几个角色。"""
     for file in (home / ".claude/projects").glob("*/*/subagents/**/agent-*.jsonl"):

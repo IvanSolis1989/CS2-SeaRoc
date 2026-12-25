@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""plan_clearance.py — 高架、匝道、桥和隧道与设施的竖向净距，轨道末端与车辆段接轨口，净空不足时坡度凑不凑得够。
+"""plan_clearance.py — 高架、匝道、桥和隧道与设施的竖向净距，地铁站与地缆，轨道末端与车辆段接轨口，净空不足时坡度凑不凑得够。
 
-由 city_plan.validate 调用。未实机验证：预制件的高度是 /prefabs/info 给的外形尺寸，桥墩落在哪里桥和快照都读不到。
+由 city_plan.validate 调用。未实机验证：预制件的高度是 /prefabs/info 给的外形尺寸。桥墩落点另由 plan_piers.py 推算。
 
   - 设施高度取方案 prefabs 里该预制件的 geometry.boundsMax.y（没有就用 geometry.size.y），地下部分取 boundsMin.y。快照的
     建筑清单不带高度，现有设施也按同名预制件到 prefabs 里查；查不到就警告“没核”。
@@ -17,6 +17,7 @@ from collections import defaultdict
 from typing import Any, Callable
 
 import plan_completeness
+import plan_footpath
 from _common import CELL_M, dist, r1
 
 # 以下是项目初值，待市长确认。
@@ -24,6 +25,8 @@ FACILITY_CLEAR_M = 2.0    # 桥底到楼顶、洞顶到地下室底不足这么�
 CHAIN_MAX_M = 300.0       # 沿线找定死标高的端点，找这么远为止
 PORT_EDGE_M = 1.0         # 自带轨道的端头伸到占地边线内 1 m 以外，才算接轨口
 INNER_REACH_M = 10.0      # 自带轨道最多伸出占地这么远；再远的是别的线
+FACING_MIN = 0.7          # 端点朝车站中心的夹角余弦，约 45 度以内算正对着；初值
+STATION_HALF_M = 5.0      # 地下站台段轨道的半宽：双线轨道 8 m，加站台每侧多 1 m；读自原版预制件
 DEPOT_DEPTH_M = 10.0      # 端头离地面不到一层，才是来接车辆段的；更深的是从下面过
 
 
@@ -43,7 +46,7 @@ def check_over_facilities(plan: dict[str, Any], pieces: list[Any], sites: dict[s
                           terrain: dict[str, Any] | None, built: dict[int, set[int]],
                           standing: dict[str, dict[str, Any]], others: list[dict[str, Any]] | None,
                           phase: int | None, report: Any) -> None:
-    """离地和入地的路、轨道从设施占地上下穿过。设施不分先后都查：先建桥后建学校同样要返工。两边都已建成的不查。
+    """离地和入地的路、轨道、步道从设施占地上下穿过。设施不分先后都查：先建桥后建学校同样要返工。两边都已建成的不查。
 
     existing、tracks 是现有道路和现有轨道；建筑自带的和方案自己已经修好的那几段不算。
     """
@@ -66,7 +69,7 @@ def check_over_facilities(plan: dict[str, Any], pieces: list[Any], sites: dict[s
 
     nearby, half = cp._Nearby(), {}
     for i, piece in enumerate(pieces):
-        if piece.net in ("road", "track") and max(abs(piece.e1), abs(piece.e2)) >= cp.LEVEL_GAP_M:
+        if piece.net in ("road", "track", "path") and max(abs(piece.e1), abs(piece.e2)) >= cp.LEVEL_GAP_M:
             nearby.add(("piece", i), piece.points)
             half["piece", i] = cp._half_width(plan, piece.prefab)
     standing_lines = {"road": existing, "rail": tracks or []}
@@ -80,7 +83,9 @@ def check_over_facilities(plan: dict[str, Any], pieces: list[Any], sites: dict[s
         return
     widest = max(half.values())
 
-    def crossing(key: tuple[str, int], box: Any, top: float, low: float) -> tuple[float, float, bool] | None:
+    path_ends = plan_footpath.dead_ends(pieces)
+
+    def crossing(key: tuple[str, int], box: Any, top: float, low: float, doors: list[tuple[float, float]]) -> tuple[float, float, bool] | None:
         """占地范围内最小的竖向净距，和净距最小处是不是从上面过；没有离地或入地的部分从占地里过，返回 None。
 
         坡地上设施会把占地整平到中心标高，也可能随路边标高走，读不准：前一个数取按中心标高和按当地地面算的较小值，后一个取较大值。
@@ -97,7 +102,8 @@ def check_over_facilities(plan: dict[str, Any], pieces: list[Any], sites: dict[s
         above = True
         marks = list(cp._samples(points, 4.0))
         for (a, fa), (b, fb) in zip(marks, marks[1:]):
-            if half[key] - cp._segment_gap(box, a, b) <= cp.ROAD_PRESS_TOLERANCE_M:
+            if half[key] - cp._segment_gap(box, a, b) <= cp.ROAD_PRESS_TOLERANCE_M or any(
+                    min(dist(a, end), dist(b, end)) < cp.SNAP_M for end in doors):
                 continue
             f = (fa + fb) / 2
             p = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
@@ -131,9 +137,10 @@ def check_over_facilities(plan: dict[str, Any], pieces: list[Any], sites: dict[s
             old = None if piece else standing_lines[line[0]][line[1]]
             fresh = piece is not None and line[1] not in built
             net, used = (piece.net, piece.prefab) if piece else ("road" if line[0] == "road" else "track", str(old.get("prefab")))
-            if not fresh and no is None or piece and piece.base in hung.get(key, ()) or serves(net, used, prefab):
+            if (not fresh and no is None or piece and piece.base in hung.get(key, ()) or serves(net, used, prefab)):
                 continue
-            gaps = crossing(line, box, *(size or (0.0, 0.0)))
+            doors = plan_footpath.station_doors(path_ends, prefab, box) if net == "path" else []
+            gaps = crossing(line, box, *(size or (0.0, 0.0)), doors)
             if gaps is None:
                 continue
             gap, sure, above = gaps
@@ -160,7 +167,7 @@ def check_over_facilities(plan: dict[str, Any], pieces: list[Any], sites: dict[s
                         + f" {abs(gap):.1f} m）" for name, (gap, top, prefab) in ranked[:4])
         rough = "；占地坡大，按中心标高算撞上、按当地地面算够，读不准" if level == "near" and ranked[0][1][0] < 0 else ""
         way = "从设施占地正上方穿过" if above else "从设施占地正下方穿过"
-        pier = "；桥墩也可能落在占地里，位置要看预演" if above else ""
+        pier = "；桥墩也可能落在占地里，看有没有 PIER_ON_FACILITY" if above else ""
         if level == "hit":
             cp._judge(report, phase, no)("ROAD_HITS_FACILITY", f"{source} {way}，高度撞上：{text}{pier}。改线、挪设施，或把路"
                                          f"{'抬高' if above else '压低'}到净距 {FACILITY_CLEAR_M:g} m 以上（初值，待市长确认）",
@@ -169,7 +176,7 @@ def check_over_facilities(plan: dict[str, Any], pieces: list[Any], sites: dict[s
             report.warn("FACILITY_CLEARANCE_LOW", f"{source} {way}，净距不足 {FACILITY_CLEAR_M:g} m（初值，待市长确认）：{text}{rough}{pier}。"
                         "先建一头、预演不过另一头就要返工，最好平面上错开", ids, no, count=len(rows), **extra)
     for no, pairs in sorted(spans.items()):
-        report.warn("ROAD_OVER_FACILITY", f"第 {no} 期有 {len(pairs)} 处高架从设施占地上方过，高度够，但桥墩可能落在占地里（位置桥读不到）："
+        report.warn("ROAD_OVER_FACILITY", f"第 {no} 期有 {len(pairs)} 处高架从设施占地上方过，高度够，但桥墩可能落在占地里（推算会落进去的另报 PIER_ON_FACILITY）："
                     + "、".join(f"{a} 过 {b}" for a, b in pairs[:5]) + "。预演确认，不行就错开",
                     [i for pair in pairs for i in pair if i in planned or i in facilities], no, count=len(pairs))
     if unknown:
@@ -257,6 +264,161 @@ def check_depot_ends(plan: dict[str, Any], pieces: list[Any], sites: dict[str, A
                     + "、".join(f"{track} 接 {depot}" for depot, track in dict.fromkeys(unsure))
                     + "。先放车辆段，回读接轨口再定轨道末端", [i for pair in unsure for i in pair[::-1]])
     return reached - set(standing)
+
+
+# ------------------------------------------------------------------ 地铁站与地缆
+
+def station_tracks(snapshot: dict[str, Any], tracks: list[dict[str, Any]] | None,
+                   terrain: dict[str, Any] | None) -> dict[str, tuple[tuple[float, float], tuple[float, float], float, str]]:
+    """车站预制件（小写）→ 它自带的那段轨道：两端相对中心、未旋转的坐标，离地高度，轨道预制件。从快照里已建的同款学，离地高度取中位。"""
+    import city_plan as cp
+    own = [(t, cp._road_points(t)) for t in tracks or [] if t.get("partOfBuilding")]
+    found: dict[str, list[Any]] = defaultdict(list)
+    for item in plan_completeness._buildings(snapshot) if own and terrain is not None else ():
+        name, lot = str(item.get("prefab")), item.get("lotMeters") or {}
+        if not re.search(plan_completeness.RAIL_DEPOT["metro"][1], name, re.I) or not lot.get("width"):
+            continue
+        at = item["position"]["x"], item["position"]["z"]
+        box, ground = cp._box(at, float(item.get("facingDegrees") or 0), lot["width"], lot["depth"]), cp._surface(terrain, at, 0.0)
+        for track, line in own:
+            middle = cp._along(line, 0.5)
+            if cp._point_gap(box, middle) == 0 and None not in (ground, y := cp._road_height(track, 0.5)):
+                found[name.casefold()].append((y - ground, _local(box, line[0]), _local(box, line[-1]), str(track["prefab"])))
+    return {name: (a, b, depth, prefab) for name, rows in found.items() for depth, a, b, prefab in [sorted(rows)[len(rows) // 2]]}
+
+
+def check_station_cables(plan: dict[str, Any], pieces: list[Any], sites: dict[str, Any], snapshot: dict[str, Any],
+                         tracks: list[dict[str, Any]] | None, cables: list[dict[str, Any]], terrain: dict[str, Any] | None,
+                         standing: dict[str, Any], phase: int | None, report: Any, raised: dict[str, Any] | None = None) -> None:
+    """还没建的地铁站与地缆：自带的站台轨道按净空查；占地压在地缆上的只提醒；碰到方案里没有的现有地缆，提醒没有核。
+
+    游戏把没写标高的建筑只当地面物体，不碰隧道状态的地缆，出入口下到站厅的楼梯是隐形路，也不算；其他设施压在地缆上因此不报
+    [实测: 单城 30 多座设施压在埋深 10 m 以上的地缆上都建成了，其中没有地铁站]。
+    """
+    import city_plan as cp
+    lines = [p for p in pieces if p.net == "power" and p.prefab.casefold().endswith("high-voltage ground cable")]
+    stations = [f for f in plan.get("facilities", []) if f["id"] in sites and f["id"] not in standing and f["place"] not in ("stop", "interchange")
+                and re.search(plan_completeness.RAIL_DEPOT["metro"][1], str(f.get("prefab")), re.I)]
+    if not stations or terrain is None:
+        return
+    shapes = station_tracks(snapshot, tracks, terrain)
+    known = {k for found in cp._built(pieces, "power", cables, None).values() for k in found}
+    strange = [cp._road_points(e) for k, e in enumerate(cables) if k not in known and str(e.get("prefab")).casefold().startswith("high")]
+    unread: dict[int, list[str]] = defaultdict(list)
+    for f in stations:
+        box, own = cp._lot_box(f, sites[f["id"]]), shapes.get(f["prefab"].casefold())
+        ground = cp._surface(terrain, box[0], 0.0)
+        platform = own and [_world(box, own[0]), _world(box, own[1])]
+        if any(cp._point_gap(box, p) < cp.CELL_M / 2 or platform and cp._nearest(platform, p)[0] < cp.CELL_M / 2 + STATION_HALF_M
+               for line in strange for p, _ in cp._samples(line, 2.0)):
+            unread[f["phase"]].append(f["id"])
+        for wire in lines:
+            half, no = cp._half_width(plan, wire.prefab), max(f["phase"], wire.phase)
+            if own and ground is not None:
+                depth, prefab = own[2:]
+                low: tuple[float, float, tuple[float, float], bool] | None = None
+                for p, at in cp._samples(wire.points, 2.0):
+                    if cp._nearest(platform, p)[0] >= half + STATION_HALF_M or (y := cp._deck(terrain, wire, at, p)) is None:
+                        continue
+                    above = y - ground - depth
+                    pair = ("subway", depth, prefab), ("cable", wire.elevation(at), wire.prefab)
+                    need = cp._clearance(*(pair if above > 0 else pair[::-1]))
+                    if low is None or abs(above) - need < low[0] - low[1]:
+                        top = cp._deck(terrain, loose, at, p) if (loose := (raised or {}).get(wire.op_id)) else y
+                        low = abs(above), need, p, top - ground - depth < need - cp.DECK_BLUR_M  # 线头变浅后仍然不够
+                if low and low[0] < low[1] + cp.CABLE_SPARE_M:
+                    gap, need, p, still = low
+                    bad = need - gap > cp.DECK_BLUR_M and still
+                    (cp._judge(report, phase, no) if bad else report.warn)(
+                        "CLEARANCE_TOO_LOW", f"{f['id']} 自带的站台轨道（离地 {depth:.0f} m，按城里已建的同款推）与地缆 {wire.source} 上下只差 {gap:.1f} m，"
+                        f"至少要 {need:.1f} m；" + ("站台不会让，" if bad else "地缆线头接在电力设施或架空线上，实际可能更浅，以现场高程和预演为准。" if gap < need else f"够了，但余量不到 {cp.CABLE_SPARE_M:g} m（初值，待市长确认），以预演为准。") + "挪站，或改地缆埋深", [f["id"], wire.source], no,
+                        gap_m=r1(gap), need_m=r1(need), at=[r1(v) for v in p])
+                    continue
+            over = [(cp._point_gap(box, p), wire.elevation(at)) for p, at in cp._samples(wire.points, 2.0)]
+            gap, elev = min(over)
+            if gap < half:
+                report.warn("STATION_OVER_CABLE", f"{f['id']} 的占地压着地缆 {wire.source}（埋深约 {-elev:.0f} m，中线离占地 {gap:.1f} m）。按游戏程序，站房只算地面建筑，"
+                            "不碰地下的地缆，但地铁站还没有实机样本。预演原位能过就不用挪", [f["id"], wire.source], no, gap_m=r1(gap), depth_m=r1(-elev))
+    for no, names in sorted(unread.items()):
+        report.warn("CABLE_DEPTH_UNKNOWN", f"第 {no} 期的地铁站 {'、'.join(names[:6])} 的占地或站台轨道碰到方案里没有的现有地缆，读不到它埋多深，净空没有核。以预演为准",
+                    names, no, count=len(names))
+
+
+# ------------------------------------------------------------------ 轨道两头接的是哪座车站
+
+def rail_sites(plan: dict[str, Any]) -> dict[str, str]:
+    """方案里的轨道车站和车辆段（路边站牌不算）→ 轨道制式 tram、subway、train。"""
+    names = {"tram": "tram", "metro": "subway", "train": "train"}
+    refs = {ref: names[line["type"]] for line in plan.get("transit") or [] if line["type"] in names
+            for ref in (*line["stops"], line.get("depot"))}
+    rules = {**{names[kind]: rule for kind, (_, rule) in plan_completeness.RAIL_DEPOT.items()}, "tram": plan_completeness.DEPOTS["tram"]}
+    found = {}
+    for f in plan.get("facilities") or []:
+        kind = refs.get(f["id"]) or next((k for k, rule in rules.items() if re.search(rule, str(f.get("prefab")), re.I)), None)
+        if kind and f["place"] not in ("stop", "interchange"):
+            found[f["id"]] = kind
+    return found
+
+
+def track_ends(plan: dict[str, Any], tracks: list[Any], sites: dict[str, Any]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """（轨道段 → 同类同层、与它首尾相接的轨道段, 轨道段 → 它的端点接着的车站和车辆段），都用步骤编号。
+
+    端点在车站占地边或里面就算接着它。车站自带的轨道伸出占地很远，方案的轨道常停在伸出的端头上：前面没有别的轨道接着走、
+    正对着 TRACK_REACH_M 以内一座车站的端点，也算接着那座站。到了车站这一串就断开。
+    中段从同类车站占地里穿过、站上没有节点的，也算接着它；知道那座站的轨道在哪一层时，只认同一层的。
+    """
+    import city_plan as cp
+    kinds = [cp._net_kind(plan, "track", piece.prefab) for piece in tracks]
+    facilities = {f["id"]: f for f in plan.get("facilities") or []}
+    stations = [(name, kind, cp._lot_box(facilities[name], sites[name]), any(
+        re.search(rule, str(facilities[name].get("prefab")), re.I) for key, rule in plan_completeness.DEPOTS.items() if key != "bus"))
+        for name, kind in rail_sites(plan).items()]
+    lines = cp._Nearby()
+    for i, piece in enumerate(tracks):
+        lines.add(i, piece.points)
+    joined: dict[str, set[str]] = {piece.op_id: set() for piece in tracks}
+    touching: dict[str, set[str]] = {piece.op_id: set() for piece in tracks}
+    levels: dict[str, list[float]] = {name: [] for name, *_ in stations}
+    for i, piece in enumerate(tracks):
+        for side, end, elev in ((0.0, piece.path[0], piece.e1), (1.0, piece.path[2], piece.e2)):
+            x, z = cp._heading(piece.points, side)
+            out = (x, z) if side else (-x, -z)  # 从端点继续往外走的方向
+            others = [(j, f) for j, _, f in lines.close(end)
+                      if j != i and kinds[j] == kinds[i] and abs(tracks[j].elevation(f) - elev) < cp.LEVEL_GAP_M]
+            onward = False
+            for j, f in others:
+                (u, v), size = cp._heading(tracks[j].points, f), cp._length(tracks[j].path)
+                ahead = u * out[0] + v * out[1]
+                onward |= ahead > 0 and (1 - f) * size > cp.SNAP_M or ahead < 0 and f * size > cp.SNAP_M
+            near = []
+            for name, kind, box, depot in stations:
+                if kind != kinds[i] or depot and abs(elev) >= DEPOT_DEPTH_M:  # 更深的是从车辆段底下过
+                    continue
+                gap, away = cp._point_gap(box, end), dist(box[0], end)
+                facing = ((box[0][0] - end[0]) * out[0] + (box[0][1] - end[1]) * out[1]) / away if away else 1.0
+                if gap < cp.SNAP_M or not onward and away <= plan_completeness.TRACK_REACH_M and facing >= FACING_MIN:
+                    near.append((gap >= cp.SNAP_M, -facing, name))
+            if near:
+                touching[piece.op_id].add(min(near)[2])
+                levels[min(near)[2]].append(elev)
+                continue
+            for j, _ in others:
+                joined[piece.op_id].add(tracks[j].op_id)
+                joined[tracks[j].op_id].add(piece.op_id)
+    for i, piece in enumerate(tracks):
+        spans = [(min(axis), max(axis)) for axis in zip(*piece.points)]
+        for name, kind, box, depot in stations:
+            if kind != kinds[i] or name in touching[piece.op_id] or any(
+                    not low - box[2] - box[3] <= at <= high + box[2] + box[3] for (low, high), at in zip(spans, box[0])):
+                continue
+            if cp._box_gap(box, piece.points) > 0:
+                continue
+            _, at = min((cp._point_gap(box, p), f) for p, f in cp._samples(piece.points, cp.SNAP_M / 2))
+            elev = piece.elevation(at)
+            if not (depot and abs(elev) >= DEPOT_DEPTH_M) and (
+                    not levels[name] or any(abs(elev - level) < cp.LEVEL_GAP_M for level in levels[name])):
+                touching[piece.op_id].add(name)
+    return joined, touching
 
 
 # ------------------------------------------------------------------ 净空不足时凑不凑得够

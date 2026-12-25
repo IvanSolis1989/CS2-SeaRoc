@@ -12,6 +12,8 @@ state“等答复”加 hold 扣住相关项目；市长答了以后按 release 
 合并以后不经 merge 改过的期（主控裁剪、后处理脚本，包括把条目挪到别的期），同样在 changes_since 里写改了什么、请谁复看过。
 分块改过又合并、认不出派单的，不盖掉原来认出的派单，该期也在 changes_since 里写。
 某局编过某期以后，别的局又往这一期并进新内容，不回头再请它：局与局对不对得上由方案审核员核。
+分块里的 tia（车站、码头、机场、货运站、大学、大医院要不要做 TIA 的认定）由 merge 并进记录的 "tia"，一座设施一行，连同局名、派单编号、时间和设施的内容指纹；
+哪些算数见 tia_rulings，施工程序只放行算数的“不适用”。写法见 docs/tia-admission.md。
 分块里的 mayor（要市长定的事）由 merge 并进记录（"from": "part"），和条件一样核对；分块改版、删掉都不撤销，了结在记录里写。
 会诊改完以后先过方案审核员（review），再过红队（redteam），两份报告都要写 agent_id，阻断项和 P0 清零才行。
 同一份方案陆续加新期，条目和两份报告都按 phases 追加，旧的留着不动。
@@ -52,12 +54,13 @@ import hashlib
 import json
 import math
 import re
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import agent_runs
 from _common import dump_json, identity_of, load_json
+from gap_fill import PREFABS
 
 ROOT = Path(__file__).resolve().parents[1]
 MAJOR_ZONE_HA, MAJOR_ROAD_KM = 20.0, 3.0  # 项目初值，待市长确认
@@ -126,6 +129,137 @@ def phase_digest(plan: dict[str, Any], no: int) -> str:
     nodes = sorted((node for node in plan.get("nodes") or [] if node["id"] in used), key=lambda node: str(node["id"]))
     text = json.dumps([items, nodes], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# ------------------------------------------------------------------ TIA 适用性认定
+
+TIA_RESULTS = ("NOT_APPLICABLE", "APPLICABLE")
+
+
+RIDE = r"(bus|tram|subway|metro|train|rail(way|road)?|monorail)"
+STATION = re.compile(rf"({RIDE}|transport)[\w .-]*(station|terminal|hub)|{PORT.pattern}", re.I)
+CAMPUS = re.compile(r"university|college|hospital", re.I)  # 读数缺了也认得出
+DEPOT = re.compile(r"depot|yard|garage|maintenance|workshop", re.I)
+
+
+def _is_station(facility: dict[str, Any], stops: set[str], depots: set[str]) -> bool:
+    """车站、码头、机场、货运站。先看预制件，它决定建出来的是什么；类别、线路停不停、是不是哪条线的车辆段都是方案里自己填的，
+    只能多认，不能免掉。"""
+    service, prefab = str(facility.get("service")), str(facility.get("prefab"))
+    if facility["place"] == "interchange":
+        return False
+    if STATION.search(prefab) and not DEPOT.search(prefab):
+        return True
+    if facility["place"] == "stop":
+        return False
+    if facility["id"] in stops:
+        return True
+    return not (facility["id"] in depots or DEPOT.search(service) or DEPOT.search(prefab)) and bool(
+        STATION.search(service) or re.fullmatch(rf"({RIDE}|transit)(_\w+)?", service, re.I))
+
+
+def tia_facilities(plan: dict[str, Any], phase: int | None = None) -> list[str]:
+    """要不要做 TIA 须由对口规划局认定的设施：车站、码头、机场、货运站、大学、大医院。给了 phase 只看那一期。"""
+    lines = plan.get("transit") or []
+    stops, depots = {ref for line in lines for ref in line["stops"]}, {line["depot"] for line in lines if line.get("depot")}
+    large = []
+    for f in plan.get("facilities") or []:
+        duty = (plan.get("prefabs") or {}).get(f.get("prefab"), {}).get("service") or {}
+        if phase in (None, f["phase"]) and (_is_station(f, stops, depots) or CAMPUS.search(str(f.get("prefab"))) or (duty.get("educationLevel") or 0) >= 3
+                                            or duty.get("patientCapacity") and f["prefab"] not in PREFABS["clinic"]):
+            large.append(f["id"])
+    return large
+
+
+def tia_rows(plan: dict[str, Any], plan_path: str | Path) -> list[dict[str, Any]]:
+    file = record_path(plan, plan_path)
+    return [row for row in _as_list(load_json(str(file)).get("tia") if file.is_file() else None) if isinstance(row, dict)]
+
+
+def tia_due(plan: dict[str, Any], plan_path: str | Path, phases: Iterable[int]) -> list[str]:
+    """这几期里没有有效认定就不能建的设施：按类别认出来的，加上登记里提到过的（认不出类别的也不漏）。"""
+    wanted, noted = {*tia_facilities(plan)}, {row.get("facility") for row in tia_rows(plan, plan_path)}
+    phases = set(phases)
+    return [f["id"] for f in plan.get("facilities") or [] if f["phase"] in phases and (f["id"] in wanted or f["id"] in noted)]
+
+
+def facility_digest(plan: dict[str, Any], facility: dict[str, Any], roads: dict[str, Any] | None = None) -> str:
+    """认定所依据的设施内容：预制件、位置、朝向、挂的路（换路型或挪了线都算变）。只挪期次不算变。roads 是 tia_roads 的结果。"""
+    keys = ("service", "prefab", "place", "x", "z", "rotation", "link", "side", "t")
+    road = (tia_roads(plan) if roads is None else roads).get(facility.get("link"))
+    text = json.dumps([[facility.get(key) for key in keys], road and road[1:3]], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def tia_roads(plan: dict[str, Any]) -> dict[str, Any]:
+    from city_plan import _roads_by_id  # 放在这里：city_plan 也要用本模块
+    return _roads_by_id(plan, [])
+
+
+def _recorded_at(row: dict[str, Any]) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(str(row.get("date")))
+    except ValueError:
+        return None
+    return at if at.tzinfo is None and at <= datetime.now() else None
+
+
+def tia_rulings(plan: dict[str, Any], plan_path: str | Path, ids: list[str],
+                home: Path | None = None) -> tuple[dict[str, str], dict[str, str]]:
+    """（{编号: 按哪条登记放行}, {编号: 为什么还不能放行}）。只有对口局登记、认得出派单、设施没改过的“不适用”才放行。"""
+    cleared: dict[str, str] = {}
+    waiting: dict[str, str] = {}
+    if not ids:
+        return cleared, waiting
+    import plan_parts  # 放在这里：归属表在那里，plan_parts 也要用本模块
+    rows = tia_rows(plan, plan_path)
+    facilities, roads = {f["id"]: f for f in plan.get("facilities") or []}, tia_roads(plan)
+    runs: dict[str, tuple[str, agent_runs.Calls] | None] = {}
+
+    def judge(item: str, who: str | None) -> str:
+        """不能放行的原因；放行返回空，依据写进 cleared。"""
+        if who is None:
+            return "归属表认不出该由哪个局认定，在 plan_parts.py 的归属表里加一行"
+        given = [row for row in rows if row.get("facility") == item]
+        mine = [row for row in given if row.get("agent") == who]
+        if not mine:
+            others = "、".join(sorted({str(row.get("agent")) for row in given}))
+            return f"登记的是 {others}，不是对口局，不算；由 {who} 认定" if given else f"还没登记 TIA 认定，由 {who} 写进它的方案分块"
+        times = [_recorded_at(row) for row in mine]
+        newest = mine if None in times else [row for row, at in zip(mine, times) if at == max(times)]
+        if len({str(row.get("result")) for row in newest}) > 1:
+            return f"{who} 前后认定矛盾，分不出先后，须重新认定"
+        row = newest[-1]
+        if row.get("result") not in TIA_RESULTS or not _text(row.get("basis")) or _recorded_at(row) is None:
+            return "登记的认定缺 result、basis 或日期，不算"
+        if row.get("facility_sha256") != facility_digest(plan, facilities[item], roads):
+            return f"认定以后设施改过（预制件、位置、朝向或挂的路），由 {who} 重新认定"
+        if row["result"] == "APPLICABLE":
+            return f"{who} 认定要做 TIA，须先取得 TIA 回执"
+        agent_id = str(row.get("agent_id") or "")
+        if agent_id not in runs:
+            runs[agent_id] = agent_runs.read(agent_id, home) if agent_id else None
+        run = runs[agent_id]
+        if not run or run[0] != who:
+            return (f"登记的派单 {agent_id} 实际派的是 {run[0]}，不算" if run else
+                    f"认不出登记的派单{f' {agent_id}，本机找不到记录' if agent_id else ''}；重跑 merge，用 --agent-id 写明")
+        if not agent_runs.worked_on(run[1], plan.get("proposal_id"), who):
+            return f"登记的派单 {agent_id} 没写过也没 check 过 {who} 在本方案的分块，不算；重跑 merge，用 --agent-id 写明"
+        cleared[item] = f"{who} 认定不用做 TIA：{row['basis'].strip()}（派单 {agent_id}，{str(row['date'])[:10]}）"
+        return ""
+
+    for item in ids:
+        if why := judge(item, plan_parts.owner("facilities", facilities[item])):
+            waiting[item] = why
+    return cleared, waiting
+
+
+def by_reason(reasons: dict[str, str]) -> str:
+    """{编号: 原因} 按原因合并成一句。"""
+    groups: dict[str, list[str]] = {}
+    for item, why in reasons.items():
+        groups.setdefault(why, []).append(item)
+    return "；".join(f"{'、'.join(ids)}：{why}" for why, ids in groups.items())
 
 
 def started(plan: dict[str, Any], no: int, plan_path: str | Path) -> bool:

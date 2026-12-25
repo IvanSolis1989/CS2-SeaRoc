@@ -293,6 +293,14 @@ class ManualCheckFileTests(AuditCase):
         untouched = self.audit(data, manual_check_file=made)
         self.assertEqual((untouched["manual_clearance_errors"], untouched["manual_confirmed_items"]), ([], []))
 
+        # 采了新快照还没重跑体检：不出表，免得表头印成上一轮的 revision。别的存档的快照不管。
+        newer = self.dir / "raw_latest.json"
+        for name, change, code in (("新一轮", {"revision": "2"}, 1), ("同一轮", {}, 0), ("别的存档", {"revision": "2", "save_id": "other"}, 0)):
+            with self.subTest(name), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                newer.write_text(json.dumps({**data, **IDENTITY, **change}, ensure_ascii=False), encoding="utf-8")
+                self.assertEqual(run_audit.main(["--manual-check-template", str(self.dir / f"{name}.json"), "--out", str(summary)]), code)
+        newer.unlink()
+
         # 填过结论的核对表不能被重新生成盖掉。
         made["items"][0]["conclusion"] = "已确认"
         table.write_text(json.dumps(made, ensure_ascii=False), encoding="utf-8")

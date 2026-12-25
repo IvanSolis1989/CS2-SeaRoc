@@ -445,7 +445,7 @@ class ValidateTests(unittest.TestCase):
             return [s["source"] for s in city_plan.phase_steps(plan, 1) if s["expect"]["kind"] == "net"]
         high = {**nodes, "C": (300, -200, 10), "D": (350, 0, 10), "E": (400, 200, 10)}
         plan = self.roads(high, *trunk, street)
-        self.assertEqual(self.check(plan)["errors"], [])
+        self.assertEqual(codes(self.check(plan)), {"PIER_ON_ROAD"})  # 只剩这一样：节点的墩正好立在支路上
         self.assertGreater(order(plan).index("S"), order(plan).index("Q2"))
         flat = order(self.roads(nodes, *trunk, street))  # 同一层的才要等支路先修好
         self.assertLess(flat.index("S"), max(flat.index("Q1"), flat.index("Q2")))
@@ -1587,6 +1587,15 @@ class SiteCheckTests(unittest.TestCase):
         done = self.plan(park, zones=({"id": "Z", "rect": [60, 60, 180, 180]},))
         self.assertEqual(self.found(city_plan.validate(done, self.built(), 2), "ZONE_ON_FACILITY"), {"ZONE_ON_FACILITY": "warnings"})
 
+    def test_shoreline_on_a_steep_river_is_warned(self):
+        """岸边建筑的地基定在周围水面的平均高度：水面陡的河段容易淹，静水不报。"""
+        plan = sample()
+        sites = [f["id"] for f in plan["facilities"] if f["place"] == "shoreline"]
+        for fall, expected in ((0.0, []), (0.004, []), (0.03, sites)):
+            with self.subTest(fall=fall):
+                found = city_plan.validate(plan, snapshot(depth=lambda x, z: 5.0 + fall * (x + 4000) if z < -512 else 0.0))["warnings"]
+                self.assertEqual([i for e in found if e["code"] == "SHORE_FLOOD_RISK" for i in e["ids"]], expected)
+
     def test_shoreline_front_far_from_road_is_warned(self):
         # 水站深 40、路半宽 8；(160, -470) 是支路末端。已建成的按快照里的实际落点和朝向量。
         for name, z, own, warned in (("请求点贴路", -494, None, False), ("请求点离路远", -512, None, True),
@@ -2597,8 +2606,12 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual([row["valid"] for row in rows], [True, True])
             self.assertAlmostEqual(rows[0]["total"]["zone_ha"] - rows[1]["total"]["zone_ha"], 7.68, places=2)
 
-            self.run_cli("city_plan.py", "approve", "--plan", str(plan_a), "--phases", "1",
-                         "--approved-by", "市长", "--evidence", "演练")
+            ahead = self.run_cli("city_plan.py", "approve", "--plan", str(plan_a), "--phases", "2",
+                                 "--approved-by", "市长", "--evidence", "演练")
+            self.assertIn(("EARLIER_PHASE_UNAPPROVED", 1), {(w["code"], w["phase"]) for w in ahead["warnings"]})
+            both = self.run_cli("city_plan.py", "approve", "--plan", str(plan_a), "--phases", "1",
+                                "--approved-by", "市长", "--evidence", "演练")
+            self.assertNotIn("EARLIER_PHASE_UNAPPROVED", {w["code"] for w in both["warnings"]})
             approval = json.loads((folder / "plan-a.approval.json").read_text(encoding="utf-8"))
             plan = city_plan.load_plan(plan_a)
             self.assertIsNone(city_plan.check_approval(plan, approval, 1))

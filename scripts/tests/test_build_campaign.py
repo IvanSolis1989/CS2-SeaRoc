@@ -17,6 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bridge_guard  # noqa: E402
 import build_campaign as bc  # noqa: E402
 import city_plan  # noqa: E402
+import consultation  # noqa: E402
+import plan_clearance  # noqa: E402
 import plan_executor as pe  # noqa: E402
 import rollback_slots  # noqa: E402
 import run_audit  # noqa: E402
@@ -701,6 +703,187 @@ class ReviewTests(CampaignCase):
         self.assertNotIn("ElementarySchool01", [b["prefab"] for b in self.city.buildings])
 
 
+class RailCity(CampaignCity):
+    """放下地铁站就有地铁站台。"""
+
+    def build(self, path: str, q: dict):
+        if q.get("prefab") == "SubwayStation01":
+            self.stops.append({"type": "metro", "position": xz(float(q["x"]), float(q["z"]))})
+        return super().build(path, q)
+
+
+class RailTests(CampaignCase):
+    """三座地铁站、一座车辆段、一条线；站台两头各伸出 100 m，轨道停在伸出的端头上，S1–S2 之间分两段。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.city = RailCity()
+        runs = patch.object(consultation.agent_runs, "read", lambda agent_id, home=None: ("transit-rail-agent", [(json.dumps(
+            {"file_path": "plans/plan-a.parts/transit-rail-agent.json", "content": "{}"}), "")]))
+        runs.start()
+        self.addCleanup(runs.stop)
+
+    def rail_plan(self) -> dict:
+        plan = self.small_plan()
+        box = lambda x, y, z: {"building": {"lotMeters": {"width": x, "depth": z}}, "geometry": {"size": {"x": x, "y": y, "z": z}}, "service": {}}
+        plan["prefabs"].update({"SubwayStation01": box(24, 5, 16), "SubwayYard01": box(160, 8, 80), "Twoway Subway Track": {
+            "type": "TrackPrefab", "network": {"width": 8, "maxSlope": 0.2, "layers": "SubwayTrack"}}})
+        plan["nodes"] = [{"id": name, "x": x, "z": z, "elev": elev} for name, x, z, elev in (
+            ("N1", -600, 0, 0), ("N2", 600, 0, 0), ("N3", 1800, 0, 0), ("A0", -220, -60, 0), ("A1", -100, 24, -20), ("B0", 100, 24, -20),
+            ("BM", 300, 24, -20), ("B1", 500, 24, -20), ("C0", 700, 24, -20), ("C1", 1100, 24, -20))]
+        plan["links"] += [{"id": name, "phase": 1, "net": "track", "prefab": "Twoway Subway Track", "from": a, "to": b}
+                          for name, a, b in (("TD", "A0", "A1"), ("T1", "B0", "BM"), ("T2", "BM", "B1"), ("T3", "C0", "C1"))]
+        plan["facilities"] = [{"id": name, "phase": 1, "service": service, "prefab": prefab, "place": "free", "x": x, "z": z, "rotation": 180}
+                              for name, x, z, prefab, service in (
+                                  ("S1", 0, 24, "SubwayStation01", "subway_station"), ("S2", 600, 24, "SubwayStation01", "subway_station"),
+                                  ("S3", 1200, 24, "SubwayStation01", "subway_station"), ("D", -300, -60, "SubwayYard01", "subway_depot"))]
+        plan["transit"] = [{"id": "M", "phase": 1, "type": "metro", "stops": ["S1", "S2", "S3"], "depot": "D"}]
+        return plan
+
+    def rule(self, plan: dict, *ids: str, **fields) -> None:
+        facilities = {f["id"]: f for f in plan["facilities"]}
+        rows = [{"facility": i, "agent": "transit-rail-agent", "agent_id": "a1", "result": "NOT_APPLICABLE", "basis": "普通中间站",
+                 "date": "2026-01-02T10:00:00", "facility_sha256": consultation.facility_digest(plan, facilities[i]), **fields} for i in ids]
+        file = self.plan_path.with_name("plan-a.consultation.json")
+        record = json.loads(file.read_text(encoding="utf-8")) if file.is_file() else {"tia": []}
+        file.write_text(json.dumps({"tia": record["tia"] + rows}, ensure_ascii=False), encoding="utf-8")
+
+    def laid(self) -> set[str]:
+        return {op for op, s in self.steps().items() if s["state"] == "ok" and op[0] in "TSMD"}
+
+    def reasons(self) -> dict[str, str]:
+        return {f["op_id"]: f["reason"] for f in self.failures()}
+
+    def test_registered_stations_are_built_before_their_track_and_the_line(self):
+        plan = self.rail_plan()
+        self.prepare(plan, (1,))
+        self.rule(plan, "S1", "S2", "S3")
+        done = self.campaign()
+        self.assertEqual((done["code"], done["skipped"]), ("CAMPAIGN_DONE", {}), done)
+        sent = [q.get("prefab") or q.get("type") for path, q in self.city.formal() if path in BUILD and "Road" not in str(q.get("prefab"))]
+        self.assertEqual([k for k in sent if k], ["SubwayStation01"] * 3 + ["SubwayYard01"] + ["Twoway Subway Track"] * 4 + ["metro"])
+        self.assertEqual({f["op_id"] for f in self.failures() if f["code"] == "TIA_CLEARED"}, {"S1", "S2", "S3"})
+        self.assertIn("普通中间站（派单 a1，2026-01-02）", self.reasons()["S1"])
+        self.assertIn("按登记放行 3 座（S1、S2、S3）", "\n".join(bc.receipt(done)))
+
+    def test_track_and_line_wait_for_an_unregistered_station_and_go_on_once_it_stands(self):
+        plan = self.rail_plan()
+        self.prepare(plan, (1,))
+        self.rule(plan, "S1", "S2")
+        self.rule(plan, "S3", result="APPLICABLE")
+        done = self.campaign()
+        self.assertEqual((done["code"], done["skipped"]), ("CAMPAIGN_PARTIAL", {"POSTPONED": 3}), done)
+        self.assertEqual(self.laid(), {"S1", "S2", "D", "TD#1", "T1#1", "T2#1"})  # 只有碰到 S3 的那一段不铺
+        self.assertIn("回执", self.reasons()["S3"])
+        self.assertTrue(all("S3" in self.reasons()[op] for op in ("T3#1", "M")), self.reasons())
+        self.assertIn("还推迟 1 座（S3：", "\n".join(bc.receipt(done)))
+        self.rule(plan, "S3", date="2026-01-03T10:00:00")  # 后来重新认定不适用
+        done = self.campaign()
+        self.assertEqual((done["code"], done["skipped"]), ("CAMPAIGN_DONE", {}), done)
+        self.assertEqual(len([1 for path, q in self.city.formal() if q.get("prefab") == "Twoway Subway Track"]), 4)
+
+    def test_a_station_no_line_stops_at_still_needs_its_ruling(self):
+        """实机：线路先不停的站从停站表去掉，设施还留在本期，没有回执也被连着建了出来。"""
+        plan = self.rail_plan()
+        plan["transit"][0]["stops"] = ["S1", "S2"]
+        self.prepare(plan, (1,))
+        self.rule(plan, "S1", "S2")
+        for name in ("登记为要做", "没登记"):
+            with self.subTest(name):
+                done = self.campaign()
+                self.assertNotIn("S3", self.laid(), done)
+                self.assertEqual(list(done["tia_waiting"]), ["S3"])
+                self.rule(plan, "S3", result="APPLICABLE")
+        self.rule(plan, "S3", date="2026-01-03T10:00:00")  # 认定不适用以后才建
+        self.assertIn("S3", (self.campaign(), self.laid())[1])
+        # 建成以后又认定要做的，不悄悄略过。
+        self.rule(plan, "S3", result="APPLICABLE", date="2026-01-04T10:00:00")
+        done = self.campaign()
+        self.assertEqual((list(done["tia_built"]), done["tia_waiting"]), (["S3"], {}))
+        self.assertIn("登记没放行、已经建成 1 座", "\n".join(bc.receipt(done)))
+
+    def test_track_waits_when_the_station_is_refused_in_the_same_pass(self):
+        plan = self.rail_plan()
+        self.prepare(plan, (1,))
+        self.rule(plan, "S1", "S2", "S3")
+        self.city.refuse = lambda path, q: q.get("prefab") == "SubwayStation01" and float(q["x"]) == 0
+        done = self.campaign()
+        self.assertEqual((done["code"], done["skipped"]), ("CAMPAIGN_PARTIAL", {"PREVIEW_BLOCKED": 1, "POSTPONED": 4}), done)
+        self.assertEqual(self.laid(), {"S2", "S3", "D", "T3#1"})  # 中间断开的两段一起等，去车辆段的联络线也等
+        self.assertIn("S1", self.reasons()["T2#1"])
+        self.assertGreater(sum(q.get("prefab") == "Small Road" for _, q in self.city.formal())
+                           + sum(path == "/build/network" for path, _ in self.city.formal()), 0)  # 道路照修
+        self.city.refuse = lambda path, q: False
+        self.assertEqual(self.campaign()["code"], "CAMPAIGN_DONE")
+
+    def test_a_station_built_by_hand_lets_the_track_go_on(self):
+        plan = self.rail_plan()
+        self.prepare(plan, (1,))
+        self.rule(plan, "S1", "S2")
+        self.assertEqual(self.campaign()["skipped"], {"POSTPONED": 3})
+        file = self.dir / "work-orders" / "plan-a-p1.json"
+        order = json.loads(file.read_text(encoding="utf-8"))
+        at = next(s for s in order["steps"] if s["op_id"] == "S3")["params"]
+        self.city.build("/build/place", {k: str(v) for k, v in at.items()})
+        next(s for s in order["steps"] if s["op_id"] == "S3")["state"] = "ok"  # plan_executor.py 单独建成后的工单
+        file.write_text(json.dumps(order), encoding="utf-8")
+        done = self.campaign()
+        self.assertEqual((done["code"], done["skipped"]), ("CAMPAIGN_DONE", {}), done)
+
+    def test_a_track_and_line_gone_from_the_revised_plan_do_not_break_the_ending(self):
+        plan = self.rail_plan()
+        self.prepare(plan, (1,))
+        self.rule(plan, "S1", "S2")
+        self.assertEqual(self.campaign()["skipped"], {"POSTPONED": 3})
+        plan["links"][-1]["id"] = "T3b"
+        plan["transit"][0]["id"] = "M2"
+        self.write_plan(plan, (1,))
+        self.city.speed, self.city.stride, self.blind = 1, 100, True
+        done = self.campaign()
+        self.assertEqual((done["code"], done["simulation"]["released"]), ("NEEDS_MANUAL_CHECK", True), done)
+
+    def test_track_phased_before_its_station_is_laid_in_the_same_run(self):
+        plan = self.rail_plan()
+        next(f for f in plan["facilities"] if f["id"] == "S3")["phase"] = 2
+        plan["transit"][0]["phase"] = 2
+        self.prepare(plan, (1, 2))
+        self.rule(plan, "S1", "S2")
+        self.assertEqual(self.campaign()["skipped"], {"POSTPONED": 3})
+        self.rule(plan, "S3")
+        done = self.campaign()
+        self.assertEqual((done["code"], done["skipped"]), ("CAMPAIGN_DONE", {}), done)
+        self.assertEqual(self.state()["done"].count(1), 1)
+
+    def test_track_running_through_a_station_waits_for_it(self):
+        plan = self.rail_plan()
+        plan["links"] = [link for link in plan["links"] if link["id"] not in ("T1", "T2", "T3")] + [
+            {**plan["links"][-1], "id": "T", "from": "B0", "to": "C1"}]
+        self.prepare(plan, (1,))
+        self.rule(plan, "S1", "S3")
+        self.assertEqual(self.campaign()["code"], "CAMPAIGN_PARTIAL")
+        self.assertEqual(self.laid(), {"S1", "S3", "D", "TD#1"})
+        self.assertIn("S2", self.reasons()["T#1"])
+        # 别的线停在 S2 的站台在另一层，这条从它底下过，不用等。
+        plan["nodes"] += [{"id": "P0", "x": 600, "z": 32, "elev": -10}, {"id": "P1", "x": 600, "z": 300, "elev": -10}]
+        plan["links"].append({**plan["links"][-1], "id": "P", "from": "P0", "to": "P1"})
+        pieces, _, _, sites = city_plan.layout(plan)
+        touching = plan_clearance.track_ends(plan, [p for p in pieces if p.net == "track"], sites)[1]
+        self.assertEqual((touching["T#1"], touching["P#1"]), ({"S1", "S3"}, {"S2"}))
+
+    def test_track_ends_belong_to_the_station_they_face(self):
+        """旁边别的线的站离得更近也不认；从车辆段底下深处过的不算接它；同名不同层的不相接。"""
+        plan = self.rail_plan()
+        plan["facilities"] += [{**plan["facilities"][0], "id": "X", "x": 480, "z": 100},
+                               {**plan["facilities"][3], "id": "Y", "x": 900, "z": 24}]
+        plan["nodes"] += [{"id": "K1", "x": 900, "z": 24, "elev": -30}, {"id": "K2", "x": 900, "z": 400, "elev": -30},
+                          {"id": "K3", "x": 900, "z": -300, "elev": -30}]
+        plan["links"] += [{**plan["links"][-1], "id": name, "from": a, "to": b} for name, a, b in (("K", "K1", "K2"), ("J", "K3", "K1"))]
+        pieces, _, _, sites = city_plan.layout(plan)
+        joined, touching = plan_clearance.track_ends(plan, [p for p in pieces if p.net == "track"], sites)
+        self.assertEqual(touching, {"TD#1": {"D", "S1"}, "T1#1": {"S1"}, "T2#1": {"S2"}, "T3#1": {"S2", "S3"}, "K#1": set(), "J#1": set()})
+        self.assertEqual((joined["T1#1"], joined["K#1"], joined["T3#1"]), ({"T2#1"}, {"J#1"}, set()))
+
+
 class BuiltButWrongTests(CampaignCase):
     """建了但不对的不能当作没建跳过。"""
 
@@ -744,6 +927,16 @@ class BuiltButWrongTests(CampaignCase):
 
 
 class PlanCheckTests(CampaignCase):
+    def test_missing_roads_of_an_earlier_phase_are_reported_up_front(self):
+        self.prepare(sample(), (2,))
+        stopped = self.campaign()
+        self.assertEqual((stopped["code"], self.city.posts), ("EARLIER_PHASE_INCOMPLETE", []))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = bc.main(["estimate", "--plan", str(self.plan_path), "--phases", "2", "--snapshot", str(self.raw)])
+        guess = json.loads(out.getvalue())
+        self.assertEqual((code, guess["blocked"]["code"]), (2, "EARLIER_PHASE_INCOMPLETE"))
+        self.assertIn("第 1 期", guess["blocked"]["reason"])
+
     def test_an_error_in_a_later_chosen_phase_stops_before_anything_is_built(self):
         """第 2 期的车站门口没路：两期一起建时一步不动；只建第 1 期照常，回执带上后面的错误。"""
         plan = sample()
@@ -757,6 +950,7 @@ class PlanCheckTests(CampaignCase):
         self.prepare(plan, (1,))
         done = self.campaign()
         self.assertEqual((done["code"], [e["ids"] for e in done["later_errors"]]), ("CAMPAIGN_DONE", [["S"]]), done)
+        self.assertIn("第 2 期 FACILITY_NO_ROAD（S）", "\n".join(bc.receipt(done)))  # 施工员只看得到回执
 
 
 class IdentityTests(CampaignCase):

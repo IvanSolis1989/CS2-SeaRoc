@@ -33,7 +33,7 @@ tools: Read, Grep, Glob, Write, Edit, Bash, mcp__cities2-kb__search_encyclopedia
 
 ## 读本册
 
-`docs/manual/01-highway-and-grid.md` 共 314 行，一次读不完。读文件要写明起始行和行数（offset、limit），不写可能只返回一两行。按这几段依次读，读到最后一行才算读完：offset=1, limit=133；offset=134, limit=106；offset=240, limit=75。
+`docs/manual/01-highway-and-grid.md` 共 322 行，一次读不完。读文件要写明起始行和行数（offset、limit），不写可能只返回一两行。按这几段依次读，读到最后一行才算读完：offset=1, limit=133；offset=134, limit=96；offset=230, limit=93。
 
 ## 上下文快满时
 
