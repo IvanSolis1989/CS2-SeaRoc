@@ -214,7 +214,7 @@
 | 真预演 | `/build/preview/*` 共 15 个操作，工具传 `dryRun=true` | 由游戏生成预览并校验后丢弃，须暂停；划区没有游戏校验，拆除几乎没有；缺口见回执 `coverage.notChecked`。线路预演只证明各站之间走得通；重画、改名、删除分区和分区政策没有真预演 |
 | 面板读数 | `GET /city/panels`，快照可选块 `panel_readings` | 游戏信息面板自己的数字，只用来和 `/city/facts` 对账，体检和盲区解除都不读它；不提供 MCP 工具 |
 | 现有轨道 | 快照可选块 `rail_graph` | 名字含 Track 的现有路网，只给总规几何检查用；改了名的模组轨道会漏掉 |
-| 拒绝静默拆楼 | 建造类端点 | 会拆掉现有对象时返回 409 `would_demolish`，市长批准后才可带 `allowDemolish=true` |
+| 拒绝静默拆楼 | 建造类端点 | 会拆掉现有对象时返回 409 `would_demolish`，设施和地标须市长批准后才可带 `allowDemolish=true`；自长建筑由执行器先拆再建，不用批 |
 | 自带道路标记 | 路网图 `roads[].native` | 地图自带且之后没被升级、替换或反向 |
 | 存档清单 | `GET /game/saves`、`cs2_list_saves` | 本地与云端存档的名字、时间、城市血统号和城市选项；`lastModified` 是文件时间 |
 | 存读档状态 | `/state.session`、`/ping.loadGeneration` | `loadGeneration` 每次加载加一；`lastSave`、`lastLoad` 是桥自己发起的那次；`editsSinceCheckpoint` 只数桥受理的写操作，看不到玩家手工改动 |

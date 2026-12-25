@@ -174,7 +174,7 @@ npm --prefix (Join-Path $cs2FactsCheckout 'mcp-server') test
 先完成 §8 的步骤 1–6，再用同一存档副本依次验证，任一步不符就停，换回备份 DLL：
 
 1. **外部连接与地形**：`capture_snapshot.py` 的回执不应再有缺少外部连接的说明；`find_buildable_zone.py --review-live` 返回 `REVIEWED_8M`。
-2. **真预演不改城市**：暂停时采一次快照，对空地接路、压住宅接路、拆一栋带停车位的建筑各预演几次，再采一次。两次快照除时间外应一致，压住宅的预演应为 `needs_approval` 并列出那栋楼。
+2. **真预演不改城市**：暂停时采一次快照，对空地接路、压住宅接路、拆一栋带停车位的建筑各预演几次，再采一次。两次快照除时间外应一致，压住宅的预演应为 `needs_approval` 或 `blocked`（`errors` 只有 `WouldDemolishBuildings`）并列出那栋楼。
 3. **预制立交**：预演并放一座，核对 `newNetEnds` 与 `netEnds` 换算的坐标，再接一条路。
 4. **小总规**：用 `docs/examples/city-plan.sample.json` 的格式写一期小方案，走完 `validate`、`approve`、`compile`、`run`、`verify`。
 5. **路口指数**：挑 10 个以上信号路口，记下显示指数和是否真堵，用来校准 50 和 25 两条线。

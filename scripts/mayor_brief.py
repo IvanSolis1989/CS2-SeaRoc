@@ -110,7 +110,7 @@ def questions(detected: dict[str, Any], capacity: dict[str, Any]) -> list[dict[s
             ("不占", "可建地变少")]),
         _q("dirty", 4, "发电和垃圾处理", [("起步用燃煤和焚烧，以后换清洁的", "水和电可先外购"), ("哪个省事用哪个，长期用", "污染带要一直留"),
                                     ("不要燃煤和焚烧", "起步选择少")]),
-        _q("ask_first", 5, "哪些事先问你", [("拆建成区、改主干路、动水边和绿地、开新片区", "其余按批过的总规做"),
+        _q("ask_first", 5, "哪些事先问你", [("拆现有设施、改主干路、动水边和绿地、开新片区", "其余按批过的总规做"),
                                      ("每期开工都问、都先看图", "慢一些"), ("批过的分期开工和小调整可代办", "要你另说一句原话"),
                                      ("我另写委托书", "按委托书范围")]),
     ]
@@ -623,7 +623,7 @@ def _on_groundwater(plan: dict[str, Any], snapshot: dict[str, Any] | None) -> tu
         except (city_plan.DataMissing, ValueError, KeyError, TypeError):
             unknown.append(item["id"])
             continue
-        if wet((site.at, *site.cells())):
+        if wet((site.at, *site.cells)):
             found.append(item)
     return found, f"{'、'.join(unknown)} 压没压地下水：没查（算不出位置）" if unknown else None
 

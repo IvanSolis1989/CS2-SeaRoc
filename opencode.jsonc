@@ -159,6 +159,21 @@
     },
     {
       "action": "shell",
+      "resource": "*python*/prefab_info.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\prefab_info.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* prefab_info.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
       "resource": "*python*/plan_executor.py* observe*",
       "effect": "deny"
     },
@@ -490,6 +505,21 @@
         {
           "action": "shell",
           "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py*",
           "effect": "deny"
         },
         {
@@ -829,6 +859,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* observe*",
           "effect": "deny"
         },
@@ -1163,6 +1208,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* observe*",
           "effect": "deny"
         },
@@ -1493,6 +1553,21 @@
         {
           "action": "shell",
           "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py*",
           "effect": "deny"
         },
         {
@@ -1832,6 +1907,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* observe*",
           "effect": "deny"
         },
@@ -2163,6 +2253,21 @@
         {
           "action": "shell",
           "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py*",
           "effect": "deny"
         },
         {
@@ -2502,6 +2607,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* observe*",
           "effect": "deny"
         },
@@ -2833,6 +2953,21 @@
         {
           "action": "shell",
           "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py*",
           "effect": "deny"
         },
         {
@@ -3172,6 +3307,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* observe*",
           "effect": "deny"
         },
@@ -3503,6 +3653,21 @@
         {
           "action": "shell",
           "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py*",
           "effect": "deny"
         },
         {
@@ -3842,6 +4007,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* observe*",
           "effect": "deny"
         },
@@ -4173,6 +4353,21 @@
         {
           "action": "shell",
           "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py*",
           "effect": "deny"
         },
         {

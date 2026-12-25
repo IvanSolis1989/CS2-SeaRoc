@@ -743,6 +743,22 @@ class BuiltButWrongTests(CampaignCase):
                 self.assertEqual((self.sim_runs(), len(self.built_requests())), ([], 1))
 
 
+class PlanCheckTests(CampaignCase):
+    def test_an_error_in_a_later_chosen_phase_stops_before_anything_is_built(self):
+        """第 2 期的车站门口没路：两期一起建时一步不动；只建第 1 期照常，回执带上后面的错误。"""
+        plan = sample()
+        plan["prefabs"]["SubwayStation01"] = {"building": {"lotMeters": {"width": 48, "depth": 48}, "flags": "RequireRoad"},
+                                              "geometry": {"size": {"y": 5.0}}, "service": {}}
+        plan["facilities"].append({"id": "S", "phase": 2, "service": "subway_station", "prefab": "SubwayStation01", "place": "free",
+                                   "x": 900, "z": 900, "rotation": 0})
+        self.prepare(plan)
+        stopped = self.campaign()
+        self.assertEqual((stopped["code"], [e["code"] for e in stopped["reason"]], self.city.posts), ("PLAN_INVALID", ["FACILITY_NO_ROAD"], []))
+        self.prepare(plan, (1,))
+        done = self.campaign()
+        self.assertEqual((done["code"], [e["ids"] for e in done["later_errors"]]), ("CAMPAIGN_DONE", [["S"]]), done)
+
+
 class IdentityTests(CampaignCase):
     def test_drill_records_never_count_as_formal_work(self):
         self.prepare()
@@ -761,7 +777,10 @@ class IdentityTests(CampaignCase):
         self.revision = 1
         self.audit(mode="unlimited", synthetic=False)
         self.audit_fields = {"synthetic": False}
-        again = self.campaign()  # 演练留下的进度不能顶替正式施工；演练方案本身编不出正式工单
+        self.assertEqual((self.campaign()["code"], self.city.posts), ("PLAN_INVALID", []))  # 演练方案本身编不出正式工单
+        # 放过开工前那次核对，再看演练留下的进度会不会顶替正式施工。
+        with patch.object(pe, "checked_plan", side_effect=[{"errors": []}, pe.Halt("PLAN_INVALID", [])]):
+            again = self.campaign()
         self.assertEqual((again["code"], again["built"], self.built_requests()), ("PLAN_INVALID", 0, []), again)
         self.assertFalse(self.state()["synthetic"])
 

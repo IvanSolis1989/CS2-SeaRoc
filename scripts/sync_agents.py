@@ -709,7 +709,14 @@ def _command_touches_bridge(command: str) -> bool:
         return True
     if "localhost" in low or "[::1]" in low or "::1" in low:
         return True
-    if re.search(r"(?<![\w.])127(?:\.\d{1,3}){1,3}(?![\w.])", low):
+    if re.search(r"(?<![\w.])127(?:\.\d{1,3}){2,3}(?![\w.])", low):
+        return True
+    # 只有一个小数点的 127.6 多半是尺寸或坐标。紧跟端口或路径、前面有 // 或 @、整个在引号里，
+    # 或同一行前头有联网命令时，才当作地址的简写；端口号另由下面几条查。
+    if re.search(r"(?<![\w.])127\.\d{1,3}[:/]|(?://|@)127\.\d{1,3}(?![\w.])|([\"'])127\.\d{1,3}\1|"
+                 r"\bhost\w*\s*=\s*127\.\d{1,3}(?![\w.])", low) or re.search(
+            r"\b(?:curl|wget|nc|ncat|telnet|ssh|iwr|irm|invoke-webrequest|invoke-restmethod|test-netconnection|"
+            r"httpconnection|urlopen|requests|socket|connect)\b[^\n]*(?<![\w.])127\.\d{1,3}(?![\w.])", low):
         return True
     # 八进制写法必须以 0 开头；不带 0 的 177.x 是十进制，多半是正文里的数值。
     if re.search(r"(?<![\w.])0+177(?:\.\d{1,3}){1,3}(?![\w.])", low):

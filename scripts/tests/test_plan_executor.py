@@ -61,6 +61,8 @@ class FakeCity:
         self.unjoined: set[str] = set()  # 游戏没报错、但桥核对出中途没接上的步骤
         self.off_level = False  # 地图自带的路与方案高度不同层：成片接口不接它，逐段接口不看高度、照样接
         self.houses: list[dict] = []  # 路从 10 m 内经过就会拆掉
+        self.refuses, self.also, self.unlisted_houses = False, [], 0  # 有楼挡路时预演回 blocked；另带的错误；清单少列几栋
+        self.dragged, self.sticky = [], False  # 拆楼会带倒的别的东西；拆楼请求回成功却没拆掉
         self.stop_shift, self.one_stop, self.depots = 0, False, 1  # 公交预演：站牌偏移、所有站认成同一个、车辆段数
         self.next: list = []  # 下一次正式请求的特殊应答：函数(建造动作) -> 应答
         # 推进中读的数。人口按每游戏小时 per_hour 增加；facts 为 None 即旧桥，没有 /city/facts。
@@ -174,7 +176,7 @@ class FakeCity:
                                    "segmentsConnected": self.segments(n[end]), "roadsConnected": self.segments(n[end], roads=True)}
                                   for n in near for end in ("start", "end")]}
         if path == "/city/buildings/near":
-            return {"buildings": [b for b in self.buildings if q["query"] in b["prefab"]
+            return {"buildings": [b for b in self.buildings if q.get("query", "") in b["prefab"]
                                   and math.dist((x, z), (b["position"]["x"], b["position"]["z"])) <= radius]}
         if path == "/transit/stops":
             return {"stops": [s for s in self.stops if s["type"] == q["type"]
@@ -240,9 +242,16 @@ class FakeCity:
                 return {**self.preview, "line": {"type": q["type"], "badLegCount": 0, "depotsOfThisType": self.depots}, "input": {
                     "stops": [{"order": i, "stop": {"index": 0 if self.one_stop else self.stops.index(s), "version": 1}}
                               for i, s in enumerate(found, 1)]}}
+            if path == "/build/preview/demolish":
+                gone = [h for h in self.houses if str(h["index"]) == q["index"]]
+                return {"verdict": "needs_approval", "result": {"deleted": gone + self.dragged, "deletedCount": len(gone + self.dragged)}}
             if path.endswith("/road/connect") and isinstance(self.preview, dict):
                 ends = [self.snap((float(q[f"x{i}"]), float(q[f"z{i}"])), float(q.get("snap", 8))) for i in (1, 2)]
                 doomed = self.doomed(ends[0][0], ends[1][0])
+                if doomed and self.refuses:
+                    return {"verdict": "blocked", "errors": [{"type": "WouldDemolishBuildings", "count": len(doomed)}, *self.also],
+                            "errorCount": 0, "warnings": [{"type": "OverlapExisting"}],
+                            "willDemolish": {"count": len(doomed) + self.unlisted_houses, "items": doomed, "truncated": False}}
                 if doomed:
                     return {"verdict": "needs_approval", "willDemolish": {"count": len(doomed), "items": doomed},
                             "zoning": {"occupiedCells": 0}}
@@ -303,7 +312,8 @@ class FakeCity:
             self.add_net(seg["prefab"], self.curve(a, d, c and (c[0]["x"], c[0]["z"])))
             spots[seg["id"]], doomed[seg["id"]] = (a, d), self.doomed(a, d)
         steep, unjoined = self.steep & set(spots), self.unjoined & set(spots)
-        pieces = [{"id": op, "generated": op not in steep, "errors": [{"type": "SteepSlope"}] if op in steep else [],
+        pieces = [{"id": op, "generated": op not in steep, "errors": [{"type": "SteepSlope"}] if op in steep else [
+            {"type": "WouldDemolishBuildings", "count": len(doomed[op])}, *self.also] if self.refuses and doomed[op] else [],
                    "problems": ["not_generated"] if op in steep else ["crossing_not_joined"] if op in unjoined else [],
                    "willDemolish": doomed[op], "willDemolishCount": len(doomed[op]), **{
                        end: {"position": xz(*at), "snappedTo": met(op, xz(*at)), "joined": self.segments(xz(*at)) >= 2 or None} for end, at in zip(("start", "end"), ends)}}
@@ -311,7 +321,7 @@ class FakeCity:
         if preview or steep or unjoined or any(doomed.values()):
             self.nets = before
         if preview:
-            verdict = "blocked" if steep or unjoined else "needs_approval" if any(doomed.values()) else self.preview["verdict"]
+            verdict = "blocked" if steep or unjoined or self.refuses and any(doomed.values()) else "needs_approval" if any(doomed.values()) else self.preview["verdict"]
             return {"verdict": verdict, "batchErrors": [], "cost": {"total": 9}, "segments": pieces,
                     **{k: self.preview[k] for k in ("warnings", "result") if k in self.preview}}
         if steep:
@@ -335,6 +345,11 @@ class FakeCity:
             self.areas.append({"prefab": "Lot", "center": spot, "surfaceArea": 1000,
                                "owner": {"index": index, "version": 1, "prefab": q["variant"], "position": spot, "broken": False}})
             return {"placed": True, "position": spot}
+        if path == "/build/demolish":
+            if self.sticky not in (True, q["index"]):  # True：哪栋都拆不掉；编号：只这一栋
+                self.houses, self.buildings = ([h for h in listed if str((h.get("entity") or h)["index"]) != q["index"]]
+                                               for listed in (self.houses, self.buildings))
+            return {"demolished": True}
         if path == "/build/network":
             return self.network(q["segments"])
         n = {k: float(v) for k, v in q.items() if k in ("x", "z", "x1", "z1", "x2", "z2", "cx", "cz", "hours")}
@@ -921,6 +936,22 @@ class LabelTests(ExecutorCase):
             self.assertEqual(caught.exception.code, "PLAN_INVALID")
             self.assertIn(code, {e["code"] for e in caught.exception.reason})
 
+    def test_a_later_phase_error_does_not_stop_this_phase(self):
+        """第 2 期的车站门口没路：第 1 期照编，轮到第 2 期才拦；更早的老检查照旧全拦。"""
+        plan = self.small_plan()
+        plan["prefabs"]["SubwayStation01"] = {"building": {"lotMeters": {"width": 48, "depth": 48}, "flags": "RequireRoad"},
+                                              "geometry": {"size": {"y": 5.0}}, "service": {}}
+        plan["facilities"] = [{"id": "S", "phase": 2, "service": "subway_station", "prefab": "SubwayStation01", "place": "free",
+                               "x": 300, "z": 400, "rotation": 0}]
+        self.write_plan(plan)
+        done = self.compile()
+        self.assertEqual([(e["code"], e["phase"], e["this_phase"]) for e in done["later_errors"]], [("FACILITY_NO_ROAD", 2, [])])
+        with self.assertRaises(pe.Halt) as caught:
+            self.compile(2)
+        self.assertEqual((caught.exception.code, [e["code"] for e in caught.exception.reason]), ("PLAN_INVALID", ["FACILITY_NO_ROAD"]))
+        stop = lambda code, **extra: pe.plan_review.blocks({"code": code, "phase": 2, **extra}, 1)
+        self.assertEqual([stop("CLEARANCE_TOO_LOW", why="接车站"), stop("CLEARANCE_TOO_LOW"), stop("RUINS_OVERLAP")], [False, True, True])
+
     def test_hubs_and_big_facilities_are_listed_for_a_tia_ruling(self):
         plan = self.small_plan()
         services = {"University01": {"educationLevel": 4}, "Hospital01": {"patientCapacity": 500},
@@ -1279,6 +1310,9 @@ class JoinTests(ExecutorCase):
                 self.city.next = [lambda build: build(), shifted]
                 done = self.run_order()
                 self.assertEqual(done["code"], code, done)
+                if code == "PHASE_DONE":  # 归属和接合也按实路认，不再报应接未接
+                    found = self.verify()
+                    self.assertEqual((found["unmet"], found["islands"], found["complete"]), ([], [], True), found)
 
     def test_like_tracks_fused_by_the_game_are_joined_and_not_sent_again(self):
         """轨道步骤只记哪一端要接、不记接谁。合成一段算接上；接点处断开的照旧拦下，接通后原样续办。"""
@@ -2302,7 +2336,7 @@ class DemolitionTests(ExecutorCase):
         self.assertEqual(done["code"], "PHASE_DONE", done)
         self.assertEqual([r["kind"] for r in done["demolished"]], ["growable"])
         self.assertEqual(self.city.formal()[0][1]["allowDemolish"], "true")
-        self.assertEqual(self.order()["restore"][0]["rotation"], 90.0)
+        self.assertEqual((self.order()["removed"][0]["rotation"], self.order().get("restore", [])), (90.0, []))  # 不用还
 
     def test_line_change_after_everything_was_restored_is_not_held(self):
         self.growing()
@@ -2316,8 +2350,9 @@ class DemolitionTests(ExecutorCase):
 
     def test_relic_and_unreplayable_facility_stop_before_building(self):
         self.growing()
-        self.house("RuinsCastle01", "service/other")
-        self.assertEqual(self.run_order()["code"], "DEMOLISH_PROTECTED")
+        for prefab, kind in (("RuinsCastle01", "service/other"), ("CN_SkylinePalace", "office")):  # 后一个名字里没有地标字样
+            self.house(prefab, kind)
+            self.assertEqual(self.run_order()["code"], "DEMOLISH_PROTECTED", prefab)
         self.house("WaterPumpingStation01", "service/other")
         self.city.unknown_prefabs = {"WaterPumpingStation01"}
         self.assertEqual(self.run_order()["code"], "DEMOLISH_UNREPLAYABLE")
@@ -2336,6 +2371,181 @@ class DemolitionTests(ExecutorCase):
         self.assertEqual(stopped["reason"]["missing"][0]["problem"], "关键设施没有重放")
         self.city.buildings.append(pump)
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+
+
+FACTORY = "IndustrialManufacturing01_L1_5x6"
+
+
+class GrowableTests(NewBridgeCase):
+    """自长建筑挡了施工就直接拆，不停工、不用还（市长 2026-12-25）。"""
+
+    def new_city(self) -> None:
+        super().new_city()
+        self.city.refuses = True  # 实测：游戏不替我们拆，预演直接回 blocked
+
+    def houses(self, *found: tuple) -> None:
+        """(编号, 预制件, kind, 位置)。kind 为 None 时现场读不到这栋。"""
+        self.city.houses = [{"index": i, "version": 1, "prefab": prefab, "position": xz(*at), "building": True}
+                            for i, prefab, _, at in found]
+        self.city.buildings = [{"entity": {"index": i, "version": 1}, "prefab": prefab, "kind": kind, "position": xz(*at)}
+                               for i, prefab, kind, at in found if kind]
+
+    def torn(self) -> list[str]:
+        return [q["index"] for path, q in self.city.formal() if path == "/build/demolish"]
+
+    def built(self) -> list[str]:
+        return [path for path, _ in self.city.formal() if path in ("/build/network", "/build/road/connect")]
+
+    def test_single_step_clears_factories_then_builds(self):
+        self.city.has_network = False
+        self.start()
+        self.houses((7, FACTORY, "industrial", (-300, 5)), (8, FACTORY, "industrial", (-200, 5)), (9, FACTORY, "industrial", (-300, 90)))
+        done = self.run_order()
+        self.assertEqual(done["code"], "PHASE_DONE", done)
+        self.assertEqual((self.torn(), len(self.city.houses)), (["7", "8"], 1))  # 不挡路的不拆
+        self.assertEqual(done["demolished"], [{"kind": "growable", "count": 2, "note": "自长建筑 2 栋"}])
+        order = self.order()
+        self.assertEqual(([r["entity"]["index"] for r in order["removed"]], "restore" in order), ([7, 8], False))
+        self.assertFalse(any("unconfirmed" in r for r in order["removed"]))
+
+    def test_batch_clears_once_and_stays_a_batch(self):
+        self.start()
+        self.houses((7, FACTORY, "industrial", (-300, 5)), (8, "EU_ResidentialLow01_L1_2x2", "residential", (120, 5)))
+        done = self.run_order()
+        self.assertEqual(done["code"], "PHASE_DONE", done)
+        self.assertEqual((self.torn(), self.built()), (["7", "8"], ["/build/network"]))
+        self.assertEqual(sum(path == "/build/preview/network" for path, _ in self.city.posts), 2)
+        self.assertEqual([r["op"] for r in self.order()["removed"]], ["L1#1", "L2#1"])
+
+    def test_anything_else_in_the_way_leaves_every_building_standing(self):
+        grown = (7, FACTORY, "industrial", (-300, 5))
+        for name, others, setting, why in (
+                ("设施", [(8, "ElementarySchool01", "service/other", (-200, 5))], {}, "ElementarySchool01"),
+                ("标志性建筑", [(8, "SignatureOffice01_4x4", "office", (-200, 5))], {}, "SignatureOffice01_4x4"),
+                ("名字不带尺寸的地标-办公", [(8, "CN_SkylinePalace", "office", (-200, 5))], {}, "CN_SkylinePalace"),
+                ("名字不带尺寸的地标-商业", [(8, "CN_SkylinePalace", "commercial", (-200, 5))], {}, "CN_SkylinePalace"),
+                ("遗迹", [(8, "RuinsStoneCairns02", "service/other", (-200, 5))], {}, "RuinsStoneCairns02"),
+                ("开采区主楼", [(8, "IndustrialForestryHub01_L2", "industrial", (-200, 5))], {}, "IndustrialForestryHub01_L2"),
+                ("现场读不到", [(8, FACTORY, None, (-200, 5))], {}, "现场读不到"),
+                ("清单截断", [], {"unlisted_houses": 1}, "清单不全"),
+                ("另有别的错误", [], {"also": [{"type": "SteepSlope"}]}, "SteepSlope"),
+                ("拆楼会带倒别的", [], {"dragged": [{"index": 99, "version": 1, "prefab": "Park", "position": xz(0, 0), "building": True}]},
+                 "带倒 Park")):
+            for network in (False, True):
+                if network and "unlisted_houses" in setting:
+                    continue
+                with self.subTest(name, network=network):
+                    self.new_city()
+                    self.city.has_network = network
+                    for key, value in setting.items():
+                        setattr(self.city, key, value)
+                    self.start()
+                    self.houses(grown, *others)
+                    stopped = self.run_order()
+                    self.assertEqual((stopped["code"], self.city.formal()), ("PREVIEW_BLOCKED", []))
+                    self.assertIn("一栋没拆", stopped["reason"]["message"])
+                    self.assertIn(why, stopped["reason"]["message"])
+
+    def test_continuous_build_skips_the_road_whose_building_will_not_go(self):
+        # 拆不掉的楼在后一段：前一段照拆照建；在前一段：后一段照样轮到，接不上自己另记，不整场停下
+        for sticky, blocked, built, removed in (
+                ("8", {"L2#1": "GROWABLE_NOT_DEMOLISHED"}, 1, [7]),
+                ("7", {"L1#1": "GROWABLE_NOT_DEMOLISHED", "L2#1": "NOT_JOINED"}, 0, [8])):
+            for network in (False, True):
+                with self.subTest(sticky=sticky, network=network):
+                    self.new_city()
+                    self.city.has_network, self.city.sticky = network, sticky
+                    self.start()
+                    self.houses((7, FACTORY, "industrial", (-300, 5)), (8, FACTORY, "industrial", (120, 5)))
+                    done = self.run_order(keep_going=True)
+                    self.assertEqual(done["code"], "PHASE_PARTIAL", done)
+                    self.assertEqual({s["op_id"]: s["result"]["blocked"]["code"]
+                                      for s in self.order()["steps"] if "blocked" in s["result"]}, blocked)
+                    self.assertEqual((len(self.built()), [r["entity"]["index"] for r in self.order()["removed"]]), (built, removed))
+
+    def test_still_blocked_after_clearing_stops_without_a_second_round(self):
+        for network in (False, True):
+            with self.subTest(network=network):
+                self.new_city()
+                self.city.has_network = network
+                self.start()
+                self.houses((7, FACTORY, "industrial", (-300, 5)))
+
+                def grows_back(build):
+                    body = build()
+                    self.houses((8, FACTORY, "industrial", (-300, 5)))
+                    return body
+                self.city.next = [grows_back]
+                stopped = self.run_order()
+                self.assertEqual((stopped["code"], self.torn(), self.built()), ("PREVIEW_BLOCKED", ["7"], []))
+                self.assertIn("已先拆掉挡路的自长建筑 1 栋", stopped["reason"]["message"])
+
+    def test_resume_does_not_demolish_twice(self):
+        self.start()
+        self.houses(*((i, FACTORY, "industrial", (-300 + 40 * i, 5)) for i in range(3)))
+        stopped = self.run_order(max_ops=1)
+        self.assertEqual((stopped["code"], self.torn(), self.built()), ("LIMIT_REACHED", ["0"], []))
+        for built in (True, False):  # 进程断在拆第二栋：已经拆掉；随后又断在第三栋：还没发出
+            self.city.next = [killed(built)]
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_order()
+        done = self.run_order()
+        self.assertEqual(done["code"], "PHASE_DONE", done)
+        self.assertEqual((self.torn(), self.built()), (["0", "1", "2", "2"], ["/build/network"]))  # 没拆成的那栋才重发
+        self.assertEqual(sorted(r["entity"]["index"] for r in self.order()["removed"]), [0, 1, 2])
+
+    def test_building_that_will_not_go_stops(self):
+        self.city.sticky = True
+        self.start()
+        self.houses((7, FACTORY, "industrial", (-300, 5)))
+        stopped = self.run_order()
+        self.assertEqual((stopped["code"], self.built(), self.order()["removed"]), ("GROWABLE_NOT_DEMOLISHED", [], []))
+
+    def test_red_light_still_allows_no_demolition(self):
+        self.audit(build_allowed=False, gap_fill_allowed=True, build_scope="LIFELINES_FIRST",
+                   gap_fill=[{"facilities": ["water"], "prefabs": []}])
+        self.start()
+        self.houses((7, FACTORY, "industrial", (-300, 5)))
+        self.assertEqual((self.run_order()["code"], self.city.formal()), ("PREVIEW_BLOCKED", []))
+
+    def test_facility_step_clears_too(self):
+        plan = self.small_plan(facilities=[{"id": "GB", "phase": 1, "service": "garbage", "prefab": "Landfill01",
+                                            "place": "free", "rotation": 0, "x": 100, "z": 60}])
+        plan["prefabs"]["Landfill01"] = {"building": {"lotMeters": {"width": 40, "depth": 40}}, "service": {"garbageCapacity": 1}}
+        self.start(plan)
+        self.assertEqual(self.run_order()["code"], "CHECKPOINT")
+        self.next_revision()
+        self.houses((7, FACTORY, "industrial", (100, 60)))
+        post = self.city.post
+
+        def placing(path, q):
+            if path == "/build/preview/place" and self.city.houses:
+                self.city.posts.append((path, q))
+                return {"verdict": "blocked", "errors": [{"type": "WouldDemolishBuildings", "count": 1}], "errorCount": 0,
+                        "willDemolish": {"count": 1, "items": self.city.houses}}
+            return post(path, q)
+        with patch.object(self.city, "post", placing):
+            stopped = self.run_order()
+        self.assertEqual((self.torn(), [p for p, _ in self.city.formal() if p == "/build/place"]), (["7"], ["/build/place"]), stopped)
+
+    def test_transit_line_lost_while_clearing_is_still_caught(self):
+        self.start()
+        self.houses((7, FACTORY, "industrial", (-300, 5)))
+        self.city.lines = [{"name": "环线", "type": "bus", "stops": 4}]
+
+        def cut(build):
+            self.city.lines[0]["stops"] = 3
+            return build()
+        self.city.next = [cut]
+        self.assertEqual(self.run_order()["code"], "RESTORE_PENDING")
+
+    def test_older_order_that_owes_a_growable_is_let_go(self):
+        self.start()
+        self.edit_order(lambda order: order.update(outside_before=1, lines_before=[], restore=[
+            {"op": "L1#1", "kind": "growable", "prefab": FACTORY, "at": [0, 0], "entity": {"index": 5, "version": 1}}]))
+        self.city.outside = 1
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        self.assertEqual((self.order()["restore"], len(self.order()["removed"])), ([], 1))
 
 
 class WarningTests(ExecutorCase):

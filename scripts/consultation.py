@@ -215,7 +215,6 @@ def needs(plan: dict[str, Any], phases: set[int]) -> tuple[list[str], dict[str, 
     cargo = any(line.get("cargo") for line in items["transit"]) or any(re.search(r"cargo|freight", p, re.I) for p in prefabs)
     port = any(map(PORT.search, [*prefabs, *kinds])) or any(line.get("type") in ("airplane", "ship") for line in items["transit"])
     dezones = items.get("dezones", [])
-    cleared = any(d.get("demolish") for d in dezones)  # 退区带拆楼
     dug = bool(items.get("extractions"))
     # 大范围总规的旅游区建在哪里，程序的必查清单不查。资源、机场、海港由 city_plan 按清单报缺，不另请人。
     large = bool(zones) and _zone_ha(plan.get("zones") or []) >= LARGE_PLAN_HA
@@ -229,7 +228,7 @@ def needs(plan: dict[str, Any], phases: set[int]) -> tuple[list[str], dict[str, 
     major = [text for flag, text in (
         (ha >= MAJOR_ZONE_HA, f"新划区 {ha:.0f} ha"), (km >= MAJOR_ROAD_KM, f"新路 {km:.1f} km"),
         (fast, "含快速路、匝道或立交"), (rail, "含轨道"), (dense, "含高密分区"), (port, "含机场、港口或轮渡"), (dug, "含资源开采区"),
-        (bool(works), "含现状道路改建或拆除"), (cleared, "含退区拆楼")) if flag]
+        (bool(works), "含现状道路改建或拆除")) if flag]
     roads = bool(items["grids"]) or any(link.get("net") == "road" for link in links)
     utilities = kinds & {"electricity", "water", "sewage", "garbage", "telecom"}
     # 只请查得出具体问题的：没编过这一期内容的局才要交意见（见 authored），理由就是要它查什么。

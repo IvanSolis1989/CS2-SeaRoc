@@ -1629,15 +1629,18 @@ class SiteCheckTests(unittest.TestCase):
         self.assertEqual(self.found(city_plan.validate(tower, data(pool(0))), *codes_here), {})
 
     def test_facility_on_an_existing_building(self):
-        codes_here = ("FACILITY_ON_BUILDING", "FACILITY_REPLACES_BUILDING")
+        codes_here = ("FACILITY_ON_BUILDING", "FACILITY_REPLACES_BUILDING", "FACILITY_MAY_HIT_BUILDING")
         for name, building, expected in (
                 ("市政设施", ("School", "service/other", 120, 100, 48, 48), {"FACILITY_ON_BUILDING": "errors"}),
-                ("长出的房屋", ("House", "residential", 120, 100, 16, 16), {"FACILITY_REPLACES_BUILDING": "warnings"}),
+                ("长出的房屋", ("EU_ResidentialLow01_L1_2x2", "residential", 120, 100, 16, 16), {}),
+                ("标志性建筑", ("SignatureHouse01", "residential", 120, 100, 16, 16), {"FACILITY_ON_BUILDING": "errors"}),
+                ("开采区主楼", ("IndustrialForestryHub01_L2", "industrial", 120, 100, 16, 16), {"FACILITY_ON_BUILDING": "errors"}),
                 ("旁边", ("School", "service/other", 200, 100, 48, 48), {}),
                 ("就是它自己", ("Park", "park", 100, 100, 32, 32), {})):
             with self.subTest(name):
                 result = city_plan.validate(self.plan({"id": "P", "x": 100, "z": 100}), self.built(building))
                 self.assertEqual(self.found(result, *codes_here), expected)
+                self.assertEqual(result["stats"]["phases"][0]["growables_demolished"], int(name == "长出的房屋"))
 
     def test_scenery_is_left_alone(self):
         ruin = lambda x, z: self.built(("RuinsOldMill01", "service/other", x, z, 24, 24))
@@ -1755,7 +1758,7 @@ class RoadPressZoneAndDeadEndTests(unittest.TestCase):
         for name, data, expected in (
                 ("贴着路边", self.built(school(40)), []),
                 ("压进 4 m", self.built(school(36)), [("School", 4.0, True)]),
-                ("长出的房屋也报", self.built(("House", "residential", 100, -20, 16, 16)), [("House", 4.0, False)]),
+                ("长出的房屋不报", self.built(("EU_ResidentialLow01_L1_2x2", "residential", 100, -20, 16, 16)), []),
                 ("中线穿过记半宽", self.built(school(0)), [("School", 16.0, True)]),
                 ("遗迹另有检查", self.built(("RuinsOldMill01", "service/other", 100, 0, 24, 24)), []),
                 ("路已建成", self.with_road(self.built(school(36)), "Large Road", (-600, 0), (600, 0)), [])):
@@ -1774,7 +1777,9 @@ class RoadPressZoneAndDeadEndTests(unittest.TestCase):
         grid = self.plan()
         grid["grids"] = [{"id": "G", "phase": 1, "origin": [100, 0], "xs": [0, 160], "zs": [0, 160],
                           "major": "Medium Road", "minor": "Small Road"}]
-        self.assertEqual(self.pressed(grid, self.built(("House", "residential", 180, 170, 16, 16))), [("House", 6.0, False)])
+        self.assertEqual(self.pressed(grid, self.built(("Park", "park", 180, 170, 16, 16))), [("Park", 6.0, False)])
+        homes = self.built(("EU_ResidentialLow01_L1_2x2", "residential", 100, -20, 16, 16), ("EU_ResidentialLow01_L1_2x2", "residential", 100, 20, 16, 16))
+        self.assertEqual(city_plan.validate(self.plan(), homes)["stats"]["phases"][0]["growables_demolished"], 2)
         self.assertEqual(city_plan.CRITICAL_WORDS, __import__("plan_executor").CRITICAL_WORDS)  # 关键设施词表两处须一致
 
     def test_road_end_is_round_only_while_it_hangs_free(self):
@@ -1782,15 +1787,15 @@ class RoadPressZoneAndDeadEndTests(unittest.TestCase):
         nodes = {"N": (-600, 0), "A": (0, 0), "B": (0, 200), "C": (-200, 200), "D": (200, 200)}
         stem = [("W", "Large Road", "N", "A"), ("S", "Medium Road", "A", "B")]
         cross = [("C1", "Small Road", "C", "B"), ("C2", "Small Road", "B", "D")]
-        house = self.built(("House", "residential", 0, 224, 32, 32))
-        self.assertEqual(self.pressed(self.plan(nodes=nodes, links=tuple(stem)), house), [("House", 4.0, False)])
+        house = self.built(("Park", "park", 0, 224, 32, 32))
+        self.assertEqual(self.pressed(self.plan(nodes=nodes, links=tuple(stem)), house), [("Park", 4.0, False)])
         self.assertEqual(self.pressed(self.plan(nodes=nodes, links=tuple(stem + cross)), house), [])
         # 拐角：外角没有别的路段盖住，两条路的圆头都要算。
         corner = self.plan(nodes=nodes, links=tuple(stem + [("E", "Medium Road", "B", "D")]))
-        outer = self.built(("House", "residential", -9, 209, 8, 8))
-        self.assertEqual(self.pressed(corner, outer), [("House", 4.9, False)] * 2)
+        outer = self.built(("Park", "park", -9, 209, 8, 8))
+        self.assertEqual(self.pressed(corner, outer), [("Park", 4.9, False)] * 2)
         # 现状路与路端同层才算接上；从头顶跨过去的高架不算。
-        for name, deck, expected in (("同层横路", 100, []), ("头顶高架", 130, [("House", 4.0, False)])):
+        for name, deck, expected in (("同层横路", 100, []), ("头顶高架", 130, [("Park", 4.0, False)])):
             data = self.with_road(copy.deepcopy(house), "Small Road", (-200, 200), (200, 200))
             for end in ("start", "end"):
                 data["road_graph"]["roads"][-1][end]["y"] = deck
@@ -2194,12 +2199,14 @@ class RoadworkTests(unittest.TestCase):
         self.assertNotIn("ROADWORK_HAS_STOP", self.rework_codes(plan, old_town(stops=[{**stop, "type": "train"}])))
 
     def test_widening_over_buildings_is_one_warning_with_the_count(self) -> None:
-        data = old_town(buildings=[house(-520, 218), house(-480, 182), house(-440, 240)])
+        data = old_town(buildings=[house(-520, 218, "Clinic01", "service/other"), house(-480, 182, "Park01", "park"),
+                                   house(-440, 240, "Park01", "park"), house(-500, 182)])
         result = city_plan.validate(rework_plan(work("RW1", "replace", BRANCH, prefab="Large Road")), data)
         found = [w for w in result["warnings"] if w["code"] == "ROADWORK_PRESSES_BUILDINGS"]
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["count"], 2)
         self.assertIn("2 座", found[0]["message"])
+        self.assertEqual(result["stats"]["phases"][0]["growables_demolished"], 1)  # 自长建筑只计数
 
     def test_new_road_on_a_segment_demolished_later(self) -> None:
         plan = rework_plan(work("RW1", "demolish", TOP, phase=2),
@@ -2483,6 +2490,14 @@ class DezoneTests(unittest.TestCase):
         self.assertEqual(self.dezone_codes(later, phase=1), set())
         self.assertIn("DEZONE_BUILDINGS", codes(city_plan.validate(later, old_town(buildings=[house(32, 40)]), 1), "warnings"))
 
+    def test_facility_reported_as_a_growable_kind_still_blocks(self) -> None:
+        for prefab, kind in (("IndustrialForestryHub01_L2", "industrial"), ("CN_SkylinePalace", "office")):
+            with self.subTest(prefab):
+                result = city_plan.validate(dezone_plan(), old_town(buildings=[house(32, 40, prefab, kind)]))
+                [error] = [e for e in result["errors"] if e["code"] == "DEZONE_BUILDINGS"]
+                self.assertIn("框内有设施", error["message"])
+                self.assertNotIn("列进 demolish", error["message"])
+
     def test_overlaps(self) -> None:
         twice = dezone_plan(demolish=[HOME])
         twice["dezones"].append({"id": "DZ2", "phase": 1, "rect": [80, 0, 240, 96], "from": ["EU Residential Low"]})
@@ -2507,19 +2522,11 @@ class DezoneTests(unittest.TestCase):
         self.assertEqual(steps[1]["params"], {"zone": "None", "x1": 0, "z1": 0, "x2": 160, "z2": 96})
         self.assertEqual(steps, city_plan.phase_steps(plan, 1))
 
-    def test_demolishing_dezone_is_t0_and_has_comparison_maps(self) -> None:
+    def test_demolishing_dezone_needs_no_mayor_item_and_can_still_be_drawn(self) -> None:
         self.assertEqual(city_plan.t0_items(dezone_plan()), [])
         plan = dezone_plan(demolish=[HOME])
-        self.assertEqual(city_plan.t0_items(plan), [("DZ1", 1)])
-        approval = city_plan.approve(plan, [1], "市长", "对话")
-        self.assertTrue(city_plan.check_approval(plan, approval, 1).startswith("T0_APPROVAL_MISSING"))
-        with tempfile.TemporaryDirectory() as temp:
-            images = [Path(temp) / "dz-old.png", Path(temp) / "dz-new.png"]
-            for image in images:
-                image.write_bytes(image.stem.encode())
-            approval = city_plan.approve(plan, [1], "市长", "对话", t0=["DZ1"],
-                                         compare_files={"DZ1": list(map(str, images))})
-        self.assertIsNone(city_plan.check_approval(plan, approval, 1))
+        self.assertEqual(city_plan.t0_items(plan), [])  # 拆的只能是自长建筑，不用市长点名（市长 2026-12-25）
+        self.assertIsNone(city_plan.check_approval(plan, city_plan.approve(plan, [1], "市长", "对话"), 1))
         data = old_town(buildings=[house(32, 40)])
         old, new = (city_plan.render_input(plan, data, only="DZ1", side=side) for side in ("old", "new"))
         self.assertEqual(old["bounds"], new["bounds"])
@@ -2858,6 +2865,141 @@ class LaneTests(unittest.TestCase):
         digest = city_plan.consultation.phase_digest
         self.assertEqual(digest(base, 1), digest({**base, "widens": [], "junctions": []}, 1))
         self.assertNotEqual(digest(base, 1), digest(changed, 1))
+
+
+class NotScheduledAndUnusedTests(unittest.TestCase):
+    """没排期的走廊和线路（NOT_SCHEDULED）、建完没人走的路（ROAD_UNUSED）。主干 L 从接入点 (-600, 0) 向东到 (600, 0)。"""
+
+    check = lambda self, plan, data=None, phase=None: city_plan.validate(plan, data or FLAT, phase)
+
+    @staticmethod
+    def warned(result: dict, code: str) -> list[dict]:
+        return [w for w in result["warnings"] if w["code"] == code]
+
+    @staticmethod
+    def town(*links: tuple, nodes: dict, homes: tuple) -> dict:
+        """homes 是要放住宅分区的位置 (x, z) 或 (x, z, 分期)。"""
+        plan = SiteCheckTests.plan(nodes={"N": (-600, 0), "A": (0, 0), "E": (600, 0), **nodes},
+                                   links=(("L1", "Large Road", "N", "A"), ("L2", "Large Road", "A", "E"), *links),
+                                   zones=tuple({"id": f"Z{i}", "rect": [x - 32, z - 32, x + 32, z + 32], "phase": (more or [1])[0]}
+                                               for i, (x, z, *more) in enumerate(homes)))
+        if any(more for _, _, *more in homes):
+            plan["phases"] = [{"no": 1, "name": "一"}, {"no": 2, "name": "二"}]
+        return plan
+
+    def idle(self, plan: dict, data: dict | None = None, phase: int | None = None) -> list[tuple]:
+        result = self.check(plan, data, phase)
+        return [(w["phase"], w["ids"]) for w in self.warned(result, "ROAD_UNUSED")]
+
+    def test_a_new_arterial_nobody_would_drive_is_named_with_what_its_ends_reach(self):
+        branch = ("B", "Large Road", "A", "T")
+        lonely = self.town(branch, nodes={"T": (0, 480)}, homes=((600, 56),))
+        self.assertEqual(self.idle(lonely), [(1, ["B"])])
+        found = self.warned(self.check(lonely), "ROAD_UNUSED")[0]["segments"][0]
+        self.assertEqual(sorted(zip(found["ends"], found["joins"])), [([0.0, 0.0], ["L1", "L2"]), ([0.0, 480.0], [])])
+        self.assertTrue(self.check(lonely)["ok"])  # 只是提醒
+        self.assertEqual(self.idle(self.town(branch, nodes={"T": (0, 480)}, homes=((600, 56), (60, 480)))), [])
+
+    def test_a_longer_way_round_is_idle_but_a_one_way_pair_is_not(self):
+        ends = {"P": (0, 400), "Q": (600, 400)}
+        homes = ((600, 56),)
+        loop = (("R1", "Large Road", "A", "P"), ("R2", "Large Road", "P", "Q"), ("R3", "Large Road", "Q", "E"))
+        self.assertEqual(self.idle(self.town(*loop, nodes=ends, homes=homes)), [(1, ["R1", "R2", "R3"])])
+        # 直路改成只能往东的单行路，回程就得绕北边这一圈。
+        oneway = self.town(*loop, nodes=ends, homes=homes)
+        by_id(oneway["links"], "L2")["prefab"] = "Large Road Oneway"
+        oneway["prefabs"]["Large Road Oneway"] = oneway["prefabs"]["Large Road"]
+        self.assertEqual(self.idle(oneway), [])
+
+    def test_a_crossing_is_checked_on_the_network_of_its_own_phase(self):
+        river = snapshot(depth=lambda x, z: 5.0 if 150 < z < 350 else 0.0)
+        cross = ("K", "Medium Road", "A", "T")  # 次干路，只因为跨水才查
+        early = self.town(cross, nodes={"T": (0, 520)}, homes=((600, 56), (60, 520, 2)))
+        self.assertEqual(self.idle(early, river), [(1, ["K"])])
+        found = self.warned(self.check(early, river), "ROAD_UNUSED")[0]["segments"][0]
+        self.assertEqual((found["over_water"], found["used_from"]), (True, 2))
+        self.assertEqual(self.idle(early, river, phase=2), [])  # 本次只查第 2 期新建的
+        self.assertEqual(self.idle(self.town(cross, nodes={"T": (0, 520)}, homes=((600, 56), (60, 520))), river), [])
+
+    def test_a_road_that_only_gets_traffic_later_says_which_phase(self):
+        plan = self.town(("B", "Large Road", "A", "T"), ("C", "Large Road", "T", "W", {"phase": 3}),
+                         nodes={"T": (0, 480), "W": (-600, 480)}, homes=((600, 56), (-600, 536, 3)))
+        plan["phases"] = [{"no": 1, "name": "一"}, {"no": 2, "name": "二"}, {"no": 3, "name": "三"}]
+        for phase in (None, 1):
+            note = self.warned(self.check(plan, phase=phase), "ROAD_UNUSED")
+            self.assertEqual([(w["phase"], w["ids"], w["segments"][0]["used_from"]) for w in note], [(1, ["B"], 3)])
+            self.assertIn("到第 3 期接通后才有车走", note[0]["message"])
+            self.assertNotIn("多半没车走", note[0]["message"])
+
+    def test_a_long_idle_stretch_says_how_many_roads_it_is(self):
+        ids = ["B1", "B2", "B3", "B4", "B5"]
+        names = ["A", "T1", "T2", "T3", "T4", "T5"]
+        plan = self.town(*((i, "Large Road", a, b) for i, a, b in zip(ids, names, names[1:])),
+                         nodes={name: (0, 96 * k) for k, name in enumerate(names) if k}, homes=((600, 56),))
+        note = self.warned(self.check(plan), "ROAD_UNUSED")[0]
+        self.assertEqual((note["ids"], note["segments"][0]["used_from"]), (ids, None))
+        self.assertIn("B1、B2、B3、B4 等 5 条 [整段两头：", note["message"])
+        self.assertIn("多半没车走", note["message"])
+
+    def test_every_place_goes_to_its_own_nearest_junction(self):
+        # 起讫点不归并：支路上的住户并到别处，有车走的路就会报成没人走。上下叠着的按编号取。
+        at = {i: (137.0 * (i % 23) - 1500, 211.0 * (i // 23) - 900) for i in range(230)} | {"b": (0.0, 0.0), "a": (0.0, 0.0)}
+        nodes = city_plan._Nodes(at, at)
+        for p in [(97.0 * k - 1600, 61.0 * k - 1000) for k in range(34)] + [(0.0, 1.0)]:
+            nearest = min(at, key=lambda n: (math.dist(at[n], p), str(n)))
+            self.assertEqual(nodes.closest(p, 400.0), nearest if math.dist(at[nearest], p) <= 400.0 else None)
+
+    def test_a_corridor_is_only_used_by_its_own_level(self):
+        box = [[0, 0], [400, 0], [400, 40], [0, 40]]
+        line = lambda net, elev: SimpleNamespace(net=net, source="H", points=[(0.0, 20.0), (400.0, 20.0)],
+                                                 elevation=lambda f: elev)
+        used = lambda z, pieces=(), sites={}: city_plan.plan_completeness._used(
+            {"polygon": box, "z_layer": z}, list(pieces), sites, {"facilities": [{"id": "F", "place": "free"}]},
+            city_plan.LEVEL_GAP_M)
+        self.assertEqual((used("-20m", [line("track", -20.0)]), used("0m", [line("road", 0.0)])), (True, True))
+        self.assertEqual((used("-20m", [line("road", 0.0)]), used("-20m", [line("pipe", -20.0)])), (False, False))
+        site = {"F": SimpleNamespace(at=(200.0, 20.0))}
+        self.assertEqual((used("0m", sites=site), used("-20m", sites=site)), (True, False))
+
+    def test_unscheduled_corridors_and_named_lines_are_listed_once(self):
+        lane = lambda i, z, **extra: {"id": i, "kind": "corridor", "z_layer": "-20m", "name": "北线走廊",
+                                      "polygon": [[-100, z], [400, z], [400, z + 40], [-100, z + 40]], **extra}
+        line = {"id": "M2", "type": "transit", "name": "地铁 2 号线", "use": "hold"}
+        plan = self.town(("H", "Large Road", "P", "Q"), ("X", "Large Road", "A", "S"),
+                         nodes={"P": (0, 320), "Q": (400, 320), "S": (0, 800)}, homes=((600, 56),))
+        plain = self.check(plan)
+        # 三条地下走廊：C1、C2 只被地面的 X 横穿；C3 上面顺着铺了一条地面的 H，也不算排上。
+        plan["reserves"] = [lane("C1", 160), lane("C2", 440), lane("C3", 300)]
+        plan["category_use"] = [line]
+        with mock.patch.object(city_plan.consultation, "LARGE_PLAN_HA", 0.0):
+            result = self.check(plan)
+        note = self.warned(result, "NOT_SCHEDULED")
+        self.assertEqual([w["ids"] for w in note], [["C1", "C2", "C3", "M2"]])
+        self.assertIn("北线走廊×3", note[0]["message"])
+        self.assertIn("地铁 2 号线", note[0]["message"])
+        self.assertNotIn("CATEGORY_REASON_MISSING", codes(result, "warnings"))
+        self.assertNotIn("unscheduled", plain["stats"])
+
+        plan["reserves"] = [lane("C1", 160, use="hold", reason="等人口"), lane("C2", 440, phase=1),
+                            lane("C3", 300, phase=999)]
+        line["phase"] = 1
+        with mock.patch.object(city_plan.consultation, "LARGE_PLAN_HA", 0.0):
+            written = self.check(plan)
+            due = self.check(plan, phase=1)
+        note = self.warned(written, "NOT_SCHEDULED")
+        self.assertEqual((written["errors"], [w["ids"] for w in note]), ([], [["C3"]]))
+        self.assertIn("北线走廊（写的第 999 期不存在）", note[0]["message"])
+        # 写了以后的期次、还没编施工图的不警告，但汇报进度时要看得到。
+        self.assertEqual([(row["id"], row["reason"], row["due_phase"]) for row in written["stats"]["unscheduled"]],
+                         [("C1", "等人口", None), ("C2", None, 1), ("C3", None, None), ("M2", None, 1)])
+        # 到了写的那一期还没编施工图，照样列出来。
+        self.assertEqual([w["ids"] for w in self.warned(due, "NOT_SCHEDULED")], [["C2", "C3", "M2"]])
+        # 点名的一条线路不算整类说明过；编进 transit[] 就算排上了。
+        self.assertEqual(city_plan.plan_completeness._explained(plan), set())
+        plan["transit"] = [{"id": "T9", "phase": 1, "type": "metro", "name": "地铁 2 号线", "stops": []}]
+        self.assertEqual(city_plan.plan_completeness.unscheduled(
+            {**plan, "reserves": []}, city_plan._Report(), phase=1, pieces=[], sites={},
+            level_gap=city_plan.LEVEL_GAP_M), [])
 
 
 class CompletenessTests(unittest.TestCase):

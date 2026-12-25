@@ -163,7 +163,7 @@ class ConsultationTests(unittest.TestCase):
         self.assertEqual(cs.needs(plan, {2}), ([], {"landuse-housing-agent": "退区"}))
         dezone["demolish"] = [{"prefab": "X", "at": [8, 8]}]
         major, wanted = cs.needs(plan, {2})
-        self.assertEqual((major, sorted(wanted)), (["含退区拆楼"], ["landuse-housing-agent"]))
+        self.assertEqual((major, sorted(wanted)), ([], ["landuse-housing-agent"]))  # 拆的只能是自长建筑，不算大规模
 
     def test_removing_a_rail_line_counts_as_major(self):
         bare = {**self.plan, "zones": [], "links": [], "grids": [], "facilities": [], "transit": []}

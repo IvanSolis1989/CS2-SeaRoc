@@ -20,7 +20,10 @@ demolish_approval，或加了 --no-batch 时逐段修。整批被拦时一段都
 
 每步先走真预演，verdict 为 pass 或下述可放行的 needs_approval 才发正式请求。
 
-修路拆掉或切开的道路、快速路和连带建筑（预演的 result.deleted、willDemolish）记进工单的 restore 清单，不停工，恢复运行前还回去。
+自长建筑（划区后自己长出来的楼，判法见 city_plan.is_growable）挡了施工就直接拆：不停工、不报批、不用还，明细记进工单的
+removed，回执只报拆了几栋。预演被挡（blocked）而挡路的全是自长建筑时，先逐栋拆掉、重新预演，再照常施工，成片施工一次拆完再整批
+重预演；重预演仍不过就停，不再拆第二轮。清单里有一项是设施、受保护、认不出或清单不全，一栋都不拆，照旧停在 PREVIEW_BLOCKED。
+修路拆掉或切开的道路、快速路和设施（预演的 result.deleted、willDemolish）记进工单的 restore 清单，不停工，恢复运行前还回去。
 只有两种当场停：拆到地图自带的遗迹、地标（DEMOLISH_PROTECTED）；拆到水、电、排污、医院、消防、学校、车站车库而预制件查不到
 （DEMOLISH_UNREPLAYABLE）。清单看不全、读不出拆了什么也停。needs_approval 只含道路和建筑时按这条规则自动放行并记账；
 含管线、轨道等其他对象，仍要在工单的该步骤里加
@@ -98,6 +101,7 @@ import city_plan  # noqa: E402
 import consultation  # noqa: E402
 import forecast_trends  # noqa: E402
 import jam_tolerance  # noqa: E402
+import plan_review  # noqa: E402
 import record_metrics  # noqa: E402
 import sim_hold  # noqa: E402
 import source_contract as sc  # noqa: E402
@@ -137,6 +141,7 @@ RELEASE_CODES = frozenset({
     "ROUTE_STOP_NOT_FOUND", "DEZONE_MISMATCH", "DEZONE_TARGET_NOT_FOUND",
     # 拆除清单不许拆或看不清
     "DEMOLISH_PROTECTED", "DEMOLISH_UNREPLAYABLE", "DEMOLISH_TRUNCATED", "DEMOLISH_UNREADABLE",
+    "GROWABLE_NOT_DEMOLISHED",  # 回读确认楼还在、路没有发出
 })
 MAYOR_HOLD = "MAYOR_HOLD"  # 会诊记录扣着、市长还没放行的步骤：不发，其余照做
 # 开工核对停在这些代码时，现场没有异常，恢复成停下前的样子。
@@ -151,6 +156,7 @@ SKIP_CODES = frozenset({
     "JUNCTION_UNSUPPORTED", "JUNCTION_INCOMPLETE", "APPROACH_NOT_FOUND",
     "BRIDGE_UNSUPPORTED", "UPGRADE_WOULD_ERASE", "UPGRADE_NOT_EFFECTIVE", "UPGRADE_TARGET_NOT_FOUND", "ROADWORK_TARGET_NOT_FOUND",
     "ROUTE_STOP_NOT_FOUND", "DEZONE_MISMATCH", "DEZONE_TARGET_NOT_FOUND",
+    "GROWABLE_NOT_DEMOLISHED",  # 回读确认楼还在、这一步没发出
 })
 UNSUPPORTED_CODES = ("JUNCTION_UNSUPPORTED", "BRIDGE_UNSUPPORTED")  # 当前桥做不了：记下绕过，不算失败
 PERMANENT_KINDS = city_plan.ROADWORK_KINDS  # 永久改动：连带拆到的自长建筑和一般设施只记账，不用还回去
@@ -218,6 +224,10 @@ class Halt(Exception):
         self.code, self.reason = code, reason
 
 
+class _Cleared(Exception):
+    """挡路的自长建筑刚拆掉，这一步要重新预演。"""
+
+
 def _text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
@@ -236,25 +246,29 @@ def _token(prefab: str | None, kind: str) -> str:
     return prefab or f"stop:{kind}"
 
 
-_EXPANDED: dict[tuple[str, int], str] = {}  # (方案指纹, 分期) → 展开结果；大方案展开一遍要一分钟
+_EXPANDED: dict[tuple[str, int], str] = {}  # (方案指纹, 分期) → 展开结果
+_LAID: dict[str, Any] = {}  # 方案指纹 → city_plan.layout，只留最近一份
 
 
 def _plan_steps(plan: dict[str, Any], phase: int) -> list[dict[str, Any]]:
     """本期步骤，加上放行判断要用的工程类别。run 会重算一遍，核对工单没有偏离批准的方案。每次返回新副本。"""
     key = city_plan.plan_sha256(plan), phase
     if key not in _EXPANDED:
-        _EXPANDED[key] = json.dumps(_expand(plan, phase))
+        if key[0] not in _LAID:
+            _LAID.clear()
+            _LAID[key[0]] = city_plan.layout(plan)
+        _EXPANDED[key] = json.dumps(_expand(plan, phase, _LAID[key[0]]))
     return json.loads(_EXPANDED[key])
 
 
-def _expand(plan: dict[str, Any], phase: int) -> list[dict[str, Any]]:
+def _expand(plan: dict[str, Any], phase: int, laid: tuple[Any, ...]) -> list[dict[str, Any]]:
     work = {link["id"]: link["net"] for link in plan.get("links", [])}
     work.update({grid["id"]: "road" for grid in plan.get("grids", [])})
     work.update({item["id"]: "extraction" for item in plan.get("extractions", [])})  # 水电污没配齐、体检红灯时照样拦住
     work.update({item["id"]: "road" for name in ("widens", "junctions", "upgrades") for item in plan.get(name, [])})
     work.update({item["id"]: item.get("net", "road") for item in plan.get("roadworks", [])})
     work.update({item["id"]: "dezone" for item in plan.get("dezones", [])})
-    hosts, roads = defaultdict(list), city_plan._roads_by_id(plan)
+    hosts, roads = defaultdict(list), laid[2]
     for f in plan.get("facilities", []):
         work[f["id"]] = "road" if f["place"] == "interchange" else f["service"]
         if f["phase"] == phase and f["place"] in ("roadside", "stop"):
@@ -264,7 +278,16 @@ def _expand(plan: dict[str, Any], phase: int) -> list[dict[str, Any]]:
         hosts[line["id"]] = [kinds[ref] for ref in line["stops"] if ref in kinds]  # 线路靠它停的站牌判断是不是在补缺口
     tia = {zone["id"]: _tia_kind(zone) for zone in plan.get("zones", [])}
     return [{**step, "work": work.get(step["source"], step["expect"]["kind"]), "tia": tia.get(step["source"]),
-             "hosts": hosts.get(step["op_id"].split("#")[0], [])} for step in city_plan.phase_steps(plan, phase)]
+             "hosts": hosts.get(step["op_id"].split("#")[0], [])} for step in city_plan.phase_steps(plan, phase, laid)]
+
+
+def checked_plan(plan: dict[str, Any], plan_file: Path, snapshot: dict[str, Any], phase: int) -> dict[str, Any]:
+    """整份校验。有拦第 phase 期（可以是 plan_review.Phases）的错误就停；返回值的 errors 只剩更晚分期的。"""
+    reworked = city_plan.sent_changes(plan, plan_file.parent.parent / "work-orders", snapshot)
+    result = city_plan.validate(plan, snapshot, phase, reworked, consultation.passed_phases(plan, plan_file))
+    if stopping := [e for e in result["errors"] if plan_review.blocks(e, int(phase))]:
+        raise Halt("PLAN_INVALID", stopping)
+    return result
 
 
 def compile_order(plan_path: str | Path, approval_path: str | Path | None, phase: int,
@@ -276,10 +299,7 @@ def compile_order(plan_path: str | Path, approval_path: str | Path | None, phase
     plan = city_plan.load_plan(plan_file)
     approval_file = Path(approval_path).resolve() if approval_path else plan_file.with_name(
         f"{plan.get('proposal_id')}.approval.json")
-    reworked = city_plan.sent_changes(plan, plan_file.parent.parent / "work-orders", snapshot)
-    result = city_plan.validate(plan, snapshot, phase, reworked, consultation.passed_phases(plan, plan_file))
-    if not result["ok"]:
-        raise Halt("PLAN_INVALID", result["errors"])
+    result = checked_plan(plan, plan_file, snapshot, phase)
     refused = city_plan.check_approval(plan, load_json(str(approval_file)) if approval_file.is_file() else None, phase)
     if refused:
         raise Halt(*refused.split(": ", 1))
@@ -333,6 +353,9 @@ def compile_order(plan_path: str | Path, approval_path: str | Path | None, phase
         _carry_over(load_json(str(target)), order, everything)
     _save(target, order)
     return {"ok": True, "file": str(target), "phase": phase,
+            # 更晚分期的错误不拦这一期，到那一期前要改好方案。this_phase 是里面属于本期的编号：建完就只能改另一头。
+            **({"later_errors": [{**e, "this_phase": [i for i in e["ids"] if i in {s["source"] for s in steps}]} for e in result["errors"]]}
+               if result["errors"] else {}),
             "warnings": result["warnings"] + _compile_warnings(plan, phase, order, before),
             **{key: order[key] for key in ("wo_id", "save_id", "run_id", "synthetic", "revision")},
             "steps": len(order["steps"]), "without_preview": sorted(
@@ -557,7 +580,13 @@ def _save(path: Path, order: dict[str, Any]) -> None:
         handle.write(json.dumps(order, ensure_ascii=False, separators=(",", ":")))
         handle.flush()
         os.fsync(handle.fileno())
-    os.replace(temp, path)
+    for wait in (0.05, 0.1, 0.2, 0.4, 0.8, None):  # Windows 上别的进程正在读时会拒绝访问，等一等就好
+        try:
+            return os.replace(temp, path)
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
 # ------------------------------------------------------------------ 放行判断
@@ -807,6 +836,25 @@ def _demolished(preview: dict[str, Any], pieces: Iterable[dict[str, Any]] = ()) 
     return list(found.values()), sum(item is None for item in deleted)
 
 
+def _demolished_brief(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """回执里的拆除清单：自长建筑只报总数，明细在工单的 removed 里；其余逐项列出。"""
+    grown = [r for r in records if r["kind"] == "growable"]
+    out = [{key: r[key] for key in ("op", "kind", "prefab", "at")} for r in records if r["kind"] != "growable"]
+    if grown:
+        homes = [r["households"] for r in grown if "households" in r]
+        out.append({"kind": "growable", "count": len(grown), **({"households": sum(homes)} if homes else {}),
+                    "note": f"自长建筑 {len(grown)} 栋" + (f"，读到 {sum(homes)} 户" if homes else "")})
+    return out
+
+
+def _excuse_growables(order: dict[str, Any]) -> None:
+    """早先的工单把自长建筑也记在 restore 里：挪到 removed，不用还。"""
+    grown = [r for r in order.get("restore", []) if r["kind"] == "growable"]
+    if grown:
+        order["removed"] = [*order.get("removed", []), *grown]
+        order["restore"] = [r for r in order["restore"] if r["kind"] != "growable"]
+
+
 def _record_key(record: dict[str, Any]) -> tuple[Any, ...]:
     return record["prefab"], tuple(record["at"]), str(record.get("entity"))
 
@@ -895,6 +943,7 @@ def _restore_problem(site: _Site, order: dict[str, Any], record: dict[str, Any])
 
 def _restore_gaps(site: _Site, order: dict[str, Any]) -> list[dict[str, Any]]:
     """还没还回去的东西。读不到的记 unverified，同样算没还。核对过的条目记 ok，供后续分期不再带着。"""
+    _excuse_growables(order)
     gaps: list[dict[str, Any]] = []
 
     def judge(what: dict[str, Any], problem: Callable[[], str | None]) -> bool:
@@ -912,7 +961,7 @@ def _restore_gaps(site: _Site, order: dict[str, Any]) -> list[dict[str, Any]]:
             what = {key: record[key] for key in ("op", "kind", "prefab", "at")}
             record["ok"] = judge(what, lambda: _restore_problem(site, order, record))
         else:
-            record["ok"] = True  # 自长建筑和一般设施只列出
+            record["ok"] = True  # 一般设施只列出
     def outside() -> str | None:
         now, before = _road_outside(site.bridge), order.get("outside_before", 0)
         return f"道路外部连接从 {before} 个变成 {now} 个" if now < before else None
@@ -922,9 +971,8 @@ def _restore_gaps(site: _Site, order: dict[str, Any]) -> list[dict[str, Any]]:
         broken = [name for name, kind, stops in order.get("lines_before", []) if now.get((name, kind), -1) < (stops or 0)]
         return f"公交线路断了或丢站：{'、'.join(map(str, broken))}" if broken else None
 
-    if order.get("restore"):
-        judge({"kind": "outside_connections"}, outside)
     if order.get("restore") or "lines_before" in order:
+        judge({"kind": "outside_connections"}, outside)
         judge({"kind": "transit_lines"}, transit)
     return gaps
 
@@ -941,7 +989,7 @@ def _require_restored(site: _Site, order: dict[str, Any]) -> None:
     if not _game_state(site.bridge, order)["simulation"]["paused"]:
         _sim(site.bridge, cancel=True)
     listed = [{key: r[key] for key in ("op", "kind", "prefab", "at")} for r in order.get("restore", [])
-              if r["kind"] in ("growable", "facility", "other")]
+              if r["kind"] in ("facility", "other")]
     raise Halt("RESTORE_PENDING", {"missing": gaps, "listed": listed, "message": (
         "保持暂停：这些拆掉或切开的东西还没还回去。按 at 接回道路、重放设施后再运行本命令；没接回之前不要推进模拟")})
 
@@ -1634,8 +1682,10 @@ class _Site:
         quarter = dist(path[0], path[2]) / 4
         laid, planned = _road_lines(same), _path(step)
         # 回执的端点可能是路口中心，实路从路口边起、和方案一致（特拉普第 56 期，差 7.9 m）；沿方案线形建成的也算。
+        # 端点一并改回方案的，后面认路段归属、核对接合都用它；回执原文仍在 response 里。
         if not laid.cover(path, snap, min(MID_TOLERANCE_M, quarter)) and laid.cover(planned, snap, min(MID_TOLERANCE_M, quarter)):
             path, line = planned, city_plan._polyline(planned)
+            step["result"]["ends"] = [list(planned[0]), list(planned[2])]
         if laid.cover(path, snap, min(MID_TOLERANCE_M, quarter)):
             if toward := expect.get("toward"):  # 不对称进口段：画反了多出的车道在出口侧
                 here = _Lines([line])
@@ -2113,6 +2163,8 @@ class _Run:
         self.lanes: dict[str, tuple[Any, Any] | None] = {}  # 预制件 → (顺向, 逆向) 车道数
         self.targets: set[tuple[Any, Any]] = set()  # 当前步骤本来就要改掉的实体
         self.unchanged = False  # 升级预演说现场已经是这样
+        self.cleared: set[tuple[str, ...]] = set()  # 已替它们拆过挡路自长建筑的步骤组合，不拆第二轮
+        self.kept: dict[tuple[str, ...], str] = {}  # 挡路的有楼却一栋没拆时，是哪一条、哪一栋
         self.interventions: list[str] = []  # 本次做成、须登记冷却期的干预，record_metrics.py --intervention 的参数
 
     def save(self) -> None:
@@ -2166,6 +2218,7 @@ class _Run:
 
     def go(self) -> None:
         self.recheck()
+        self.settle_clearing()
         lost = self.rolled_back()
         if lost:
             raise Halt("SAVE_ROLLED_BACK", f"上次完成的 {lost} 现场已不存在，可能读回了旧档；"
@@ -2584,8 +2637,11 @@ class _Run:
             self.targets, self.unchanged = set(), False
             if step.get("resolve"):
                 params.update(self.resolved(step))
-            if self.preview(step, params):
-                params["allowDemolish"] = True
+            try:
+                if self.preview(step, params):
+                    params["allowDemolish"] = True
+            except _Cleared:
+                continue
             if self.unchanged:  # 桥确认这段路已经是要的样子
                 self.mark_upgraded(step, params)
                 if self.settle(step, confirmed=True):
@@ -2769,9 +2825,7 @@ class _Run:
                 at = None
             if not prefab or at is None:
                 raise Halt("DEMOLISH_UNREADABLE", {"item": item, "message": "读不出要拆的是什么或在哪里，没有施工"})
-            near = steps[0] if len(steps) == 1 else min(steps, key=lambda s: city_plan._nearest(
-                city_plan._polyline(_path(s)), at)[0])
-            record = {"op": near["op_id"], "prefab": prefab, "at": [round(at[0], 2), round(at[1], 2)],
+            record = {"op": self.nearest(steps, at), "prefab": prefab, "at": [round(at[0], 2), round(at[1], 2)],
                       "entity": {key: item[key] for key in ("index", "version") if key in item}}
             if city_plan.is_protected(prefab):
                 raise Halt("DEMOLISH_PROTECTED", {**record, "message": "会拆到地图自带的遗迹或地标，拆了还不回去；没有施工，须改线"})
@@ -2782,15 +2836,151 @@ class _Run:
                 record["kind"] = "expressway" if city_plan._is_expressway(prefab) else "road"
             else:
                 self.identify_net(record)
-            # 本来就要改掉的，和永久改动连带拆到的普通建筑，记账但不用还回去。
+            # 自长建筑、本来就要改掉的，和永久改动连带拆到的一般设施，记账但不用还回去。
             permanent = steps[0]["expect"]["kind"] in PERMANENT_KINDS
             if permanent and not target and record.get("line"):  # 整段在本方案要拆的线上的别的路段，也不用还
                 gone = _Lines(city_plan.demolished_lines(self.plan, self.order["phase"]))
                 target = all(gone.gap(tuple(p)) <= MID_TOLERANCE_M for p in record["line"])
-            if target or permanent and record["kind"] in ("growable", "facility"):
+            if target or record["kind"] == "growable" or permanent and record["kind"] == "facility":
                 record["removed"] = True
             records.append(record)
         return records
+
+    @staticmethod
+    def nearest(steps: list[dict[str, Any]], at: city_plan.Point) -> str:
+        return (steps[0] if len(steps) == 1 else min(steps, key=lambda s: city_plan._nearest(
+            city_plan._polyline(_path(s)), at)[0]))["op_id"]
+
+    def clearable(self, info: dict[str, Any], steps: list[dict[str, Any]],
+                  pieces: Iterable[dict[str, Any]] = ()) -> list[dict[str, Any]]:
+        """挡路的全是自长建筑时返回要拆的清单；有一项是设施、受保护、认不出，或清单不全，返回空，一栋都不拆。只读和预演。
+
+        预演是因为要拆楼才没过、又决定不拆时，原因记在 kept 里，停工说明带出来。
+        """
+        pieces = list(pieces)
+        ops = tuple(s["op_id"] for s in steps)
+        if ops in self.cleared or any(s["expect"]["kind"] in ("zone", "dezone") for s in steps):
+            return []
+        self.kept.pop(ops, None)
+        errors = [e for part in (info, *pieces) for e in [*(part.get("errors") or []), *(part.get("batchErrors") or [])]]
+        types = [e.get("type") if isinstance(e, dict) else repr(e) for e in errors]
+
+        def keep(why: str) -> list[dict[str, Any]]:
+            if "WouldDemolishBuildings" in types:
+                self.kept[ops] = f"挡路的楼一栋没拆：{why}。"
+            return []
+        if self.summary.get("build_allowed") is not True and not all(
+                _is_traffic_fix(self.summary, step, self.gap_approval) for step in steps):
+            return keep("体检有严重问题，补缺口不含拆改")
+        for part in (info, *pieces):
+            if part.get("problems"):
+                return keep(f"预演另有问题 {part['problems']}")
+            if (part.get("errorCount") or 0) > len(part.get("errors") or []) + len(part.get("batchErrors") or []):
+                return keep("预演的错误清单不全")
+        if others := [t for t in types if t != "WouldDemolishBuildings"]:
+            return keep(f"预演另有错误 {', '.join(map(str, others))}")
+        if info.get("verdict") == "blocked" and not errors:
+            return []
+        try:
+            blocking = _demolished({"willDemolish": info.get("willDemolish")}, pieces)[0]
+            # 预演还会删掉的别的建筑同样要认得出，不能拆完自长建筑才发现动到设施。
+            listed = [*blocking, *(item for item in _demolished(info)[0] if item.get("building"))]
+        except Halt:
+            return keep("要拆的清单不全")
+        if not blocking or any(type(e.get("count")) is int and e["count"] > len(blocking) for e in errors):
+            return keep("要拆的清单不全")
+        records: dict[tuple[Any, Any], dict[str, Any]] = {}
+        for item in listed:
+            try:
+                at, prefab, key = _xz(item["position"]), item["prefab"], (item["index"], item["version"])
+            except (TypeError, KeyError, ValueError):
+                return keep(f"清单里有一项读不出是什么或在哪里：{item}")
+            where = f"{prefab}（{at[0]:.0f}, {at[1]:.0f}）"
+            if item.get("building") is not True:
+                return keep(f"清单里的 {where}不是建筑")
+            entity = {"index": key[0], "version": key[1]}
+            found = next((b for b in self.site.buildings_at(at, prefab, BUILDING_NEAR_M) if b.get("entity") == entity), None)
+            if found is None:
+                return keep(f"{where}现场读不到，认不出种类")
+            if not city_plan.is_growable(prefab, found.get("kind")):
+                return keep(f"{where}不是自长建筑（现场种类 {found.get('kind')}），按设施对待")
+            records[key] = {"op": self.nearest(steps, at), "prefab": prefab, "at": [round(at[0], 2), round(at[1], 2)],
+                            "entity": entity, "kind": "growable",
+                            **({"households": found["households"]} if type(found.get("households")) is int else {})}
+        for record in records.values():  # 全部预演过了才动手，免得拆到一半发现有一栋会带倒别的
+            status, body = self.dry_call("/build/preview/demolish", dict(record["entity"]))
+            verdict = body.get("verdict") if isinstance(body, dict) else None
+            if status != 200 or verdict not in ("pass", "needs_approval"):
+                return keep(f"{record['prefab']} 的拆除预演没有通过（状态 {status}，结论 {verdict}）")
+            try:
+                also = _demolished(body)[0]
+            except Halt:
+                return keep(f"{record['prefab']} 的拆除预演清单不全")
+            if dragged := [item for item in also if (item.get("index"), item.get("version")) not in records]:
+                return keep(f"拆 {record['prefab']} 会连带带倒 {', '.join(str(item.get('prefab')) for item in dragged[:3])}")
+        return list(records.values())
+
+    def tear_down(self, records: list[dict[str, Any]], steps: list[dict[str, Any]]) -> None:
+        """逐栋拆掉挡路的自长建筑，拆完由调用方重新预演。额度用完就停，续办时重新预演只剩还在的那几栋。"""
+        self.note_before()
+        booked = self.order.setdefault("removed", [])
+        for i, record in enumerate(records):
+            if i and self.spent():
+                raise Halt("LIMIT_REACHED", f"正在拆挡路的自长建筑，拆了 {i}/{len(records)} 栋；再次运行会接着拆，再重新预演")
+            booked[:] = [r for r in booked if _record_key(r) != _record_key(record)]
+            booked.append({**record, "unconfirmed": True})  # 发送前落盘，断在中途由 settle_clearing 按现场认定
+            for attempt in range(1, MAX_ATTEMPTS + 1):
+                self.save()
+                try:
+                    status, body = self.bridge.call("POST", "/build/demolish", {**record["entity"], "allowDemolish": True})
+                    reply: Any = {"status": status, "body": body}
+                except bridge_guard.BridgeTransportError as exc:
+                    status, reply = 0, {"error": exc.code, "detail": str(exc)}
+                self.sent += 1
+                if not self.tools_idle():
+                    raise Halt("STEP_UNKNOWN", {"why": "拆自长建筑后桥工具一直没有空闲", "building": record, "response": reply})
+                if not self.standing(record):
+                    break
+                if 200 <= status < 300 or attempt == MAX_ATTEMPTS:
+                    booked.pop()
+                    self.save()
+                    raise Halt("GROWABLE_NOT_DEMOLISHED", {"op": record["op"], "building": record, "response": reply, "message": (
+                        f"挡路的自长建筑没拆掉，拆了 {i}/{len(records)} 栋；路或设施还没有施工，请到游戏里看这一栋")})
+            booked[-1].pop("unconfirmed")
+            self.demolished.append(record)
+        for step in steps:
+            step["result"]["cleared_growables"] = sum(r["op"] == step["op_id"] for r in records)
+        self.cleared.add(tuple(s["op_id"] for s in steps))
+        self.save()
+
+    def standing(self, record: dict[str, Any]) -> bool:
+        """这栋楼还在不在。只认实体号：自长建筑升级后预制件名会变。"""
+        at = record["at"]
+        near = self.bridge.read("/city/buildings/near", x=at[0], z=at[1], radius=math.ceil(BUILDING_NEAR_M), limit=300)
+        return any(b.get("entity") == record["entity"] for b in near["buildings"])
+
+    def settle_clearing(self) -> None:
+        """上次断在拆自长建筑的请求上：现场已经没有的算拆了，还在的撤掉记账，由重新预演决定。"""
+        waiting = [r for r in self.order.get("removed", []) if r.get("unconfirmed")]
+        if not waiting:
+            return
+        if not self.tools_idle():
+            raise Halt("STEP_UNKNOWN", {"why": "桥工具一直没有空闲，看不出上次那栋自长建筑拆掉没有", "buildings": waiting})
+        for record in waiting:
+            if self.standing(record):
+                self.order["removed"].remove(record)
+            else:
+                del record["unconfirmed"]
+                self.demolished.append(record)
+        self.save()
+
+    def still_blocked(self, steps: list[dict[str, Any]]) -> str:
+        """停工原因里关于自长建筑的那句：拆过一轮仍被挡，或为什么一栋没拆。"""
+        ops = tuple(s["op_id"] for s in steps)
+        if ops not in self.cleared:
+            return self.kept.get(ops, "")
+        count = sum(s["result"].get("cleared_growables", 0) for s in steps)
+        return f"已先拆掉挡路的自长建筑 {count} 栋，重新预演仍不过，没有再拆。"
 
     def identify_building(self, record: dict[str, Any], item: dict[str, Any]) -> None:
         prefab, at = record["prefab"], tuple(record["at"])
@@ -2799,8 +2989,13 @@ class _Run:
                     found[0] if found else {})
         if "facingDegrees" in info:
             record["rotation"] = info["facingDegrees"]
-        if info.get("kind") in city_plan.GROWABLE_KINDS:
+        if type(info.get("households")) is int:
+            record["households"] = info["households"]
+        if city_plan.is_growable(prefab, info.get("kind")):
             record["kind"] = "growable"
+        elif info.get("kind") in city_plan.GROWABLE_KINDS and info["kind"] != "industrial":
+            # 住宅、商业、办公类却不带地块尺寸：是标志性建筑，名字里不一定有字样（如 CN_SkylinePalace）。工业类还有开采区主楼。
+            raise Halt("DEMOLISH_PROTECTED", {**record, "message": "会拆到标志性建筑，拆了不一定放得回来；没有施工，须改线"})
         elif not _is_critical(prefab):
             record["kind"] = "facility"
         else:
@@ -2845,6 +3040,13 @@ class _Run:
             return False
         return (preview.get("zoning") or {}).get("occupiedCells") == 0 or any(r["kind"] in buildings for r in records)
 
+    def note_before(self) -> None:
+        """动手拆之前记下道路外部连接和公交线路，恢复运行前核对有没有断。"""
+        if "outside_before" not in self.order:
+            self.order["outside_before"] = _road_outside(self.bridge)
+        if "lines_before" not in self.order:
+            self.order["lines_before"] = _transit_lines(self.bridge)
+
     def note_demolished(self) -> None:
         """发送前记账。第一次记账时连同开工前的道路外部连接和公交线路一起记下。"""
         records, self.pending = self.pending, []
@@ -2853,11 +3055,8 @@ class _Run:
         groups: dict[str, list[dict[str, Any]]] = {"restore": [], "removed": []}
         for record in records:
             groups["removed" if record.pop("removed", False) else "restore"].append(record)
-        if groups["restore"]:
-            if "outside_before" not in self.order:
-                self.order["outside_before"] = _road_outside(self.bridge)
-            if "lines_before" not in self.order:
-                self.order["lines_before"] = _transit_lines(self.bridge)
+        if groups["restore"] or any(r["kind"] == "growable" for r in groups["removed"]):
+            self.note_before()
         for name, group in groups.items():
             if group:
                 listed = self.order.setdefault(name, [])
@@ -2931,8 +3130,14 @@ class _Run:
             self.check_warnings(info, [step], path)
             self.pending = records
             return approved
+        if verdict == "blocked" and (blocking := self.clearable(info, [step])):
+            self.check_snap(step, info.get("input"))  # 反正建不成的，先停下，不白拆
+            self.check_warnings(info, [step], path)
+            self.tear_down(blocking, [step])
+            raise _Cleared
         codes = {"needs_approval": "NEEDS_APPROVAL", "blocked": "PREVIEW_BLOCKED"}
-        raise Halt(codes.get(verdict, "PREVIEW_FAILED"), {"path": path, "status": status, "body": body})
+        note = self.still_blocked([step])
+        raise Halt(codes.get(verdict, "PREVIEW_FAILED"), {**({"message": note} if note else {}), "path": path, "status": status, "body": body})
 
     def preview_lot(self, step: dict[str, Any], params: dict[str, Any]) -> bool:
         """开采区没有单独的预演端点，是同一端点带 dryRun。现用桥放占位建筑时只算不建；重画分支不认 dryRun、会直接改，
@@ -3212,6 +3417,10 @@ class _Run:
         whole = {k: v for k, v in body.items() if k not in ("segments", "input", "coverage")}
         for step in batch:
             step["result"].pop("preview", None)
+        if verdict != "pass" and (blocking := self.clearable(body, batch, pieces.values())):
+            self.check_warnings(body, batch, path)
+            self.tear_down(blocking, batch)  # 一次拆完，整批重新预演
+            return self.preview_batch(batch)
         records = self.inspect_demolition(body, batch, pieces.values()) if verdict != "blocked" else []
         if self.summary.get("build_allowed") is not True and (records or verdict == "needs_approval"):
             # 红灯下“补缺口不含拆改”等规则在逐段预演里，要拆东西的段交给它判。
@@ -3233,7 +3442,7 @@ class _Run:
         if verdict == "blocked":
             raise Halt("PREVIEW_BLOCKED", {**whole, "path": path, "by_step": {
                 op: found for op, piece in pieces.items() if (found := [*(piece.get("errors") or []), *(piece.get("problems") or [])])},
-                "message": "一段都没有建。改方案复批，或用 --no-batch 逐段修，先建没问题的部分"})
+                "message": f"{self.still_blocked(batch)}一段都没有建。改方案复批，或用 --no-batch 逐段修，先建没问题的部分"})
         loose, ops = {}, {step["op_id"] for step in batch}
         for step in batch:
             planned, ends = _path(step), _piece_ends(pieces[step["op_id"]])
@@ -3700,7 +3909,7 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
             **({"interventions": job.interventions} if job and job.interventions else {}),
             **({"blocked": blocked} if keep_going or blocked else {}),
             **({"mayor_hold": dict(waiting)} if waiting else {}),
-            "demolished": [{key: r[key] for key in ("op", "kind", "prefab", "at")} for r in job.demolished] if job else [],
+            "demolished": _demolished_brief(job.demolished) if job else [],
             "orphaned": [step["op_id"] for step in order["orphaned"]]}
 
 

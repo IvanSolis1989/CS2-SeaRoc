@@ -602,6 +602,13 @@ class P003PermissionAndLockTests(unittest.TestCase):
                 self.assertTrue(blocked(f"wget http://{lead}{177}{tail}/ping"), lead + tail)
         for reading in ("夜间发电 177.3 MW", "177.3", "用电 177.25，余量 12"):
             self.assertFalse(blocked(f"python fill.py '{reading}'"), reading)
+        # 127 点几：尺寸和坐标放行（2026-12-25 实机误拦预制件资料），像地址的照拦。
+        for size in ('{"size":{"x":80.0,"z":127.6}}', "x=127.25, z=-40", "长 127.6 m", "[127.6, 300]"):
+            self.assertFalse(blocked(f"cat > a.json <<'E'\n{size}\nE"), size)
+        port = 8000 + 643  # 不是桥的端口，单看地址写法
+        for text in (f"open 127.1:{port}/ping", "open http://127.1/ping", "open user@127.1", "curl -s 127.1", "HOST=127.1; go $HOST", "nc 127.1 $P",
+                     "python -c \"c=HTTPConnection('127.1', p)\"", "echo 127.0.1", "echo 127.0.0.1", "open 127.1/ping"):
+            self.assertTrue(blocked(text), text)
 
     def test_p0_03_atomic_work_order_lock_failures(self) -> None:
         with tempfile.TemporaryDirectory() as td:

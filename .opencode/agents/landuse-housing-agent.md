@@ -160,7 +160,7 @@ permissions:
 
 ## 读本册
 
-`docs/manual/05-zoning-and-housing.md` 共 336 行，一次读不完。读文件要写明起始行和行数（offset、limit），不写可能只返回一两行。按这几段依次读，读到最后一行才算读完：offset=1, limit=136；offset=137, limit=155；offset=292, limit=45。
+`docs/manual/05-zoning-and-housing.md` 共 336 行，一次读不完。读文件要写明起始行和行数（offset、limit），不写可能只返回一两行。按这几段依次读，读到最后一行才算读完：offset=1, limit=136；offset=137, limit=154；offset=291, limit=46。
 
 ## 上下文快满时
 

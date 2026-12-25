@@ -44,6 +44,7 @@ import capture_snapshot  # noqa: E402
 import city_facts  # noqa: E402
 import city_plan  # noqa: E402
 import plan_executor as pe  # noqa: E402
+import plan_review  # noqa: E402
 import record_metrics  # noqa: E402
 import rollback_slots  # noqa: E402
 import run_audit  # noqa: E402
@@ -269,6 +270,7 @@ class Campaign:
         self.campaign_id = f"campaign-{self.proposal}"
         self.orders = self.plan_path.parent.parent / "work-orders"
         self.home = self.plan_path.parent.parent / "campaign" / self.proposal
+        self.later_errors: list[dict[str, Any]] = []
         self.raw = work_order_lock.DEFAULT_AUDIT_SUMMARY.with_name("raw_latest.json")
         self.bridge = pe._Bridge(bridge_guard.WRITER_ROLE, None, transport)
         self.hold = sim_hold.Hold(self.bridge.call)
@@ -1033,6 +1035,8 @@ class Campaign:
             return snapshot, None  # 上次换版做到一半，摘要可能还是旧版；取锁后重采重检
         summary = pe._audit_summary(who)
         self.check_mode(summary)
+        # 所选各期一起先核：等轮到那一期编工单才停，前面几期已经建了一半，整场要重来。
+        self.later_errors = pe.checked_plan(self.plan, self.plan_path, snapshot, plan_review.Phases(self.phases))["errors"]
         return snapshot, summary
 
     @staticmethod
@@ -1069,7 +1073,8 @@ class Campaign:
             stop = {"code": halt.code, "reason": "另一个 build_campaign.py 正在跑这个方案"}
         except (OSError, ValueError, work_order_lock.LockError) as exc:
             stop = {"code": "BAD_INPUT", "reason": str(exc)}
-        return {"ok": stop["code"] == "CAMPAIGN_DONE", **stop, "simulation": simulation, **self.summary_of()}
+        later = {"later_errors": self.later_errors} if self.later_errors else {}  # 所选各期之后的，不拦这一场
+        return {"ok": stop["code"] == "CAMPAIGN_DONE", **stop, "simulation": simulation, **self.summary_of(), **later}
 
     def outdated(self, revision: int) -> int:
         """方案改过、旧工单已在本版开工时返回它的版本号（须换版才能重编），否则 0。"""
@@ -1296,7 +1301,10 @@ def receipt(result: dict[str, Any]) -> list[str]:
         if result["unverified"]:
             lines.append(f"未核实 {result['unverified']} 项（接合或设施能不能用没核成，见清单里的 UNVERIFIED）")
         if result["demolished"]:
-            lines.append(f"拆除记账：{result['demolished']}，清单 {result['demolished_list']}")
+            kinds = dict(result["demolished"])
+            grown = kinds.pop("growable", 0)
+            told = "，".join([*([f"自长建筑 {grown} 栋"] if grown else []), *([str(kinds)] if kinds else [])])
+            lines.append(f"拆除记账：{told}，清单 {result['demolished_list']}")
         if result["pinned_slot"]:
             lines.append(f"开工前的基准档固定在 {result['pinned_slot']}")
         if made := result.get("interventions"):

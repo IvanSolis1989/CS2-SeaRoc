@@ -537,6 +537,13 @@ class PlanPartsTests(unittest.TestCase):
                                             self.path, self.snapshot)
         self.assertEqual((refused, merged["category_use"]), ([], [note]))
         self.assertEqual(pp.brief(merged, pp.SAFETY, self.path, self.snapshot)["categories"]["监狱(prison)"], "已说明")
+        # 点名的线路和走廊的去向字段原样并进总规。
+        line = {"id": "M2", "type": "transit", "name": "地铁 2 号线", "use": "hold", "phase": 2}
+        lane = {"id": "C9", "kind": "corridor", "polygon": [[0, 900], [40, 900], [40, 940]], "use": "hold", "reason": "等人口"}
+        merged, _, _, refused = pp.assemble(self.plan, {
+            pp.TRANSIT: self.part(agent=pp.TRANSIT, set={"category_use": [line]}),
+            pp.ROAD: self.part(agent=pp.ROAD, set={"reserves": [lane]})}, self.path, self.snapshot)
+        self.assertEqual((refused, merged["category_use"], merged["reserves"][-1]), ([], [line], lane))
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@
 必查清单：每一类要么方案里有安排（或快照里已经建成），要么在总规的可选字段 category_use 里写明不做的理由：
     "category_use": [{"id": "CU-1", "type": "prison", "use": "none", "reason": "……"}]
 type 是下面 FACILITY、OTHER 的键；use 是 hold（留给以后）或 none（不做）；reason 不能空。农林矿渔油仍写 resource_use。
+带 name 的一条是点名的一条线路或一个项目，不算整类说明过；它和走廊留地有没有排进某一期由 unscheduled 查（NOT_SCHEDULED）。
 缺项只给警告，且只查大范围总规（分区合计到 consultation.LARGE_PLAN_HA；沿用的项目初值，待市长确认）。
 
 名称校验只补 city_plan 没做过的部分。快照里有权威目录的才报错，没有目录的只说没法核对。
@@ -12,12 +13,13 @@ from __future__ import annotations
 
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any, Callable
 
 import city_facts
 import consultation
-from _common import dist
+import source_contract as sc
+from _common import CELL_M, dist, point_in_polygon
 
 PUBLIC, SAFETY, UTILITY = "public-services-agent", "public-safety-agent", "utilities-grid-agent"
 TRAFFIC, PARKING, FREIGHT = "traffic-control-agent", "active-parking-agent", "freight-logistics-agent"
@@ -58,6 +60,7 @@ RAIL_DEPOT = {"metro": (r"subway|metro", r"subway ?(yard|depot|station)"), "trai
 # 车站、车场自带的轨道伸出占地很远，预制件响应里又没有端头坐标：accept02-a 的地铁站轨端离中心 100 m，这里放到 150 m
 # （初值，待市长确认），只抓“根本没画接轨”。
 TRACK_REACH_M = 150.0
+USED_SHARE = 0.5  # 一条线顺着走廊走过的长度达到走廊最长处的一半，算用掉了；初值，待市长确认
 MOVABLE = re.compile(r"draw ?bridge|lift ?bridge|bascule", re.I)
 
 
@@ -84,7 +87,8 @@ def _lines(plan: dict[str, Any], snapshot: dict[str, Any]) -> list[tuple[str, bo
 
 
 def _explained(plan: dict[str, Any]) -> set[str]:
-    return {item["type"] for item in plan.get("category_use") or [] if str(item.get("reason") or "").strip()}
+    return {item["type"] for item in plan.get("category_use") or []
+            if not item.get("name") and str(item.get("reason") or "").strip()}
 
 
 def _present(plan: dict[str, Any], snapshot: dict[str, Any]) -> set[str]:
@@ -135,9 +139,11 @@ def status(plan: dict[str, Any], snapshot: dict[str, Any], agent: str, resources
 def check(plan: dict[str, Any], snapshot: dict[str, Any], report: Any, *, phase: int | None, pieces: list[Any],
           sites: dict[str, Any], standing: dict[str, Any], graph: tuple[Any, ...] | None,
           tracks: list[dict[str, Any]] | None,
-          cover: dict[str, Any], stats: list[dict[str, Any]], estimate: Callable[..., dict[str, Any]]) -> None:
+          cover: dict[str, Any], stats: list[dict[str, Any]], estimate: Callable[..., dict[str, Any]],
+          reached: set[str] | frozenset[str] = frozenset()) -> None:
     """往 report 里追加必查清单和名称校验的结论。前面已有的结论不动。"""
-    blank = [item["id"] for item in plan.get("category_use") or [] if not str(item.get("reason") or "").strip()]
+    blank = [item["id"] for item in plan.get("category_use") or []
+             if not item.get("name") and not str(item.get("reason") or "").strip()]
     if blank:
         report.warn("CATEGORY_REASON_MISSING", "category_use 没写 reason，不算说明过；补上为什么不做或留到以后", blank,
                     field="category_use")
@@ -149,9 +155,92 @@ def check(plan: dict[str, Any], snapshot: dict[str, Any], report: Any, *, phase:
     _check_districts(plan, snapshot, report)
     _check_unique(plan, snapshot, phase, sites, standing, report)
     _check_gateways(plan, snapshot, report)
-    _check_depot_tracks(plan, pieces, sites, standing, tracks, (snapshot.get("buildings") or {}).get("buildings"), report)
+    _check_depot_tracks(plan, pieces, sites, standing, tracks, (snapshot.get("buildings") or {}).get("buildings"), report,
+                        reached)
     if graph is not None:
         _check_movable_bridges(pieces, graph[0], graph[1], report)
+
+
+def _used(reserve: dict[str, Any], pieces: list[Any], sites: dict[str, Any], plan: dict[str, Any],
+          level_gap: float) -> bool:
+    """走廊或留地上有一条同层的道路、轨道顺着它走（只是横穿不算）；地面的还算放了设施。
+
+    别的层、管线和电缆不算：地下线的走廊上面有地面路，不等于这条线排上了。
+    """
+    polygon = [(float(x), float(z)) for x, z in reserve["polygon"]]
+    level = sc.Z_LAYER_OFFSETS_M[reserve.get("z_layer") or "0m"]
+    if abs(level) < level_gap and any(f.get("place") != "stop" and f["id"] in sites
+                                      and point_in_polygon(sites[f["id"]].at, polygon)
+                                      for f in plan.get("facilities") or []):
+        return True
+    longest = max(dist(a, b) for a in polygon for b in polygon)
+    xs, zs = [p[0] for p in polygon], [p[1] for p in polygon]
+    x0, z0, x1, z1 = min(xs), min(zs), max(xs), max(zs)
+    along: dict[str, float] = defaultdict(float)
+    for piece in pieces:
+        if piece.net not in ("road", "track"):
+            continue
+        total, walked = sum(map(dist, piece.points, piece.points[1:])) or 1.0, 0.0
+        for a, b in zip(piece.points, piece.points[1:]):
+            size = dist(a, b)
+            middle, walked = (walked + size / 2) / total, walked + size
+            if abs(piece.elevation(middle) - level) >= level_gap:
+                continue
+            if max(a[0], b[0]) < x0 or min(a[0], b[0]) > x1 or max(a[1], b[1]) < z0 or min(a[1], b[1]) > z1:
+                continue
+            steps = max(1, math.ceil(dist(a, b) / CELL_M))
+            inside = sum(point_in_polygon((a[0] + (b[0] - a[0]) * (i + 0.5) / steps, a[1] + (b[1] - a[1]) * (i + 0.5) / steps),
+                                          polygon) for i in range(steps))
+            along[piece.source] += dist(a, b) * inside / steps
+    return any(length >= longest * USED_SHARE for length in along.values())
+
+
+def unscheduled(plan: dict[str, Any], report: Any, *, phase: int | None, pieces: list[Any],
+                sites: dict[str, Any], level_gap: float) -> list[dict[str, Any]] | None:
+    """走廊留地和点名的线路里还没排进任何一期的。没写去向的合成一条警告。
+
+    走廊只在大范围总规里查。返回全部还没编出施工图的条目（带期次或原因）；总规没用这些字段时返回 None。
+    """
+    corridors = [r for r in plan.get("reserves") or [] if r.get("kind") == "corridor"]
+    named = [item for item in plan.get("category_use") or [] if item.get("name")]
+    if consultation._zone_ha(plan.get("zones") or []) < consultation.LARGE_PLAN_HA:
+        corridors_asked = []
+    else:
+        corridors_asked = corridors
+    numbers = {p["no"] for p in plan["phases"]}
+    drawn = {line.get("name") for line in plan.get("transit") or []}
+    waiting, silent = [], []
+    for item, is_line in [(r, False) for r in corridors] + [(item, True) for item in named]:
+        no, name = item.get("phase"), str(item.get("name") or item["id"])
+        if is_line and name in drawn:
+            continue
+        if not is_line and _used(item, pieces, sites, plan, level_gap):
+            continue
+        reason = str(item.get("reason") or "").strip() if item.get("use") else ""
+        known, late = no in numbers, no in numbers and phase is not None and no <= phase
+        row = {"id": item["id"], "name": name, "line": is_line, "due_phase": no if known else None,
+               "reason": None if known else reason or None}
+        waiting.append(row)
+        if known and not late:  # 写了期次、还没到期：只列在统计里，汇报进度时看得到
+            continue
+        if (late or no is not None or not reason) and (is_line or item in corridors_asked):
+            wrong = f"（写的第 {no} 期不存在）" if no is not None and not late else ""
+            silent.append({**row, "name": name + wrong})
+    if silent:
+        parts = []
+        for is_line, label, unit in ((False, "走廊和留地", "处"), (True, "线路或项目", "条")):
+            counts = Counter(row["name"] for row in silent if row["line"] is is_line and row["due_phase"] is None)
+            if counts:
+                names = "、".join(name if n == 1 else f"{name}×{n}" for name, n in counts.items())
+                parts.append(f"{label} {sum(counts.values())} {unit}（{names}）")
+        due = Counter((row["name"], row["due_phase"]) for row in silent if row["due_phase"] is not None)
+        if due:
+            parts.append(f"写了期次、到期却还没编施工图的 {sum(due.values())} 处（"
+                         + "、".join(f"{name} 第 {no} 期" for name, no in due) + "）")
+        report.warn("NOT_SCHEDULED", f"还没排进任何一期：{'；'.join(parts)}。排在哪一期建就写 phase；先不建写 use=hold 或 none 和 reason；"
+                    "走廊已经编出施工图的删掉这条留地", [row["id"] for row in silent], items=silent)
+    used_fields = named or any(r.get(key) is not None for r in corridors for key in ("phase", "use", "reason"))
+    return waiting if used_fields else None
 
 
 def _check_categories(plan: dict[str, Any], snapshot: dict[str, Any], report: Any) -> None:
@@ -264,7 +353,7 @@ def _check_zone_names(plan: dict[str, Any], snapshot: dict[str, Any], phase: int
         for (code, name, no), ids in found.items():
             past = phase is not None and no < phase
             if code == "ZONE_UNKNOWN":
-                (report.warn if past else report.error)(code, f"快照的区划目录里没有 {name}，划区会被拒绝", ids, no)
+                (report.downgrade if past else report.error)(code, f"快照的区划目录里没有 {name}，划区会被拒绝", ids, no)
             else:
                 report.warn(code, f"区划 {name} 尚未解锁，施工到第 {no} 期前须达到里程碑", ids, no)
         return
@@ -310,7 +399,7 @@ def _check_unique(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | N
             continue
         no = max(f["phase"] for f in new)
         where = f"，城里已经有 {len(others) + len(taken)} 座" if others or taken else ""
-        add = report.warn if phase is not None and no < phase else report.error
+        add = report.downgrade if phase is not None and no < phase else report.error
         add("DUPLICATE_UNIQUE", f"{prefab} 全城只能建一座，方案排了 {len(items)} 处{where}", [f["id"] for f in new], no)
 
 
@@ -325,8 +414,9 @@ def _check_gateways(plan: dict[str, Any], snapshot: dict[str, Any], report: Any)
 
 
 def _check_depot_tracks(plan: dict[str, Any], pieces: list[Any], sites: dict[str, Any], standing: dict[str, Any],
-                        tracks: list[dict[str, Any]] | None, built: Any, report: Any) -> None:
-    """线路用到的地铁、铁路车场和车站，近旁要有同类轨道端头接得上。已建成的不查。tracks 为 None 是快照没有轨道清单。"""
+                        tracks: list[dict[str, Any]] | None, built: Any, report: Any,
+                        reached: set[str] | frozenset[str] = frozenset()) -> None:
+    """线路用到的地铁、铁路车场和车站，近旁要有同类轨道端头接得上。已建成的、轨道末端已经伸到占地边的（reached）不查。tracks 为 None 是快照没有轨道清单。"""
     facilities = {f["id"]: f for f in plan.get("facilities") or []}
     need: dict[str, str] = {}
     for line in plan.get("transit") or []:
@@ -341,7 +431,7 @@ def _check_depot_tracks(plan: dict[str, Any], pieces: list[Any], sites: dict[str
                  if re.search(DEPOTS[kind], str(f.get("prefab")), re.I)})
     loose = []
     for item_id, kind in need.items():
-        if item_id in standing or item_id not in sites:
+        if item_id in standing or item_id in reached or item_id not in sites:
             continue
         site, names = sites[item_id], RAIL_DEPOT[kind][0]
         ends = [p for piece in pieces if piece.net == "track" and re.search(names, piece.prefab, re.I)
