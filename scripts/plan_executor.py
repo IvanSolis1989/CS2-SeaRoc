@@ -1632,7 +1632,11 @@ class _Site:
         names = {name.casefold() for name in (expect["prefab"], *expect.get("alt", []))}
         same = [r for r in graph["roads"] if str(r.get("prefab")).casefold() in names]
         quarter = dist(path[0], path[2]) / 4
-        if _road_lines(same).cover(path, snap, min(MID_TOLERANCE_M, quarter)):
+        laid, planned = _road_lines(same), _path(step)
+        # 回执的端点可能是路口中心，实路从路口边起、和方案一致（特拉普第 56 期，差 7.9 m）；沿方案线形建成的也算。
+        if not laid.cover(path, snap, min(MID_TOLERANCE_M, quarter)) and laid.cover(planned, snap, min(MID_TOLERANCE_M, quarter)):
+            path, line = planned, city_plan._polyline(planned)
+        if laid.cover(path, snap, min(MID_TOLERANCE_M, quarter)):
             if toward := expect.get("toward"):  # 不对称进口段：画反了多出的车道在出口侧
                 here = _Lines([line])
                 if any(here.runs_along(city_plan._road_points(r))

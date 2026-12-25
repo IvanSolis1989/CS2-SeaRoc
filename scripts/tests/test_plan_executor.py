@@ -1263,6 +1263,23 @@ class JoinTests(ExecutorCase):
                 self.assertEqual(self.run_order()["code"], "NOT_JOINED")
 
 
+    def test_a_road_on_the_planned_line_counts_even_if_the_receipt_names_the_junction_centre(self):
+        """回执给的是路口中心，实路从路口边起、和方案一致：算建成。真的偏开了仍要停。"""
+        for name, start, code in (("和方案一致", (0, 0), "PHASE_DONE"), ("偏开 14 m", (0, 14), "READBACK_MISMATCH")):
+            with self.subTest(name):
+                self.setUp()
+                self.start(self.small_plan())
+
+                def shifted(build):
+                    reply = build()
+                    self.city.nets[-1:] = []
+                    self.city.add_net("Small Road", [start, (480, start[1])])
+                    reply["start"]["position"] = xz(-3.9, -6.9)
+                    return reply
+                self.city.next = [lambda build: build(), shifted]
+                done = self.run_order()
+                self.assertEqual(done["code"], code, done)
+
     def test_like_tracks_fused_by_the_game_are_joined_and_not_sent_again(self):
         """轨道步骤只记哪一端要接、不记接谁。合成一段算接上；接点处断开的照旧拦下，接通后原样续办。"""
         whole = [[(-600, 60), (480, 60)]]
