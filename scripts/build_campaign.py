@@ -47,6 +47,7 @@ import plan_executor as pe  # noqa: E402
 import record_metrics  # noqa: E402
 import rollback_slots  # noqa: E402
 import run_audit  # noqa: E402
+import jam_tolerance  # noqa: E402
 import sim_hold  # noqa: E402
 import work_order_lock  # noqa: E402
 from _common import dump_json, identity_of, load_json, now_iso  # noqa: E402
@@ -80,7 +81,7 @@ NOT_CHECKED = "需求、空置、中学学位、水电余量、垃圾、高压�
 # 停在这些代码、且现场没有半截工程时放开游戏；其余保持暂停。
 RELEASABLE = pe.RELEASE_CODES | pe.RESTORE_CODES | {
     "CAMPAIGN_DONE", "CAMPAIGN_PARTIAL", "NEEDS_MANUAL_CHECK", "RELEASE_WAIT", "PLAN_INVALID", "CAPTURE_INCOMPLETE",
-    "ZONING_RELEASE_INVALID"}
+    "ZONING_RELEASE_INVALID", "JAM_TOLERANCE_INVALID"}
 # 骨架跳过到这个数量且超过试过步数的这个比例（过半），按共同原因停工（项目初值）。
 SKIP_HALT_MIN, SKIP_HALT_SHARE = 10, 0.5
 
@@ -503,6 +504,7 @@ class Campaign:
         table = self.table(revision)
         summary = run_audit.run(data=snapshot, suite="full", save_id=self.state["save_id"], synthetic=False,
                                 revision=str(revision), input_label=str(self.raw), out_dir=self.raw.parent,
+                                approval=self.approval_path,
                                 manual_check_file=load_json(str(table)) if run_audit._manual_file_filled(table) else None)
         dump_json(summary, str(work_order_lock.DEFAULT_AUDIT_SUMMARY))
         return snapshot, summary
@@ -712,7 +714,7 @@ class Campaign:
         rules = self.release()
         paced, gap = _paced(rules), rules.get("interval_hours")
         evening = rules.get("evening_only", gap is None)
-        homes, cap = any(map(_is_housing, batch)), self.bottleneck_cap(order)
+        homes, base_cap = any(map(_is_housing, batch)), self.bottleneck_cap(order)
         start, noon = self.frame, []  # noon：当天连续合格读数的（日期, 帧）
         due = start  # 间隔到期的帧
         if gap is not None and "released_at" in self.state:
@@ -726,12 +728,16 @@ class Campaign:
             clock = re.search(r"(\S+)[ T](\d{1,2}):\d{2}", str(seen["game_time"]))
             day, hour = (clock[1], int(clock[2])) if clock else (None, -1)
             lines = _release_lines(rules, seen["population_with_move_in"])
+            tolerance = jam_tolerance.of_order(order)  # 每次现读，市长收回下一次读数就不算
+            tolerated = tolerance and jam_tolerance.cap(tolerance, seen["population_with_move_in"])
+            cap = base_cap if tolerated is None else max(base_cap, tolerated)
             calm = type(seen["bottlenecks"]) is int and seen["bottlenecks"] <= cap and seen["deadlocks"] == 0
             if paced:  # 同一处隔半小时以上两次都堵才算
                 stuck = {place: stuck.get(place, self.frame) for place in seen["slow_places"]}
                 jammed = any(self.frame - since >= 0.5 * FPH - pe.SIM_SLACK_FRAMES for since in stuck.values())
             else:
                 jammed = seen["slow_queues"] != 0
+            jammed = jammed and tolerated is None  # 容许瓶颈时，低流畅长排队一并容许
             busy = [name for name, ok in (
                 ("瓶颈或死锁", calm), ("低速长排队", not jammed),
                 ("行驶车辆", type(seen["driving_vehicles"]) is int and seen["driving_vehicles"] < lines["driving_vehicles_max"]),
@@ -760,7 +766,7 @@ class Campaign:
                     return
             if self.frame - due >= RELEASE_WAIT_H * FPH:
                 raise pe.Halt("RELEASE_WAIT", {"waited_hours": RELEASE_WAIT_H, "not_met": refused, "lines": {
-                    **lines, **({"bottlenecks_max": cap} if paced else {})}, "last": {
+                    **lines, **({"bottlenecks_max": cap} if paced or tolerated is not None else {})}, "last": {
                     k: seen[k] for k in ("game_time", "bottlenecks", "driving_vehicles", "stopped_vehicles", "slow_queues")},
                     "message": "放量条件等到上限仍不满足。先治堵，或请市长改口径后写进批准文件的 zoning_release"})
             self.progress(f"第 {order['phase']} 期：等放量条件（游戏时间 {seen['game_time']}）")
@@ -845,9 +851,10 @@ class Campaign:
     def wait_healthy(self, order: dict[str, Any], revision: int, summary: dict[str, Any]) -> None:
         """体检不放行时每推进 1 游戏小时重采一次。须持本期工单锁。"""
         waited = 0.0
-        while not self.healthy(summary):
+        while not self.healthy(jam_tolerance.narrow(summary, order)):
             if waited >= AUDIT_WAIT_H:
-                raise pe.Halt("AUDIT_BLOCKED", {"waited_hours": waited, "blockers": summary.get("build_blockers"),
+                raise pe.Halt("AUDIT_BLOCKED", {"waited_hours": waited,
+                                                "blockers": jam_tolerance.narrow(summary, order).get("build_blockers"),
                                                 "build_scope": summary.get("build_scope")})
             self.progress(f"第 {order['phase']} 期：体检没放行，推进 1 小时后重采")
             self.watch(order, 1.0)
@@ -886,7 +893,12 @@ class Campaign:
                 # 上一批和等待期间水电污、体检可能变了，放地前重采重检。
                 _, summary = self.recapture(revision)
                 self.check_blind(revision, summary)
-                if not self.healthy(summary):
+                if jam_tolerance.awaits_reading(summary):  # 等到晚上才放地，上一次读数已过期；就地补一份，不回去再等一晚
+                    self.progress(f"第 {order['phase']} 期：体检只差一份可比读数，推进 1 小时后重采")
+                    self.watch(order, 1.0)
+                    _, summary = self.recapture(revision)
+                    self.check_blind(revision, summary)
+                if not self.healthy(jam_tolerance.narrow(summary, order)):
                     self.wait_healthy(order, revision, summary)
                     continue
                 batch, students = self.within_school_seats(order["phase"], batch)
@@ -1001,6 +1013,8 @@ class Campaign:
             if refused := city_plan.check_approval(self.plan, approval, phase):
                 raise pe.Halt(*refused.split(": ", 1))
         self.rules = release_rules(approval.get("zoning_release"))
+        if wrong := jam_tolerance.read(approval)[1]:
+            raise pe.Halt("JAM_TOLERANCE_INVALID", "批准文件的 jam_tolerance：" + "；".join(wrong))
         if not self.raw.is_file():
             raise pe.Halt("SNAPSHOT_STALE", f"没有 {self.raw}；先采集并跑 full 体检")
         snapshot = load_json(str(self.raw))
@@ -1094,8 +1108,9 @@ class Campaign:
         pending = self.state.get("refreshing")
         if self.state["stage"] != "skeleton":
             revision = max(self.state["revision"], revision)
-        elif summary is not None and summary.get("build_allowed") is not True:
-            self.check_red_light(revision, summary)
+        elif summary is not None and self.scoped(summary).get("build_allowed") is not True:
+            if not jam_tolerance.awaits_reading(summary):  # 只差可比读数的，取锁后推进再判
+                self.check_red_light(revision, self.scoped(summary))
         self.state["revision"] = revision
         self.review = {f for phase in self.phases for f in pe._needs_tia_review(self.plan, phase)}
 
@@ -1134,8 +1149,9 @@ class Campaign:
                         self.state["refreshing"] = {"revision": revision, "settle": False}
                         self.save_state()
                         self.check_blind(revision, summary)
-                    if summary.get("build_allowed") is not True:
-                        self.check_red_light(revision, summary)
+                    if (self.scoped(summary).get("build_allowed") is not True
+                            and not jam_tolerance.awaits_reading(summary)):
+                        self.check_red_light(revision, self.scoped(summary))
             if last is not None and self.frame > last and (orders := self.built_orders()):
                 self.check_lines(orders[-1])  # 停工期间游戏走过
             self.sync()
@@ -1143,6 +1159,8 @@ class Campaign:
             self.save_state()
 
         if self.state["stage"] == "skeleton":
+            if summary is not None and jam_tolerance.awaits_reading(summary):
+                snapshot = self.take_reading(snapshot, summary, revision)
             self.skeleton(snapshot, revision)
             revision = self.state["revision"]
         for phase in self.phases:
@@ -1154,6 +1172,43 @@ class Campaign:
                 self.still()
                 self.recapture(revision)
 
+    def scoped(self, summary: dict[str, Any]) -> dict[str, Any]:
+        """靠市长容许条件放行的摘要，本次有没走完的期不在适用范围时按原结论看。"""
+        for phase in self.phases:
+            if phase in self.state.get("done", []):
+                continue
+            narrowed = jam_tolerance.narrow(summary, {"approval": str(self.approval_path), "phase": phase,
+                                                      "proposal_id": self.proposal, "save_id": self.state["save_id"],
+                                                      "synthetic": self.state["synthetic"]})
+            if narrowed is not summary:
+                return narrowed
+        return summary
+
+    def take_reading(self, snapshot: dict[str, Any], summary: dict[str, Any], revision: int) -> dict[str, Any]:
+        """骨架开工前的红灯只差一份可比读数时，推进 1 游戏小时重采再判。
+
+        停工隔得久，旧读数超过 6 小时用不上，原样重跑只会一直停在这里。最多两轮，仍不放行按原规矩停。
+        """
+        left = [no for no in self.phases if no not in self.state.get("done", [])]
+        for _ in range(2):
+            if not (left and jam_tolerance.awaits_reading(summary)):
+                break
+            order = self.compile(left[0], snapshot, revision)
+            self.progress(f"第 {left[0]} 期：体检只差一份可比读数，推进 1 小时后重采")
+            with self.locked(order):
+                self.still()
+                self.watch(order, 1.0)
+            with self.campaign_lock(revision):
+                self.still()
+                snapshot, summary = self.recapture(revision)
+                if summary.get("unobservable_blocking"):  # 停下填表的话，续办时要重新体检
+                    self.state["refreshing"] = {"revision": revision, "settle": False}
+                    self.save_state()
+                self.check_blind(revision, summary)
+        if self.scoped(summary).get("build_allowed") is not True:
+            self.check_red_light(revision, self.scoped(summary))
+        return snapshot
+
     def check_red_light(self, revision: int, summary: dict[str, Any]) -> None:
         """体检有红灯时，须有市长对本版的批准才能开工。"""
         given = self.gap_approval if isinstance(self.gap_approval, dict) else {}
@@ -1161,7 +1216,7 @@ class Campaign:
             raise pe.Halt("AUDIT_BLOCKED", pe._why_blocked(summary))
 
     def check_lines(self, order: dict[str, Any]) -> None:
-        lines = pe._stop_lines(self.plan, order["phase"], pe._written_lines(order))
+        lines = pe._stop_lines(self.plan, order["phase"], pe._written_lines(order), jam_tolerance.of_order(order))
         lines["population_add_max"] = None  # 停工期间的增长不归某一期
         reading = {**pe._city_readings(self.bridge), "frame": self.frame}
         if found := pe._breaches(reading, {}, lines, order.get("bottleneck_streak", [])):

@@ -857,6 +857,14 @@ class ResourceTests(unittest.TestCase):
         self.assertNotIn("DATA_MISSING", codes(self.check(resource_plan(variant="Ore Area Placeholder - Stone"), data)))  # 采石同样不要矿脉
         self.assertIn("DATA_MISSING", codes(self.check(resource_plan(), data)))
 
+    def test_stone_and_livestock_need_no_resource_even_if_the_bridge_says_so(self):
+        data = resource_snapshot()
+        for item in data["specialized_areas"]["placeholders"]:
+            item["requireNaturalResource"] = True
+        barren = ((900, 660), (1100, 660), (1100, 860), (900, 860))
+        self.assertNotIn("RESOURCE_MISSING", codes(self.check(resource_plan(barren, variant="Ore Area Placeholder - Stone"), data)))
+        self.assertIn("RESOURCE_MISSING", codes(self.check(resource_plan(barren), data)))
+
     def test_built_extraction_is_not_rechecked_after_the_resource_is_used_up(self):
         data = resource_snapshot()
         data["resources"]["values"] = [0] * len(data["resources"]["values"])
@@ -1875,6 +1883,18 @@ class RoadPressZoneAndDeadEndTests(unittest.TestCase):
         self.assertEqual(run(plan, onto)[1], [])
         done = self.with_road(self.built(), "Medium Road", (0, 300), (300, 300))   # T 已建成，是现状断头
         self.assertEqual(run(plan, done)[1], [])
+
+    def test_an_arterial_that_waits_phases_for_its_link_is_reported(self):
+        def waits(kind: str, linked: int, data: dict | None = None) -> list:
+            plan = self.plan(nodes={"N": (-600, 0), "A": (0, 0), "B": (600, 0), "C": (600, 300)},
+                             links=(("W", "Large Road", "N", "A"), ("M", kind, "A", "B"), ("T", "Medium Road", "B", "C", {"phase": linked})))
+            plan["phases"] = [{**plan["phases"][0], "no": no} for no in range(1, linked + 1)]
+            return [(w["phase"], w["ids"], [e["connected_phase"] for e in w["ends"]])
+                    for w in self.entries(city_plan.validate(plan, data or self.built()), "ROAD_WAITS_LINK")]
+        self.assertEqual(waits("Large Road", 4), [(1, ["M"], [4])])
+        self.assertEqual(waits("Large Road", 3), [])   # 隔两期就接上
+        self.assertEqual(waits("Medium Road", 4), [])  # 次干路只列在统计里
+        self.assertEqual(waits("Large Road", 4, self.with_road(self.built(), "Medium Road", (600, 0), (600, 300))), [])  # 接续路段已建成
 
 
 class FrozenPhaseTests(unittest.TestCase):

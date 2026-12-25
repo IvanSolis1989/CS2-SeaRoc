@@ -97,6 +97,7 @@ import city_facts  # noqa: E402
 import city_plan  # noqa: E402
 import consultation  # noqa: E402
 import forecast_trends  # noqa: E402
+import jam_tolerance  # noqa: E402
 import record_metrics  # noqa: E402
 import sim_hold  # noqa: E402
 import source_contract as sc  # noqa: E402
@@ -124,7 +125,7 @@ RELEASE_CODES = frozenset({
     # 以下是没建成任何东西就挡下的。体检和批准不放行：
     "AUDIT_BLOCKED", "GAP_FILL_ONLY", "TRAFFIC_FIX_ONLY", "LIFELINES_FIRST", "GAP_FILL_APPROVAL_REQUIRED",
     "TRAFFIC_FIX_APPROVAL_REQUIRED", "TIA_REQUIRED", "TIA_IDENTITY_MISMATCH", "TIA_PLAN_MISMATCH", "TIA_DENIED",
-    "TIA_HOUSING_MISMATCH", "TIA_SITE_MISMATCH",
+    "TIA_HOUSING_MISMATCH", "TIA_SITE_MISMATCH", "JAM_TOLERANCE_INVALID",
     # 预演挡下。NEEDS_APPROVAL 也可能是正式请求被桥整个拒绝（步骤退回待办）；NOT_JOINED 在建成后出现时步骤记 failed，
     # _why_hold 会拦住。
     "ZONING_BUSY", "ZONING_HOUR", "PREVIEW_BLOCKED", "PREVIEW_WARNING", "PREVIEW_UNAVAILABLE", "NEEDS_APPROVAL", "NOT_JOINED", "STOP_OFF_TARGET",
@@ -570,7 +571,8 @@ def _audit_summary(order: dict[str, Any]) -> dict[str, Any]:
         same = False
     if not same or summary.get("audit_scope") != "full":
         raise Halt("AUDIT_MISMATCH", f"没有存档 {order['save_id']}、revision {order['revision']} 的 full 体检摘要")
-    return summary
+    # 工单按分期收窄市长容许条件；连续施工开工核对只给了身份，看全城结论。
+    return jam_tolerance.narrow(summary, order) if "approval" in order else summary
 
 
 def _why_blocked(summary: dict[str, Any]) -> str:
@@ -999,8 +1001,13 @@ def _city_readings(bridge: _Bridge) -> dict[str, Any]:
             "queues": sorted(queues, key=lambda q: -q["vehiclesQueued"])[:10], **_outages(bridge)}
 
 
-def _stop_lines(plan: dict[str, Any], phase: int, written: dict[str, Any] | None) -> dict[str, Any]:
+def _stop_lines(plan: dict[str, Any], phase: int, written: dict[str, Any] | None,
+                jam: dict[str, Any] | None = None) -> dict[str, Any]:
+    """jam 是本期生效的市长容许条件（jam_tolerance.of_order），只影响瓶颈处数。"""
     lines = {**GROWTH_STOP_LINES, **(written or {})}
+    lines.pop(jam_tolerance.FIELD, None)  # 只认批准文件里的
+    if jam:
+        lines[jam_tolerance.FIELD] = jam
     approved = next(p for p in plan["phases"] if p["no"] == phase).get("population_add_max")
     caps = [cap for cap in (approved, lines.get("population_add_max")) if cap is not None]
     lines["population_add_max"] = min(caps) if caps else None
@@ -1051,6 +1058,10 @@ def _breaches(reading: dict[str, Any], base: dict[str, Any], lines: dict[str, An
     if unread:
         return [f"读不到 {'、'.join(unread)}，按未核实处理"]
     found = []
+    if jam := lines.get(jam_tolerance.FIELD):  # 体检容许到几处，停手线就从超过几处起算；人工收紧过的不放宽
+        limit = jam_tolerance.cap(jam, reading.get("population_with_move_in"))
+        if limit is not None and lines["bottlenecks_min"] >= GROWTH_STOP_LINES["bottlenecks_min"]:
+            lines = {**lines, "bottlenecks_min": max(lines["bottlenecks_min"], limit + 1)}
     if cap is not None:
         added = reading["population_with_move_in"] - base["population"]
         if added > 0 and added >= cap * lines["population_ratio"]:
@@ -1647,7 +1658,8 @@ class _Site:
             return False
         targets = set((step.get("joins_to") or [[], []])[i])
         others = [_polyline_of(s) for s in self.steps if s["op_id"] in targets and s is not step]
-        known = len(others) == len(targets)  # 有以前修的或原有的路时，工单里没有它的线形，只看路确实往外延伸
+        # 轨道、管线没有 joins_to；道路要接的是以前修的或原有的路时，工单里没有它的线形。都只看路确实往外延伸。
+        known = bool(targets) and len(others) == len(targets)
         return any(_beyond(road, end, line) for road in same) if not known else any(_leads_to(road, end, line, o) for road in same for o in others)
 
     def _owns(self, step: dict[str, Any], spot: tuple[float, float]) -> bool:
@@ -2279,10 +2291,13 @@ class _Run:
         if type(population) is int and population < ZONE_CHECK_POPULATION:
             return
         code, why = None, ""
+        limit, jam = self.bottlenecks_max, jam_tolerance.of_order(self.order)
+        if jam and (tolerated := jam_tolerance.cap(jam, seen.get("population_with_move_in"))) is not None:
+            limit = max(limit, tolerated)
         first, last = ZONE_CLOSED_HOURS
         if type(seen["bottlenecks"]) is not int or type(seen["deadlocks"]) is not int:
             code, why = "ZONING_BUSY", "读不到瓶颈或死锁，没法核实路况"
-        elif seen["deadlocks"] or seen["bottlenecks"] > self.bottlenecks_max:
+        elif seen["deadlocks"] or seen["bottlenecks"] > limit:
             code, why = "ZONING_BUSY", f"瓶颈 {seen['bottlenecks']} 处、死锁 {seen['deadlocks']} 处，先推进到散了再放地"
         elif "residential" in step["expect"].get("zone", "").lower() and (not hour or first <= int(hour[1]) < last):
             code, why = "ZONING_HOUR", (f"游戏时间 {seen['game_time']}：{first} 点到 {last} 点放住宅，迁入潮会叠上早高峰；"
@@ -2296,7 +2311,7 @@ class _Run:
 
     def check_lines(self) -> None:
         """短暂停时城市在两次停下之间自己走过：每次停下后、动手之前按本期停手线读一次。"""
-        lines = _stop_lines(self.plan, self.order["phase"], _written_lines(self.order))
+        lines = _stop_lines(self.plan, self.order["phase"], _written_lines(self.order), jam_tolerance.of_order(self.order))
         base = self.order.get("growth_base")
         if not base:  # 还没推进过，没有开工人口可比；也不在这里记
             lines["population_add_max"] = None
@@ -3328,7 +3343,7 @@ class _Run:
                           target_frame=frame + int(step["params"]["hours"] * FRAMES_PER_HOUR))
             step["state"] = "sent"
             self.save()
-        lines = _stop_lines(self.plan, self.order["phase"], step.get("stop_lines"))
+        lines = _stop_lines(self.plan, self.order["phase"], step.get("stop_lines"), jam_tolerance.of_order(self.order))
 
         def watch() -> list[str]:
             reading = {**_city_readings(self.bridge), "frame": _game_state(self.bridge, self.order)["simulation"]["frameIndex"]}
@@ -3581,6 +3596,8 @@ def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str, skip: set[
     refused = city_plan.check_approval(plan, approved, order["phase"])
     if refused:
         raise Halt(*refused.split(": ", 1))
+    if wrong := jam_tolerance.read(approved)[1]:  # 写错了不能悄悄当没写
+        raise Halt("JAM_TOLERANCE_INVALID", "批准文件的 jam_tolerance：" + "；".join(wrong))
     try:
         held = consultation.active_holds(plan, order["plan"], order["phase"], approved)
     except (OSError, ValueError) as exc:  # 记录读不懂就不知道该扣什么，不开工
@@ -3714,7 +3731,8 @@ def observe(wo_path: str | Path, lock_token: str, out_path: str | Path, *, hours
             log.update(start_frame=sim["frameIndex"], target_frame=sim["frameIndex"] + int(hours * FRAMES_PER_HOUR))
         _require_restored(_Site(bridge, order), order)
         # 工单里收紧过的停手线对观察同样有效。
-        lines = _stop_lines(city_plan.load_plan(order["plan"]), order["phase"], _written_lines(order, population_add_max))
+        lines = _stop_lines(city_plan.load_plan(order["plan"]), order["phase"], _written_lines(order, population_add_max),
+                            jam_tolerance.of_order(order))
         log["stop_lines"] = lines
 
         def watch() -> list[str]:

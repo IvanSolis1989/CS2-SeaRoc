@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
 """consultation.py — 大规模新期登记批准前，核对对口规划局有没有按自己的分册会诊过。
 
-记录放在方案旁边：<目录>/plans/<proposal_id>.consultation.json。每个局写至少两条依据：分册小节号，加该节里的一句原文。
-脚本到它绑定的分册（docs/agents/REGISTRY.json）那一节里找这句话，找不到就不算查过。每个局还要写 agent_id（派单时返回的编号），
+编过就算会诊过：plan_parts.py merge 在 <proposal_id>.parts/merges.jsonl 里记下哪次派单编了什么。某局在某期有编的内容（方案里还看得到），
+那次派单的角色对得上、又打开过它绑定的分册（docs/agents/REGISTRY.json 的 book），这一期就不用它再交条目。
+没编过、又要请的局才写条目，记录放在方案旁边：<目录>/plans/<proposal_id>.consultation.json。条目里写至少两条依据：分册小节号，加该节里的
+一句原文。脚本到那一节里找这句话，找不到就不算查过。每个局还要写 agent_id（派单时返回的编号），
 脚本到本机的派单记录里核对两件事：派出去的是不是这个角色，它的工具结果里有没有出现过这句原文。
 Claude Code、Codex、OpenCode 的记录都认，编号写法见 agent_runs.py；记录读不出来时报“找不到派单记录”，不放行。
+市长意向书（mayor_brief.py，<proposal_id>.brief.json）里要市长定、而分期要用到的重大事项，当场并进同样的市长事项：
+state“等答复”加 hold 扣住相关项目；市长答了以后按 release 放行或继续扣。没有意向书的方案不受影响。
+合并以后不经 merge 改过的期（主控裁剪、后处理脚本，包括把条目挪到别的期），同样在 changes_since 里写改了什么、请谁复看过。
+分块改过又合并、认不出派单的，不盖掉原来认出的派单，该期也在 changes_since 里写。
+某局编过某期以后，别的局又往这一期并进新内容，不回头再请它：局与局对不对得上由方案审核员核。
+分块里的 mayor（要市长定的事）由 merge 并进记录（"from": "part"），和条件一样核对；分块改版、删掉都不撤销，了结在记录里写。
 会诊改完以后先过方案审核员（review），再过红队（redteam），两份报告都要写 agent_id，阻断项和 P0 清零才行。
 同一份方案陆续加新期，条目和两份报告都按 phases 追加，旧的留着不动。
 
@@ -53,7 +61,8 @@ from _common import dump_json, identity_of, load_json
 
 ROOT = Path(__file__).resolve().parents[1]
 MAJOR_ZONE_HA, MAJOR_ROAD_KM = 20.0, 3.0  # 项目初值，待市长确认
-LARGE_PLAN_HA = 100.0  # 全案分区到这么大算大范围总规（约 2.6 个地块）：city_plan 据此要求写资源用法，这里据此点名产业局
+LARGE_PLAN_HA = 100.0  # 全案分区到这么大算大范围总规（约 2.6 个地块）：city_plan 据此要求写资源用法，这里据此点名旅游局
+MERGE_LOG = "merges.jsonl"  # 在分块目录里，只追加
 MIN_BASIS, MIN_QUOTE = 2, 12  # 每个局至少几条依据；一句原文至少多少字，不计空白和标记
 VERDICTS = ("同意", "有条件同意", "反对")
 # 会诊之后的两道审：记录里的键 → （角色，叫法，必须清零的字段，叫法）
@@ -202,12 +211,13 @@ def needs(plan: dict[str, Any], phases: set[int]) -> tuple[list[str], dict[str, 
     dense = any(zone.get("density") == "high" for zone in zones)
     homes = any("residential" in name.lower() for name in names)
     industry = any("industrial" in name.lower() for name in names)
-    cargo = any(line.get("cargo") for line in items["transit"])
+    estate = any("industrial" not in name.lower() for name in names)  # 工业区是产业局编的，其余归用地局
+    cargo = any(line.get("cargo") for line in items["transit"]) or any(re.search(r"cargo|freight", p, re.I) for p in prefabs)
     port = any(map(PORT.search, [*prefabs, *kinds])) or any(line.get("type") in ("airplane", "ship") for line in items["transit"])
     dezones = items.get("dezones", [])
     cleared = any(d.get("demolish") for d in dezones)  # 退区带拆楼
     dug = bool(items.get("extractions"))
-    # 大范围总规放分区时，资源留不留、压不压要产业局看过。登记批准时没有快照，“图上有资源”只能用规模代理。
+    # 大范围总规的旅游区建在哪里，程序的必查清单不查。资源、机场、海港由 city_plan 按清单报缺，不另请人。
     large = bool(zones) and _zone_ha(plan.get("zones") or []) >= LARGE_PLAN_HA
     settings = items.get("settings", [])
     money = any(s.get("kind") != "policy" for s in settings)
@@ -222,29 +232,29 @@ def needs(plan: dict[str, Any], phases: set[int]) -> tuple[list[str], dict[str, 
         (bool(works), "含现状道路改建或拆除"), (cleared, "含退区拆楼")) if flag]
     roads = bool(items["grids"]) or any(link.get("net") == "road" for link in links)
     utilities = kinds & {"electricity", "water", "sewage", "garbage", "telecom"}
+    # 只请查得出具体问题的：没编过这一期内容的局才要交意见（见 authored），理由就是要它查什么。
     wanted = {agent: why for agent, flag, why in (
         ("road-network-agent", roads or bool(works) or bool(items.get("upgrades")),
          "有新路" if roads else "改建现状道路" if works else "有道路升级"),
-        ("traffic-control-agent", roads or bool(works), "有新路口" if roads else "现状路口有改动"),
+        ("traffic-control-agent", roads or bool(works), "新路口的控制和间距" if roads else "现状路口有改动"),
         ("transit-rail-agent", rail or dropped or any(kind.startswith("bus") for kind in kinds), "有公交或轨道"),
-        ("landuse-housing-agent", bool(zones) or tiles or bool(dezones), "有新分区" if zones else "退区" if dezones else "要买地"),
-        ("utilities-grid-agent", bool(utilities or zones), "有市政设施或新增用量"),
-        ("public-services-agent", homes or bool(kinds & {"education", "healthcare", "deathcare", "post"}), "有新住宅或公共服务设施"),
-        ("economy-fiscal-agent", bool(zones) or money or torn or cleared,
-         "有新增居民、岗位和运营支出" if zones else "改税率、预算或收费" if money else "拆除现状道路" if torn else "拆除现状建筑"),
-        ("industry-resources-agent", industry or dug or large,
-         "有工业" if industry else "有资源开采区" if dug else "大范围总规，资源用地要核对"),
-        ("freight-logistics-agent", industry or port or cargo, "有工业或港口货流"),
-        ("active-parking-agent", homes or rail, "有新住宅或车站接驳"),
-        ("eco-resilience-agent", industry or bool(utilities) or dirty,
-         "有工业或市政污染源、取排水" if industry or utilities else "改污染类政策"),
-        ("public-safety-agent", homes or bool(kinds & {"fire", "police"}), "有新住宅或消防警务设施"),
-        ("urban-design-perf-agent", fast or dense or ha >= MAJOR_ZONE_HA or bool(policies),
-         "影响城市形态" if fast or dense or ha >= MAJOR_ZONE_HA else "改全城政策"),
-        ("tourism-leisure-agent", port or large or any(map(TOURISM.search, prefabs)),
-         "有旅游或客运门户" if port or any(map(TOURISM.search, prefabs)) else "大范围总规，旅游区须写明建在哪里或为什么不建"),
-        ("aviation-maritime-agent", port or large,
-         "有机场、港口或轮渡" if port else "大范围总规，机场、海港须写明建在哪里或为什么不建")) if flag}
+        ("landuse-housing-agent", estate or tiles or bool(dezones), "有新分区" if estate else "退区" if dezones else "要买地"),
+        ("utilities-grid-agent", bool(utilities or zones), "新分区的用电、用水、排污、垃圾够不够" if zones else "有市政设施"),
+        ("public-services-agent", homes or bool(kinds & {"education", "healthcare", "deathcare", "post"}),
+         "新住宅的学位、医疗、殡葬够不够" if homes else "有公共服务设施"),
+        ("economy-fiscal-agent", bool(zones) or money, "新分区的开支和需求撑不撑得住" if zones else "改税率、预算或收费"),
+        ("industry-resources-agent", industry or dug, "有工业" if industry else "有资源开采区"),
+        ("freight-logistics-agent", industry or cargo, "货车出口和货运站场接驳"),
+        ("active-parking-agent", rail or dense and homes, "车站步行接驳和换乘停车" if rail else "高密住宅停车"),
+        ("eco-resilience-agent", industry or bool(utilities - {"telecom"}) or dirty,
+         "污染源和取排水对住宅、水源的影响" if industry or utilities - {"telecom"} else "改污染类政策"),
+        ("public-safety-agent", homes or bool(kinds & {"fire", "police"}),
+         "新住宅的消防、警务覆盖" if homes else "有消防警务设施"),
+        ("urban-design-perf-agent", fast or dense or bool(policies),
+         "快速路、高密区对天际线和滨水的影响" if fast or dense else "改全城政策"),
+        ("tourism-leisure-agent", large or any(map(TOURISM.search, prefabs)),
+         "有旅游设施" if any(map(TOURISM.search, prefabs)) else "大范围总规，旅游区须写明建在哪里或为什么不建"),
+        ("aviation-maritime-agent", port, "有机场、港口或轮渡")) if flag}
     return major, wanted
 
 
@@ -265,6 +275,109 @@ def _sections(book: Path) -> Callable[[str], str | None]:
                 return _plain("\n".join(line for line in lines[start:stop] if not re.match(r"#{1,6}\s", line)))
         return None
     return pick
+
+
+def merge_log(plan: dict[str, Any], plan_path: str | Path) -> list[dict[str, Any]]:
+    """plan_parts.py merge 按局追加的记录，早的在前。"""
+    file = Path(plan_path).resolve().parent / f"{plan.get('proposal_id')}.parts" / MERGE_LOG
+    if not file.is_file():
+        return []
+    return [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def authored(plan: dict[str, Any], rows: list[dict[str, Any]],
+             kept: set[tuple[str, int]] | None = None) -> dict[str, dict[int, str]]:
+    """{局: {期: 派单编号}}：只算现在方案里还看得到的改动；同一局同一期认最后一次认出派单的。节点算到用它的线上。
+
+    后来又合并、认不出派单的行不盖掉前面认出的；这样沿用的（局, 期）记进 kept。
+    """
+    present: dict[str, set[int]] = {}
+    for items in plan.values():
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict) and "id" in item:
+                present[item["id"]] = {item["phase"]} if type(item.get("phase")) is int else set()
+    for link in plan.get("links") or []:
+        for end in ("from", "to"):
+            if link.get(end) in present:
+                present[link[end]].add(link["phase"])
+    out: dict[str, dict[int, str]] = {}
+    for row in rows:
+        phases = {no for item in row.get("set") or [] for no in present.get(item, ())}
+        phases |= {no for item, was in (row.get("removed") or {}).items() if item not in present for no in was}
+        mine, agent_id = out.setdefault(row["agent"], {}), str(row.get("agent_id") or "")
+        for no in phases:
+            carried = not agent_id and bool(mine.get(no))
+            if not carried:
+                mine[no] = agent_id
+            if kept is not None:
+                (kept.add if carried else kept.discard)((row["agent"], no))
+    return out
+
+
+def _drifted(plan: dict[str, Any], rows: list[dict[str, Any]], no: int) -> bool:
+    """这一期在合并以后（或两次合并之间）是不是不经 merge 改过。合并没写过、里面也没有合并进来的条目的期不算。"""
+    seen: set[str] = set()
+    last, gap = None, False
+    for row in rows:
+        if digests := (row.get("phase_sha256") or {}).get(str(no)):
+            before, last = digests
+            gap = gap or bool(seen) and before not in seen
+            seen |= {before, last}
+    if last is None:  # 合并没写过这一期，里面却有合并进来的条目：是后来挪进来的
+        return any(no in phases for phases in authored(plan, rows).values())
+    return gap or last != phase_digest(plan, no)
+
+
+def _read_book(shown: agent_runs.Calls, book: Path) -> bool:
+    """打开过分册：点名这本分册的调用里，看到过它第 1 节起至少两行正文。开头说明和第 0 节核心思想不算，只翻开头几行不算打开。"""
+    text = book.read_text(encoding="utf-8").splitlines()
+    start = next((n for n, line in enumerate(text) if re.match(r"#{2,5}\s*[1-9]", line)), len(text))
+    lines = {line for raw in text[start:] if not re.match(r"#{1,6}\s", raw) and len(line := _plain(raw)) >= MIN_QUOTE}
+    seen: set[str] = set()
+    for asked, text in shown:
+        if book.name in asked:
+            asked, text = _plain(asked), _plain(text)
+            seen |= {line for line in lines if line in text and line not in asked}
+    return len(seen) >= MIN_BASIS
+
+
+def _credit(plan: dict[str, Any], plan_path: str | Path, phases: set[int], root: Path,
+            home: Path | None) -> tuple[dict[str, set[int]], dict[str, dict[int, str]]]:
+    """（{局: 编过且核对通过的期}，{局: {期: 为什么编过也不算}}）。"""
+    found = authored(plan, merge_log(plan, plan_path))
+    done: dict[str, set[int]] = {}
+    failed: dict[str, dict[int, str]] = {}
+    if not found:
+        return done, failed
+    books = {name: agent["book"] for name, agent in load_json(str(root / "docs" / "agents" / "REGISTRY.json"))["agents"].items()}
+    verdicts: dict[tuple[str, str], str] = {}
+    for agent, by_phase in found.items():
+        for no, agent_id in by_phase.items():
+            if no not in phases or agent not in books:
+                continue
+            if (agent, agent_id) not in verdicts:
+                run = agent_runs.read(agent_id, home) if agent_id else None
+                verdicts[agent, agent_id] = (
+                    "合并记录里认不出派单" if not agent_id else f"找不到派单记录 {agent_id}" if run is None else
+                    f"派单 {agent_id} 实际派的是 {run[0]}" if run[0] != agent else
+                    "" if _read_book(run[1], root / "docs" / "manual" / books[agent]) else
+                    f"派单 {agent_id} 没打开过它的分册 {books[agent]}")
+            if why := verdicts[agent, agent_id]:
+                failed.setdefault(agent, {})[no] = why
+            else:
+                done.setdefault(agent, set()).add(no)
+    return done, failed
+
+
+def _opinion(entry: Any) -> bool:
+    """是会诊意见，不是分块并进来的市长事项。"""
+    return isinstance(entry, dict) and entry.get("from") != "part"
+
+
+def _blank(entry: dict[str, Any]) -> bool:
+    """template 生成后没人填过的空条目。"""
+    return not (entry.get("agent_id") or entry.get("verdict") or entry.get("conditions")
+                or any(_text(b.get("quote")) for b in entry.get("basis") or [] if isinstance(b, dict)))
 
 
 def _text(value: Any) -> bool:
@@ -466,6 +579,8 @@ def _mayor_items(plan: dict[str, Any], record: dict[str, Any]) -> list[tuple[str
             split = isinstance(condition, dict) and "parts" in condition
             out += [(agent, item, phases or every, flagged, label + (f"第 {k} 项" if split else ""))
                     for k, (item, flagged) in enumerate(_split(condition, wrong), 1)]
+    for item in _as_list(record.get("brief")):  # 意向书里的重大事项，_with_brief 并进来的
+        out.append(("意向书", item, _phase_list(item.get("phases")), False, "意向书"))
     for item in _as_list(record.get("setbacks")):
         phases = _phase_list(item.get("phases")) if isinstance(item, dict) else []
         if phases:  # 退界条目即使删了 nearest_m 也认得出是退界，不许代办
@@ -475,15 +590,33 @@ def _mayor_items(plan: dict[str, Any], record: dict[str, Any]) -> list[tuple[str
     return out
 
 
+def _with_brief(plan: dict[str, Any], plan_path: str | Path, record: dict[str, Any] | None = None,
+                snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
+    """记录（不给就读文件）加上意向书里的重大事项。只用来读，不写回记录。"""
+    if record is None:
+        file = record_path(plan, plan_path)
+        record = load_json(str(file)) if file.is_file() else {}
+    if not Path(plan_path).resolve().with_name(f"{plan.get('proposal_id')}.brief.json").is_file():
+        return record
+    import mayor_brief  # 放在这里：mayor_brief 也要用本模块
+    return {**record, "brief": mayor_brief.open_items(plan, plan_path, snapshot)}
+
+
 def _short(agent: str, item: dict[str, Any]) -> str:
     ask, text = str(item.get("ask") or "").strip(), str(item.get("text") or "").strip()
     return f"{BUREAUS.get(agent, agent or '退界')}：{ask or (text if len(text) <= 60 else text[:59] + '…')}"
 
 
-def _holds(plan: dict[str, Any], record: dict[str, Any], folder: Path, phase: int | None = None) -> tuple[dict[str, str], set[str]]:
-    """（还扣着的编号 → 等市长定什么, 已经放行的编号）。phase 那一期相关的 hold 认不出就报错，别让它悄悄落空。"""
+def _holds(plan: dict[str, Any], record: dict[str, Any], folder: Path,
+           phase: int | None = None) -> tuple[dict[str, str], set[str], dict[str, set[str]]]:
+    """（还扣着的编号 → 等市长定什么, 会诊放行的编号, 意向书各话题放行的编号）。
+    phase 那一期相关的 hold 认不出就报错，别让它悄悄落空。
+    意向书的话题各算各的：一项被几个话题扣住时理由全部保留，放行一个不带走别的。
+    """
     held: dict[str, str] = {}
     released: set[str] = set()
+    briefed: dict[str, set[str]] = {}
+    asked: dict[str, list[str]] = {}  # 意向书扣着的编号 → 理由
     for agent, item, phases, _, _ in _mayor_items(plan, record):
         if "hold" not in item:
             continue
@@ -491,20 +624,36 @@ def _holds(plan: dict[str, Any], record: dict[str, Any], folder: Path, phase: in
         if bad and phase in phases:
             raise ValueError(f"HOLD_INVALID: 会诊记录的 hold 认不出 {'、'.join(bad)}（{_short(agent, item)}）")
         if _released(item, plan, folder):
-            released |= ids
+            if agent == "意向书":
+                briefed.setdefault(str(item.get("ask")).split("：")[0], set()).update(ids)
+            else:
+                released |= ids
+        elif agent == "意向书":
+            for one in sorted(ids):
+                asked.setdefault(one, []).append(_short(agent, item))
         else:
             held.update(dict.fromkeys(sorted(ids), _short(agent, item)))
-    return held, released
+    for one, reasons in asked.items():
+        held[one] = "；".join([held[one], *reasons] if one in held else reasons)
+    return held, released, briefed
 
 
-def _kept(plan: dict[str, Any], plan_path: str | Path, approval: dict[str, Any], phase: int | None = None) -> dict[str, str]:
+def _discharged(item: str, why: str, released: set[str], briefed: dict[str, set[str]]) -> bool:
+    """批准文件记过的扣留现在算不算放行：理由里提到的意向书话题要逐个放行，会诊的理由要会诊放行。"""
+    topics = re.findall(r"意向书：([^：；]+)", why)
+    other = not why.startswith("意向书：")  # 会诊的理由排在意向书的前面
+    return all(item in briefed.get(topic, ()) for topic in topics) and (not other or item in released)
+
+
+def _kept(plan: dict[str, Any], plan_path: str | Path, approval: dict[str, Any], phase: int | None = None,
+          snapshot: dict[str, Any] | None = None) -> dict[str, str]:
     """记录里扣着的，加批准文件历次记过、方案里还在、又没有放行的。"""
     file = record_path(plan, plan_path)
-    held, released = _holds(plan, load_json(str(file)) if file.is_file() else {}, file.parent, phase)
+    held, released, briefed = _holds(plan, _with_brief(plan, plan_path, snapshot=snapshot), file.parent, phase)
     known = {item.get("id") for key in HOLD_KINDS for item in plan.get(key) or []}
     for one in approval.get("records") or []:
         for item, why in (one.get("mayor_hold") or {}).items():
-            if item in known and item not in released:
+            if item in known and not _discharged(item, str(why), released, briefed):
                 held.setdefault(item, why)
     return held
 
@@ -512,7 +661,7 @@ def _kept(plan: dict[str, Any], plan_path: str | Path, approval: dict[str, Any],
 def _dropped(plan: dict[str, Any], plan_path: str | Path) -> list[tuple[int, str]]:
     """批准文件记过扣着、记录里已没有 hold 点名、也没放行的：（分期, 说明）。施工仍扣着，不能无声。"""
     file = record_path(plan, plan_path)
-    held, _ = _holds(plan, load_json(str(file)) if file.is_file() else {}, file.parent)
+    held = _holds(plan, _with_brief(plan, plan_path), file.parent)[0]
     missing = {item: why for item, why in _kept(plan, plan_path, approval_of(plan, plan_path)).items() if item not in held}
     named = _spread(plan, held) if missing else {}  # 连带扣住也算点到了；展开一次要几秒，用得着才算
     lost: dict[str, list[str]] = {}
@@ -532,9 +681,10 @@ def active_holds(plan: dict[str, Any], plan_path: str | Path, phase: int, approv
     return _spread(plan, _kept(plan, plan_path, approval, phase))
 
 
-def registered_holds(plan: dict[str, Any], plan_path: str | Path) -> dict[str, str]:
+def registered_holds(plan: dict[str, Any], plan_path: str | Path,
+                     snapshot: dict[str, Any] | None = None) -> dict[str, str]:
     """登记批准时写进批准文件的扣留项，连同以前记过还没放行的：以后改记录文字或删掉 hold 都不放行。"""
-    return _kept(plan, plan_path, approval_of(plan, plan_path))
+    return _kept(plan, plan_path, approval_of(plan, plan_path), snapshot=snapshot)
 
 
 def _until(item: dict[str, Any]) -> list[Any]:
@@ -633,7 +783,7 @@ def _span(phases: list[int]) -> str:
 def answered(plan: dict[str, Any], plan_path: str | Path, phases: Any) -> list[str]:
     """本次登记里按市长已经答复放行的项，带原话和日期，让市长看得到。"""
     file = record_path(plan, plan_path)
-    record = load_json(str(file)) if file.is_file() else {}
+    record = _with_brief(plan, plan_path)
     return [f"{_span(list(set(covered) & set(phases)))} {_short(agent, item)}｜市长原话「{item['quote']}」"
             f"（{item['date']}{'，按委托代办' if 'delegation' in item else ''}）"
             for agent, item, covered, _, _ in _mayor_items(plan, record)
@@ -650,7 +800,7 @@ def pending(plan: dict[str, Any], plan_path: str | Path, phases: Any = (), snaps
     """给市长看的清单，一事一行：没答复的、市长没同意还扣着的、主控认定不用问要核的、还没登记各期的退界。"""
     import city_plan
     file = record_path(plan, plan_path)
-    record = load_json(str(file)) if file.is_file() else {}
+    record = _with_brief(plan, plan_path, snapshot=snapshot)
     approved = approved_numbers(plan, plan_path)
     rows: list[tuple[int, str]] = _dropped(plan, plan_path)
     old = 0
@@ -692,6 +842,9 @@ def pending(plan: dict[str, Any], plan_path: str | Path, phases: Any = (), snaps
         if no in wanted and no not in asked:
             rows.append((no, f"第{no}期 退界：{_setback_ask(pairs)}｜扣着：无｜不定：这一期登记不了"))
     lines = [line for _, line in sorted(rows, key=lambda row: row[0])]
+    if Path(plan_path).resolve().with_name(f"{plan.get('proposal_id')}.brief.json").is_file():
+        import mayor_brief
+        lines += [f"意向书：{note}" for note in mayor_brief.reminders(plan, plan_path, snapshot)]
     if old:
         lines.append(f"另有 {old} 项旧记录提到市长、没写 state，分期都已登记：不追溯")
     return lines
@@ -731,6 +884,11 @@ def _check_entry(entry: dict[str, Any], book: str, root: Path, home: Path | None
         problems.append(f"{agent}：没有写结论（{'、'.join(VERDICTS)}）")
     if not _written(entry.get("card"), root, "logs/plans"):
         problems.append(f"{agent}：logs/plans/ 下没有这份提案卡：{entry.get('card') or '（空）'}")
+    return problems + _condition_problems(entry)
+
+
+def _condition_problems(entry: dict[str, Any]) -> list[str]:
+    agent, problems = entry["agent"], []
     conditions = entry.get("conditions") or []
     if entry.get("verdict") in VERDICTS[1:] and not conditions:
         problems.append(f"{agent}：结论是{entry['verdict']}，却没有列出条件或反对的理由")
@@ -752,7 +910,7 @@ def _check_entry(entry: dict[str, Any], book: str, root: Path, home: Path | None
 def check(plan: dict[str, Any], phases: list[int], plan_path: str | Path, root: Path = ROOT,
           base: dict[str, Any] | None = None, home: Path | None = None,
           snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
-    """返回 {required, major, agents, problems, mayor_problems, …}。problems 为空才算过；不是大规模的 required 为 False。
+    """返回 {required, major, agents, authored, problems, mayor_problems, …}。problems 为空才算过；不是大规模的 required 为 False。
 
     mayor_problems 是其中市长事项的那部分：不分大小期、不分局都查，免会诊也不免。
     """
@@ -770,7 +928,7 @@ def check(plan: dict[str, Any], phases: list[int], plan_path: str | Path, root: 
     for no, rows in setbacks.items():
         mayor += _setback_problems(plan, no, rows, record or {}, plan_path)
     approved = approved_numbers(plan, plan_path)
-    for agent, item, covered, flagged, label in _mayor_items(plan, record or {}):
+    for agent, item, covered, flagged, label in _mayor_items(plan, _with_brief(plan, plan_path, record or {}, snapshot)):
         due = set(_until(item)) if item.get("state") == "未到时候" else set()
         if fresh and due and (due & fresh or due <= approved):  # 点名的期在本次登记里，或早就登记过了
             mayor.append(f"{_short(agent, item)}：原来写到第 {'、'.join(sorted(map(str, due)))} 期再问，现在到了，改成已答复，或等答复加 hold")
@@ -788,23 +946,42 @@ def check(plan: dict[str, Any], phases: list[int], plan_path: str | Path, root: 
     if record.get("proposal_id") != plan.get("proposal_id"):
         problems.append("会诊记录不是这份方案的")
     books = {name: agent["book"] for name, agent in load_json(str(root / "docs" / "agents" / "REGISTRY.json"))["agents"].items()}
-    entries = [e for e in record.get("entries") or [] if isinstance(e, dict) and e.get("agent") in books]
+    entries = [e for e in record.get("entries") or [] if _opinion(e) and e.get("agent") in books]
+    done, failed = _credit(plan, plan_path, fresh, root, home)
+    out["authored"] = {agent: sorted(done[agent]) for agent in sorted(done)}
     for agent in wanted:
         # 每一期只问跟它有关的局，不拿住宅期去问工业局；以前各期的条目不重查。
         due = {no for no in fresh if agent in needs(plan, {no})[1]} or fresh
-        latest = {no: e for e in entries if e["agent"] == agent for no in due & set(_phase_list(e.get("phases")))}  # 重新会诊过就看后一条
+        wrote, unread = due & done.get(agent, set()), failed.get(agent, {})
+        for entry in entries:  # 编过的期不用条目；写了意见、提了条件的照样要有处理
+            covered = due & set(_phase_list(entry.get("phases")))
+            if entry["agent"] == agent and covered and covered <= wrote and not _blank(entry):
+                problems += _condition_problems(entry)
+        due -= wrote
+        latest = {no: e for e in entries if e["agent"] == agent and not (unread and _blank(e))
+                  for no in due & set(_phase_list(e.get("phases")))}  # 重新会诊过就看后一条
         mine = [e for e in entries if any(e is kept for kept in latest.values())]
         missed = due - set(latest)
-        if missed:
-            problems.append(f"{agent} 没有会诊第 {'、'.join(map(str, sorted(missed)))} 期（{wanted[agent]}）")
+        for why in sorted({unread[no] for no in missed if no in unread}):
+            nos = "、".join(str(no) for no in sorted(missed) if unread.get(no) == why)
+            problems.append(f"{agent} 编过第 {nos} 期，但{why}：给它补一条会诊条目（agent_id 加 {MIN_BASIS} 条分册原文依据）")
+        if missed - set(unread):
+            problems.append(f"{agent} 没有会诊第 {'、'.join(map(str, sorted(missed - set(unread))))} 期（{wanted[agent]}）")
         for entry in mine:
             problems += _check_entry(entry, books[agent], root, home)
     seen, changed = record.get("phase_sha256") or {}, record.get("changes_since") or {}
+    rows = merge_log(plan, plan_path)
+    carried: set[tuple[str, int]] = set()
+    authored(plan, rows, carried)
     for no in sorted(fresh):
         if not seen.get(str(no)):
             problems.append(f"第 {no} 期没有记会诊时的内容指纹；用 consultation.py template 补")
         elif seen[str(no)] != phase_digest(plan, no) and not _text(changed.get(str(no))):
             problems.append(f"第 {no} 期会诊以后改过，changes_since 里没有写改了什么、请谁复看过")
+        elif not _text(changed.get(str(no))) and _drifted(plan, rows, no):
+            problems.append(f"第 {no} 期合并以后不经 merge 改过，changes_since 里没有写改了什么、请谁复看过")
+        elif not _text(changed.get(str(no))) and (who := sorted(agent for agent, n in carried if n == no)):
+            problems.append(f"第 {no} 期 {'、'.join(who)} 的分块改过又合并、认不出派单，changes_since 里没有写改了什么、请谁复看过")
     for key, (role, name, count, what) in CHECKS.items():
         reports = [r for r in record.get(key) or [] if isinstance(r, dict) and fresh & set(r.get("phases") or [])]
         missed = fresh - {no for r in reports for no in r["phases"]}
@@ -831,7 +1008,7 @@ def record_path(plan: dict[str, Any], plan_path: str | Path) -> Path:
 
 
 def template(plan: dict[str, Any], phases: list[int], plan_path: str | Path, base: dict[str, Any] | None = None,
-             snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
+             snapshot: dict[str, Any] | None = None, root: Path = ROOT, home: Path | None = None) -> dict[str, Any]:
     """补全记录：缺的局和缺的退界条目加空条目，缺的指纹填上。已经填过的一律不动，方案改过也不刷新指纹。"""
     import city_plan
     fresh = fresh_phases(plan, phases, plan_path, base)
@@ -842,8 +1019,10 @@ def template(plan: dict[str, Any], phases: list[int], plan_path: str | Path, bas
     for no in fresh:
         seen.setdefault(str(no), phase_digest(plan, no))
     entries = record.setdefault("entries", [])
+    done, _ = _credit(plan, plan_path, set(fresh), root, home)
     for agent, why in needs(plan, set(fresh))[1].items():
-        covered = {no for e in entries if e.get("agent") == agent for no in e.get("phases") or []}
+        covered = {no for e in entries if _opinion(e) and e.get("agent") == agent for no in e.get("phases") or []}
+        covered |= done.get(agent, set())
         due = [no for no in fresh if agent in needs(plan, {no})[1] and no not in covered]
         if due:
             entries.append({"agent": agent, "agent_id": "", "why": why, "phases": due, "basis": [{"section": "", "quote": ""} for _ in range(MIN_BASIS)],

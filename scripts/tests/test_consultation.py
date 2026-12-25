@@ -98,7 +98,7 @@ class ConsultationTests(unittest.TestCase):
     def write(self, **changes) -> dict:
         """两期都合格的一份记录，再按 changes 改。"""
         basis = [{"section": "3.1", "quote": "次干路灯控路口相隔 150 m 以上"}, {"section": "§3", "quote": "主干路用直线和弧线，不留折角"}]
-        record = cs.template(self.plan, [1, 2], self.plan_path)
+        record = cs.template(self.plan, [1, 2], self.plan_path, root=self.root, home=self.root / "home")
         for entry in record["entries"]:
             entry.update(basis=copy.deepcopy(basis), verdict="同意", card="logs/plans/card.md", agent_id=entry["agent"])
         record["redteam"] = [{"phases": [1, 2], "agent_id": "redteam-auditor", "report": "logs/plans/card.md", "p0": 0, "p1": 0, "notes": ""}]
@@ -120,7 +120,8 @@ class ConsultationTests(unittest.TestCase):
         small = {**self.plan, "zones": [homes]}
         self.assertNotIn("industry-resources-agent", cs.needs(small, {2})[1])
         large = {**small, "zones": [homes, {**homes, "id": "H1", "phase": 1, "rect": [0, 0, 800, 1000]}]}
-        self.assertIn("industry-resources-agent", cs.needs(large, {2})[1])
+        self.assertNotIn("industry-resources-agent", cs.needs(large, {2})[1])  # 资源用地由 validate 的清单报缺
+        self.assertIn("tourism-leisure-agent", cs.needs(large, {2})[1])  # 旅游区清单不查，仍请
 
     def test_settings_removals_and_tiles_call_in_their_owners(self):
         extra = {"settings": [{"id": "S1", "phase": 2, "kind": "tax", "key": "Office", "value": 9},
@@ -143,8 +144,7 @@ class ConsultationTests(unittest.TestCase):
         self.assertEqual(cs.phase_digest(plan, 1), cs.phase_digest(bare, 1))
         self.assertNotEqual(cs.phase_digest(plan, 2), cs.phase_digest(bare, 2))
         major, wanted = cs.needs(plan, {2})
-        self.assertEqual((major, sorted(wanted)), (["含现状道路改建或拆除"], [
-            "economy-fiscal-agent", "road-network-agent", "traffic-control-agent"]))
+        self.assertEqual((major, sorted(wanted)), (["含现状道路改建或拆除"], ["road-network-agent", "traffic-control-agent"]))
         upgrade = {"id": "UP1", "phase": 2, "upgrades": ["trees"], "links": ["L1"]}
         self.assertEqual(cs.needs({**bare, "upgrades": [upgrade]}, {2}), ([], {"road-network-agent": "有道路升级"}))
 
@@ -163,7 +163,7 @@ class ConsultationTests(unittest.TestCase):
         self.assertEqual(cs.needs(plan, {2}), ([], {"landuse-housing-agent": "退区"}))
         dezone["demolish"] = [{"prefab": "X", "at": [8, 8]}]
         major, wanted = cs.needs(plan, {2})
-        self.assertEqual((major, sorted(wanted)), (["含退区拆楼"], ["economy-fiscal-agent", "landuse-housing-agent"]))
+        self.assertEqual((major, sorted(wanted)), (["含退区拆楼"], ["landuse-housing-agent"]))
 
     def test_removing_a_rail_line_counts_as_major(self):
         bare = {**self.plan, "zones": [], "links": [], "grids": [], "facilities": [], "transit": []}
@@ -251,6 +251,89 @@ class ConsultationTests(unittest.TestCase):
         for entries, count in (([*record["entries"]], 1), ([*record["entries"], good], 0)):
             path.write_text(json.dumps({**record, "entries": entries}, ensure_ascii=False), encoding="utf-8")
             self.assertEqual(len(self.problems()) > 0, bool(count), self.problems())
+
+    def merged(self, agent: str, ids: list[str], agent_id: str | None = None, removed: dict | None = None,
+               phases: tuple[int, ...] = (1, 2)) -> None:
+        """plan_parts.py merge 记下的一行。"""
+        log = self.plan_path.parent / "p.parts" / cs.MERGE_LOG
+        log.parent.mkdir(exist_ok=True)
+        digests = {str(no): [cs.phase_digest(self.plan, no)] * 2 for no in phases}
+        row = {"agent": agent, "agent_id": agent if agent_id is None else agent_id, "set": ids, "removed": removed or {},
+               "phase_sha256": digests}
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def test_authoring_counts_as_consultation_only_after_the_book_was_opened(self):
+        road, industry = "road-network-agent", "industry-resources-agent"
+        self.merged(road, ["L"])
+        self.merged(industry, ["Z"])
+        record = self.write()
+        self.assertFalse({road, industry} & {entry["agent"] for entry in record["entries"]})
+        self.assertEqual(self.problems(), [])
+        self.assertEqual(cs.check(self.plan, [1, 2], self.plan_path, self.root, home=self.root / "home")["authored"],
+                         {industry: [2], road: [1]})
+
+        # 派单没打开分册、只把分册名打印出来、派错角色、认不出派单：都要报出来，空条目不顶数。
+        for label, change in (("没打开过它的分册", {"text": "别的文字", "asked": {"file_path": "logs/notes.md"}}),
+                              ("没打开过它的分册", {"raw": f"{self.books[road]}\n", "asked": {"command": f"echo {self.books[road]}"}}),
+                              ("实际派的是", {"kind": industry})):
+            with self.subTest(label=label, change=change):
+                self.dispatch(road, **{"kind": road, **change})
+                [problem] = self.problems()
+                self.assertIn(f"{road} 编过第 1 期", problem)
+                self.assertIn(label, problem)
+        self.dispatch(road, road)
+        self.assertEqual(self.problems(), [])  # 原派单补读以后自动认
+        # 认出过派单的，后来裁剪再合并认不出：不盖掉原来的，只要在 changes_since 里说明。
+        self.merged(road, ["L"], agent_id="")
+        [problem] = self.problems()
+        self.assertIn("第 1 期 road-network-agent 的分块改过又合并、认不出派单", problem)
+        record["changes_since"] = {"1": "主控裁剪了分块，路网局复看过"}
+        cs.record_path(self.plan, self.plan_path).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(self.problems(), [])
+        record["changes_since"] = {}
+        cs.record_path(self.plan, self.plan_path).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        self.merged(road, ["L"])  # 又认出派单了，不用再说明
+        self.assertEqual(self.problems(), [])
+        # 从来没认出过派单的照旧不算，只给一个办法。
+        rows = [{"agent": road, "agent_id": "", "set": ["L"]}]
+        self.assertEqual(cs.authored(self.plan, rows), {road: {1: ""}})
+
+        # 合并以后被别的办法改过：仍算编过，在 changes_since 里说明即可。
+        self.plan["links"][0]["prefab"] = "Medium Road"
+        cs.record_path(self.plan, self.plan_path).unlink()
+        record = self.write()
+        [problem] = self.problems()
+        self.assertIn("第 1 期合并以后不经 merge 改过", problem)
+        record["changes_since"] = {"1": "主控改了路型，路网局复看过"}
+        cs.record_path(self.plan, self.plan_path).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(self.problems(), [])
+
+        # 它编的东西整期都不在方案里了，就不算编过。
+        self.plan["links"][0]["id"] = "OTHER"
+        self.assertIn(f"{road} 没有会诊第 1 期（有新路）", self.problems())
+
+    def test_an_item_moved_into_a_phase_after_the_merge_needs_a_note(self):
+        self.merged("road-network-agent", ["L"], phases=(1,))
+        self.plan["links"][0]["phase"] = 2
+        self.write()
+        self.assertTrue([p for p in self.problems() if "第 2 期合并以后不经 merge 改过" in p], self.problems())
+
+    def test_opening_only_the_start_of_a_book_does_not_count(self):
+        book = self.root / "book.md"
+        lines = ["# 册", "> 开头说明：这一行在任何小节之前。", "## 0. 核心思想", "第零节的第一句概念话，够十二个字。",
+                 "第零节的第二句概念话，够十二个字。", "## 1. 实际机制", "第一节的第一条正文，够十二个字了。", "第一节的第二条正文，够十二个字了。"]
+        book.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        for shown, counted in ((lines[:5], False), (lines, True), (lines[5:], True)):
+            self.assertEqual(cs._read_book([("book.md", "\n".join(shown))], book), counted, shown)
+
+    def test_a_removal_counts_until_the_item_is_back(self):
+        rows = [{"agent": "road-network-agent", "agent_id": "a", "set": [], "removed": {"GONE": [2]}}]
+        self.assertEqual(cs.authored(self.plan, rows), {"road-network-agent": {2: "a"}})
+        self.plan["links"].append({**self.plan["links"][0], "id": "GONE", "phase": 2})
+        self.assertEqual(cs.authored(self.plan, rows), {"road-network-agent": {}})
+        moved = [{"agent": "road-network-agent", "agent_id": "b", "set": ["A"]}]  # 节点算到用它的线上
+        self.assertEqual(cs.authored(self.plan, moved), {"road-network-agent": {1: "b", 2: "b"}})
 
     def test_approve_refuses_a_large_phase_without_consultation(self):
         def approve(*extra):
@@ -344,13 +427,14 @@ class ConsultationTests(unittest.TestCase):
             self.assertIn("第 2 期要会诊", text)
             self.assertEqual(approve([1, 3])[0], 0)  # 改版后没动过的分期仍算批过
 
-    def test_node_order_is_not_content_and_a_large_plan_asks_tourism_and_aviation(self):
+    def test_node_order_is_not_content_and_a_large_plan_asks_tourism(self):
         swapped = {**self.plan, "nodes": list(reversed(self.plan["nodes"]))}
         self.assertEqual(cs.phase_digest(swapped, 1), cs.phase_digest(self.plan, 1))
-        both = {"tourism-leisure-agent", "aviation-maritime-agent"}
-        self.assertFalse(both & set(cs.needs(self.plan, {2})[1]))
+        self.assertNotIn("tourism-leisure-agent", cs.needs(self.plan, {2})[1])
         self.plan["zones"].append({"id": "Big", "phase": 2, "zone": "Commercial Low", "density": "low", "rect": [0, 700, 1000, 1700]})
-        self.assertLessEqual(both, set(cs.needs(self.plan, {2})[1]))
+        wanted = cs.needs(self.plan, {2})[1]
+        self.assertIn("tourism-leisure-agent", wanted)
+        self.assertNotIn("aviation-maritime-agent", wanted)  # 机场、海港建不建由 validate 的清单报缺
 
     def test_metro_counts_as_rail_without_reopening_approved_phases(self):
         self.plan.update(links=[], zones=[{"id": "Z", "phase": 2, "zone": "Commercial Low", "density": "low", "rect": [0, 0, 300, 300]}],

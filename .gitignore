@@ -53,6 +53,7 @@ obj/
 *.bak-sync-*
 opencode.jsonc.bak-*
 .claude/settings.local.json
+.opencode/opencode.jsonc
 .codex/*
 !.codex/agents/
 !.codex/hooks.json

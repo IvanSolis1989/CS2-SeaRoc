@@ -10,6 +10,7 @@
   --profile 体检套餐（full / traffic / economy / utility / probe）
   --manual-check-abnormal METRIC 人已看过面板、结论是异常的盲区指标（可重复）：不再算未确认，但仍拦正常施工
   --manual-check-file 逐项结论表（JSON），每条含指标、结论、依据、核对人、revision、是否代核
+  --approval 批准文件：读它的 jam_tolerance（市长容许的堵点）；不给就看 logs/plans（演练 logs/demo/plans）
   --manual-check-template 从 --out 指向的本轮体检结果生成待填核对表（结论一律“未核”），不做体检；目标表里已有结论时不覆盖
   --mode finite|unlimited 显式模式（否则读 --state-profile 中同一 save_id 的已确认画像）
   --save-id 存档唯一 ID（必填；画像/时序/快照身份主键）
@@ -36,6 +37,8 @@
 快照里有瓶颈、死锁或低流畅长排队时，交通盲区项直接记 MANUAL_ABNORMAL，不接受“已确认”。
 低流畅长排队要连续两次读数都在同一处才算（或没有可比的上一次读数）；只出现这一次的列为待观察。
 每次的读数记在总索引的 traffic_history 里，下一次体检从 --out 指向的旧结果读回。
+批准文件写了 jam_tolerance 时（判断在 jam_tolerance.py）：只因堵点拦、死锁为 0、瓶颈不超上限也没涨过头，
+build_allowed 给 true、状态记 MAYOR_TOLERATED（不是正常）；否则照旧拦并写明是哪条。没写时结果不变。
 """
 from __future__ import annotations
 import argparse, json, math, sys, time, traceback, uuid
@@ -58,6 +61,7 @@ import audit_city_systems  # noqa: E402
 import forecast_trends  # noqa: E402
 import record_metrics  # noqa: E402
 import gap_fill  # noqa: E402
+import jam_tolerance  # noqa: E402
 
 DEFAULT_TIMESERIES = REPO_ROOT / "logs" / "metrics" / "timeseries.jsonl"
 DEFAULT_SUMMARY = REPO_ROOT / "logs" / "snapshot" / "audit_summary.json"
@@ -417,12 +421,21 @@ def _comparable(entries: Any, clock: dict[str, Any]) -> tuple[list[dict[str, Any
 
 
 def _remember(entries: list[dict[str, Any]], clock: dict[str, Any],
-              jammed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+              jammed: list[dict[str, Any]], extra: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """记下本次读数。同一帧的两次合并，暂停时重跑不会抹掉堵过的地方。"""
     same = [spot for e in entries if e["frame"] == clock["frame"] for spot in e["jammed"]]
     merged = jammed + [spot for spot in same if spot not in jammed]
     return [e for e in entries if e["frame"] != clock["frame"]] + [
-        {**{key: clock[key] for key in ("frame", "game_time", "load")}, "jammed": merged}]
+        {**{key: clock[key] for key in ("frame", "game_time", "load")}, "jammed": merged, **(extra or {})}]
+
+
+def _unpowered(data: dict[str, Any]) -> int:
+    """缺电建筑数，取法同施工停手线：城市事实分区读不到就数告警图标（图标缺了或没给全，覆盖检查另行拦）。"""
+    count = (city_facts.sections(data).get("electricity") or {}).get("buildingsWithoutPower")
+    if type(count) is int:
+        return count
+    return len({str(r.get("target")) for r in source_contract._notification_rows(data)
+                if r.get("type") == "Electricity Notification"})
 
 
 def _watch_text(watch: list[dict[str, Any]]) -> str:
@@ -765,7 +778,8 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
         input_label: str = "stdin", save_id: str | None = None, run_id: str | None = None,
         synthetic: bool | str | None = False, bridge_offline: bool = False,
         manual_confirmed_metrics: Any = None, manual_abnormal_metrics: Any = None,
-        manual_check_file: Any = None, revision: str | None = None) -> dict[str, Any]:
+        manual_check_file: Any = None, revision: str | None = None,
+        approval: str | Path | None = None, plans_dir: str | Path | None = None) -> dict[str, Any]:
     if suite not in SUITES:
         raise ValueError(f"unknown suite/profile '{suite}'; choices {list(SUITES)}")
 
@@ -928,6 +942,7 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
         previous = {**previous, "hours_ago": round((clock["frame"] - previous["frame"]) / FRAMES_PER_HOUR, 1)}
     jam = _traffic_readings(data, previous)
     jammed_now = jam.pop("jammed")
+    tolerated = jam_tolerance.find(eff_save_id, syn, approval, plans_dir)  # 没有批准文件写容许条件时为 None
     watch = jam.get("low_flow_watch") or []
     watch_text = _watch_text(watch) if watch else None
     jam_text = "快照读数超线（" + "，".join(
@@ -1432,7 +1447,9 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
 
     # 通过契约校验的读数才能当下一次的“上一次”。
     if schema_ok and not identity_errors and clock["frame"] is not None and jammed_now is not None:
-        history = {**history, history_key: _remember(kept, clock, jammed_now)}
+        counted = ({"bottlenecks": jam_tolerance.baseline(tolerated["tolerance"], jam["bottlenecks"], previous)}
+                   if tolerated and tolerated["tolerance"] and jam["bottlenecks"] is not None else None)  # 有容许条件才记处数，供下次比涨幅
+        history = {**history, history_key: _remember(kept, clock, jammed_now, counted)}
     if watch_text:
         policy_warnings.append({"code": "TRAFFIC_LOW_FLOW_WATCH", "source": "snapshot", "message": watch_text})
         if TRAFFIC_METRIC in all_obs:  # 人工核对表带着这句，核对的人看得到
@@ -1623,6 +1640,38 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
     overview = data.get("city_overview")
     population = overview.get("population") if isinstance(overview, dict) else None
 
+    tolerance_section: dict[str, Any] | None = None
+    if tolerated:
+        # 只容许快照读数认定的堵点；连带的那几条拦截以外，还有别的就照旧拦。
+        jam_blockers = [f"MANUAL_ABNORMAL:{TRAFFIC_METRIC}", "MANUAL_CLEARANCE_INVALID",
+                        *(e for e in manual_clearance_errors if e.startswith("TRAFFIC_CONFIRM_REJECTED:"))]
+        if any(not e.startswith("TRAFFIC_CONFIRM_REJECTED:") for e in manual_clearance_errors):
+            jam_blockers.remove("MANUAL_CLEARANCE_INVALID")
+        record = all_obs.get(TRAFFIC_METRIC) or {}
+        flagged = record.get("status") == "MANUAL_ABNORMAL"
+        by_snapshot = flagged and record.get("confirmed_by") == "snapshot_reading"
+        tolerance_section = jam_tolerance.section(
+            tolerated, jam, overview.get("populationWithMoveIn") if isinstance(overview, dict) else None, previous,
+            read_jam=by_snapshot, by_person=flagged and not by_snapshot,
+            others=[b for b in build_blockers if b not in jam_blockers], unpowered=_unpowered(data))
+        policy_warnings.append({"code": "JAM_TOLERANCE", "source": tolerated["approval"],
+                                "message": tolerance_section["message"]})
+        if tolerance_section["applied"]:
+            tolerance_section["otherwise"] = {  # 容许条件不适用的工单按这份还原
+                "build_allowed": False, "ok": False, "status": top_status, "build_blockers": build_blockers,
+                "manual_clearance_ok": manual_clearance_ok, "manual_clearance_errors": manual_clearance_errors, **gap}
+            record.update(status=jam_tolerance.TOLERATED, confirmed_by="mayor_tolerance",
+                          detail=f"{jam_text}。{tolerance_section['message']}")
+            build_allowed = ok = True
+            top_status = jam_tolerance.TOLERATED
+            build_blockers, gap = [], gap_fill.empty()
+            manual_clearance_errors, manual_clearance_ok = [], True
+            manual_abnormal_valid = []
+        elif flagged:
+            build_blockers = [*build_blockers, *(
+                [f"{jam_tolerance.NOT_APPLIED}:{'；'.join(tolerance_section['reasons'])}"] if tolerance_section["reasons"]
+                else [f"{jam_tolerance.INVALID}:{'；'.join(tolerated['errors'])}"])]
+
     result = _base_result(
         suite=suite, input_label=input_label, identity=identity, city=city,
         status=top_status, ok=ok, pipeline_ok=pipeline_ok, city_health_ok=city_health_ok,
@@ -1632,6 +1681,7 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
         health_blockers=health_blockers, build_blockers=build_blockers,
         extra={
             "bridge_offline": False,
+            **({jam_tolerance.FIELD: tolerance_section} if tolerance_section else {}),
             "population": population if source_contract._finite_num(population) else None,
             "audit_scope": audit_scope,
             "sample_or_full": sample_or_full,
@@ -1690,6 +1740,7 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
                 "pipeline_ok": pipeline_ok,
                 "city_health_ok": city_health_ok,
                 "build_allowed": build_allowed,
+                **({jam_tolerance.FIELD: tolerance_section["message"]} if tolerance_section else {}),
                 "identity_ok": identity_ok,
                 "audit_scope": audit_scope,
                 "sample_or_full": sample_or_full,
@@ -1748,6 +1799,8 @@ def main(argv: list[str] | None = None) -> int:
                          f"可补的类别：{', '.join(gap_fill.COVERAGE_SERVICES)}")
     ap.add_argument("--manual-check-file", default=None, metavar="JSON",
                     help="逐项结论表：items[] 含 metric、conclusion(已确认|异常|未核)、basis、checked_by、revision、proxy")
+    ap.add_argument("--approval", default=None,
+                    help="批准文件：读它的 jam_tolerance；不给就看 logs/plans（演练 logs/demo/plans）里同一存档的那份")
     ap.add_argument("--manual-check-template", default=None, metavar="JSON",
                     help="从 --out 指向的本轮体检结果生成待填核对表后退出，不做体检")
     ap.add_argument("--timeseries", default=str(DEFAULT_TIMESERIES), help="logs/metrics/timeseries.jsonl 路径")
@@ -1781,7 +1834,7 @@ def main(argv: list[str] | None = None) -> int:
               manual_confirmed_metrics=args.manual_check_confirm,
               manual_abnormal_metrics=args.manual_check_abnormal, revision=args.revision,
               manual_check_file=load_json(args.manual_check_file) if args.manual_check_file else None,
-              previous_summary=args.out)
+              previous_summary=args.out, approval=args.approval)
     dump_json(res, args.out)
     if res.get("ok"):
         return 0

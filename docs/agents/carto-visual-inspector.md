@@ -1,7 +1,7 @@
 ---
 name: carto-visual-inspector
 description: 平台视检专员：CS2MCP 相机/截屏只读 + render_planning_map.py/render_dashboard.py，出 2D 专题图并多模态复核
-model_tier: runtime_worker
+model_tier: visual
 tools: ["Read", "Grep", "Glob", "Bash", "mcp__cs2__get_camera", "mcp__cs2__set_camera", "mcp__cs2__screenshot", "mcp__cs2__game_state", "mcp__cs2__list_roads", "mcp__cs2__list_buildings", "mcp__cs2__gridmap", "mcp__cs2__terrain", "mcp__cs2__traffic"]
 write: false
 output_limit_lines: 20

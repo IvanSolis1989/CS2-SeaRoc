@@ -70,6 +70,8 @@
     一段路的升级写在一条里。
   - 拆除、改建快速路和主干路（改前或改后是这两级），以及带 demolish 的退区，属 T0：approve 用 --t0 点名并用 --compare
     附新旧两张对比图（png、jpg，同一编号写两次）。
+  - target（可选，开局的大范围总规必填）：规模依据和本图最多能住的人口、岗位，由 mayor_brief.py target 生成；同目录要有
+    市长意向书 <proposal_id>.brief.json。
   - tiles[]：id、phase、tiles [[x, z], ...]（地块内任一点，单条最多 50 个），排在该期最前面。
   次序：买地 → 删线删区和退区（先拆楼后退区） → 原有各步（行政区改名改界同行政区步骤，线路设置紧跟建线）→ settings。
 
@@ -90,7 +92,8 @@ validate 的几何检查（阈值和出处见下面各常量的注释）
     扣掉离可划区道路路边超过 48 m 的部分，重叠的部分只算给先建的框；zone_ha 仍是名义框面积，另给 zone_usable_ha、
     zone_off_road_ha、zone_overlap_ha。这两类面积多到有实际意义时另报 ZONE_OFF_ROAD、ZONE_OVERLAP。
   - 还没建的道路路面压到现有建筑（ROAD_ON_BUILDING）或方案里还没建的设施（ROAD_ON_FACILITY）：警告；高架、隧道段不算。
-  - stats.phases[].dead_ends 列出该期建完后主干路、次干路的断头和接通它的分期；全部建完仍断头的报 ROAD_DEAD_END。
+  - stats.phases[].dead_ends 列出该期建完后主干路、次干路的断头和接通它的分期；全部建完仍断头的报 ROAD_DEAD_END，
+    隔 3 期以上才接通的主干路报 ROAD_WAITS_LINK。
   - 开采区：占位建筑按沿路设施参与占地类检查；另查名称与半径（清单在快照 specialized_areas）、资源够不够、水面、陡坡，以及
     与分区、道路、设施、其他开采区、现有建筑和留白的重叠。已经建成的开采区只再查与分区的重叠（资源会采减）。
   - 分区压住富集的沃土、矿石、石油给警告；全案分区 100 ha 以上、某类富集资源没写用法也没画开采区的给警告。
@@ -294,6 +297,7 @@ ZONE_DEPTH_M = 6 * CELL_M
 ZONE_OFF_ROAD_MIN_HA = 1.0
 ZONE_OVERLAP_MIN_HA = 0.25
 DEAD_END_CLASSES = ("arterial", "collector")  # 支路、步行街尽端是正常的
+LINK_WAIT_PHASES = 3  # 主干路的一头隔这么多期才接通就提醒，初值
 
 NETS = ("road", "track", "power", "pipe", "path")
 PLACES = ("roadside", "shoreline", "free", "interchange", "stop")
@@ -892,6 +896,16 @@ def _format_errors(plan: dict[str, Any]) -> list[dict[str, Any]]:
         bad("BAD_FIELD", "proposal_id 会用作文件名，只能含字母、数字、点、下划线和连字符")
     for code in validate_identity(identity_of(plan)):
         bad("BAD_FIELD", f"方案身份不完整：{code}")
+    target = plan.get("target")
+    if target is not None and not (
+            isinstance(target, dict) and target.get("basis") in ("capacity", "population")
+            and all(isinstance(target.get(k), list) and len(target[k]) == 3 and all(map(_is_num, target[k]))
+                    for k in ("max_population", "max_jobs"))
+            and isinstance(target.get("computed_from"), dict) and _is_text(target["computed_from"].get("snapshot_sha256"))
+            and _is_text(target.get("mayor"))
+            and (target["basis"] == "capacity" or _is_num(target.get("population")) and target["population"] > 0)):
+        bad("BAD_FIELD", "target 须由 mayor_brief.py target 生成：basis、max_population、max_jobs（各三个数）、"
+            "computed_from、mayor，指定人口时另有 population")
     prefabs = plan.get("prefabs", {})
     if not isinstance(prefabs, dict) or not all(isinstance(info, dict) for info in prefabs.values()):
         bad("BAD_FIELD", "prefabs 须为对象：预制件名 → /prefabs/info 响应")
@@ -5132,6 +5146,21 @@ def _check_dead_ends(plan: dict[str, Any], pieces: list[Piece], existing: list[d
         report.warn("ROAD_DEAD_END", f"第 {no} 期有 {len(rows)} 处主干路或次干路端头，全部分期建完仍是断头：{spots}。"
                     "接到别的路上、缩回到路口，或把接续路段排进某一期", [source for source, _ in rows], no, count=len(rows),
                     ends=[{"road": source, "at": [r1(p[0]), r1(p[1])]} for source, p in rows[:30]])
+    # 特拉普第 52 期北桥：两头要等第 86、88 期，建成后没人走，核对却报“未接 0”。
+    laid = {j for j in built if pieces[j].net == "road"}
+    waits: dict[int, list[tuple[str, Point, int]]] = defaultdict(list)
+    for i, p, joined in ends:
+        no = pieces[i].phase
+        if (pieces[i].road_class == "arterial" and joined != math.inf and joined - no >= LINK_WAIT_PHASES
+                and (phase is None or no >= phase)
+                and not any(pieces[j].phase == joined for j, _, _ in planned.close(p) if j != i and j in laid)):
+            waits[no].append((pieces[i].source, p, int(joined)))
+    for no, rows in sorted(waits.items()):
+        spots = "、".join(f"{source}({p[0]:.0f}, {p[1]:.0f}) 到第 {joined} 期" for source, p, joined in rows[:5])
+        report.warn("ROAD_WAITS_LINK", f"第 {no} 期有 {len(rows)} 处主干路端头要隔 {LINK_WAIT_PHASES} 期以上才接通：{spots}。"
+                    "接通前这一头没有去处，车不会走，治不了堵；指望它分流的，把接续路段提前到同一期，否则这一期推后",
+                    [source for source, _, _ in rows], no, count=len(rows),
+                    ends=[{"road": source, "at": [r1(p[0]), r1(p[1])], "connected_phase": joined} for source, p, joined in rows[:30]])
 
 
 def _estimate(zones: list[tuple[dict[str, Any], float]], workers: float) -> dict[str, Any]:
@@ -6084,7 +6113,7 @@ def _check_dezones(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | 
 
 def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None = None,
              reworked: frozenset[str] | set[str] = frozenset(),
-             done: frozenset[int] | set[int] = frozenset()) -> dict[str, Any]:
+             done: frozenset[int] | set[int] = frozenset(), plan_path: str | Path | None = None) -> dict[str, Any]:
     """离线检查总规。返回 {ok, errors[], warnings[], stats}，errors 为空才算通过。
 
     给了 phase 时，更晚分期用到的未购地块只作警告（以后再买），其余检查仍覆盖全部分期。
@@ -6093,6 +6122,7 @@ def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None =
 
     reworked 是工单里已经发出过的 roadworks、dezones 编号：现场对不上原样是做过了，不算找不到。
     done 是已开工或已过的期号，它们的风向退界提醒合成一条。
+    给了 plan_path 时另查市长意向书和 target（开局的大范围总规缺了报错，已在施工的只警告），和目标是按本图最大时的“以后加密要拆”。
     """
     report = _Report()
     report.errors += _format_errors(plan)
@@ -6191,7 +6221,26 @@ def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None =
     plan_completeness.check(plan, snapshot, report, phase=phase, pieces=pieces, sites=sites, standing=built_sites,
                             graph=graph if joined else None, tracks=tracks, cover=cover, stats=stats["phases"],
                             estimate=_estimate)
+    if plan_path is not None:
+        _check_brief(plan, plan_path, snapshot, report)
     return {"ok": not report.errors, "errors": report.errors, "warnings": report.warnings, "stats": stats}
+
+
+def _check_brief(plan: dict[str, Any], plan_path: str | Path, snapshot: dict[str, Any], report: _Report) -> None:
+    import mayor_brief  # 放在这里：mayor_brief 也要用本模块
+    if gap := mayor_brief.opening_gap(plan, plan_path):
+        opening, missing = gap
+        if opening:
+            report.error("BRIEF_MISSING", f"开局总规先问市长意向书并写明目标，缺了不能登记。{missing}")
+        else:
+            report.warn("BRIEF_MISSING", f"这座城市已经有批准的分期，只提醒：{missing}。"
+                        "下次改版时在新版方案里补，批准过的原件不要改")
+    if ha := mayor_brief.densify_ha(plan, plan_path, snapshot):
+        report.warn("DENSIFY_LATER", f"目标是按本图最大规模，但平地上还排了 {ha:.0f} ha 低密、中密住宅或低层商业办公，"
+                    "以后加密要拆。市长要保留低密的片区在意向书里用 --keep-low 登记")
+    if kept := mayor_brief.landscape_overlap(plan, plan_path):
+        report.warn("KEEP_OVERLAP", "分区排进了市长要保留的景观框：" + "、".join(f"{i} 约 {ha:.0f} ha" for i, ha in kept.items())
+                    + "。挪开分区，或请市长改框", list(kept))
 
 
 # ------------------------------------------------------------------ 资源与开采区
@@ -6324,8 +6373,8 @@ def _check_extractions(plan: dict[str, Any], view: dict[str, Any], sites: dict[s
                 unbounded.append(item_id)
         samples = _area_points(polygon)
         need, name = match.get("requireNaturalResource") if match else None, item["variant"].casefold()
-        # 清单没给这一项时按名字认：畜牧、内陆鱼场不靠地图资源。
-        exempt = need is False if need is not None else "livestock" in name or "stone" in name or kind == "fish" and "inland" in name
+        # 畜牧、采石不靠地图资源，桥对这两种也报 requireNaturalResource=true（特拉普 2026-12-25），以品种为准。
+        exempt = need is False or "livestock" in name or "stone" in name or need is None and kind == "fish" and "inland" in name
         if not exempt:
             layer = _resource_layer(snapshot, kind)
             if layer is None:
@@ -6672,9 +6721,16 @@ def approve(plan: dict[str, Any], phases: list[int], approved_by: str, evidence:
     same = earlier.get("plan_sha256") == sha
     kept = earlier.get("phases", []) if same else []
     named = _t0_record(plan, t0 or [], compare_files or {}, earlier if same else {})
-    return {"schema_version": 1, "proposal_id": plan["proposal_id"], "save_id": identity_of(plan)["save_id"],
-            "synthetic": identity_of(plan)["synthetic"], **record, "phases": sorted({*kept, *record["phases"]}),
-            "records": [*earlier.get("records", []), {**record, **named}], **named}
+    out = {"schema_version": 1, "proposal_id": plan["proposal_id"], "save_id": identity_of(plan)["save_id"],
+           "synthetic": identity_of(plan)["synthetic"], **record, "phases": sorted({*kept, *record["phases"]}),
+           "records": [*earlier.get("records", []), {**record, **named}], **named}
+    # 市长另外定的放量口径和容许堵点不随加批丢掉；换了方案号、存档或演练标志的不带。
+    if carried := {key: earlier[key] for key in ("zoning_release", "jam_tolerance") if key in earlier}:
+        if all(earlier.get(key) == out[key] for key in ("proposal_id", "save_id", "synthetic")):
+            out.update(carried)
+        else:
+            print(f"原批准文件是别的方案或存档的，{'、'.join(carried)} 没有带过来，市长要用须重新登记", file=sys.stderr)
+    return out
 
 
 def check_approval(plan: dict[str, Any], approval: dict[str, Any] | None, phase: int) -> str | None:
@@ -6804,7 +6860,7 @@ def main(argv: list[str] | None = None) -> int:
             snapshot = load_json(args.snapshot)
             orders = Path(args.plan).resolve().parent.parent / "work-orders"
             result = validate(plan, snapshot, args.phase, sent_changes(plan, orders, snapshot),
-                              consultation.passed_phases(plan, args.plan))
+                              consultation.passed_phases(plan, args.plan), plan_path=args.plan)
             dump_json({"proposal_id": plan.get("proposal_id"), "plan_sha256": plan_sha256(plan), **result}, args.out)
             return 0 if result["ok"] else 2
         if args.command == "render-input":
@@ -6815,8 +6871,14 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(f"BAD_PLAN: {errors[0]['message']}")
         base = consultation.approved_base(load_json(args.base), args.plan, plan, plan_sha256) if args.base else None
         consulted = {"problems": [], "required": False}
+        snapshot = None
         if not identity_of(plan)["synthetic"]:  # 演练方案不会诊
             snapshot = consultation.load_snapshot(args.snapshot, plan)
+            import mayor_brief
+            if (gap := mayor_brief.opening_gap(plan, args.plan)) and gap[0]:
+                raise ValueError(f"BRIEF_MISSING: 开局总规先问市长意向书并写明目标。缺：{gap[1]}")
+            if why := mayor_brief.unchecked_resources(plan, args.plan, snapshot, set(args.phases)):
+                raise ValueError(f"BRIEF_RESOURCE_UNCHECKED: {why}。重采带资源图层的快照，用 --snapshot 带上")
             consulted = consultation.check(plan, args.phases, args.plan, base=base, snapshot=snapshot)
             mayor = consultation.pending(plan, args.plan, args.phases, snapshot)
             said = consultation.answered(plan, args.plan, consulted.get("phases", []))
@@ -6851,7 +6913,7 @@ def main(argv: list[str] | None = None) -> int:
         elif consulted["required"]:
             approval["records"][-1]["consultation"] = {"file": consulted["file"], "sha256": consulted["sha256"],
                                                        "agents": sorted(consulted["agents"])}
-        if held := consultation.registered_holds(plan, args.plan):
+        if held := consultation.registered_holds(plan, args.plan, snapshot):
             approval["records"][-1]["mayor_hold"] = held
         dump_json(approval, str(target))
         outlook = _Report()

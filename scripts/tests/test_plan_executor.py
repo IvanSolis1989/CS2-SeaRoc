@@ -1263,6 +1263,37 @@ class JoinTests(ExecutorCase):
                 self.assertEqual(self.run_order()["code"], "NOT_JOINED")
 
 
+    def test_like_tracks_fused_by_the_game_are_joined_and_not_sent_again(self):
+        """轨道步骤只记哪一端要接、不记接谁。合成一段算接上；接点处断开的照旧拦下，接通后原样续办。"""
+        whole = [[(-600, 60), (480, 60)]]
+        for name, pieces, code in (("合成一段", whole, "PHASE_DONE"),
+                                   ("中间断开", [[(-600, 60), (-7, 60)], [(7, 60), (480, 60)]], "NOT_JOINED")):
+            with self.subTest(name):
+                self.setUp()
+                plan = self.small_plan()
+                plan["prefabs"]["Twoway Subway Track"] = {"network": {"width": 8, "maxSlope": 0.05}}
+                plan["nodes"] += [{"id": f"T{i}", "x": x, "z": 60} for i, x in enumerate((-600, 0, 480))]
+                plan["links"] = [{"id": f"M{i}", "phase": 1, "net": "track", "prefab": "Twoway Subway Track",
+                                  "from": f"T{i}", "to": f"T{i + 1}"} for i in range(2)]
+                self.start(plan)
+                self.assertEqual([(s["joins"], "joins_to" in s) for s in self.order()["steps"] if "joins" in s], [([], False), ([0], False)])
+
+                def lay(drawn):
+                    self.city.nets.clear()
+                    for piece in drawn:
+                        self.city.add_net("Twoway Subway Track", piece)
+
+                def fused(build):
+                    reply = build()
+                    lay(pieces)
+                    return reply
+                self.city.next = [lambda build: build(), fused]
+                done = self.run_order()
+                self.assertEqual(done["code"], code, done)
+                lay(whole)
+                self.assertEqual((self.run_order()["code"], len(self.city.formal())), ("PHASE_DONE", 2))
+
+
 class ChangedPlanTests(ExecutorCase):
     def test_moved_facility_leaves_the_old_one_on_record(self):
         plan = self.small_plan(facilities=[{"id": "GB", "phase": 1, "service": "garbage", "prefab": "Landfill01",

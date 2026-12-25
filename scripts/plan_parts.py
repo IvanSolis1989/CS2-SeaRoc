@@ -6,6 +6,8 @@
    "set": {集合: [完整条目…], "prefabs": {名: /prefabs/info 响应}},   编号已有就整条替换，没有就新增
    "remove": {集合: [编号…]},
    "zone_fill": [{"id", "phase", "zone", "density", "rect": [x0, z0, x1, z1]}],   只给用地和产业两局
+   "mayor": [{"text", "phases": [期号…], "state": "等答复"或"未到时候", "hold"/"until"…}],
+            要市长定的事，字段同会诊记录的条件（见 consultation.py 文件头）。分块只能提问，市长的答复在会诊记录里填
    "notes": 给审核员看的说明}
 集合是 nodes、links、grids、facilities、transit、zones、districts、reserves、extractions、resource_use、junctions、widens、roadworks、upgrades、dezones、
 settings、removals、tiles、category_use（必查清单里不做的类别及理由，归属见 plan_completeness.py）。哪个条目归
@@ -20,22 +22,33 @@ zone_fill 把 rect 里能长房子的地划成 8 m 网格对齐的分区框，�
   plan_parts.py brief --plan P --agent A --ids 编号…                   这些编号的本局条目全文（线带两端节点）
   plan_parts.py check --plan P --part F --snapshot S [--phases …]      连同 F 同目录的其他分块试拼，只列本局的问题，不写文件；
                                                                      本局分块被拒绝返回码 2
-  plan_parts.py merge --plan P --snapshot S --out NEW                  合并全部分块写出新方案；有冲突或格式错误返回码 2，不写。
+  plan_parts.py merge --plan P --snapshot S --out NEW [--agent-id 局=派单编号 …]
+                                                                     合并全部分块写出新方案；有冲突或格式错误返回码 2，不写。
                                                                      各局的问题全文写到 <proposal_id>.parts/<局>.problems.json
+
+merge 成功后自动做两件事，不用人填：
+  <proposal_id>.parts/merges.jsonl 追加每个局一行：派单编号、改了哪些期和编号、方案和各期内容指纹。consultation.py 凭它认“编过就算会诊过”。
+    派单编号从本机派单记录里认（哪次派单写过这份分块或对它跑过 check，并且分块最后一次改动之后它还有记录）；认不出的列在 unmatched，
+    用 --agent-id 写明（角色要对得上，而且那次派单做过这份方案）。
+  分块里的 mayor 并进 <proposal_id>.consultation.json（"from": "part"），别局被拒时也照记；了结在那里写，分块以后改版或删掉都不撤销。
+    记录里的 hold 点名了新方案里没有的编号时，列在结果的 mayor_stale。
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import heapq
 import json
 import math
 import re
 import sys
 from collections import Counter, defaultdict
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_runs  # noqa: E402
 import city_plan as cp  # noqa: E402
 import consultation  # noqa: E402
 import plan_completeness  # noqa: E402
@@ -90,9 +103,9 @@ SERVICE_OWNERS = (
 COLLECTIONS = ("nodes", "links", "grids", "facilities", "transit", "zones", "districts", "reserves", "extractions",
                "resource_use", "category_use", "junctions", "widens", "settings", "removals", "tiles", "roadworks", "upgrades",
                "dezones")
-PART_KEYS = {"agent", "base_sha256", "set", "remove", "zone_fill", "notes"}
+PART_KEYS = {"agent", "base_sha256", "set", "remove", "zone_fill", "mayor", "notes"}
 MASTER_KEYS = {"schema_version", "proposal_id", "save_id", "run_id", "synthetic", "revision", "title", "note",
-               "base_snapshot_sha256", "phases", "prefabs"}
+               "base_snapshot_sha256", "phases", "prefabs", "target"}
 
 
 def owner(kind: str, item: dict[str, Any]) -> str | None:
@@ -378,7 +391,43 @@ def assemble(plan: dict[str, Any], parts: dict[str, dict[str, Any]], plan_path: 
                 refused.add([agent], zone["id"], "是 zone_fill 展开出的编号，方案里已经有了：换 zone_fill 的 id")
             changes[zone["id"]] = agent, "zone_fill"
         merged = {**merged, "zones": [*(merged.get("zones") or []), *(zone for zone, _ in zones)]}
+    if not refused:  # 放在最后：hold 可以点名本次新增的和 zone_fill 展开出的编号
+        for agent, part in sorted(parts.items()):
+            _check_mayor(agent, part, merged, refused)
     return merged, changes, summary, list(refused)
+
+
+ASK_STATES = ("等答复", "未到时候")  # 分块只能提问
+ANSWER_KEYS = ("quote", "date", "release", "delegation")
+
+
+def _mayor_errors(item: Any, merged: dict[str, Any]) -> list[str]:
+    """只查格式；扣没扣对由 consultation.py 在登记批准时核。"""
+    if not (isinstance(item, dict) and cp._is_text(item.get("text"))):
+        return ["须是带 text 的对象"]
+    errors = []
+    phases = consultation._phase_list(item.get("phases"))
+    if not phases or set(phases) - {p["no"] for p in merged["phases"]}:
+        errors.append("要写 phases：方案里的期号列表")
+    if any(one.get("state") not in ASK_STATES for one, _ in consultation._split(item)):
+        errors.append(f"要写 state，只能是{'或'.join(ASK_STATES)}")
+    parts = item.get("parts") if isinstance(item.get("parts"), list) else []
+    if answered := [key for key in ANSWER_KEYS if any(isinstance(one, dict) and key in one for one in (item, *parts))]:
+        errors.append(f"不能带 {'、'.join(answered)}：市长的答复只在会诊记录里填")
+    for k, (one, _) in enumerate(consultation._split(item), 1):
+        if "hold" in one and (bad := consultation._targets(merged, one["hold"])[1]):
+            errors.append(f"{f'第 {k} 项' if parts else ''}的 hold 认不出：{'、'.join(bad)}")
+    return errors
+
+
+def _check_mayor(agent: str, part: dict[str, Any], merged: dict[str, Any], refused: _Refusals) -> None:
+    items = part.get("mayor") or []
+    if not isinstance(items, list):
+        refused.add([agent], "mayor", "须是数组")
+        return
+    for n, item in enumerate(items, 1):
+        for message in _mayor_errors(item, merged):
+            refused.add([agent], f"mayor 第 {n} 条", message)
 
 
 # ------------------------------------------------------------------ zone_fill
@@ -796,7 +845,8 @@ def _validate(plan: dict[str, Any], snapshot: dict[str, Any], plan_path: str | P
     """和编单同一口径：工单里发出过的改建、退区不按没做过的报。base 是并入分块前的总规。"""
     folder = Path(plan_path).resolve().parent.parent / "work-orders"
     reworked = cp.sent_changes(plan, folder, snapshot) | (cp.sent_changes(base, folder, snapshot) if base else set())
-    return cp.validate(plan, snapshot, reworked=reworked, done=consultation.passed_phases(plan, plan_path))
+    return cp.validate(plan, snapshot, reworked=reworked, done=consultation.passed_phases(plan, plan_path),
+                       plan_path=plan_path)
 
 
 def _categories(plan: dict[str, Any], snapshot: dict[str, Any], agent: str) -> dict[str, Any]:
@@ -932,7 +982,94 @@ def _write(path: Path, value: Any) -> None:
     path.write_text(json.dumps(value, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 
 
-def merge(plan: dict[str, Any], plan_path: str | Path, snapshot: dict[str, Any], out: str | Path) -> dict[str, Any]:
+def _touched_by(plan: dict[str, Any], merged: dict[str, Any], changes: dict[str, tuple[str, str]]) -> dict[str, dict[str, Any]]:
+    """{局: {set: [编号], removed: {编号: [原来的期]}, phases: [动到的期]}}；节点的期随用它的线。"""
+    where: list[dict[str, set[int]]] = []
+    for doc in (plan, merged):
+        found: dict[str, set[int]] = defaultdict(set)
+        for kind in COLLECTIONS:
+            for item in doc.get(kind) or []:
+                if cp._is_int(item.get("phase")):
+                    found[item["id"]].add(item["phase"])
+        for node, links in _node_users(doc).items():
+            found[node] |= {link["phase"] for link in links}
+        where.append(found)
+    before, after = where
+    out: dict[str, dict[str, Any]] = {}
+    for item_id, (agent, action) in changes.items():
+        mine = out.setdefault(agent, {"set": [], "removed": {}, "phases": set()})
+        if action == "removed":
+            mine["removed"][item_id] = sorted(before.get(item_id, ()))
+        else:
+            mine["set"].append(item_id)
+        mine["phases"] |= before.get(item_id, set()) | after.get(item_id, set())
+    return {agent: {**mine, "phases": sorted(mine["phases"])} for agent, mine in out.items()}
+
+
+def _agent_ids(plan: dict[str, Any], plan_path: Path, folder: Path, agents: list[str], given: dict[str, str],
+               home: Path | None) -> tuple[dict[str, str], dict[str, str]]:
+    """（{局: 派单编号，认不出为空}，{局: 分块内容指纹}）。写明的优先，分块一字没改的沿用上次，其余从派单记录里认。"""
+    for agent, agent_id in given.items():
+        if agent not in AGENTS or not (folder / f"{agent}.json").is_file():
+            raise ValueError(f"BAD_AGENT_ID: --agent-id 的 {agent} 没有分块")
+        run = agent_runs.read(agent_id, home)
+        if not run or run[0] != agent:
+            raise ValueError(f"BAD_AGENT_ID: 派单 {agent_id} " + (f"实际派的是 {run[0]}，不是 {agent}" if run else "找不到记录"))
+        ours = re.compile(rf"(?<![\w-]){re.escape(str(plan.get('proposal_id')))}\.")
+        part = f"{folder.name}/{agent}.json"
+        if not any(ours.search(asked) and agent_runs._touched(asked, part) for asked, _ in run[1]):
+            raise ValueError(f"BAD_AGENT_ID: 派单 {agent_id} 没写过也没 check 过本局这份分块 {part}")
+    digests = {agent: hashlib.sha256((folder / f"{agent}.json").read_bytes()).hexdigest() for agent in agents}
+    last = {row["agent"]: row for row in consultation.merge_log(plan, plan_path) if row.get("agent_id")}
+    ids = {agent: given.get(agent) or (last[agent]["agent_id"] if last.get(agent, {}).get("part_sha256") == digests[agent] else "")
+           for agent in agents}
+    missing = [agent for agent, agent_id in ids.items() if not agent_id]
+    if missing:
+        ids.update(agent_runs.authors({agent: folder / f"{agent}.json" for agent in missing}, home))
+    return ids, digests
+
+
+def _add_mayor_items(plan: dict[str, Any], plan_path: Path, merged: dict[str, Any],
+                     parts: dict[str, dict[str, Any]], write: bool = True) -> list[str]:
+    """分块里格式合格的市长事项并进会诊记录；同一局同一条原样交过的不重复加，记录里填过的答复不动。
+
+    返回记录里原来没有的各条；write=False 只列不写（合并被拒收时，hold 可能指向进不了方案的编号）。
+    """
+    asked = {agent: [item for item in part["mayor"] if not _mayor_errors(item, merged)]
+             for agent, part in parts.items() if isinstance(part.get("mayor"), list)}
+    if not any(asked.values()):
+        return []
+    file = consultation.record_path(plan, plan_path)
+    record = load_json(str(file)) if file.is_file() else {"proposal_id": plan.get("proposal_id")}
+    entries = record.setdefault("entries", [])
+    known = {c.get("part_key") for e in entries if isinstance(e, dict) for c in e.get("conditions") or [] if isinstance(c, dict)}
+    added: list[str] = []
+    for agent, items in sorted(asked.items()):
+        for item in items:
+            key = hashlib.sha256(json.dumps([agent, item], ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+            if key in known:
+                continue
+            known.add(key)
+            entries.append({"agent": agent, "from": "part", "phases": item["phases"],
+                            "conditions": [{**{k: v for k, v in item.items() if k != "phases"}, "part_key": key}]})
+            added.append(consultation._short(agent, item))
+    if added and write:
+        dump_json(record, str(file))
+    return added
+
+
+def _stale_holds(plan_path: Path, merged: dict[str, Any]) -> list[str]:
+    """会诊记录里 hold 点名、新方案里却没有的编号：不改记录，这一期登记和施工都会被拦。"""
+    file = consultation.record_path(merged, plan_path)
+    if not file.is_file():
+        return []
+    return [f"{consultation._short(agent, item)}｜hold 认不出 {'、'.join(bad)}"
+            for agent, item, *_ in consultation._mayor_items(merged, load_json(str(file)))
+            if "hold" in item and (bad := consultation._targets(merged, item["hold"])[1])]
+
+
+def merge(plan: dict[str, Any], plan_path: str | Path, snapshot: dict[str, Any], out: str | Path,
+          agent_ids: dict[str, str] | None = None, home: Path | None = None) -> dict[str, Any]:
     plan_path, out = Path(plan_path).resolve(), Path(out).resolve()
     _guard_out(plan, plan_path, out)
     folder = plan_path.parent / f"{plan.get('proposal_id')}.parts"
@@ -941,15 +1078,33 @@ def merge(plan: dict[str, Any], plan_path: str | Path, snapshot: dict[str, Any],
         raise ValueError(f"NO_PARTS: {folder} 里没有分块")
     merged, changes, fills, refused = assemble(plan, parts, plan_path, snapshot)
     if refused:
-        return {"ok": False, "rejected": refused}
+        waiting = _add_mayor_items(plan, plan_path, merged, parts, write=False)
+        return {"ok": False, "rejected": refused,
+                **({"mayor_unrecorded": f"还没记下：{'；'.join(waiting)}。合并成功时再记"} if waiting else {})}
     before, after = _validate(plan, snapshot, plan_path), _validate(merged, snapshot, plan_path, plan)
+    touched = _touched_by(plan, merged, changes)
+    ids, digests = _agent_ids(plan, plan_path, folder, sorted(touched), agent_ids or {}, home)
     _write(out, merged)  # 按行缩进写出，各局和主控能分段读
     problems = distribute(merged, after)
     for stale in folder.glob("*.problems.json"):
         problems.setdefault(stale.name.removesuffix(".problems.json"), [])
     for name, rows in problems.items():
         _write(folder / f"{name}.problems.json", rows)
-    return {"ok": True, "out": str(out), "base_sha256": cp.plan_sha256(plan), "plan_sha256": cp.plan_sha256(merged),
+    # 要市长定的事先落盘，再记谁编过：中途出错时宁可少认一次会诊。
+    mayor = len(_add_mayor_items(plan, plan_path, merged, parts))
+    stale = _stale_holds(plan_path, merged)
+    now = datetime.now().isoformat(timespec="seconds")
+    with (folder / consultation.MERGE_LOG).open("a", encoding="utf-8") as log:
+        for agent, mine in sorted(touched.items()):
+            log.write(json.dumps({
+                "time": now, "agent": agent, "agent_id": ids.get(agent, ""), "part_sha256": digests[agent],
+                "base_sha256": cp.plan_sha256(plan), "plan_sha256": cp.plan_sha256(merged), **mine,
+                "phase_sha256": {str(no): [consultation.phase_digest(plan, no), consultation.phase_digest(merged, no)]
+                                 for no in mine["phases"]}}, ensure_ascii=False, separators=(",", ":")) + "\n")
+    unmatched = [agent for agent in sorted(touched) if not ids.get(agent)]
+    return {"ok": True, "agent_ids": {agent: ids.get(agent, "") for agent in sorted(touched)}, "mayor_added": mayor,
+            **({"mayor_stale": stale, "mayor_stale_how": "在会诊记录里把这些 hold 改成现在的编号，或删掉并写明结论"} if stale else {}),
+            **({"unmatched": unmatched, "unmatched_how": "采用新方案前重跑 merge，带 --agent-id 局=派单编号"} if unmatched else {}), "out": str(out), "base_sha256": cp.plan_sha256(plan), "plan_sha256": cp.plan_sha256(merged),
             "changes": _counts(changes), "zone_fill": fills,
             "before": {level: len(before[level]) for level in ("errors", "warnings")},
             "after": {level: len(after[level]) for level in ("errors", "warnings")},
@@ -968,6 +1123,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--part", required=True)
     m = sub.add_parser("merge", allow_abbrev=False, help="合并全部分块，写出新方案")
     m.add_argument("--out", required=True)
+    m.add_argument("--agent-id", action="append", default=[], metavar="局=派单编号", help="派单记录里认不出时写明")
     for p in (b, c, m):
         p.add_argument("--plan", required=True)
     for p in (b, c):
@@ -986,7 +1142,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "check":
             result = check(plan, args.part, args.plan, load_json(args.snapshot), args.phases)
         else:
-            result = merge(plan, args.plan, load_json(args.snapshot), args.out)
+            given = dict(pair.partition("=")[::2] for pair in args.agent_id)
+            result = merge(plan, args.plan, load_json(args.snapshot), args.out, given)
     except (OSError, ValueError) as exc:
         dump_json({"ok": False, "error": str(exc)})
         return 2

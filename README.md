@@ -118,7 +118,7 @@ AGENTS.md                    总控宪章与权限/流程硬约束（≤240 行�
 README.md                    本文件
 docs/
   manual/01–15*.md           15 本专业分册 + INDEX 路由（建议 200–500 行软区间）
-  agents/                    20 席单一真源、REGISTRY.json、CONTRACT.md
+  agents/                    20 席单一真源、REGISTRY.json、CONTRACT.md、model-profiles.json（模型档位）
   skills/                    4 个 SOP Skill 单一真源
   capability-truth-matrix.md 源码能力真值表（81 指标：36 直读/21 推算/24 盲区）
   upstream-lock.json         上游提交、83 工具、游戏版本与 Locale.cok 基线

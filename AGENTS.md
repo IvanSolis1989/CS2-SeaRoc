@@ -17,39 +17,40 @@
 - 数据与确定性计算：Python 脚本事死数；`cities2-kb` 仅按需单次精准查机制（`search_encyclopedia` / `get_encyclopedia_entry`）；CS2 实时感知与原生施工仅由指定子 Agent 调用；LLM 做权衡与编排。
 - 权限隔离（`sync_agents.py --check` 硬校验，全量比对生成物）：15 个规划局零 CS2 工具，只能写自己名下的方案分块和提案卡（`logs/plans/<proposal_id>.parts/<局名>.json|.md`），Bash 只能跑 `plan_parts.py brief|check`；`plan-reviewer` 零 CS2 工具，只能写自己的审核报告，Bash 只能跑几条离线校验；`snapshot-analyst` 拥有全部 45 个源码确认的 CS2 只读工具、零写权（Bash 仅本地脚本，任何获授权桥接 HTTP 只可经 `scripts/bridge_guard.py` 的只读 GET 白名单）；`builder-ops` 全院唯一 CS2 写权限（game writer，§0.7 工单锁；写 POST 也必须持有效锁并经 `scripts/bridge_guard.py`）；`carto-visual-inspector` 仅相机/截屏与相机视角只读 + Bash 本地出图（获授权桥接 HTTP 只可经 `scripts/bridge_guard.py` 的只读 GET 白名单）；`redteam-auditor` 零 CS2 权限、无 Bash，只读核查 + 仅可写 `logs/manual-audit-report.md`（report-only writer 路径级例外，非桥接授权角色）。以上是协作式执行边界，不声称能阻止恶意任意代码，残余 OS 层风险另报。
 
-| ID | 绑定分册/职责 | 读写权限 | 模型层级 |
+| ID | 绑定分册/职责 | 读写权限 | 档位 |
 |---|---|---|---|
-| road-network-agent | 01 路网与立体交通 | 编本专业方案分块 + cities2-kb，零 CS2 权限 | 规划推理档 |
-| transit-rail-agent | 02 轨交与公交 | 同上 | 规划推理档 |
-| active-parking-agent | 03 慢行与停车 | 同上 | 规划推理档 |
-| freight-logistics-agent | 04 陆路货运与铁路物流（港口/机场本体归 14） | 同上 | 规划推理档 |
-| landuse-housing-agent | 05 用地、区划与住房 | 同上 | 规划推理档 |
-| economy-fiscal-agent | 06 经济、预算与财政 | 同上 | 规划推理档 |
-| utilities-grid-agent | 07 能源与市政生命线 | 同上 | 规划推理档 |
-| public-services-agent | 08 教育、医疗、福祉与公共服务 | 同上 | 规划推理档 |
-| eco-resilience-agent | 09 生态、污染与气候韧性 | 同上 | 规划推理档 |
-| urban-design-perf-agent | 10 城市设计、治理与平台性能（横向） | 同上 | 规划推理档 |
-| industry-resources-agent | 11 产业、资源与供应链 | 同上 | 规划推理档 |
-| tourism-leisure-agent | 12 旅游、休闲与吸引力 | 同上 | 规划推理档 |
-| public-safety-agent | 13 公共安全与应急 | 同上 | 规划推理档 |
-| aviation-maritime-agent | 14 航空与水运 | 同上 | 规划推理档 |
-| traffic-control-agent | 15 交通组织、信号与车道管理 | 同上 | 规划推理档 |
-| snapshot-analyst | 采数 + 契约校验 + 全套 Python 体检 + 时序/预测 | CS2 只读 45 工具 + Python/Bash（本地脚本，HTTP 守则） | 执行档 |
-| builder-ops | 全院唯一 CS2 写权限（建/拆/控速/存档） | CS2 全写权（Single-Writer + `logs/work-order.lock` 工单锁） | 执行档 |
-| carto-visual-inspector | 2D 专题图 + 多模态视觉复核 + 刷新驾驶舱 | CS2 相机/截屏只读 + Python/Bash（本地出图，HTTP 守则） | 视检档 |
-| plan-reviewer | 审合并后的方案：意见落实、局间衔接、新增问题；只审不改 | 零 CS2；离线校验命令 + 仅写自己的审核报告 | 强推理档 |
-| redteam-auditor | 五维对抗审计 + 重大方案压测 | 零 CS2/无 Bash；只读核查 + 仅写 `logs/manual-audit-report.md`（路径级例外） | 强推理档（按需唤醒） |
+| road-network-agent | 01 路网与立体交通 | 编本专业方案分块 + cities2-kb，零 CS2 权限 | core |
+| transit-rail-agent | 02 轨交与公交 | 同上 | core |
+| active-parking-agent | 03 慢行与停车 | 同上 | bureau |
+| freight-logistics-agent | 04 陆路货运与铁路物流（港口/机场本体归 14） | 同上 | bureau |
+| landuse-housing-agent | 05 用地、区划与住房 | 同上 | core |
+| economy-fiscal-agent | 06 经济、预算与财政 | 同上 | bureau |
+| utilities-grid-agent | 07 能源与市政生命线 | 同上 | core |
+| public-services-agent | 08 教育、医疗、福祉与公共服务 | 同上 | bureau |
+| eco-resilience-agent | 09 生态、污染与气候韧性 | 同上 | core |
+| urban-design-perf-agent | 10 城市设计、治理与平台性能（横向） | 同上 | bureau |
+| industry-resources-agent | 11 产业、资源与供应链 | 同上 | bureau |
+| tourism-leisure-agent | 12 旅游、休闲与吸引力 | 同上 | bureau |
+| public-safety-agent | 13 公共安全与应急 | 同上 | bureau |
+| aviation-maritime-agent | 14 航空与水运 | 同上 | bureau |
+| traffic-control-agent | 15 交通组织、信号与车道管理 | 同上 | core |
+| snapshot-analyst | 采数 + 契约校验 + 全套 Python 体检 + 时序/预测 | CS2 只读 45 工具 + Python/Bash（本地脚本，HTTP 守则） | analyst |
+| builder-ops | 全院唯一 CS2 写权限（建/拆/控速/存档） | CS2 全写权（Single-Writer + `logs/work-order.lock` 工单锁） | builder |
+| carto-visual-inspector | 2D 专题图 + 多模态视觉复核 + 刷新驾驶舱 | CS2 相机/截屏只读 + Python/Bash（本地出图，HTTP 守则） | visual |
+| plan-reviewer | 审合并后的方案：意见落实、局间衔接、新增问题；只审不改 | 零 CS2；离线校验命令 + 仅写自己的审核报告 | reviewer |
+| redteam-auditor | 五维对抗审计 + 重大方案压测 | 零 CS2/无 Bash；只读核查 + 仅写 `logs/manual-audit-report.md`（路径级例外） | reviewer |
 
 - **派单锁**（市长 2026-12-24）：玩游戏的会话只许派上表 20 个角色，由程序在派单前拦，开发仓库的会话不受限。Claude Code 和 Codex：会话碰到游戏就锁定到结束，派出 `builder-ops`、`snapshot-analyst`、`carto-visual-inspector` 任一个、主会话自己跑联机脚本都算，Claude Code 里用 `cs2-*` 技能或命令也算；之后通用助手、内置助手和动态工作流都派不出来，锁定前派出的通用助手也不能续用。开发会话不要派这三个角色，回归由它自己跑测试。OpenCode：玩游戏选 `cs2-director` 入口，它只能派编制内的角色；`build` 等入口派不出这三个角色，也用不了 `cs2-*` 技能。被拦时改派对口角色，不要换办法绕过。各客户端的启用步骤见 [docs/mcp-setup.md](docs/mcp-setup.md)。
-- 模型层级为档位而非绑定；按当前客户端实际可用模型映射。`sync_agents.py` 从单一真源生成 `.claude/agents/`、`.opencode/agents/`、`.codex/agents/`、`.codex/hooks.json`、`docs/agents/REGISTRY.json`、`.claude/settings.json`、`opencode.jsonc` 与项目 SOP Skill 副本；`--check` 只读全量比对 20 个 Agent 正文、配置、Registry、Skills 并硬校验 `has_write_tools` 权限域（仅 builder-ops=game writer、redteam-auditor=report-only writer；snapshot/carto 的 Bash 仅限本地脚本，且须含 `[CS2-BRIDGE-GUARD]`、`scripts/bridge_guard.py` 与协作式执行边界声明）。
+- **模型和思考深度**按档位写在 `docs/agents/model-profiles.json`，只改这一处，依据和实测见 [模型档位](docs/agent-models.md)。派编制内角色时不传模型和深度：Claude Code 和 OpenCode 里传了会盖过角色文件，Codex 里传了不起作用。确需临时改档的写明理由。
+- `sync_agents.py` 从单一真源生成 `.claude/agents/`、`.opencode/agents/`、`.codex/agents/`、`.codex/hooks.json`、`docs/agents/REGISTRY.json`、`.claude/settings.json`、`opencode.jsonc` 与项目 SOP Skill 副本；`--check` 只读全量比对 20 个 Agent 正文、配置、Registry、Skills 并硬校验 `has_write_tools` 权限域（仅 builder-ops=game writer、redteam-auditor=report-only writer；snapshot/carto 的 Bash 仅限本地脚本，且须含 `[CS2-BRIDGE-GUARD]`、`scripts/bridge_guard.py` 与协作式执行边界声明）。
 - 项目 SOP Skill 单一真源 `docs/skills/`：`cs2-live-probe`（首次进游戏只读对表）、`cs2-city-checkup`（全城体检/出图/驾驶舱）、`cs2-fix-traffic`（立体治堵闭环）、`cs2-plan-district`（新区开荒总规）；同步到 `.claude/skills/`、`.opencode/skills/` 与 Codex 0.164.0 原生发现目录 `.agents/skills/`，三处副本逐字节一致。
 
 ## 2. 双速通道（System 1 / System 2）与自然语言意图路由
 - **System 1（快反射）准入（必须同时满足全部）**：① 不拆建成区、不动既有主干路/立交/跨河桥隧/滨水天际线/绿地/留白/水坝海岸/地形平整；② 不新增高密住宅（仅允许不增加高密住宅或高密户数的微调分区/低中密度微调）；③ 不新建/改线轨交、轻轨、地铁、铁路站点/骨干线；④ 不新建/改建/扩容立交、跨河桥隧、快速路或大型路口渠化；⑤ 不新增大学/大医院/大枢纽/放大型地标商业；⑥ 不新开片区总规。仅允许低风险微调（调税率/票价、增删政策、非高密小设施、短驳线加车/频次微调、既有低中密度微调）；主控确认模式 → 查冷却与教训本 → 授权 `builder-ops` 持锁原子工单直达执行 → 复测 KPI。
-- **System 2（慢深思）必走（任一命中）**：拆改建成区/既有主干路/立交/跨河桥隧/滨水/绿地/留白/水坝海岸/地形平整/新片区总规；新增任何高密住宅；新轨交线/轻轨/地铁/国铁或改线/新站；新建或改建立交/快速路/跨河桥隧/主干路；大学/大医院/大枢纽/放大型地标公建商业；TIA 未通过（见下条硬门禁）。主控按稀疏点名分两波会诊：第一波硬约束（路网/轨交/用地/市政/生态），第二波专项补强（经济/社会/形态/货运），重大项唤 `redteam-auditor` 压测；人类市长审批后施工。会诊只派 §1 编制内的角色，不用通用助手顶替；大规模新期（新划区 20 ha 以上、新路 3 km 以上，或含快速路、立交、轨道、高密分区）登记批准前，由 `scripts/consultation.py` 核对该请的局是否齐、方案审核员的阻断项是否清零、每条依据的原文是否真在它绑定的分册那一节、它自己有没有读到过、条件是否了结、红队 P0 是否清零，缺一项不登记；市长明确免会诊的写原话。
+- **System 2（慢深思）必走（任一命中）**：拆改建成区/既有主干路/立交/跨河桥隧/滨水/绿地/留白/水坝海岸/地形平整/新片区总规；新增任何高密住宅；新轨交线/轻轨/地铁/国铁或改线/新站；新建或改建立交/快速路/跨河桥隧/主干路；大学/大医院/大枢纽/放大型地标公建商业；TIA 未通过（见下条硬门禁）。主控按稀疏点名分两波会诊：第一波硬约束（路网/轨交/用地/市政/生态），第二波专项补强（经济/社会/形态/货运），重大项唤 `redteam-auditor` 压测；人类市长审批后施工。会诊只派 §1 编制内的角色，不用通用助手顶替；大规模新期（新划区 20 ha 以上、新路 3 km 以上，或含快速路、立交、轨道、高密分区）登记批准前，由 `scripts/consultation.py` 核对：规划局编过该期内容、那次派单打开过自己的分册，就算会诊过（`plan_parts.py merge` 自动记录）；该请而没编过的局另交带分册原文的意见；方案审核员的阻断项、条件、红队 P0 都清零。缺一项不登记；市长明确免会诊的写原话。
 - **TIA 施工前硬门禁**：高密住宅、地标、枢纽或商业加密由对口规划局认定适用性、提供方案及受影响路口清单，由 `snapshot-analyst` 按 [TIA 准入](docs/tia-admission.md) 运行 `tia_admission` 并回传摘要。高密住宅需同时满足 ≤2 个完整街坊及新增人口上限（10% 警戒、15% 硬上限，0 人口按脚本 bootstrap 上限）。所有适用方案的每个受影响路口须有人工核实的 v/c 且 ≤0.85；拿不到可信 v/c 时，改用市长签字的路口通畅核实，它只证明当前不堵，不表示余量，开通后必须复测。缺证或超限为 `DENY`。总规批准与 TIA 放行是两道门槛：批准后先修路，再凭同一工单、方案、存档身份和 revision 的回执放行高密分区等步骤；零散工单在审批和接单时核对回执。`NOT_APPLICABLE` 仅限明确不触发 TIA 的方案。体检盲区确认和搬家潮告警独立于 TIA 判定。
 - **补缺口工单**：体检有严重问题时 `build_allowed` 仍为 false。摘要 `gap_fill_allowed=true` 时，市长逐单批准后 `builder-ops` 可建 `gap_fill` 所列设施。治堵单同理：摘要 `traffic_fix_allowed=true` 时，市长逐单批准并点名修哪几处后可以在红灯下施工。两者只豁免城市健康红灯，不豁免审批、TIA、盲区确认和划区限制，不走 System 1。
-- **市长的做事标准**（2026-12-24 起，细则在对应技能和分册）：① 桥能做的不请市长手工做，给出方案，一次批准后由 `builder-ops` 施工；只有工具做不到的才请市长操作，并写清在哪里点什么。② 用“短暂停”：只在采集、存档、预演、施工的那几十秒停下，做完马上放开；体检、编案、编工单、交接和等批期间游戏照跑。拆改到一半、快速路和立交只建了一部分、某一步结果未定、触到停手线、城里还没有居民时才一直停着。运行期间提醒市长不要手动建拆。③ 总规覆盖全图：每块能建的地都要有用途，不开发的写明原因；机场、海港、货运、旅游区逐项写明建在哪里或为什么不建。骨架先行，分大期成片实施，建完继续扩张。④ 拥堵且平面分流已用过时，可以同时用地铁、轻轨、高架和下穿道路，仍须预演。⑤ 暂停施工期间，为修路临时拆掉道路、高速和连带的建筑都可以，恢复运行前必须全部接好、还回去（查法见 `docs/agents/builder-ops.md`）；不是关键设施的建筑被连带拆到不必停工。地图自带的遗迹、奇石和地标留作景观，规划时道路和建筑都让开，不拆。⑥ 改建立交和主干路，先出同比例的新旧对比图，市长点头后一次改一座。
+- **市长的做事标准**（2026-12-24 起，细则在对应技能和分册）：① 桥能做的不请市长手工做，给出方案，一次批准后由 `builder-ops` 施工；只有工具做不到的才请市长操作，并写清在哪里点什么。② 用“短暂停”：只在采集、存档、预演、施工的那几十秒停下，做完马上放开；体检、编案、编工单、交接和等批期间游戏照跑。拆改到一半、快速路和立交只建了一部分、某一步结果未定、触到停手线、城里还没有居民时才一直停着。运行期间提醒市长不要手动建拆。③ 总规覆盖全图：每块能建的地都要有用途，不开发的写明原因；机场、海港、货运、旅游区逐项写明建在哪里或为什么不建。骨架先行，分大期成片实施，建完继续扩张。④ 拥堵且平面分流已用过时，可以同时用地铁、轻轨、高架和下穿道路，仍须预演。⑤ 暂停施工期间，为修路临时拆掉道路、高速和连带的建筑都可以，恢复运行前必须全部接好、还回去（查法见 `docs/agents/builder-ops.md`）；不是关键设施的建筑被连带拆到不必停工。地图自带的遗迹、奇石和地标留作景观，规划时道路和建筑都让开，不拆。⑥ 改建立交和主干路，先出同比例的新旧对比图，市长点头后一次改一座。堵点红灯可由市长写明原话后放宽（`scripts/jam_tolerance.py`，05 册 §3.6），死锁和水电污水照停。⑦ 开局总规先问市长意向书（`scripts/mayor_brief.py`），默认按本图最大规模规划（`scripts/city_capacity.py` 现算岗位配得上时最多能住多少人，不沿用别的城市的数）：走廊和场地按高值留，建设按中值推；有限资金只留地、不提前建。
 - **市长委托（无人值守）**：市长用原话授权代办时，把原话、时间、存档和范围写进 `logs/plans/<proposal_id>-delegation.md`，只按原话的范围办。**可以代办**：已批总规各期的开工、点位和框线微调、治堵单、补缺口单，登记写“市长委托”和理由。**不能代办**：TIA 的路口签字、拆地图自带的遗迹和地标、拆了没法再放回来的关键设施、永久取消或改走原有高速和主干路、动其他存档、换 DLL、提交推送，以及原话没提到的 T0 事项；遇到就跳过这一期，先做不受影响的，不空等。面板项由主控凭桥读数或截图核对的，写“代核”和依据，没有依据的不确认，不写成市长看过。**停手**：误拆关键设施且放不回去、死锁、缺水缺电或污水倒灌、存档或桥异常、同一步失败两次且没有更稳妥的办法；停手时存好现场，其余部分继续。定好的验收口径事后要改，写明改前改后和原因，不算通过，等市长复核。市长回来先给清单：代办了什么、改过哪些口径、哪些要复核。
 - 两速共同红线：T0 人类市长审批和 T1 存亡红线永远最高，不因“快反射”绕过。
 
@@ -80,7 +81,8 @@
 
 - 日常任务先查 `docs/manual/INDEX.md`，每局仅加载 1 本分册；主控每次只唤醒 2–5 个对口局。
 - 会话退休：子 Agent 单会话 >12–15 轮或上下文 >60% 时主控开新会话并 Resume 账本；`scripts/session_ledger.py` 追踪 `logs/agent-sessions.json`（≥12 轮 `RETIRE_RECOMMENDED`，硬上限 15 轮 `MUST_RETIRE`）。
-- 分册回读：新派单、上下文压缩后的续接、接手旧会话或条款变化后，专家重新读取所绑分册中与本题有关的小节。主控核对提案的 `[依据]` 是否含本轮小节、适用条件与当前证据。关键条款或前置证据缺失时回退补证，按已有 T0/T1 和工单门禁处理，不据旧对话摘要放行。
+- 续用还是新派：同一件事紧接着的补问、返修续用原来那个；独立的新任务、换期、隔了一阵再来的一律新派，派单写清输入文件和要交什么。隔久了缓存过期，再续用要把旧上下文整段重新计费，历史上占子 Agent 花费的三分之一；攒得越长，也越容易被压缩丢细节。只点名本期用得上的局，不全员列席。
+- 分册回读：新派单先把所绑分册整本读完，行段由 `sync_agents.py` 写在角色正文末尾；上下文压缩后的续接、接手旧会话或条款变化后，重读与本题有关的行段。主控核对提案的 `[依据]` 是否含本轮小节、适用条件与当前证据。关键条款或前置证据缺失时回退补证，按已有 T0/T1 和工单门禁处理，不据旧对话摘要放行。
 
 ## 4. 六级冲突仲裁金字塔（T0 → T5）
 - **T0 人类市长审批**：安全/红线/美学/拆改/留白/水坝海岸/新片区总规；一票否决。
@@ -103,7 +105,7 @@
 
 ## 6. 标准闭环流水线与防震荡
 1. 锁定模式（finite/unlimited）。`snapshot-analyst` 采集并校验原生快照，登记同身份的真实时序及干预后运行 `run_audit.py` 全套体检。如果先跑诊断再得出指标，登记后重新生成并读回本轮 `audit_summary.json`。
-2. 稀疏唤醒对口规划局，各自读分册、编自己的方案分块并交 ≤20 行提案卡；主控用 `plan_parts.py merge` 合并，把问题按局退回去改，按 T0–T5 仲裁；`plan-reviewer` 审到阻断项清零；重大/跨册项再唤 `redteam-auditor` 压测。
+2. 稀疏唤醒对口规划局，各自读分册、编自己的方案分块并交 ≤20 行提案卡；主控用 `plan_parts.py merge` 合并（编过即会诊过，只请该请而没编过的局交意见），把问题按局退回去改，按 T0–T5 仲裁；`plan-reviewer` 审到阻断项清零；重大/跨册项再唤 `redteam-auditor` 压测。
 3. 需人类审批项暂停并给 2 个备选方案。
 4. 批准后 `builder-ops` 原子工单施工（Single-Writer）：先核对批准记录、full 体检和适用的 TIA 回执（总规在落高密分区等步骤前核对），再用 `scripts/work_order_lock.py` 原子获取 `logs/work-order.lock` 并写身份（失败即停，`finally` 释放）→ 短暂停（候选桥各命令加 `--brief`，自己停、做完放开；其他情况手动停在 0 倍速）→ 5 槽滚动基准档 `pre_wo_slot_1`…`pre_wo_slot_5` → 对支持预演的步骤执行 dryRun 并记录实际检查范围 → **先路后楼两阶段**（Phase A 铺路验收并回读真实 `road_id`/路肩坐标 → Phase B 再挂建筑与划区）→ 同一步满 2 次失败熔断 → 清弹窗 → 释放工单锁并确认空闲无锁文件 → 更新台账/注册表。需要预演且工具未提供的建设步骤标 `[人工接管]`。现用桥的道路预演只给吸附端点；候选桥有经游戏校验的真预演，实机通过后才能采信。落地后都须回读。全城总规的分期施工由 `scripts/plan_executor.py` 执行。
 5. 验收：`snapshot-analyst` 复测、`carto-visual-inspector` 更新审计图和驾驶舱。比较改造前后同口径 KPI，按下述冷却期和 T1 例外判断回滚；需恢复时用对应的滚动基准槽。基准存档和读档只经 `scripts/rollback_slots.py`：结果未定时守卫和钩子拦住全部写操作，读档后 revision 只增不减，旧锁失效；现用桥读不了档，由市长在界面里恢复。

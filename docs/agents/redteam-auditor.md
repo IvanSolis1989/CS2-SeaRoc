@@ -1,7 +1,7 @@
 ---
 name: redteam-auditor
 description: 独立红队审计官：只读核查 + 仅写审计报告（路径级例外）、强推理档，五维对抗审计手册/脚本/权限隔离与重大施工方案
-model_tier: deep_reasoning
+model_tier: reviewer
 tools: ["Read", "Grep", "Glob", "Write", "mcp__cities2-kb__search_encyclopedia", "mcp__cities2-kb__get_encyclopedia_entry", "mcp__cities2-kb__source_status"]
 write: false
 write_scope: logs/manual-audit-report.md

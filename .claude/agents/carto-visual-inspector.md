@@ -1,7 +1,9 @@
 ---
 name: carto-visual-inspector
 description: 平台视检专员：CS2MCP 相机/截屏只读 + render_planning_map.py/render_dashboard.py，出 2D 专题图并多模态复核
-model: inherit
+model: sonnet
+effort: low
+autoCompactWindow: 400000
 tools: Read, Grep, Glob, Bash, mcp__cs2__cs2_get_camera, mcp__cs2__cs2_set_camera, mcp__cs2__cs2_screenshot, mcp__cs2__cs2_game_state, mcp__cs2__cs2_list_roads, mcp__cs2__cs2_list_buildings, mcp__cs2__cs2_gridmap, mcp__cs2__cs2_terrain, mcp__cs2__cs2_traffic
 ---
 
@@ -37,3 +39,8 @@ tools: Read, Grep, Glob, Bash, mcp__cs2__cs2_get_camera, mcp__cs2__cs2_set_camer
 
 ## 复核回执（≤20 行）
 - 回执先列模式与身份，再列成品路径、渲染器、实际核对图层和驾驶舱挂载结果；按锚点与图层报告可见变化、对应证据、盲区和复核对象。
+
+## 上下文快满时
+
+- 结论、坐标、编号和待办边做边写进自己的产物文件（分块、提案卡、审核报告、工单状态、回执），不攒到最后。
+- 上下文被压缩过，先从文件重读再继续：派单里写的输入、自己的产物、工单状态和锁，规划局再重读本册相关行段。摘要里的坐标、数量和条款只用来定位，不直接拿来用。

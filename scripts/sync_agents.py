@@ -32,6 +32,17 @@ CODEX_HOOKS = ROOT / ".codex" / "hooks.json"
 SKILLS_DIR = ROOT / "docs" / "skills"
 CLAUDE_SKILLS = ROOT / ".claude" / "skills"
 OPENCODE_SKILLS = ROOT / ".opencode" / "skills"
+OPENCODE_LOCAL = ROOT / ".opencode" / "opencode.jsonc"  # 只在本机，写具体型号
+MODEL_PROFILES = ROOT / "docs" / "agents" / "model-profiles.json"
+MANUAL_DIR = ROOT / "docs" / "manual"
+READ_SPAN_TOKENS = 12000
+# 角色正文压缩后仍在，读过的手册、方案和工具输出不在，所以恢复办法写在正文里。
+COMPACTION_TEXT = """## 上下文快满时
+
+- 结论、坐标、编号和待办边做边写进自己的产物文件（分块、提案卡、审核报告、工单状态、回执），不攒到最后。
+- 上下文被压缩过，先从文件重读再继续：派单里写的输入、自己的产物、工单状态和锁，规划局再重读本册相关行段。摘要里的坐标、数量和条款只用来定位，不直接拿来用。"""
+CLAUDE_ALIASES = ("haiku", "sonnet", "opus", "inherit")
+EFFORTS = ("low", "medium", "high", "xhigh")
 AGENTS_SKILLS = ROOT / ".agents" / "skills"
 CLAUDE_SETTINGS = ROOT / ".claude" / "settings.json"
 OPENCODE_JSONC = ROOT / "opencode.jsonc"
@@ -198,6 +209,55 @@ def parse_agent(path: Path) -> dict:
     return fm
 
 
+def model_tiers() -> dict[str, dict[str, Any]]:
+    """各档位在三个客户端用什么模型和思考深度。只在生成和校验时读，权限钩子不依赖它。"""
+    return json.loads(MODEL_PROFILES.read_text(encoding="utf-8"))["tiers"]
+
+
+def model_tier_errors(tiers: dict[str, dict[str, Any]], agents: dict[str, dict[str, Any]]) -> list[str]:
+    """客户端对写错的值大多不报错：Claude 静默忽略深度，Codex 让整个角色消失，所以在这里拦。"""
+    errors = [f"{name}: model_tier={a.get('model_tier')!r} 不在 {MODEL_PROFILES.name} 里"
+              for name, a in agents.items() if a.get("model_tier") not in tiers]
+    errors += [f"{MODEL_PROFILES.name}: 档位 {tier} 没有角色在用" for tier in tiers
+               if tier not in {a.get("model_tier") for a in agents.values()}]
+    for tier, given in tiers.items():
+        claude, codex = given.get("claude", {}), given.get("codex", {})
+        if set(claude) != {"model", "effort", "autoCompactWindow"} or set(codex) != {"effort"}:
+            errors.append(f"{tier}: claude 须写 model、effort、autoCompactWindow，codex 只写 effort（型号沿用主会话，Codex 不认系列名）")
+            continue
+        window = claude["autoCompactWindow"]
+        if claude["model"] not in CLAUDE_ALIASES:
+            errors.append(f"{tier}: claude.model 只写系列名 {CLAUDE_ALIASES}，不写版本号")
+        if claude["effort"] not in EFFORTS or codex["effort"] not in EFFORTS:
+            errors.append(f"{tier}: effort 只能是 {EFFORTS}")
+        if type(window) is not int or window < 100000:
+            errors.append(f"{tier}: claude.autoCompactWindow 须为不小于 100000 的整数")
+    return errors
+
+
+def write_opencode_models(pairs: list[str]) -> dict[str, Any]:
+    """把“档位=提供方/型号#深度”写进本机的 .opencode/opencode.jsonc。不入库；每次整份替换，没写到的档位沿用主会话。"""
+    tiers = model_tiers()
+    chosen = dict(pair.partition("=")[::2] for pair in pairs)
+    wrong = [f"{tier}={model}" for tier, model in chosen.items()
+             if tier not in tiers or not re.fullmatch(r"[^/#\s]+/[^#\s]+(#[^#\s]+)?", model)]
+    if wrong:
+        return {"ok": False, "errors": [f"写法应为 档位=提供方/型号#深度，档位有 {sorted(tiers)}：{wrong}"]}
+    if OPENCODE_LOCAL.is_file():
+        try:
+            mine = set(json.loads(OPENCODE_LOCAL.read_text(encoding="utf-8"))) == {"agents"}
+        except ValueError:
+            mine = False
+        if not mine:
+            return {"ok": False, "errors": [f"{OPENCODE_LOCAL} 里有别的设置或注释，没有改动；请自己把 agents 里的 model 加进去"]}
+    roles = {name: chosen[tier] for name in ALL_NAMES
+             if (tier := parse_agent(AGENTS_DIR / f"{name}.md")["model_tier"]) in chosen}
+    OPENCODE_LOCAL.write_text(json.dumps({"agents": {name: {"model": model} for name, model in roles.items()}},
+                                         ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {"ok": True, "file": str(OPENCODE_LOCAL), "models": roles,
+            "inherit": [name for name in ALL_NAMES if name not in roles]}
+
+
 def _backup(path: Path, stamp: str) -> None:
     if path.exists():
         backup_dir = ROOT / "logs" / "backups"
@@ -238,7 +298,25 @@ def _guarded_prompt(a: dict[str, Any]) -> str:
     prompt = a["prompt"]
     if BRIDGE_GUARD_MARKER not in prompt or BRIDGE_GUARD_SCRIPT not in prompt:
         prompt = prompt.rstrip() + "\n\n" + BRIDGE_GUARD_TEXT
-    return prompt
+    if str(a.get("book", "")).endswith(".md"):
+        spans = _read_spans((MANUAL_DIR / a["book"]).read_text(encoding="utf-8"))
+        prompt += (f"\n\n## 读本册\n\n`docs/manual/{a['book']}` 共 {spans[-1][1]} 行，一次读不完。读文件要写明起始行和行数（offset、limit），"
+                   "不写可能只返回一两行。按这几段依次读，读到最后一行才算读完："
+                   + "；".join(f"offset={first}, limit={last - first + 1}" for first, last in spans) + "。")
+    return prompt.rstrip() + "\n\n" + COMPACTION_TEXT
+
+
+def _read_spans(text: str) -> list[tuple[int, int]]:
+    """把手册分成一次读得完的行段。读文件工具一次最多约 2.5 万 token，按粗估留一半余量。"""
+    spans, first, size = [], 1, 0.0
+    lines = text.splitlines()
+    for no, line in enumerate(lines, 1):
+        cost = sum(1.0 if ord(c) > 0x2E80 else 0.3 for c in line) + 3
+        if size + cost > READ_SPAN_TOKENS and no > first:
+            spans.append((first, no - 1))
+            first, size = no, 0.0
+        size += cost
+    return [*spans, (first, len(lines))]
 
 
 def _plan_commands(name: str) -> tuple[str, ...]:
@@ -339,11 +417,12 @@ def _render_opencode_director() -> str:
 
 
 def _render_codex_agent(name: str, a: dict[str, Any]) -> str:
-    """Codex 的项目角色文件。模型沿用主会话；写权限由钩子按角色名和路径管。"""
+    """Codex 的项目角色文件。型号沿用主会话，思考深度按档位；写权限由钩子按角色名和路径管。"""
     prompt = _guarded_prompt(a).strip()
     if "'''" in prompt:
         raise ValueError(f"{name}: 角色正文不能含 TOML 的三引号")
-    lines = [f"name = {_yaml_quote(name)}", f"description = {_yaml_quote(a.get('description', name))}"]
+    lines = [f"name = {_yaml_quote(name)}", f"description = {_yaml_quote(a.get('description', name))}",
+             f'model_reasoning_effort = "{model_tiers()[a["model_tier"]]["codex"]["effort"]}"']
     if name in PLAN_SEATS:
         lines.append('sandbox_mode = "workspace-write"')  # 要写自己的分块；写别处由钩子拦
     return "\n".join(lines) + f"\ndeveloper_instructions = '''\n{prompt}\n'''\n"
@@ -370,7 +449,8 @@ def _render_claude_agent(name: str, a: dict[str, Any]) -> str:
         if tool.startswith("mcp__cs2__") and tool != "mcp__cs2__*" else tool
         for tool in tools
     )
-    return f"---\nname: {name}\ndescription: {desc}\nmodel: inherit\ntools: {claude_tools}\n---\n\n{_guarded_prompt(a)}\n"
+    settings = "".join(f"{key}: {value}\n" for key, value in model_tiers()[a["model_tier"]]["claude"].items())
+    return f"---\nname: {name}\ndescription: {desc}\n{settings}tools: {claude_tools}\n---\n\n{_guarded_prompt(a)}\n"
 
 
 def _build_opencode_config(agents: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -406,6 +486,8 @@ def _claude_hook_config() -> dict[str, Any]:
         "permissions": {
             "allow": [f"Edit(/{REPORT_WRITE_PATH})"],
         },
+        # 子 agent 的缓存默认 5 分钟；施工和等批常隔更久，过期后整段上下文要重新写入。
+        "subagentPromptCacheTtl": "1h",
         "hooks": {
             "PreToolUse": [
                 {"matcher": "mcp__cs2__.*", "hooks": [dict(hook)]},
@@ -1042,6 +1124,10 @@ def build(write: bool = True) -> dict:
             if token not in contract_doc:
                 errors.append(f"docs/agents/CONTRACT.md missing contract token: {token}")
 
+    tiers = model_tiers()
+    if wrong_tiers := model_tier_errors(tiers, agents):  # 写错的值不能进生成物
+        return {"ok": False, "errors": errors + wrong_tiers}
+
     # --- Build expected artifacts in memory. ---
     expected: dict[str, bytes] = {}
     for name, a in agents.items():
@@ -1214,7 +1300,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", "-o", default=None)
     ap.add_argument("--claude-permission-hook", action="store_true", help="Claude Code PreToolUse 权限守卫（从 stdin 读 JSON）")
     ap.add_argument("--codex-permission-hook", action="store_true", help="Codex PreToolUse 权限守卫（从 stdin 读 JSON）")
+    ap.add_argument("--opencode-models", nargs="+", metavar="档位=提供方/型号#深度", help="按档位给本机 OpenCode 指定型号，写进不入库的 .opencode/opencode.jsonc；每次整份替换，要一次写全")
     args = ap.parse_args(argv)
+    if args.opencode_models:
+        res = write_opencode_models(args.opencode_models)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res["ok"] else 1
     if args.claude_permission_hook or args.codex_permission_hook:
         return run_claude_hook(codex=args.codex_permission_hook)
     res = build(write=not args.check)

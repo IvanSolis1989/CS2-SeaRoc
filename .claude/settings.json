@@ -5,6 +5,7 @@
       "Edit(/logs/manual-audit-report.md)"
     ]
   },
+  "subagentPromptCacheTtl": "1h",
   "hooks": {
     "PreToolUse": [
       {

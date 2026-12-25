@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -11,7 +12,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import agent_runs  # noqa: E402
 import city_plan  # noqa: E402
+import consultation  # noqa: E402
 import plan_parts as pp  # noqa: E402
 from test_city_plan import sample, snapshot  # noqa: E402
 
@@ -27,6 +30,9 @@ class PlanPartsTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        home = mock.patch.object(Path, "home", return_value=self.root / "home")  # merge 认派单时不翻本机真记录
+        home.start()
+        self.addCleanup(home.stop)
         self.path = self.root / "plans" / "p.json"
         self.path.parent.mkdir()
         example = sample()
@@ -388,6 +394,134 @@ class PlanPartsTests(unittest.TestCase):
         self.assertEqual(result["changes"], {pp.ROAD: {"replaced": 1}})
         self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["links"][1]["prefab"], "Medium Road")
 
+
+    def dispatch(self, agent_id: str, *calls: tuple[str, dict], role: str = pp.ROAD, age: float = 0) -> None:
+        folder = self.root / "home/.claude/projects/proj/sid/subagents"
+        folder.mkdir(parents=True, exist_ok=True)
+        rows = [{"message": {"content": [block]}} for n, (name, asked) in enumerate(calls)
+                for block in ({"type": "tool_use", "id": f"t{n}", "name": name, "input": asked},
+                              {"type": "tool_result", "tool_use_id": f"t{n}", "content": "ok"})]
+        file = folder / f"agent-{agent_id}.jsonl"
+        file.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+        (folder / f"agent-{agent_id}.meta.json").write_text(json.dumps({"agentType": role}), encoding="utf-8")
+        at = file.stat().st_mtime - age
+        os.utime(file, (at, at))
+
+    def submit(self, **body) -> None:
+        folder = self.path.parent / "p.parts"
+        folder.mkdir(exist_ok=True)
+        (folder / f"{pp.ROAD}.json").write_text(json.dumps({"agent": pp.ROAD, **self.part(**body)}), encoding="utf-8")
+
+    def merge(self, **options) -> dict:
+        self.path.write_text(json.dumps(self.plan), encoding="utf-8")
+        result = pp.merge(self.plan, self.path, self.snapshot, self.path.parent / "new.json", **options)
+        self.assertTrue(result["ok"], result)
+        return result
+
+    def test_merge_records_which_dispatch_wrote_each_part(self):
+        later = {**self.plan["links"][1], "prefab": "Medium Road"}
+        self.submit(set={"links": [later]})
+        mine = f"D:\\repo\\logs\\plans\\p.parts\\{pp.ROAD}.json"
+        check = ("Bash", {"command": f"nice -n 19 python scripts/plan_parts.py check --plan p.json --part logs/plans/p.parts/{pp.ROAD}.json"})
+        self.dispatch("writer", ("Write", {"file_path": mine, "content": "{}"}), age=10)
+        self.dispatch("checker", check)
+        self.dispatch("reader", ("Read", {"file_path": mine}))
+        self.dispatch("note", ("Write", {"file_path": mine.replace(".json", ".md"), "content": f"见 p.parts/{pp.ROAD}.json"}))
+        self.dispatch("other", ("Write", {"file_path": mine, "content": "{}"}), role=pp.TRAFFIC)
+        result = self.merge()
+        self.assertEqual(result["agent_ids"], {pp.ROAD: "writer"})  # 写过的优先于只跑过 check 的
+        [row] = consultation.merge_log(self.plan, self.path)
+        self.assertEqual((row["agent"], row["agent_id"], row["phases"], row["set"]), (pp.ROAD, "writer", [2], ["L2"]))
+        self.assertNotEqual(*row["phase_sha256"]["2"])
+        self.assertNotEqual(row["base_sha256"], row["plan_sha256"])
+        codex = "*** Begin Patch\n*** Update File: logs/plans/p.parts/x.json\n+{}"
+        self.assertEqual([agent_runs._touched(codex, "p.parts/x.json"), agent_runs._touched(check[1]["command"], f"p.parts/{pp.ROAD}.json"),
+                          agent_runs._touched(codex, "p.parts/y.json")], [2, 1, 0])
+
+        # 追加不覆盖；分块一字没改沿用上次的编号；改过而认不出的要写明，角色不对整个不写。
+        self.merge()
+        self.assertEqual([r["agent_id"] for r in consultation.merge_log(self.plan, self.path)], ["writer", "writer"])
+        for name in ("writer", "checker"):
+            (self.root / f"home/.claude/projects/proj/sid/subagents/agent-{name}.jsonl").unlink()
+        self.submit(set={"links": [{**later, "prefab": "Large Road"}]})
+        result = self.merge()
+        self.assertEqual((result["agent_ids"], result["unmatched"]), ({pp.ROAD: ""}, [pp.ROAD]))
+        out = (self.path.parent / "new.json").read_bytes()
+        for wrong in ("other", "nosuch"):
+            with self.assertRaisesRegex(ValueError, "BAD_AGENT_ID"):
+                pp.merge(self.plan, self.path, self.snapshot, self.path.parent / "new.json", {pp.ROAD: wrong})
+        self.assertEqual(((self.path.parent / "new.json").read_bytes(), len(consultation.merge_log(self.plan, self.path))), (out, 3))
+        self.dispatch("briefed", ("Bash", {"command": f"python scripts/plan_parts.py brief --agent {pp.ROAD} --plan p.json"}))
+        for idle in ("reader", "briefed"):  # 只读过、只跑过 brief 的不算做过这份分块
+            with self.assertRaisesRegex(ValueError, "没写过也没 check 过"):
+                self.merge(agent_ids={pp.ROAD: idle})
+        self.dispatch("late", check)
+        self.assertEqual(self.merge(agent_ids={pp.ROAD: "late"})["agent_ids"], {pp.ROAD: "late"})
+
+        # 写过分块的旧派单，分块后来被别人改写：不算它编的。和本方案无关的派单写明了也不认。
+        self.dispatch("earlier", ("Write", {"file_path": mine, "content": "{}"}), age=6 * 86400)
+        self.dispatch("elsewhere", ("Read", {"file_path": "docs/manual/01-highway-and-grid.md"}))
+        self.submit(set={"links": [later]})
+        (self.root / "home/.claude/projects/proj/sid/subagents/agent-late.jsonl").unlink()
+        self.assertEqual(self.merge()["unmatched"], [pp.ROAD])
+        with self.assertRaisesRegex(ValueError, "没写过也没 check 过"):
+            self.merge(agent_ids={pp.ROAD: "elsewhere"})
+
+    def test_mayor_items_in_a_part_stay_after_the_part_is_replaced(self):
+        later = {**self.plan["links"][1], "prefab": "Medium Road"}
+        ask = {"text": "第 2 期这条路要市长定改不改", "phases": [2], "state": "等答复", "hold": ["L2"]}
+        answer = {"quote": "可以建", "date": "2026-01-01", "release": True}
+        for bad in ({**ask, "state": "等等"}, {**ask, "phases": [9]}, {**ask, "hold": ["nosuch"]}, {"phases": [2]},
+                    {**ask, **answer, "state": "已答复"}, {**ask, "release": True}, {**ask, "delegation": "p-delegation.md"},
+                    {**ask, "state": "不用问", "reason": "不必问"}, {**ask, "state": "已处理"},
+                    {"text": "两件事", "phases": [2], "parts": [{"text": "一", **ask, "quote": "可以建"}]},
+                    {"text": "两件事", "phases": [2], "parts": [{"text": "一", "state": "等答复", "hold": ["nosuch"]}]}):
+            self.submit(set={"links": [later]}, mayor=[bad])
+            self.path.write_text(json.dumps(self.plan), encoding="utf-8")
+            result = pp.merge(self.plan, self.path, self.snapshot, self.path.parent / "new.json")
+            self.assertIn("mayor 第 1 条", result["rejected"][0]["message"], bad)
+        self.assertFalse(consultation.record_path(self.plan, self.path).exists())
+        self.submit(set={"links": [later]}, mayor=[ask])
+        self.assertEqual([self.merge()["mayor_added"], self.merge()["mayor_added"]], [1, 0])
+
+        # 市长答复写在记录里，原样重交不覆盖；下一版分块不带这条，它照样扣着、照样列给市长。
+        file = consultation.record_path(self.plan, self.path)
+        self.submit(set={"links": [{**later, "prefab": "Large Road"}]})
+        self.assertEqual(self.merge()["mayor_added"], 0)
+        self.assertEqual(list(consultation.registered_holds(self.plan, self.path)), ["L2"])
+        self.assertIn("要市长定改不改", consultation.pending(self.plan, self.path)[0])
+        record = json.loads(file.read_text(encoding="utf-8"))
+        del record["entries"][0]["conditions"][0]["hold"]
+        file.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        blocked = consultation.check(self.plan, [2], self.path, home=self.root / "home")["mayor_problems"]
+        self.assertIn("补市长原话改成已答复", blocked[0])
+        record["entries"][0]["conditions"][0].update(state="已答复", quote="可以改", date="2026-01-01", release=True)
+        file.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        self.submit(set={"links": [later]}, mayor=[ask])
+        self.assertEqual(self.merge()["mayor_added"], 0)
+        self.assertEqual(consultation.check(self.plan, [2], self.path, home=self.root / "home")["mayor_problems"], [])
+
+    def test_a_refused_merge_records_no_mayor_items_and_a_vanished_hold_is_named(self):
+        road = {"id": "L9", "phase": 2, "net": "road", "prefab": "Small Road", "from": "N3", "to": "N2"}
+        ask = {"text": "新路要市长定", "phases": [2], "state": "等答复", "hold": ["L9"]}
+        later = {"text": "到第 2 期再问桥的样式", "phases": [1], "state": "未到时候", "until": 2}
+        self.submit(set={"links": [road]}, mayor=[ask])
+        other = self.path.parent / "p.parts" / f"{pp.TRAFFIC}.json"
+        other.write_text(json.dumps({"agent": pp.TRAFFIC, **self.part(remove={"links": ["nosuch"]}, mayor=[later])}), encoding="utf-8")
+        self.path.write_text(json.dumps(self.plan), encoding="utf-8")
+        result = pp.merge(self.plan, self.path, self.snapshot, self.path.parent / "new.json")
+        self.assertEqual((result["ok"], "mayor_added" in result), (False, False), result)  # 被拒的合并一条也不记
+        for word in ("还没记下", "新路要市长定", "到第 2 期再问桥的样式", "合并成功时再记"):
+            self.assertIn(word, result["mayor_unrecorded"])
+        self.assertFalse(consultation.record_path(self.plan, self.path).exists())
+        self.assertEqual(consultation.active_holds(self.plan, self.path, 1, {}), {})
+
+        other.unlink()
+        result = self.merge()
+        self.assertEqual((result["mayor_added"], result.get("mayor_stale")), (1, None))
+        self.plan = json.loads((self.path.parent / "new.json").read_text(encoding="utf-8"))
+        self.submit(remove={"links": ["L9"]})
+        self.assertIn("L9", self.merge()["mayor_stale"][0])
 
     def test_brief_names_the_categories_a_bureau_must_answer_and_a_reason_goes_to_its_owner(self):
         brief = pp.brief(self.plan, pp.SAFETY, self.path, self.snapshot)

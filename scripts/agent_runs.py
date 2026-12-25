@@ -11,8 +11,9 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from functools import partial
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 
 def _lines(file: Path) -> Iterator[dict[str, Any]]:
@@ -48,6 +49,10 @@ def _claude(agent_id: str, home: Path) -> tuple[str, Calls] | None:
     meta = file and file.with_name(f"agent-{agent_id}.meta.json")
     if not meta or not meta.is_file():
         return None
+    return str(json.loads(meta.read_text(encoding="utf-8")).get("agentType")), _claude_calls(file)
+
+
+def _claude_calls(file: Path) -> Calls:
     asked: dict[str, str] = {}
     shown: Calls = []
     for row in _lines(file):
@@ -59,7 +64,7 @@ def _claude(agent_id: str, home: Path) -> tuple[str, Calls] | None:
                 asked[str(block.get("id"))] = json.dumps(block.get("input"), ensure_ascii=False)
             elif block.get("type") == "tool_result" and not block.get("is_error"):
                 shown.append((asked.get(str(block.get("tool_use_id")), ""), "\n".join(_texts(block.get("content")))))
-    return str(json.loads(meta.read_text(encoding="utf-8")).get("agentType")), shown
+    return shown
 
 
 def _codex_head(file: Path) -> dict[str, Any]:
@@ -149,6 +154,85 @@ def read(agent_id: str, home: Path | None = None) -> tuple[str, Calls] | None:
 
 
 RECENT_DAYS = 7  # 续用只认近几天派出的 Codex 子会话
+
+
+def _touched(asked: str, suffix: str) -> int:
+    """这次工具调用对这份分块做了什么：2 写过，1 跑过 plan_parts check，0 无关（只读过不算）。"""
+    try:
+        data = json.loads(asked)
+    except ValueError:
+        data = None
+    text = asked
+    if isinstance(data, dict):
+        path = str(data.get("file_path") or data.get("filePath") or "").replace("\\", "/")
+        if path.endswith(suffix) and {"content", "new_string", "newString", "edits"} & set(data):
+            return 2
+        text = " ".join(str(value) for value in data.values())
+    text = re.sub(r"[\\/]+", "/", text)
+    if re.search(r"\*\*\* (?:Add|Update) File: [^\r\n]*" + re.escape(suffix), text):
+        return 2
+    return int(suffix in text and bool(re.search(r"plan_parts\.py\b.*?\bcheck\b", text, re.S)))
+
+
+def _recent(roles: set[str], since: float, home: Path) -> Iterator[tuple[float, str, str, Callable[[], Calls]]]:
+    """since 之后还有记录的子 agent 派单：（时间，角色，编号，读它的工具调用）。只认这几个角色。"""
+    for file in (home / ".claude/projects").glob("*/*/subagents/**/agent-*.jsonl"):
+        meta = file.with_name(f"{file.stem}.meta.json")
+        if (at := _mtime(file)) is None or at < since or not meta.is_file():
+            continue
+        role = str(json.loads(meta.read_text(encoding="utf-8")).get("agentType"))
+        if role in roles:
+            yield at, role, file.stem.removeprefix("agent-"), partial(_claude_calls, file)
+    for file in (home / ".codex/sessions").glob("**/rollout-*.jsonl*"):
+        if (at := _mtime(file)) is None or at < since:
+            continue
+        role = str(_codex_head(file).get("agent_role"))
+        if role in roles:
+            agent_id = file.name.split(".jsonl")[0][-36:]
+            yield at, role, agent_id, lambda agent_id=agent_id: (_codex(agent_id, home) or ("", []))[1]
+    store = home / ".local/share/opencode/opencode.db"
+    if not store.is_file():
+        return
+    db = sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)
+    try:
+        marks = ",".join("?" * len(roles))
+        rows = db.execute(f"SELECT id, agent, time_updated FROM session_v2 WHERE parent_id IS NOT NULL AND agent IN ({marks}) "
+                          "AND time_updated >= ?", (*sorted(roles), since * 1000)).fetchall()
+    except sqlite3.Error:
+        rows = []
+    finally:
+        db.close()
+    for agent_id, role, updated in rows:
+        yield updated / 1000, str(role), str(agent_id), lambda agent_id=agent_id: (_opencode(agent_id, home) or ("", []))[1]
+
+
+WRITE_SLACK = 30  # 秒。分块改动比派单记录最后一次写入晚这么多以内，仍算那次派单的
+
+
+def authors(files: dict[str, Path], home: Path | None = None) -> dict[str, str]:
+    """files 是 {角色: 分块文件 .../<方案号>.parts/<局名>.json}，返回 {角色: 写过它的最近一次派单编号}。
+
+    没有写过的，退而认最近一次对它跑过 plan_parts check 的。分块最后一次改动之后就没有记录的派单不算：现在这份内容不是它编的。
+    都认不出的角色不在返回里。
+    """
+    found: dict[str, str] = {}
+    checked: dict[str, str] = {}
+    if not files:
+        return found
+    paths = {role: "/".join(file.parts[-2:]) for role, file in files.items()}
+    written = {role: file.stat().st_mtime - WRITE_SLACK for role, file in files.items()}
+    runs = _recent(set(files), min(written.values()), home or Path.home())
+    for at, role, agent_id, calls in sorted(runs, key=lambda run: run[0], reverse=True):
+        if role in found or at < written[role]:
+            continue
+        did = max((_touched(asked, paths[role]) for asked, _ in calls()), default=0)
+        if did == 2:
+            found[role] = agent_id
+            if len(found) == len(files):
+                break
+        elif did:
+            checked.setdefault(role, agent_id)
+    return {**checked, **found}
 
 
 def role_in(session: str, transcript: str | None, target: str, home: Path | None = None) -> str | None:

@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "generated_at": "20261225-090504",
+  "generated_at": "20261225-142132",
   "single_writer": "builder-ops",
   "agent_count": 20,
   "permission_model": {
@@ -83,7 +83,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "plan_author",
-      "model_tier": "planning_reasoning",
+      "model_tier": "core",
       "tools": [
         "Read",
         "Grep",
@@ -107,7 +107,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "plan_author",
-      "model_tier": "planning_reasoning",
+      "model_tier": "core",
       "tools": [
         "Read",
         "Grep",
@@ -131,7 +131,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "plan_author",
-      "model_tier": "planning_reasoning",
+      "model_tier": "bureau",
       "tools": [
         "Read",
         "Grep",
@@ -155,7 +155,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "plan_author",
-      "model_tier": "planning_reasoning",
+      "model_tier": "bureau",
       "tools": [
         "Read",
         "Grep",
@@ -179,7 +179,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "plan_author",
-      "model_tier": "planning_reasoning",
+      "model_tier": "core",
       "tools": [
         "Read",
         "Grep",
@@ -203,7 +203,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "plan_author",
-      "model_tier": "planning_reasoning",
+      "model_tier": "bureau",
       "tools": [
         "Read",
         "Grep",
@@ -227,7 +227,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "plan_author",
-      "model_tier": "planning_reasoning",
+      "model_tier": "core",
       "tools": [
         "Read",
         "Grep",
@@ -251,7 +251,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "plan_author",
-      "model_tier": "planning_reasoning",
+      "model_tier": "bureau",
       "tools": [
         "Read",
         "Grep",
@@ -275,7 +275,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "plan_author",
-      "model_tier": "planning_reasoning",
+      "model_tier": "core",
       "tools": [
         "Read",
         "Grep",
@@ -299,7 +299,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "plan_author",
-      "model_tier": "planning_reasoning",
+      "model_tier": "bureau",
       "tools": [
         "Read",
         "Grep",
@@ -323,7 +323,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "plan_author",
-      "model_tier": "planning_reasoning",
+      "model_tier": "bureau",
       "tools": [
         "Read",
         "Grep",
@@ -347,7 +347,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "plan_author",
-      "model_tier": "planning_reasoning",
+      "model_tier": "bureau",
       "tools": [
         "Read",
         "Grep",
@@ -371,7 +371,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "plan_author",
-      "model_tier": "planning_reasoning",
+      "model_tier": "bureau",
       "tools": [
         "Read",
         "Grep",
@@ -395,7 +395,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "plan_author",
-      "model_tier": "planning_reasoning",
+      "model_tier": "bureau",
       "tools": [
         "Read",
         "Grep",
@@ -419,7 +419,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "plan_author",
-      "model_tier": "planning_reasoning",
+      "model_tier": "core",
       "tools": [
         "Read",
         "Grep",
@@ -443,7 +443,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "shell_reader",
-      "model_tier": "runtime_worker",
+      "model_tier": "analyst",
       "tools": [
         "Read",
         "Grep",
@@ -510,7 +510,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "game_writer",
-      "model_tier": "runtime_worker",
+      "model_tier": "builder",
       "tools": [
         "Read",
         "Grep",
@@ -532,7 +532,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "shell_reader",
-      "model_tier": "runtime_worker",
+      "model_tier": "visual",
       "tools": [
         "Read",
         "Grep",
@@ -560,7 +560,7 @@
       "has_shell_tool": false,
       "write_scope": "logs/manual-audit-report.md",
       "permission_domain": "report_writer",
-      "model_tier": "deep_reasoning",
+      "model_tier": "reviewer",
       "tools": [
         "Read",
         "Grep",
@@ -582,7 +582,7 @@
       "has_shell_tool": true,
       "write_scope": null,
       "permission_domain": "plan_reviewer",
-      "model_tier": "deep_reasoning",
+      "model_tier": "reviewer",
       "tools": [
         "Read",
         "Grep",
