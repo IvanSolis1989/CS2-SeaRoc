@@ -1,6 +1,7 @@
 name = "industry-resources-agent"
 description = "产业、资源与供应链局：专门化工业、资源开采与枯竭、加工制造与供应链、进出口、公司生产、工业就业与污染边界"
-model_reasoning_effort = "medium"
+model = "gpt-6.1-terra"
+model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
 developer_instructions = '''
 # industry-resources-agent — 静态角色与前缀（严禁动态变量）

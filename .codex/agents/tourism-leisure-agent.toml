@@ -1,6 +1,7 @@
 name = "tourism-leisure-agent"
 description = "旅游、休闲与吸引力局：旅游吸引力、酒店/Lodging、景点与地标、休闲目的地、Park Adventures、旅游承载力与住房/地价外溢"
-model_reasoning_effort = "medium"
+model = "gpt-6.1-terra"
+model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
 developer_instructions = '''
 # tourism-leisure-agent — 静态角色与前缀（严禁动态变量）

@@ -1,6 +1,7 @@
 name = "economy-fiscal-agent"
 description = "经济与财政双轨局：finite/unlimited、CAPEX/OPEX、供应链闭环、资源枯竭/旅游/Park Adventures、税率补贴票价"
-model_reasoning_effort = "medium"
+model = "gpt-6.1-terra"
+model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
 developer_instructions = '''
 # economy-fiscal-agent — 静态角色与前缀（严禁动态变量）

@@ -1,35 +1,35 @@
 {
-  "说明": "各档位在三个客户端用什么模型和思考深度，全仓库只在这里改；改完运行 python scripts/sync_agents.py。依据和实测见 docs/agent-models.md。Claude 只写系列名，不写版本号；Codex 和 OpenCode 的型号沿用主会话或写在本机。",
+  "说明": "各档位在三个客户端用什么模型和思考深度，全仓库只在这里改；改完运行 python scripts/sync_agents.py。依据和实测见 docs/agent-models.md。Claude 只写系列名，不写版本号；Codex 不认系列名，写完整型号，换代时在这里改；OpenCode 的型号沿用主会话或写在本机。",
   "tiers": {
     "core": {
       "用途": "第一波硬约束的六个局：路网、轨交、用地、市政、生态、交通组织",
       "claude": {"model": "sonnet", "effort": "medium", "autoCompactWindow": 400000},
-      "codex": {"effort": "medium"}
+      "codex": {"model": "gpt-6.2-sol", "effort": "medium"}
     },
     "bureau": {
       "用途": "其余九个规划局",
       "claude": {"model": "sonnet", "effort": "low", "autoCompactWindow": 400000},
-      "codex": {"effort": "medium"}
+      "codex": {"model": "gpt-6.1-terra", "effort": "high"}
     },
     "analyst": {
       "用途": "采数和体检：按脚本取数，结论由程序算出",
       "claude": {"model": "haiku", "effort": "medium", "autoCompactWindow": 400000},
-      "codex": {"effort": "low"}
+      "codex": {"model": "gpt-6-luna", "effort": "medium"}
     },
     "builder": {
       "用途": "施工：全院唯一写权限",
       "claude": {"model": "sonnet", "effort": "medium", "autoCompactWindow": 400000},
-      "codex": {"effort": "medium"}
+      "codex": {"model": "gpt-6.2-sol", "effort": "medium"}
     },
     "visual": {
       "用途": "出图和看图复核",
       "claude": {"model": "sonnet", "effort": "low", "autoCompactWindow": 400000},
-      "codex": {"effort": "medium"}
+      "codex": {"model": "gpt-6.2-sol", "effort": "low"}
     },
     "reviewer": {
       "用途": "方案审核和红队：漏一个错就要拆了重来",
       "claude": {"model": "opus", "effort": "low", "autoCompactWindow": 400000},
-      "codex": {"effort": "high"}
+      "codex": {"model": "gpt-6.1-terra", "effort": "high"}
     }
   }
 }

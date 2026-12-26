@@ -1,6 +1,7 @@
 name = "urban-design-perf-agent"
 description = "城市形态与运行性能局：滨水和天际线、资产与分区政策、入口与留白、帧率和实际模拟推进"
-model_reasoning_effort = "medium"
+model = "gpt-6.1-terra"
+model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
 developer_instructions = '''
 # urban-design-perf-agent — 静态角色与前缀（严禁动态变量）

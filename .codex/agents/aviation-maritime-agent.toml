@@ -1,6 +1,7 @@
 name = "aviation-maritime-agent"
 description = "航空与水运局：机场/跑道与客运货运飞机、轮渡/客船/货船/油轮、港口与航道、航运噪声与滨水海岸约束、空海集疏运接口"
-model_reasoning_effort = "medium"
+model = "gpt-6.1-terra"
+model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
 developer_instructions = '''
 # aviation-maritime-agent — 静态角色与前缀（严禁动态变量）

@@ -1,5 +1,6 @@
 name = "landuse-housing-agent"
 description = "用地与住房局：家庭和密度建造需求、实际住宅供给、租金与地价、分期开发和方案 TIA"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"
 sandbox_mode = "workspace-write"
 developer_instructions = '''

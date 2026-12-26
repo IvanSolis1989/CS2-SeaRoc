@@ -1,6 +1,7 @@
 name = "public-services-agent"
 description = "人力资本与公共服务局：就学与就医、公园和福利，设施入口、几何可达、容量、使用和健康福祉"
-model_reasoning_effort = "medium"
+model = "gpt-6.1-terra"
+model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
 developer_instructions = '''
 # public-services-agent — 静态角色与前缀（严禁动态变量）

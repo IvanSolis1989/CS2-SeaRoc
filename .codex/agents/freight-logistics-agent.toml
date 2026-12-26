@@ -1,6 +1,7 @@
 name = "freight-logistics-agent"
 description = "陆路货运与铁路物流局：客货分离、货运铁路/物流园区/仓储、重卡禁行联动（港口/机场本体归 14 航空水运局）"
-model_reasoning_effort = "medium"
+model = "gpt-6.1-terra"
+model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
 developer_instructions = '''
 # freight-logistics-agent — 静态角色与前缀（严禁动态变量）

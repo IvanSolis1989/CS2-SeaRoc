@@ -1,5 +1,6 @@
 name = "builder-ops"
 description = "平台施工专员：全院唯一 CS2MCP 写权限（Single-Writer），原子工单 + 先路后楼两阶段 + 5 槽滚动基准档 + 2 次失败熔断"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"
 developer_instructions = '''
 # builder-ops — 静态角色与前缀

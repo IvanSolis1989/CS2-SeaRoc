@@ -1,6 +1,7 @@
 name = "public-safety-agent"
 description = "公共安全与应急局：犯罪、警力巡逻和拘押、火灾与道路响应、真实避难设施和应急可达"
-model_reasoning_effort = "medium"
+model = "gpt-6.1-terra"
+model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
 developer_instructions = '''
 # public-safety-agent — 静态角色与前缀（严禁动态变量）

@@ -222,12 +222,14 @@ def model_tier_errors(tiers: dict[str, dict[str, Any]], agents: dict[str, dict[s
                if tier not in {a.get("model_tier") for a in agents.values()}]
     for tier, given in tiers.items():
         claude, codex = given.get("claude", {}), given.get("codex", {})
-        if set(claude) != {"model", "effort", "autoCompactWindow"} or set(codex) != {"effort"}:
-            errors.append(f"{tier}: claude 须写 model、effort、autoCompactWindow，codex 只写 effort（型号沿用主会话，Codex 不认系列名）")
+        if set(claude) != {"model", "effort", "autoCompactWindow"} or set(codex) != {"model", "effort"}:
+            errors.append(f"{tier}: claude 须写 model、effort、autoCompactWindow，codex 须写 model、effort")
             continue
         window = claude["autoCompactWindow"]
         if claude["model"] not in CLAUDE_ALIASES:
             errors.append(f"{tier}: claude.model 只写系列名 {CLAUDE_ALIASES}，不写版本号")
+        if not re.fullmatch(r"gpt-\d[\w.-]*", str(codex["model"])):  # Codex 不认系列名，写错的型号到派单时才报错
+            errors.append(f"{tier}: codex.model 须写完整型号，如 gpt-6.2-sol，现为 {codex['model']!r}")
         if claude["effort"] not in EFFORTS or codex["effort"] not in EFFORTS:
             errors.append(f"{tier}: effort 只能是 {EFFORTS}")
         if type(window) is not int or window < 100000:
@@ -417,12 +419,13 @@ def _render_opencode_director() -> str:
 
 
 def _render_codex_agent(name: str, a: dict[str, Any]) -> str:
-    """Codex 的项目角色文件。型号沿用主会话，思考深度按档位；写权限由钩子按角色名和路径管。"""
+    """Codex 的项目角色文件。型号和思考深度按档位；写权限由钩子按角色名和路径管。"""
     prompt = _guarded_prompt(a).strip()
     if "'''" in prompt:
         raise ValueError(f"{name}: 角色正文不能含 TOML 的三引号")
+    codex = model_tiers()[a["model_tier"]]["codex"]
     lines = [f"name = {_yaml_quote(name)}", f"description = {_yaml_quote(a.get('description', name))}",
-             f'model_reasoning_effort = "{model_tiers()[a["model_tier"]]["codex"]["effort"]}"']
+             f'model = "{codex["model"]}"', f'model_reasoning_effort = "{codex["effort"]}"']
     if name in PLAN_SEATS:
         lines.append('sandbox_mode = "workspace-write"')  # 要写自己的分块；写别处由钩子拦
     return "\n".join(lines) + f"\ndeveloper_instructions = '''\n{prompt}\n'''\n"

@@ -1,5 +1,6 @@
 name = "redteam-auditor"
 description = "独立红队审计官：只读核查 + 仅写审计报告（路径级例外）、强推理档，五维对抗审计手册/脚本/权限隔离与重大施工方案"
+model = "gpt-6.1-terra"
 model_reasoning_effort = "high"
 developer_instructions = '''
 # redteam-auditor — 静态角色与前缀

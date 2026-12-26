@@ -1,5 +1,6 @@
 name = "plan-reviewer"
 description = "方案审核员：各局分块合并后审方案，查各局意见是否落实、局与局之间是否对得上、合并后有没有新问题；只审不改"
+model = "gpt-6.1-terra"
 model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
 developer_instructions = '''

@@ -1,6 +1,7 @@
 name = "active-parking-agent"
 description = "慢行与停车局：步行与骑行连通、过街冲突、路侧停靠和收费、寻泊与换乘接入"
-model_reasoning_effort = "medium"
+model = "gpt-6.1-terra"
+model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
 developer_instructions = '''
 # active-parking-agent — 静态角色与前缀（严禁动态变量）

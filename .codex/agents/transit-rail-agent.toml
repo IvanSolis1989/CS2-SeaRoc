@@ -1,5 +1,6 @@
 name = "transit-rail-agent"
 description = "轨道与公交接驳局：地铁、轻轨、铁路、公交线路和站点，候车、车辆间隔、线路负载与接入"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"
 sandbox_mode = "workspace-write"
 developer_instructions = '''

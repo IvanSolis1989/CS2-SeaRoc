@@ -21,7 +21,7 @@ class ModelProfileTests(unittest.TestCase):
         self.assertEqual(sync_agents.model_tier_errors(good, ROLES), [])
         for part, key, value in (("claude", "effort", "hgih"), ("claude", "model", "claude-sonnet-5-6"),
                                  ("claude", "autoCompactWindow", 90000), ("claude", "autoCompactWindow", "300000"),
-                                 ("claude", "autoCompactWindw", 300000), ("codex", "effort", "hgih"), ("codex", "model", "gpt-x")):
+                                 ("claude", "autoCompactWindw", 300000), ("codex", "effort", "hgih"), ("codex", "model", "sol"), ("codex", "model", "gpt-x")):
             with self.subTest(part=part, key=key, value=value):
                 bad = copy.deepcopy(good)
                 bad["builder"][part][key] = value
@@ -37,7 +37,7 @@ class ModelProfileTests(unittest.TestCase):
             for key, value in tier["claude"].items():
                 self.assertIn(f"\n{key}: {value}\n", head, name)
             codex = tomllib.loads(sync_agents._render_codex_agent(name, role))
-            self.assertEqual((codex["model_reasoning_effort"], "model" in codex), (tier["codex"]["effort"], False), name)
+            self.assertEqual((codex["model"], codex["model_reasoning_effort"]), (tier["codex"]["model"], tier["codex"]["effort"]), name)
             self.assertNotIn("model:", sync_agents._render_opencode_agent(name, role).split("---")[1], name)
             self.assertEqual(table[name], role["model_tier"])
 

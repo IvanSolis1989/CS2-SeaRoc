@@ -1,5 +1,6 @@
 name = "traffic-control-agent"
 description = "交通组织、信号与车道管理局：红绿灯与路口控制、车道配置/单行/环岛/限速、交规与寻路行为、事故/道路养护"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"
 sandbox_mode = "workspace-write"
 developer_instructions = '''
