@@ -1,0 +1,444 @@
+"""Issue an offline admission receipt for one explicitly approved road replacement."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import sys
+from typing import Any
+import uuid
+
+from _common import identity_of
+import city_plan
+
+
+EVIDENCE_KIND = "local_traffic_evidence"
+RECEIPT_KIND = "local_traffic_admission"
+PREVIEW_ROUTE = "/build/preview/road/replace"
+REPLACE_ROUTE = "/build/road/replace"
+MAX_LENGTH_M = 100.0
+IDENTITY_KEYS = ("save_id", "run_id", "synthetic", "revision")
+STOP_LINES = ("deadlocks", "no_water", "no_power", "sewage_backup")
+NETWORKS = ("electricity", "water", "sewage")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+class Denied(ValueError):
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.code, self.detail = code, detail
+
+
+def _require(condition: bool, code: str, detail: str) -> None:
+    if not condition:
+        raise Denied(code, detail)
+
+
+def _obj(value: Any, code: str, label: str) -> dict:
+    _require(isinstance(value, dict), code, f"缺少或无法识别 {label} 对象")
+    return value
+
+
+def _text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _int(value: Any, minimum: int = 0) -> bool:
+    return type(value) is int and value >= minimum
+
+
+def _zero(value: Any) -> bool:
+    return type(value) is int and value == 0
+
+
+def _number(value: Any) -> bool:
+    return type(value) in (int, float) and -sys.float_info.max <= value <= sys.float_info.max
+
+
+def _entity(value: Any) -> bool:
+    return (isinstance(value, dict) and value.keys() == {"index", "version"}
+            and all(_int(value[key], 1) for key in ("index", "version")))
+
+
+def _entity_key(value: dict) -> tuple[int, int]:
+    return value["index"], value["version"]
+
+
+def _identity(value: Any) -> bool:
+    return (isinstance(value, dict) and value.keys() == set(IDENTITY_KEYS)
+            and _text(value["save_id"]) and _text(value["run_id"])
+            and type(value["synthetic"]) is bool and _int(value["revision"], 1))
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False).encode("utf-8")).hexdigest()
+
+
+def _source(value: Any, label: str, *, manual_only: bool = False) -> None:
+    source = _obj(value, "LOCAL_SOURCE_REQUIRED", label)
+    kinds = ("manual",) if manual_only else ("manual", "bridge")
+    _require(source.get("kind") in kinds and _text(source.get("reference"))
+             and (source["kind"] != "manual" or _text(source.get("checked_by"))),
+             "LOCAL_SOURCE_REQUIRED", f"{label} 须有可追溯来源，人工核对须写明核对人")
+
+
+def _approved_step(order: dict, *, after: bool) -> tuple[dict, dict, dict]:
+    # Keep the common approval and T0 checks in the ordinary executor. The offline
+    # CLI uses the same source files as execution, without making any bridge calls.
+    import plan_executor
+
+    code = "LOCAL_ORDER_SCOPE"
+    identity = {key: order.get(key) for key in IDENTITY_KEYS}
+    steps = order.get("steps")
+    _require(_identity(identity) and _int(order.get("schema_version"), 1) and order["schema_version"] == 1
+             and _text(order.get("proposal_id")) and _int(order.get("phase"), 1)
+             and all(_text(order.get(key)) for key in ("plan", "approval"))
+             and _text(order.get("plan_sha256")) and bool(SHA256.fullmatch(order["plan_sha256"]))
+             and order.get("wo_id") == f"{order['proposal_id']}-p{order['phase']}"
+             and isinstance(steps, list) and len(steps) == 1 and order.get("orphaned") == [],
+             code, "须用正常入口编制单独的一步工单，且无遗留工作")
+    step = _obj(steps[0], code, "工单步骤")
+    expect = _obj(step.get("expect"), code, "施工目标")
+    _require(step.get("route") == REPLACE_ROUTE and expect.get("kind") == "roadwork_replace"
+             and expect.get("net") == step.get("work") == "road" and step.get("tia") is None
+             and not step.get("demolish_approval") and _text(step.get("op_id"))
+             and step.get("params") == {"prefab": expect.get("prefab")} and step.get("resolve") == {"kind": "cover"},
+             code, "局部准入仅限一项原位现状换型，禁止拆除、划区、强制参数或其他操作")
+    if not after:
+        _require(step.get("state") == "pending" and _zero(step.get("attempts")) and step.get("result") == {}
+                 and "was_sent" not in step and "sent_at" not in step,
+                 "LOCAL_ORDER_ALREADY_USED", "局部准入只用于未尝试、未发出的待办工单")
+    try:
+        _read_json(order["plan"])
+        approval = _obj(_read_json(order["approval"]), "LOCAL_APPROVAL_INVALID", "正式批准文件")
+        plan, held = plan_executor._check_order(order)
+    except plan_executor.Halt as exc:
+        raise Denied(exc.code, str(exc.reason)) from exc
+    except Denied:
+        raise
+    except (OSError, TypeError, KeyError, ValueError) as exc:
+        raise Denied("LOCAL_APPROVAL_INVALID", f"无法核对工单、方案与批准文件：{exc}") from exc
+    if refused := city_plan.check_approval(plan, approval, order["phase"]):
+        raise Denied(*refused.split(": ", 1))
+    plan_who = identity_of(plan)
+    same_plan = plan.get("proposal_id") == order["proposal_id"] and plan.get("phases")
+    _require(same_plan and len(plan["phases"]) == 1 and not held and order["phase"] in approval["phases"]
+             and approval.get("proposal_id") == order["proposal_id"] and approval.get("save_id") == identity["save_id"]
+             and approval.get("synthetic") is plan_who["synthetic"] is identity["synthetic"]
+             and plan_who["save_id"] == identity["save_id"], code,
+             "本方案须仅含本次点名修段的一期，批准身份须一致且无扣留")
+    ranks = {city_plan._road_rank(expect.get(key)) for key in ("from_prefab", "prefab")}
+    _require(not ranks & {"expressway", "unknown"}, code, "局部准入不开放高速、匝道或道路等级未认定的换型")
+    return step, identity, approval
+
+
+def _approve(order: dict, target: dict, approval: dict) -> None:
+    named = _obj(approval.get("local_traffic"), "LOCAL_MAYOR_APPROVAL", "正式批准文件中的市长点名局部批准")
+    _require(named.get("op_id") == target["op_id"] and named.get("scope") == "single_road_replacement"
+             and _text(approval.get("approved_by")) and _text(named.get("evidence"))
+             and named["evidence"] == approval.get("evidence"),
+             "LOCAL_MAYOR_APPROVAL", f"正式批准须记录市长对 {order['wo_id']} / {target['op_id']} 的点名局部授权原话或出处")
+    approved = _obj(named.get("target"), "LOCAL_MAYOR_APPROVAL", "市长点名批准的道路实体和动作")
+    keys = ("road", "path", "from_prefab", "prefab", "invert")
+    _require(_entity(approved.get("road")) and _path(approved.get("path")) and approved.get("invert") is target["invert"]
+             and approved == {key: target[key] for key in keys}, "LOCAL_MAYOR_APPROVAL",
+             "局部批准须绑定同一段现有实体编号及版本、有序方案端点、原/目标预制件和换型方向")
+
+
+def _tia(tia: Any, order: dict, identity: dict) -> None:
+    code = "LOCAL_TIA_REQUIRED"
+    tia = _obj(tia, code, "独立 TIA 准入回执")
+    _require(_identity(tia.get("identity")) and tia["identity"] == identity and all(
+        tia.get(key) == order[key] for key in ("wo_id", "proposal_id", "plan_sha256")), code,
+        "TIA 回执须按正式工单、批准方案指纹和本轮存档身份重出")
+    _require(tia.get("admission") == "NOT_APPLICABLE" and tia.get("applicable") is False
+             and tia.get("violations") == [] and tia.get("proposal_types") == ["other"], code,
+             "独立 TIA 回执须明确判定本单不适用且无违规")
+
+
+def _path(value: Any) -> bool:
+    return (isinstance(value, list) and len(value) == 2 and all(
+        isinstance(point, list) and len(point) == 2 and all(_number(n) for n in point) for point in value)
+            and value[0] != value[1])
+
+
+def _matches_path(path: list, native: list) -> bool:
+    return all(math.dist(a, b) <= city_plan.SNAP_M for a, b in zip(path, native))
+
+
+def _target(value: Any, step: dict) -> dict:
+    code = "LOCAL_TARGET_MISMATCH"
+    target = _obj(value, code, "道路实体与目标")
+    expect = step["expect"]
+    _require(target.get("op_id") == step["op_id"] and _entity(target.get("road"))
+             and _path(target.get("path")) and _path(target.get("native_path")) and target["path"] == expect["path"]
+             and all(_text(target.get(key)) and target[key] == expect[key] for key in ("prefab", "from_prefab"))
+             and target["from_prefab"] != target["prefab"], code,
+             "须核对正式方案的一段实体、有序端点、现有及目标预制件")
+    widths = [target.get(key) for key in ("width_m", "target_width_m")]
+    length = target.get("length_m")
+    _require(all(_number(width) and width > 0 for width in widths) and widths[0] == widths[1]
+             and _number(length) and 0 < length <= MAX_LENGTH_M
+             and all(0 < math.dist(*target[key]) <= MAX_LENGTH_M for key in ("path", "native_path")), code,
+             f"现有和目标道路须同宽，现场实长及方案/现场端点间距均须不超过 {MAX_LENGTH_M:g} 米")
+    direct = _matches_path(target["path"], target["native_path"])
+    reverse = _matches_path(target["path"], target["native_path"][::-1])
+    invert = city_plan.direction_matters(target["from_prefab"], target["prefab"]) and reverse
+    _require(direct != reverse and target.get("invert") is invert, code,
+             "现场道路方向应能唯一对应到方案，且换型请求的 invert 须一致")
+    return target
+
+
+def _session(value: Any, snapshot_frame: Any) -> dict:
+    code = "LOCAL_SESSION_MISMATCH"
+    session = _obj(value, code, "同一读档暂停帧")
+    guid = session.get("session_guid")
+    try:
+        valid_guid = _text(guid) and bool(uuid.UUID(guid).int)
+    except ValueError:
+        valid_guid = False
+    _require(session.keys() == {"session_guid", "load_generation", "frame"} and valid_guid
+             and _int(session.get("load_generation")) and _int(session.get("frame")) and _int(snapshot_frame)
+             and session["frame"] >= snapshot_frame, code, "采集须明确 sessionGuid、loadGeneration 和工单快照后的暂停帧")
+    return session
+
+
+def check_stop_lines(value: Any) -> None:
+    stop_lines = _obj(value, "LOCAL_STOP_LINE", "四条停手线")
+    for key in STOP_LINES:
+        _require(_zero(stop_lines.get(key)), "LOCAL_STOP_LINE", f"{key} 须实测为整数 0，当前为 {stop_lines.get(key)!r}")
+
+
+def replacement_params(target: dict) -> dict:
+    index, version = _entity_key(target["road"])
+    return {"roads": f"{index}:{version}", "prefab": target["prefab"], "invert": target["invert"]}
+
+
+def _only_target(entries: Any, target: dict) -> bool:
+    road = target["road"]
+    return isinstance(entries, list) and (not entries or len(entries) == 1 and isinstance(entries[0], dict)
+        and all(_int(entries[0].get(key), 1) and entries[0][key] == road[key] for key in ("index", "version"))
+        and entries[0].get("building") is False and entries[0].get("prefab") == target["from_prefab"])
+
+
+def validate_preview(value: Any, target: dict) -> None:
+    """Accept native replace_road preview only when the edit has no collateral effects."""
+    code = "LOCAL_PREVIEW_INVALID"
+    body = _obj(value, code, "原始换型预演回执")
+    coverage = _obj(body.get("coverage"), code, "预演覆盖范围")
+    integrity = _obj(body.get("unchanged"), code, "预演无写入核验")
+    _require(body.get("preview") is True and body.get("applied") is False and body.get("ok") is True
+             and body.get("operation") == "replace_road" and body.get("verdict") == "pass" and not body.get("error")
+             and coverage.get("gameValidated") is True and integrity.get("status") == "PASS"
+             and body.get("ignoreErrorsEnabled") is False
+             and all(body.get(key) == [] for key in ("errors", "warnings"))
+             and all(_zero(body.get(key)) for key in ("errorCount", "warningCount", "willHide")),
+             code, "须为游戏实际校验、未写入、不忽略错误且无警告的换型预演")
+    will = _obj(body.get("willDemolish"), code, "预演拆除清单")
+    demolition = _obj(body.get("demolition"), code, "预演拆改分类")
+    outcome = _obj(body.get("result"), code, "预演实体变更清单")
+    zoning = _obj(body.get("zoning"), code, "预演区划变化清单")
+    rebuilt, deleted = demolition.get("rebuiltRoads"), outcome.get("deleted")
+    _require(will.get("items") == [] and will.get("truncated") is False
+             and _zero(will.get("count")) and _zero(will.get("buildings"))
+             and demolition.get("target") == [] and demolition.get("collateral") == []
+             and demolition.get("truncated") is False and _zero(demolition.get("collateralCount"))
+             and _zero(demolition.get("collateralBuildings"))
+             and _only_target(rebuilt, target) and _int(demolition.get("rebuiltRoadCount"))
+             and demolition["rebuiltRoadCount"] == len(rebuilt)
+             and _only_target(deleted, target) and _int(outcome.get("deletedCount"))
+             and outcome["deletedCount"] == len(deleted) and outcome.get("deletedTruncated") is False
+             and (not deleted or bool(rebuilt)), code, "拆改清单须完整，且只能含原位重建的本段道路")
+    # CreateReplaceDefinitions points to the existing edge. The native inspection
+    # counts entries without an original as newly created, outside a single replacement.
+    modified = outcome.get("modified")
+    _require(outcome.get("created") == [] and _zero(outcome.get("createdCount")) and outcome.get("createdTruncated") is False
+             and _int(modified) and modified <= 1 and modified + len(deleted) > 0,
+             code, "原位换型不得预报新增对象或修改多于一个独立实体")
+    _require(all(_zero(zoning.get(key)) for key in ("changedCells", "occupiedCells")), code, "局部换型不得改变或占用划区格")
+
+
+def _preview(value: Any, target: dict, session: dict, edits: int) -> None:
+    code = "LOCAL_PREVIEW_INVALID"
+    preview = _obj(value, code, "有原始回执的同帧换型预演")
+    captured = _session(preview.get("session"), session["frame"])
+    params = _obj(preview.get("params"), code, "预演实际发送参数")
+    _require(captured == session and preview.get("route") == PREVIEW_ROUTE and preview.get("status") == 200
+             and type(preview["status"]) is int and params.get("invert") is target["invert"]
+             and params == replacement_params(target) and _int(preview.get("edits_since_checkpoint"))
+             and preview["edits_since_checkpoint"] == edits, code,
+             "预演须与本段道路、目标预制件、换型方向、暂停帧及桥编辑计数完全一致")
+    validate_preview(preview.get("body"), target)
+
+
+def _junctions(value: Any, target: dict) -> None:
+    code = "LOCAL_JUNCTION_UNVERIFIED"
+    _require(isinstance(value, list) and len(value) == 2, code, "须按方案顺序核对两端节点及全部道口")
+    nodes = set()
+    for i, entry in enumerate(value, 1):
+        junction = _obj(entry, code, f"第 {i} 端节点")
+        _require(_entity(junction.get("node")) and junction.get("complete") is True
+                 and type(junction.get("traffic_lights")) is bool and isinstance(junction.get("approaches"), list),
+                 code, f"第 {i} 端节点须完整读回接续、信号灯和过街")
+        nodes.add(_entity_key(junction["node"]))
+        approaches = set()
+        for leg in junction["approaches"]:
+            _require(isinstance(leg, dict) and _entity(leg.get("road")) and type(leg.get("crosswalk")) is bool,
+                     code, f"第 {i} 端的道口实体或过街状态未核实")
+            approaches.add(_entity_key(leg["road"]))
+        _require(_entity_key(target["road"]) in approaches and len(approaches) == len(junction["approaches"]),
+                 code, f"第 {i} 端接续须包含待换型实体且无重复项")
+    _require(len(nodes) == 2, code, "两端须为两个不同节点")
+
+
+def _continuity(value: Any, target: dict, session: dict, edits: int) -> None:
+    code = "LOCAL_CONTINUITY_UNVERIFIED"
+    items = _obj(value, code, "附属供电、供水、排污连续性")
+    scope = {**{key: target[key] for key in ("road", "path", "from_prefab", "prefab")}, "session": session,
+             "edits_since_checkpoint": edits}
+    for network in NETWORKS:
+        item = _obj(items.get(network), code, f"{network} 接续证据")
+        _require(item.get("continuous") is True and item.get("preserved") is True, code,
+                 f"{network} 须独立确认现状接续和换型后保留")
+        known = _obj(item.get("scope"), code, f"{network} 证据范围")
+        _require(_entity(known.get("road")) and _path(known.get("path")) and _int(known.get("edits_since_checkpoint"))
+                 and _session(known.get("session"), session["frame"]) == session and known == scope, code,
+                 f"{network} 证据与本段、两种预制件或同一读档暂停帧不一致")
+        # This bridge does not expose the actual attached low-voltage/water/sewage
+        # topology and preservation across a retrofit. A bridge label is no proof.
+        _source(item.get("source"), f"{network} 的独立实地核查", manual_only=True)
+        proof = _obj(item.get("proof"), code, f"{network} 具体接续原证")
+        joins = proof.get("connections")
+        _require(proof.get("method") in ("independent_route", "verified_asset_network")
+                 and isinstance(joins, list) and len(joins) == 2 and all(_text(ref) for ref in joins)
+                 and joins[0].strip() != joins[1].strip() and all(_text(proof.get(k)) for k in ("reference", "detail")),
+                 code, f"{network} 缺上游/下游定位、真实接续及目标资产保留的原证")
+
+
+def _protected(value: Any, target: dict) -> None:
+    code = "LOCAL_PROTECTION_UNVERIFIED"
+    protected = _obj(value, code, "相邻设施与保护对象基线")
+    objects = protected.get("objects")
+    _require(protected.get("complete") is True and protected.get("unaffected") is True
+             and isinstance(objects, list), code, "须完整核对相邻手工设施、保护对象及其出入口均不受影响")
+    keys = {_entity_key(target["road"])}
+    for item in objects:
+        _require(isinstance(item, dict) and _entity(item.get("entity")) and _text(item.get("prefab"))
+                 and _entity_key(item["entity"]) not in keys, code, "保护清单含身份不明、重复或错误的对象")
+        keys.add(_entity_key(item["entity"]))
+    _source(protected.get("source"), "保护对象与出入口基线")
+
+
+def _validated(order: Any, tia_receipt: Any, evidence: Any, *, after: bool) -> tuple[dict, dict]:
+    order = _obj(order, "LOCAL_ORDER_SCOPE", "工单")
+    step, identity, approval = _approved_step(order, after=after)
+    evidence = _obj(evidence, "LOCAL_EVIDENCE_REQUIRED", "局部安全证据")
+    _require(evidence.get("kind") == EVIDENCE_KIND and _identity(evidence.get("identity"))
+             and evidence["identity"] == identity
+             and all(evidence.get(key) == order[key] for key in ("wo_id", "proposal_id", "plan_sha256")),
+             "LOCAL_EVIDENCE_REQUIRED", "须提供正式工单、方案指纹和同一轮次的局部安全证据")
+    versions = {key: evidence.get(key) for key in ("game_version", "bridge_version")}
+    _require(all(map(_text, versions.values())), "LOCAL_EVIDENCE_REQUIRED", "局部证据须记录现场游戏与桥版本")
+    _tia(tia_receipt, order, identity)
+    session = _session(evidence.get("session"), order.get("snapshot_frame"))
+    edits = evidence.get("edits_since_checkpoint")
+    _require(_int(edits), "LOCAL_EVIDENCE_REQUIRED", "局部证据须记录同帧原生桥编辑计数")
+    target = _target(evidence.get("target"), step)
+    _approve(order, target, approval)
+    check_stop_lines(evidence.get("stop_lines"))
+    _source(evidence.get("stop_line_source"), "四条停手线")
+    _junctions(evidence.get("junctions"), target)
+    _source(evidence.get("junction_source"), "信号、过街与接续")
+    _continuity(evidence.get("continuity"), target, session, edits)
+    _protected(evidence.get("protected"), target)
+    return {"target": target, "session": session, "identity": identity, "edits_since_checkpoint": edits, **versions}, approval
+
+
+def validate_for_preview(order: Any, tia_receipt: Any, evidence: Any) -> dict:
+    """Check the local work order and prerequisite evidence before capturing a true preview."""
+    scope, _ = _validated(order, tia_receipt, evidence, after=False)
+    return scope
+
+
+def _order_binding(order: dict) -> dict:
+    step, = order["steps"]
+    fixed = {key: val for key, val in step.items() if key not in ("state", "attempts", "result", "was_sent", "sent_at")}
+    return {**{key: val for key, val in order.items() if key not in ("steps", "last_stop")}, "steps": [fixed]}
+
+
+def _receipt(order: dict, tia_receipt: dict, evidence: dict, *, after: bool) -> dict:
+    scope, approval = _validated(order, tia_receipt, evidence, after=after)
+    _preview(evidence.get("preview"), scope["target"], scope["session"], scope["edits_since_checkpoint"])
+    receipt = {"kind": RECEIPT_KIND, "schema_version": 1, "admission": "ALLOW",
+               **{key: order[key] for key in ("wo_id", "proposal_id", "plan_sha256")}, **scope,
+               "hashes": {label: _digest(value) for label, value in (("order", _order_binding(order)), ("approval", approval),
+                         ("tia_receipt", tia_receipt), ("evidence", evidence))}}
+    return {**receipt, "sha256": _digest(receipt)}
+
+
+def admit(order: Any, tia_receipt: Any, evidence: Any) -> dict:
+    """Validate explicit evidence without opening any game connection."""
+    return _receipt(order, tia_receipt, evidence, after=False)
+
+
+def verify_receipt(receipt: Any, order: Any, tia_receipt: Any, evidence: Any, *, after: bool = False) -> dict:
+    """Recompute admission with the original files before using the receipt."""
+    expected = _receipt(order, tia_receipt, evidence, after=after)
+    _require(isinstance(receipt, dict) and _digest(receipt) == _digest(expected), "LOCAL_RECEIPT_MISMATCH",
+             "局部准入回执与当前工单、批准、TIA 或现场证据不一致，须重新出具")
+    return expected
+
+
+def _read_json(path: str) -> Any:
+    def unique(pairs: list[tuple[str, Any]]) -> dict:
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("JSON 对象含重复字段")
+        return result
+
+    def invalid_number(value: str) -> None:
+        raise ValueError(f"JSON 含无效数值 {value}")
+
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=unique, parse_constant=invalid_number)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    command = commands.add_parser("admit", help="离线核对并签发单段道路局部准入回执")
+    for flag in ("--wo", "--tia-receipt", "--evidence"):
+        command.add_argument(flag, required=True)
+    command.add_argument("--out")
+    args = parser.parse_args(argv)
+
+    try:
+        order = _read_json(args.wo)
+        if args.out:
+            sources = [args.wo, args.tia_receipt, args.evidence]
+            if isinstance(order, dict):
+                sources.extend(order[key] for key in ("plan", "approval") if _text(order.get(key)))
+            destination = Path(args.out)
+            output_paths = {destination.resolve(), destination.with_suffix(".tmp").resolve()}
+            _require(not output_paths.intersection(Path(item).resolve() for item in sources),
+                     "LOCAL_INPUT_OUTPUT_COLLISION", "回执文件路径不得覆盖工单、方案、批准、TIA 或来源证据")
+        output = admit(order, _read_json(args.tia_receipt), _read_json(args.evidence))
+    except Denied as exc:
+        output = {"kind": RECEIPT_KIND, "admission": "DENY", "code": exc.code, "detail": exc.detail}
+    except (OSError, ValueError, TypeError) as exc:
+        output = {"kind": RECEIPT_KIND, "admission": "DENY", "code": "LOCAL_INPUT_INVALID", "detail": str(exc)}
+    if args.out and output.get("admission") == "ALLOW":
+        import plan_executor
+
+        try:
+            plan_executor._save(Path(args.out), output)
+        except OSError as exc:
+            output = {"kind": RECEIPT_KIND, "admission": "DENY", "code": "LOCAL_OUTPUT_FAILED", "detail": str(exc)}
+    print(json.dumps(output, ensure_ascii=False))
+    return 0 if output["admission"] == "ALLOW" else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

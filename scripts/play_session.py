@@ -32,6 +32,9 @@ LIVE = {
     "capture_snapshot.py": None,
     "prefab_info.py": {"--plan", "--names", "--catalog"},  # --find、--catalog-from-logs 不联机
     "plan_executor.py": {"run", "observe", "verify", "preview"},
+    "local_traffic_finalize.py": None,
+    "local_traffic_observe.py": None,
+    "local_traffic_run.py": None,
     "build_campaign.py": {"run"},
     "rollback_slots.py": {"save", "restore", "wait", "rebind", "resolve"},
     "bridge_guard.py": {"--execute"},

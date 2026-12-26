@@ -264,6 +264,51 @@
     },
     {
       "action": "shell",
+      "resource": "*python*/local_traffic_finalize.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\local_traffic_finalize.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* local_traffic_finalize.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/local_traffic_observe.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\local_traffic_observe.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* local_traffic_observe.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/local_traffic_run.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\local_traffic_run.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* local_traffic_run.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
       "resource": "*python*/build_campaign.py* run*",
       "effect": "deny"
     },
@@ -670,6 +715,51 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_run.py*",
           "effect": "deny"
         },
         {
@@ -1084,6 +1174,51 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/build_campaign.py* run*",
           "effect": "deny"
         },
@@ -1493,6 +1628,51 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/build_campaign.py* run*",
           "effect": "deny"
         },
@@ -1898,6 +2078,51 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_run.py*",
           "effect": "deny"
         },
         {
@@ -2312,6 +2537,51 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/build_campaign.py* run*",
           "effect": "deny"
         },
@@ -2718,6 +2988,51 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_run.py*",
           "effect": "deny"
         },
         {
@@ -3132,6 +3447,51 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/build_campaign.py* run*",
           "effect": "deny"
         },
@@ -3538,6 +3898,51 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_run.py*",
           "effect": "deny"
         },
         {
@@ -3952,6 +4357,51 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/build_campaign.py* run*",
           "effect": "deny"
         },
@@ -4358,6 +4808,51 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_run.py*",
           "effect": "deny"
         },
         {
@@ -4772,6 +5267,51 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/build_campaign.py* run*",
           "effect": "deny"
         },
@@ -5178,6 +5718,51 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* verify*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_finalize.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_observe.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* local_traffic_run.py*",
           "effect": "deny"
         },
         {

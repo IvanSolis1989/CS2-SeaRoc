@@ -77,6 +77,22 @@ class PlaySessionTests(unittest.TestCase):
         self.assertFalse(play_session.runs_live({"command": run}, copy))
         self.assertTrue(play_session.runs_live({"command": run, "workdir": root}, copy))
 
+    def test_local_traffic_scripts_lock_only_when_launched(self):
+        for script in ("local_traffic_run", "local_traffic_observe", "local_traffic_finalize"):
+            path = f"scripts/{script}.py"
+            for case, (command, live) in enumerate((
+                (f"python {path}", True),
+                (f"python -m scripts.{script}", True),
+                (f"python {path} --help", False),
+                (f"Get-Content -LiteralPath {path} -TotalCount 50", False),
+                (f"rg -n 'work_order' {path}", False),
+                ("python scripts/local_traffic_admission.py --wo w", False),
+            )):
+                with self.subTest(command=command):
+                    session = f"test-{script}-{case}"
+                    self.assertIsNone(self.ask("Bash", session, command=command))
+                    self.assertEqual(play_session.locked(session, self.state), live)
+
     def test_powershell_literal_source_reads_do_not_lock_the_session(self):
         root = play_session.ROOT.as_posix()
         read_lines = f"$c=[System.IO.File]::ReadAllLines('{root}/scripts/capture_snapshot.py')"
@@ -324,10 +340,12 @@ class PlaySessionTests(unittest.TestCase):
         self.assertEqual(effect(project + director, "skill", "cs2-plan-district"), "allow")
         self.assertEqual(effect(project + director, "cs2_cs2_build_road", "*"), "deny")
         for command in ("python scripts/capture_snapshot.py --out x", "nice -n 19 python -B scripts/plan_executor.py run --wo w",
-                        "python scripts\\rollback_slots.py save"):
+                        "python scripts\\rollback_slots.py save", "python scripts/local_traffic_run.py",
+                        "python scripts/local_traffic_observe.py", "python scripts/local_traffic_finalize.py"):
             self.assertEqual(effect(project, "shell", command), "deny", command)
         for command in ("python -m unittest scripts/tests/test_capture_snapshot.py", "git diff scripts/capture_snapshot.py",
-                        "python scripts/plan_executor.py status --wo w", "python scripts/sync_agents.py --check"):
+                        "python scripts/plan_executor.py status --wo w", "python scripts/sync_agents.py --check",
+                        "python scripts/local_traffic_admission.py --wo w"):
             self.assertEqual(effect(project, "shell", command), "allow", command)
         builder = sync_agents._build_opencode_config({n: {"tools": ["Bash"]} for n in sync_agents.ALL_NAMES})["agents"]["builder-ops"]
         self.assertEqual(effect(project + builder["permissions"], "shell", "python scripts/plan_executor.py run --wo w"), "allow")

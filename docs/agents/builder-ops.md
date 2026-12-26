@@ -53,6 +53,11 @@ max_turns: 15
 
 - **加建件、设施开关、已有线路、拆升级件**（未实机验证）：方案字段 `building_upgrades[]`、`building_settings[]`、`transit[].existing`、`upgrades[].remove`、`districts[].existing` 带 `policies`，照常 `compile`、`run`，不手发 `/build/building-upgrade`、`/buildings/*`。装加建件走 `/build/preview/building-upgrade` 真预演（自长建筑照拆）；拆加建件和设施开关发前由桥 `dryRun` 判一遍，不用 `--without-preview`；线路、行政区政策仍没有预演。回读：`/buildings/upgrades` 的 `installed`、`/buildings/policies`、`/buildings/service-districts`、`/transit/lines/policies`。停工码：`BUILDING_NOT_FOUND`（坐标处没有主体；设施开关对现有建筑只在 1 m 内认，自长建筑升级改名后也停这个）、`UPGRADE_ELSEWHERE`（现场那件不在批准的 `offset` 处，`reason` 写着实际坐标；认它就改 `offset` 复批，要搬就先拆）、`UPGRADE_REFUSED`（现场清单说装不了，看原因）、`UPGRADE_NEEDS_OFFSET`、`UPGRADE_FIXED_POSITION`（方案位置写法和现场不符，改方案复批）、`UPGRADE_NOT_INSTALLED`、`BUILDING_OPTION_UNSUPPORTED`（这座设施没有这个开关）、`BUILDING_SETTING_REFUSED`（dryRun 不过）、`BRIDGE_UNSUPPORTED`（换桥）；这些停工时都还没发请求。`T0_APPROVAL_MISSING` 表示拆加建件没有点名。`DEPENDENCY_PENDING` 包括“同名旧件还没拆成，新的先不装”。拆加建件发过一次后只认那一件，它没了就算拆成，不换一件拆。车站、机场、大学这类主体的扩建没有 TIA 认定时停 `TIA_REQUIRED`。更晚分期装回的加建件，前期重编不再拆；更晚分期拆掉的道路升级件按件名、左右、路段扣掉，剩下的照常装和回读。
 
+## 市长点名单段治堵（未实机验证）
+
+- 现状短段原位同宽换型可走独立局部准入。只接受市长明确批过且能核对本段供电、给排水、节点接续和保护对象的工单。检查 TIA 回执、工单、基准档及真预演，死锁、缺水、缺电、倒灌任何一项触线立即停手。详见 [局部治堵](../local-traffic-fix.md)。
+- 局部锁持有期间，Codex 和 Claude Code 的原生 CS2 写工具拒绝开工。使用文档中的专用命令。结果未定时保留暂停并做只读回查，普通执行器也不得重发。OpenCode 的原生 MCP 权限没有运行期局部锁判断，本流程用支持该检查的会话执行。
+
 ## 按清单放地（未实机验证）
 
 - 用地局按批准方案的划区编号编清单，如 `{"batches":[{"no":"b1","zones":["Z1","Z3"]}]}`。批号和划区编号不得重复。高密等触发 TIA 的划区保留给单期工单，取得匹配回执后单独办理。`build_campaign.py check --plan <方案> --approval <批准文件> --zones <清单>` 先列阻断；加 `--snapshot <快照>` 可离线检查。死锁在 check 中是阻断，不是提醒；读数缺失或未核实不放行。先核前期和本期道路。`EARLIER_PHASE_INCOMPLETE` 或 `ROAD_PHASE_INCOMPLETE` 按提示补齐相应道路再采集，`ROAD_READBACK_INCOMPLETE` 请采数员重采完整路网和地形。

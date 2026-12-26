@@ -1,0 +1,261 @@
+"""Exercise the builder entry point with the real guard and a synthetic bridge transport."""
+from __future__ import annotations
+
+import copy
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qsl, urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import local_traffic_run as local  # noqa: E402
+import test_local_traffic_admission as evidence_fixture  # noqa: E402
+import test_local_traffic_observe as scene_fixture  # noqa: E402
+import test_rollback_slots as saves_fixture  # noqa: E402
+
+
+class LocalGame(saves_fixture.FakeGame):
+    def __init__(self, fixture):
+        super().__init__()
+        self.fixture = fixture
+        self.scope = fixture.evidence
+        self.target = self.scope["target"]
+        self.generation = self.scope["session"]["load_generation"]
+        self.world["frame"] = self.scope["session"]["frame"]
+        self.city = self.scope["session"]["session_guid"]
+        self.city_name = fixture.order["city_name"]
+        self.scene = self.site(after=False)
+        self.preview_body = evidence_fixture.preview_body()
+        self.capture_send = None
+        self.after_preview = lambda: None
+        self.after_replace = lambda: None
+        self.drop_reply = False
+        self.left_hand_traffic = False
+        self.gets = []
+
+    @staticmethod
+    def translate(point):
+        return {"x": -500 - point["z"], "y": point["y"], "z": point["x"]}
+
+    def site(self, *, after):
+        scene = scene_fixture.FakeScene(after=after)
+        if not after:
+            scene.roads[0]["road"] = self.target["road"]
+        for road in scene.roads:
+            for key in ("start", "end"):
+                road[key] = self.translate(road[key])
+        scene.nodes = [scene_fixture.junction(node["node"]["index"], {node["node"]["index"]: self.translate(node["position"])},
+                                               scene.roads, after=after) for node in scene.nodes]
+        scene.controls = [[coordinate for point in (self.translate(dict(zip(("x", "y", "z"), line[0:3]))),
+                                                     self.translate(dict(zip(("x", "y", "z"), line[3:6]))))
+                           for coordinate in point.values()] for line in scene.controls]
+        scene.facts.update(frameIndex=self.world["frame"], cityName=self.city_name, bridgeVersion=self.scope["bridge_version"],
+                           gameVersion=self.scope["game_version"])
+        return scene
+
+    def write_file(self, name, **extra):
+        row = super().write_file(name, **extra)
+        row["lastModified"] = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
+        return row
+
+    def __call__(self, *, method, url, **kwargs):
+        parts = urlsplit(url)
+        route = parts.path
+        if route in ("/state", "/game/saves", "/game/save", "/sim/control", "/city/overview"):
+            return super().__call__(method=method, url=url, **kwargs)
+        query = dict(parse_qsl(parts.query))
+        if method == "GET":
+            self.gets.append((route, query))
+            if route == "/build/tools/status":
+                value = {"tools": [{"stage": "Idle"}]}
+            elif route == "/city/facts" and query["sections"] == "settings":
+                value = {**self.scene.facts, "sections": {"settings": {"ok": True, "data": {"leftHandTraffic": self.left_hand_traffic}}}}
+            else:
+                for key in ("x", "z", "radius", "limit"):
+                    if key in query:
+                        query[key] = float(query[key])
+                value = self.scene.read(route, **query)
+        else:
+            self.posts.append((route, query))
+            if route == local.PREVIEW_ROUTE:
+                self.after_preview()
+                value = self.preview_body
+            elif route == local.ROUTE:
+                self.capture_send = local._load(self.fixture.wo)
+                self.scene = self.site(after=True)
+                self.edits += 1
+                self.after_replace()
+                if self.drop_reply:
+                    raise local.bridge_guard.BridgeTransportError("BRIDGE_TIMEOUT", "假桥写成后回复丢失")
+                value = {"replaced": 1, "prefab": self.target["prefab"], "inverted": self.target["invert"],
+                         "roads": [{"road": self.scene.roads[0]["road"]}]}
+            else:
+                raise AssertionError(f"unexpected POST: {route}")
+        return {"status": 200, "body": json.dumps(value)}
+
+
+class RunFixture(unittest.TestCase):
+    def setUp(self):
+        self.fixture = evidence_fixture.LocalTrafficAdmissionTests()
+        self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
+        evidence = self.fixture.evidence
+        evidence.update(game_version=f"{local.ASSET_GAME_RELEASE} (1452.d68f) [6384.36357]", bridge_version=local.ASSET_BRIDGE_VERSION)
+        self.game = LocalGame(self.fixture)
+        evidence["edits_since_checkpoint"] = self.game.edits
+        evidence["preview"]["edits_since_checkpoint"] = self.game.edits
+        for item in evidence["continuity"].values():
+            item["scope"]["edits_since_checkpoint"] = self.game.edits
+        observed = self.game.scene
+        evidence["junctions"] = [{"node": row["node"], "traffic_lights": row["trafficLights"], "complete": True,
+                                  "approaches": [{"road": arm["road"], "crosswalk": arm["crosswalk"]} for arm in row["approaches"]]}
+                                 for row in observed.nodes]
+        evidence["protected"]["objects"] = copy.deepcopy(observed.protected)
+        self.root = root = self.fixture.root
+        self.lock_path = root / "work-order.lock"
+        self.receipt_file, self.tia_file, self.evidence_file = (root / name for name in ("admission.json", "tia.json", "site.json"))
+        self.inputs = (self.fixture.wo, self.receipt_file, self.tia_file, self.evidence_file)
+        self.write_scope()
+        self.profile_path = root / "save-profile.json"
+        self.mode("unlimited")
+        source = root / "demo" / "snapshot"
+        source.mkdir(parents=True)
+        evidence_fixture.write(source / "raw_fixture.json", {**evidence["identity"],
+                                                             "state": {"cityName": self.game.city_name, "session": {"sessionGuid": self.game.city}}})
+        for module, name, value in ((local.rollback_slots, "time", saves_fixture.Clock()),
+                                    (local.bridge_guard, "DEFAULT_LOCK_PATH", self.lock_path)):
+            patcher = patch.object(module, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def mode(self, name):
+        order = self.fixture.order
+        evidence_fixture.write(self.profile_path, {"profiles": {order["save_id"]: {"save_id": order["save_id"],
+                                                                                   "synthetic": order["synthetic"], "economy_mode": name}}})
+
+    def write_scope(self):
+        evidence_fixture.write(self.tia_file, self.fixture.tia)
+        evidence_fixture.write(self.evidence_file, self.fixture.evidence)
+        evidence_fixture.write(self.receipt_file, local.admission.admit(self.fixture.order, self.fixture.tia, self.fixture.evidence))
+
+    def execute(self, **kwargs):
+        output = local.run(*self.inputs, transport=self.game, **kwargs)
+        self.assertFalse(self.lock_path.exists())
+        return output
+
+    @property
+    def sent_routes(self):
+        return [route for route, _ in self.game.posts]
+
+    @property
+    def saved_step(self):
+        step, = local._load(self.fixture.wo)["steps"]
+        return step
+
+
+class RunTests(RunFixture):
+    def test_real_guard_baseline_preview_send_and_readback_then_manual_utility_check(self):
+        output = self.execute()
+        self.assertEqual(output["code"], "UTILITY_POSTCHECK_REQUIRED", output)
+        self.assertEqual(self.sent_routes, ["/game/save", local.PREVIEW_ROUTE, local.ROUTE])
+        step, = self.game.capture_send["steps"]
+        self.assertEqual(step["state"], "sent")
+        self.assertEqual(step["attempts"], 1)
+        self.assertEqual(self.saved_step["state"], "unknown")
+        trace = self.saved_step["result"]
+        self.assertEqual(local.trace_digest(trace), trace["trace_sha256"])
+        self.assertEqual(trace["local_traffic"]["after"]["observed_road"]["lanes_forward"], 3)
+        self.assertEqual(self.execute()["code"], "LOCAL_ORDER_ALREADY_USED")
+        self.assertTrue(self.execute(verify_only=True)["utility_postcheck_required"])
+        self.assertEqual(self.sent_routes, ["/game/save", local.PREVIEW_ROUTE, local.ROUTE])
+
+    def test_preview_only_returns_raw_request_envelope(self):
+        self.fixture.evidence.pop("preview")
+        evidence_fixture.write(self.evidence_file, self.fixture.evidence)
+        output = local.run(self.fixture.wo, None, self.tia_file, self.evidence_file, preview_only=True, transport=self.game)
+        self.assertTrue(output["ok"], output)
+        self.assertEqual(output["preview"]["body"], self.game.preview_body)
+        self.assertEqual(output["preview"]["params"], local.admission.replacement_params(self.game.target))
+        self.assertEqual(self.sent_routes, [local.PREVIEW_ROUTE])
+        self.assertFalse(self.lock_path.exists())
+        self.assertEqual(self.saved_step["state"], "pending")
+
+    def test_collateral_or_new_stop_line_after_preview_blocks_formal_request(self):
+        self.game.preview_body["result"].update(deleted=[evidence_fixture.entity(99)], deletedCount=1)
+        self.assertEqual(self.execute()["code"], "LOCAL_PREVIEW_INVALID")
+        self.game.preview_body = evidence_fixture.preview_body()
+        self.game.after_preview = lambda: self.game.scene.facts["sections"]["water"]["data"].update(buildingsWithoutWater=1)
+        self.assertEqual(self.execute()["code"], "LOCAL_STOP_LINE")
+        self.assertNotIn(local.ROUTE, self.sent_routes)
+        self.assertEqual(self.saved_step["state"], "pending")
+
+    def test_lost_reply_still_reconciles_site_without_posting_again(self):
+        self.game.drop_reply = True
+        output = self.execute()
+        self.assertEqual(output["code"], "UTILITY_POSTCHECK_REQUIRED", output)
+        trace = self.saved_step["result"]["local_traffic"]
+        self.assertEqual(trace["after"]["response_status"], "NO_ACKNOWLEDGEMENT_SITE_CONFIRMED")
+        self.assertEqual(self.sent_routes.count(local.ROUTE), 1)
+        self.assertTrue(self.execute(verify_only=True)["ok"])
+        self.assertEqual(self.sent_routes.count(local.ROUTE), 1)
+
+    def test_stop_line_after_send_and_wrong_mode(self):
+        self.mode("finite")
+        self.assertEqual(self.execute()["code"], "LOCAL_MODE_DENIED")
+        self.assertEqual(self.sent_routes, [])
+        self.mode("unlimited")
+        self.game.after_replace = lambda: self.game.scene.vehicles["deadlocks"].update(count=1)
+        output = self.execute()
+        self.assertEqual(output["code"], "LOCAL_STOP_LINE", output)
+        self.assertIs(output["paused"], True)
+        self.assertEqual(self.saved_step["state"], "unknown")
+        self.assertNotIn("/sim/run", self.sent_routes)
+
+    def test_target_lanes_cannot_reduce_opposing_direction(self):
+        for junction in self.game.scene.nodes:
+            arm = next(arm for arm in junction["approaches"] if arm["road"] == self.game.target["road"])
+            arm["lanesOut" if arm["end"] == "start" else "lanesIn"] = 3
+        self.assertEqual(self.execute()["code"], "LOCAL_LANE_DIRECTION_CHANGED")
+        self.assertNotIn(local.ROUTE, self.sent_routes)
+        self.assertEqual(self.saved_step["state"], "pending")
+
+    def test_same_frame_load_generation_drift_blocks_send(self):
+        def change_load():
+            self.game.generation += 1
+
+        self.game.after_preview = change_load
+        self.assertEqual(self.execute()["code"], "LOCAL_SESSION_CHANGED")
+        self.assertEqual(self.sent_routes, ["/game/save", local.PREVIEW_ROUTE])
+
+    def test_failed_baseline_never_previews_or_replaces(self):
+        self.game.save_error = True
+        self.assertEqual(self.execute()["code"], "LOCAL_BASELINE_FAILED")
+        self.assertEqual(self.sent_routes, ["/game/save"])
+
+    def test_reported_hundred_metres_does_not_admit_a_longer_curve(self):
+        self.game.scene.controls[0][2] += 1
+        self.assertEqual(self.execute()["code"], "LOCAL_LENGTH_UNVERIFIED")
+        self.assertEqual(self.sent_routes, [])
+
+    def test_known_prefab_does_not_require_existing_city_samples_but_must_be_right_hand_traffic(self):
+        self.game.left_hand_traffic = True
+        self.assertEqual(self.execute()["code"], "LOCAL_ASSET_LANES_UNKNOWN")
+        self.game.left_hand_traffic = False
+        self.assertEqual(self.execute()["code"], "UTILITY_POSTCHECK_REQUIRED")
+        self.assertFalse(any(params.get("sections") == "roadTypes" for _, params in self.game.gets))
+
+    def test_acknowledgement_cannot_override_extra_edits(self):
+        def extra_edit():
+            self.game.edits += 1
+
+        self.game.after_replace = extra_edit
+        self.assertEqual(self.execute()["code"], "LOCAL_RESPONSE_UNCONFIRMED")
+        self.assertEqual(self.saved_step["state"], "unknown")
+        self.assertEqual(self.sent_routes.count(local.ROUTE), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -54,6 +54,8 @@ ALLOWED_ROLES = READ_ONLY_ROLES | {WRITER_ROLE}
 MAX_BODY_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 TERRAFORM_CANDIDATE_PATH = "/build/terraform"
+LOCAL_TRAFFIC_REPLACE = "/build/road/replace"
+LOCAL_TRAFFIC_PREVIEW = "/build/preview/road/replace"
 
 # Read-only GET routes from the CS2MCP bridge route table (RequestHandlers.cs).
 READ_ONLY_GET_PATHS = frozenset({
@@ -487,7 +489,7 @@ def validate_work_order_lock(
     supplied = lock_token.encode("utf-8")
     if not hmac.compare_digest(expected, supplied):
         raise BridgeLockError("BRIDGE_LOCK_TOKEN_MISMATCH", "lock token does not match the active work-order lock")
-    return {
+    summary = {
         "owner": record["owner"],
         "save_id": record["save_id"],
         "run_id": record["run_id"],
@@ -498,6 +500,9 @@ def validate_work_order_lock(
         "timestamp": record["timestamp"],
         "lock_path": str(path),
     }
+    if work_order_lock.LOCAL_TRAFFIC_FIX in record:
+        summary[work_order_lock.LOCAL_TRAFFIC_FIX] = record[work_order_lock.LOCAL_TRAFFIC_FIX]
+    return summary
 
 
 def _zones(route: str, target: str, body: Any) -> bool:
@@ -532,6 +537,27 @@ def _rollback_check(route: str, target: str, lock: dict[str, Any], rollback: boo
         raise BridgeLockError("BRIDGE_ROLLBACK_BLOCKED", blocked)
 
 
+def _local_traffic_check(route: str, target: str, scope: dict[str, Any], body: Any, rollback: bool) -> None:
+    if body is not None:
+        raise BridgeRequestError("BRIDGE_BODY_NOT_ALLOWED", "local traffic work-order POST must not include a body")
+    if rollback is True and target in {f"/game/save?name={slot}" for slot in work_order_lock.BASELINE_SLOTS}:
+        return
+    if rollback is False:
+        if target == "/sim/control?paused=true":
+            return
+        if route in (LOCAL_TRAFFIC_PREVIEW, LOCAL_TRAFFIC_REPLACE):
+            query = urllib.parse.urlsplit(target).query
+            try:
+                actual = urllib.parse.parse_qsl(query, keep_blank_values=True, strict_parsing=True,
+                                               errors="strict", max_num_fields=3)
+            except ValueError as exc:
+                raise BridgeLockError("BRIDGE_LOCAL_TRAFFIC_SCOPE", "invalid local traffic replacement query") from exc
+            expected = {**scope, "invert": str(scope["invert"]).lower()}
+            if len(actual) == len(expected) and dict(actual) == expected:
+                return
+    raise BridgeLockError("BRIDGE_LOCAL_TRAFFIC_SCOPE", "POST is outside this local traffic work-order's exact scope")
+
+
 def authorize_request(
     method: Any,
     path: Any,
@@ -545,15 +571,21 @@ def authorize_request(
     audit_summary: str | os.PathLike[str] | None = None,
     body: Any = None,
     rollback: bool = False,
+    local_traffic_execution: bool = False,
 ) -> dict[str, Any]:
     """Validate and authorize a bridge request without performing network I/O.
 
     ``rollback=True`` is only for scripts/rollback_slots.py; the CLI does not offer it.
+    ``local_traffic_execution=True`` is only for the dedicated local traffic runner;
+    the CLI does not offer it.
     """
     endpoint = parse_bridge_url(bridge_url, environ=environ)
     if not isinstance(method, str) or method not in ("GET", "POST"):
         raise BridgeMethodError("BRIDGE_METHOD_DENIED", f"method must be GET or POST, got {method!r}")
     route = _validate_request_target(path)
+    is_traffic_replacement = method == "POST" and route in (LOCAL_TRAFFIC_PREVIEW, LOCAL_TRAFFIC_REPLACE)
+    if local_traffic_execution is True and not is_traffic_replacement:
+        raise BridgePathError("BRIDGE_LOCAL_TRAFFIC_SCOPE", "local execution only applies to the road replacement and its preview")
     if terraform_candidate and (method != "POST" or path != TERRAFORM_CANDIDATE_PATH):
         raise BridgePathError("BRIDGE_PATH_DENIED", "terraform candidate only permits POST /build/terraform")
     if not isinstance(role, str) or role not in ALLOWED_ROLES:
@@ -589,6 +621,13 @@ def authorize_request(
         if route not in MUTATING_POST_PATHS and not terraform_candidate:
             raise BridgePathError("BRIDGE_PATH_DENIED", f"path {route!r} is not in the known mutating POST whitelist")
         lock_summary = validate_work_order_lock(lock_token, lock_path=lock_path)
+        scope = lock_summary.get(work_order_lock.LOCAL_TRAFFIC_FIX)
+        if scope is not None:
+            if is_traffic_replacement and local_traffic_execution is not True:
+                raise BridgeLockError("BRIDGE_LOCAL_TRAFFIC_EXECUTION_REQUIRED", "use the dedicated local traffic runner for preview and replacement")
+            _local_traffic_check(route, path, scope, body, rollback)
+        elif local_traffic_execution is True:
+            raise BridgeLockError("BRIDGE_LOCAL_TRAFFIC_SCOPE", "local traffic execution requires a scoped work-order lock")
         _rollback_check(route, path, lock_summary, rollback)
         blocked = work_order_lock.zoning_block(lock_summary, audit_summary) if _zones(route, path, body) else None
         if blocked:
@@ -684,6 +723,7 @@ def guarded_request(
     terraform_candidate: bool = False,
     return_http_error: bool = False,
     rollback: bool = False,
+    local_traffic_execution: bool = False,
 ) -> dict[str, Any]:
     """Authorize and optionally execute a bridge request via the given transport.
 
@@ -706,9 +746,13 @@ def guarded_request(
         terraform_candidate=terraform_candidate,
         body=body,
         rollback=rollback,
+        local_traffic_execution=local_traffic_execution,
     )
     if transport is None and auth["route"] in ("/game/save", "/game/load") and auth["lock"]["synthetic"]:
         raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "a synthetic work order must not save or load the real game")
+    local_traffic_scope = (auth["lock"] or {}).get(work_order_lock.LOCAL_TRAFFIC_FIX)
+    if transport is None and local_traffic_scope is not None and method == "POST" and auth["lock"]["synthetic"]:
+        raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "a synthetic local traffic work order must not write to the real game")
     if method == "GET":
         if body is not None:
             raise BridgeRequestError("BRIDGE_BODY_NOT_ALLOWED", "GET request must not include a body")
@@ -727,6 +771,13 @@ def guarded_request(
     if isinstance(bridge_token, str) and bridge_token.strip():
         headers["X-CS2MCP-Token"] = bridge_token.strip()
     request = dict(method=method, url=auth["url"], headers=headers, body=data, timeout=float(timeout))
+    if local_traffic_scope is not None and auth["route"] == LOCAL_TRAFFIC_REPLACE:
+        try:
+            work_order_lock.claim_local_traffic_replace(lock_token, local_traffic_scope, lock_path=auth["lock"]["lock_path"])
+        except work_order_lock.LocalTrafficReplaceUsedError as exc:
+            raise BridgeLockError("BRIDGE_LOCAL_TRAFFIC_ALREADY_ATTEMPTED", str(exc)) from exc
+        except work_order_lock.LockError as exc:
+            raise BridgeLockError("BRIDGE_LOCK_INVALID", str(exc)) from exc
     if transport is None:
         response = _urllib_transport(**request, preserve_http_error=terraform_candidate or return_http_error)
     else:

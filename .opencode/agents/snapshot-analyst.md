@@ -258,6 +258,7 @@ permissions:
 - `gap_fill_allowed`、`gap_fill`、`gap_fill_deferred`、`gap_fill_not_fillable`、`gap_fill_blockers`、`gap_fill_finance_check` 说明哪些严重缺口能靠补建解决、哪些暂缓、哪些补不了；`traffic_fix_allowed`、`traffic_fix` 说明哪些红灯要靠修路改路消除、在哪几处。回执须带上。它们不是批准，也不改变 `build_allowed`。
 - 总规输入：快照的可选块 `map_tiles`（地块归属）、`resource_maps`（沃土、石油、渔场、森林）和 `outside_connections`（公路、铁路等外部连接，仅候选桥）。旧桥缺少时记在回执 `notes`。施工后用 `python scripts/plan_executor.py verify --role snapshot-analyst --wo <工单> --snapshot <施工前快照>` 只读核对。
 - **面板补充证据**（未实机验证）。同一暂停帧的快照可用 `python scripts/panel_evidence.py --input <快照>` 提取地表风、高压线和取排水口的读数、来源及边界。需要查看原版高压物理边时，采集加 `--high-voltage-edges`。向主控交证据回执路径和仍待核的指标。详见 [同一暂停帧的面板补充证据](../panel-evidence.md)。
+- **局部治堵采数**（未实机验证）。按批准的单段采集设置，使用 `local_traffic_observe.py` 核对暂停帧、道路、节点控制和四项停手线。供电和给排水的局部连接须另有独立证据。报告桥实际读数、仍需核对的项和回执路径。详见 [局部治堵](../local-traffic-fix.md)。
 - **读档后逐框核对**（未实机验证）。在游戏已暂停、无人建拆时，用 `python scripts/plan_executor.py verify --role snapshot-analyst --wo <原工单>`。将标准输出保存为单独的 UTF-8 JSON 回执，进度从标准错误输出查看。整批按同一暂停帧读格，核对期间不要恢复或读档。身份或帧发生变化时保留原因和前后证据，重新核对。只有城市名和帧号的旧桥不能证明是同一次读档。把 `recorded_ok_but_missing`、仍需核对的步骤和回执路径交主控。缺失导致退出码非零时也要保留 JSON。
 
 ## 一键总控（首选，直接对真实意图说人话）

@@ -844,7 +844,8 @@ def _keep(batch: _Batch, no: int) -> None:
     if all(order[key] == value for key, value in now.items()):
         return
     was = order["plan_sha256"]
-    order.update(now, orphaned=[step for step in order["orphaned"] if not _still_planned(step, batch.everything)],
+    order.update(now, orphaned=[step for step in order["orphaned"]
+                               if _local_traffic_unsettled(step) or not _still_planned(step, batch.everything)],
                  refreshed_from=[*order.get("refreshed_from", []), was], refreshed_at=now_iso())
     batch.save(order)
 
@@ -1347,8 +1348,9 @@ def _carry_over(old: dict[str, Any], new: dict[str, Any], everything: list[dict[
     gone = [{**step, "op_id": f"{step['op_id']}@r{old['revision']}"} for step in left.values() if _was_sent(step)]
     # 退区和拆楼不在现场留下东西，改版删掉了也不算遗留。
     new["orphaned"] = [step for step in [*old.get("orphaned", []), *gone]
-                       if step["expect"]["kind"] not in ("sim", "checkpoint", "dezone", "dezone_demolish", *CHANGE_KINDS, *plan_rework.KINDS)
-                       and not _still_planned(step, everything)]
+                       if _local_traffic_unsettled(step) or (
+                           step["expect"]["kind"] not in ("sim", "checkpoint", "dezone", "dezone_demolish", *CHANGE_KINDS, *plan_rework.KINDS)
+                           and not _still_planned(step, everything))]
 
 
 def _without_alt(value: Any) -> Any:
@@ -1370,11 +1372,26 @@ def _lost(step: dict[str, Any]) -> bool:
     return step["state"] in ("sent", "unknown") and not _acknowledged(step)
 
 
+def _local_traffic_unsettled(step: dict[str, Any]) -> bool:
+    return step.get("state") in ("sent", "unknown") and "local_traffic" in (step.get("result") or {})
+
+
+def _require_local_traffic_settled(order: dict[str, Any]) -> None:
+    """局部换路已可能落地，普通回读不足以确认它的保护项。"""
+    for step in (*order["steps"], *order.get("orphaned", [])):
+        if _local_traffic_unsettled(step):
+            raise Halt("LOCAL_TRAFFIC_UNSETTLED", {
+                "op_id": step["op_id"], "state": step["state"],
+                "message": "局部治堵的结果尚未确认，保持暂停。先用 verify 只读核对道路，再核信号、过街、邻路、设施和水电污。",
+            })
+
+
 def reopen(order: dict[str, Any], bridge: _Bridge) -> bool:
     """连续施工再次运行时，上次跳过的步骤重新放开，原因另存 last_blocked。返回有没有改动。
 
     已记 failed 的，只有现场确认没建、桥也没回过成功才退回待办；其余保持原状，仍按原规则停下或跳过。
     """
+    _require_local_traffic_settled(order)
     site, changed = _Site(bridge, order), False
     for step in order["steps"]:
         blocked = step["result"].pop("blocked", None)
@@ -5213,6 +5230,7 @@ def _settle_initial_popup(bridge: _Bridge, order: dict[str, Any], hold: sim_hold
 def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str, skip: set[str] = frozenset(),
                hold: sim_hold.Hold | None = None) -> _Ready:
     """开工前逐项核对，缺一即停。先查离线项，都通过才访问游戏；给了 hold（短暂停）就在这时自己停下。"""
+    _require_local_traffic_settled(order)
     plan, held = _check_order(order)
     lock = _check_lock(order, bridge)
     summary = _audit_summary(order)

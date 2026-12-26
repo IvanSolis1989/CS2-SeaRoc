@@ -787,10 +787,11 @@ def evaluate_claude_hook(
         if agent_type != GAME_WRITER:
             allowed = {_raw_tool(name) for name in _agent_tools(agent_type) if name.startswith("mcp__cs2__")}
             camera_view = agent_type == "carto-visual-inspector" and raw_tool == "cs2_set_camera"
-            if raw_tool in allowed and (read_only or camera_view):
+            if raw_tool not in allowed or not (read_only or camera_view):
+                return _hook_decision("deny", f"{agent_type} is not allowed to call {tool}")
+            if read_only:
                 return _hook_decision("allow", f"{agent_type} whitelisted CS2 observation tool")
-            return _hook_decision("deny", f"{agent_type} is not allowed to call {tool}")
-        if read_only:
+        elif read_only:
             return _hook_decision("allow", "builder-ops whitelisted read-only CS2 tool")
         if raw_tool not in sc.WRITE_TOOLS:
             return _hook_decision("deny", "CS2 MCP tool is outside the source allowlists")
@@ -798,6 +799,10 @@ def evaluate_claude_hook(
             lock = work_order_lock.read_lock(lock_path)
         except (work_order_lock.LockError, UnicodeError) as exc:
             return _hook_decision("deny", f"Invalid CS2 work-order lock: {exc}")
+        if lock is not None and work_order_lock.LOCAL_TRAFFIC_FIX in lock:
+            return _hook_decision("deny", "局部治堵工单的全部 CS2 MCP 写操作已关闭。请通过 scripts/local_traffic_run.py 按批准范围施工。")
+        if agent_type == "carto-visual-inspector":  # 仅视角工具走到这里，保留普通视检。
+            return _hook_decision("allow", f"{agent_type} whitelisted CS2 observation tool")
         if lock is None or lock["synthetic"]:
             return _hook_decision("deny", "builder-ops requires a formal work-order lock with synthetic=false")
         blocked = work_order_lock.rollback_block(lock, work_order_lock.ledger_path(lock_path))
