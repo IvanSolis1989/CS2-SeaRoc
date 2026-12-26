@@ -91,6 +91,8 @@ STDIN_FILE = rf"(?:{PS_QUOTED_PATH}|(?!-){PS_PATH})"
 STDIN_READER = re.compile(rf"(?:cat(?:[ \t]+--)?|Get-Content(?:[ \t]+(?:-LiteralPath|-Path))?)[ \t]+({STDIN_FILE})", re.I)
 STDIN_REDIRECT = re.compile(r"(?:^0|(?<![<>\d]))<(?![<>&])")
 STDIN_REDIRECT_FILE = re.compile(rf"[ \t]*({STDIN_FILE})(?:[ \t]+#[^\n]*)?[ \t]*$")
+STDIN_ENV_ASSIGN = r"""[a-zA-Z_][a-zA-Z0-9_]*=(?:[\w./:+,@-]+|'[^'\r\n]*'|"[^"$`\\\r\n]*")?[ \t]+"""
+STDIN_ENV_PREFIX = re.compile(rf"(?:{STDIN_ENV_ASSIGN})*(?:env[ \t]+(?:--[ \t]+)?(?:{STDIN_ENV_ASSIGN})*)?")
 PS_VAR = re.compile(rf"[$@]\{{?(?:{PS_NAME}:)?({PS_NAME})", re.I)
 PS_DYNAMIC_READ = re.compile(r"(?i)\b(?:Get-Variable|gv|PSVariable)\b|\bvariable:")
 
@@ -432,7 +434,7 @@ def _segments(command: str) -> Iterator[tuple[list[str], list[str], str, int, in
     yield words, inner, "", start, len(command), grouped
 
 
-def _redirected_stdin(source: str) -> tuple[list[str], str] | None:
+def _redirected_stdin(source: str) -> tuple[str, str] | None:
     """只认未加引号的 stdin 重定向符加单个字面文件。"""
     if "<" not in source:
         return None
@@ -441,7 +443,7 @@ def _redirected_stdin(source: str) -> tuple[list[str], str] | None:
             continue
         path = STDIN_REDIRECT_FILE.match(source, token.start() + found.end())
         head = source[:token.start() + found.start()]
-        return list(_segments(head))[-1][0], path[1].strip("'\"") if path else ""
+        return head, path[1].strip("'\"") if path else ""
     return None
 
 
@@ -528,11 +530,14 @@ def runs_live_script(command: str, cwd: str | None = ROOT.as_posix(), *, literal
         outer += [cwd] * opened
         literal_read = None
         source = command[start:end].strip()
-        stdin_words, stdin_path = _redirected_stdin(source) or (words, piped_stdin)
-        if stdin_path and (stdin_args := _python_stdin_args(stdin_words)) is not None:
-            if _live([stdin_path, *stdin_args]) and _ours(stdin_path, cwd):
+        receiver, stdin_path = _redirected_stdin(source) or (source, piped_stdin)
+        if stdin_path:
+            # 只剥掉原文中明确的环境赋值，带引号的整个操作数和任意程序名照常判定。
+            launcher_end = STDIN_ENV_PREFIX.match(receiver).end()
+            stdin_args = _python_stdin_args(list(_segments(receiver[launcher_end:]))[-1][0])
+            if stdin_args is not None and _live([stdin_path, *stdin_args]) and _ours(stdin_path, cwd):
                 return True
-        reader = STDIN_READER.fullmatch(source) if sep == "|" else None
+        reader = STDIN_READER.fullmatch(source, STDIN_ENV_PREFIX.match(source).end()) if sep == "|" else None
         piped_stdin = reader[1].strip("'\"") if reader else ""
         if literal_reads:
             standalone_start = (not grouped and not outer and not inner and "\n" not in source
