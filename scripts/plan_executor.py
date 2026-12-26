@@ -2122,11 +2122,12 @@ def _deadlock_text(reading: dict[str, Any]) -> str:
     return f"，在 {'、'.join(dict.fromkeys(spots))}" if spots else ""
 
 
-def _city_readings(bridge: _Bridge) -> dict[str, Any]:
+def _city_readings(bridge: _Bridge, *, vehicles: dict | None = None, outages: dict | None = None) -> dict[str, Any]:
     """推进中暂停下来读的一组数。排队记录可能没有实体编号。"""
     overview = bridge.read("/city/overview")
     traffic = bridge.read("/city/traffic", limit=20)
-    vehicles = bridge.read("/city/vehicles", limit=20)
+    if vehicles is None:
+        vehicles = bridge.read("/city/vehicles", limit=20)
     queues = []
     # 05 §3.6：低于 25% 且排队不少于 10 辆的路段。
     slow = {road["road"]["index"] for road in traffic.get("worstRoads") or [] if road.get("flowPercent", 100) < 25}
@@ -2143,7 +2144,8 @@ def _city_readings(bridge: _Bridge) -> dict[str, Any]:
             "traffic_flow_percent": traffic.get("cityTrafficFlowPercent"), "stopped_vehicles": vehicles.get("stoppedVehicles"),
             "driving_vehicles": vehicles.get("drivingVehicles"),
             "slow_queues": len(stuck), "slow_places": sorted(set(stuck)),  # 路段编号，用来认两次读数是不是同一处
-            "queues": sorted(queues, key=lambda q: -q["vehiclesQueued"])[:10], **_outages(bridge)}
+            "queues": sorted(queues, key=lambda q: -q["vehiclesQueued"])[:10],
+            **(_outages(bridge) if outages is None else outages)}
 
 
 def _stop_lines(plan: dict[str, Any], phase: int, written: dict[str, Any] | None,
@@ -3692,6 +3694,15 @@ class _Run:
 
     def allow(self, step: dict[str, Any]) -> None:
         self.ask_mayor(step)
+        if step["expect"]["kind"] == "zone":
+            import zoning_pilot  # noqa: PLC0415  只在划区发送前读单框试放记录
+
+            try:
+                fenced = zoning_pilot.step_fenced(bridge_guard.DEFAULT_LOCK_PATH, self.order, self.order["proposal_id"], step)
+            except (OSError, ValueError) as exc:
+                raise Halt("PILOT_REVIEW_REQUIRED", str(exc)) from exc
+            if fenced:
+                raise Halt("PILOT_REVIEW_REQUIRED", "该框已有一次试放发送占用，允许独立回读，禁止再次发送")
         blocked = _scope_block(self.summary, step)
         if not blocked and self.summary.get("build_allowed") is not True:
             blocked = _red_light_approval_block(self.order, self.summary, step, self.gap_approval)

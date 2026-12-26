@@ -14,6 +14,11 @@ near（[[x, z]…]，离这些点近的先放）。只许有划区的框，混�
 
 文件在 logs/campaign/<方案>/zones/：looked.json（人看过的结论）、cells.json（最近一次分区格）；<清单名>/ 下是 state.json、progress.txt、
 frames.json（每框眼下的状态和原因）、manual-check-rev<N>.json（这一轮填好的核对表）。主控的结论写在 plans/<方案>-verdicts.json，格式见 check_table.py。
+
+单框试放：check --pilot-template --batch 批号给主控一份只读登记模板。授权登记在方案同目录原批准的 zoning_pilot 项，
+approved_by 和 evidence 按本次明确授权记，保留原批准与放量口径。先以 check --snapshot 当前快照 --pilot 局部证据
+--pilot-previous 前次合格快照核对，报告内 pilot.bindings 用于生成绑定真实工单的证据。run 同参数只接收已暂停场景，不替人复速。
+发出一笔后，以至少两游戏小时以后、同一载入的独立快照与同框局部证据跑 check --pilot-retest，不附 --pilot-previous。
 """
 from __future__ import annotations
 
@@ -40,12 +45,15 @@ import city_plan
 import consultation
 import deadlock_recheck
 import jam_tolerance
+import local_traffic_observe
 import plan_executor as pe
+import plan_rework
 import popups
 import rollback_slots
 import sim_hold
 import source_contract as sc
 import work_order_lock
+import zoning_pilot as zp
 from _common import dump_json, identity_of, load_json, now_iso, raw_identity_values, validate_identity
 from zoning_grid import Grid
 
@@ -116,6 +124,20 @@ HELP: dict[str, tuple[str, str, str]] = {
     "AUDIT_MISMATCH": ("体检摘要不是这一轮的，多半有别的体检同时在跑", "主控", "等别的体检跑完再跑：{again}"),
 }
 # 单框没放的原因 → 怎么办，写进 frames.json。
+HELP.update({
+    "PILOT_AUTHORITY": ("缺原框专项授权", "主控", "用只读模板核对正式批准后登记已取得的市长授权"),
+    "PILOT_SCENE": ("现场帧或编单前提已变", "施工员", "保持停帧，从当前载入重新取得同帧证据"),
+    "PILOT_ORDER_STALE": ("专项证据与当前期工单不符", "施工员", "按正常编单及现场证据核对流程处理"),
+    "PILOT_ORDER_USED": ("框已有执行记录", "施工员", "只独立对账，不再次发送"),
+    "PILOT_PRIOR": ("前次读数不适用", "采数员", "查找更早、同载入且过原放量门槛的合法样本"),
+    "PILOT_PREVIEW": ("试放预演未确认空格变化与清理", "施工员", "核对本次原生预演，先不发送"),
+    "PREVIEW_UNAVAILABLE": ("缺正常预演能力", "施工员", "核对桥版本及原生预演入口"),
+    "PILOT_CELLS_UNVERIFIED": ("未证实可划格", "采数员", "同帧核对原框临街格与实际占用"),
+    "PILOT_READBACK_UNVERIFIED": ("试放发出后格面未确认", "施工员", "保持暂停，独立查原框与发送记录"),
+    "PILOT_REVIEW_REQUIRED": ("试放额度已占用或待确认", "主控", "核对原工单、原框和独立复测证据"),
+    "PILOT_SENT_RETEST_REQUIRED": ("已完成单框回读，待独立复测", "主控", "取同载入新样本复测后再按现行门槛逐批检查"),
+})
+
 FRAME_HELP = {
     "NOTHING_GENERATED": "转用地局挪框或从清单去掉", "TIA_REQUIRED": "按 docs/tia-admission.md 取回执，再用 plan_executor.py --tia-receipt 单独划",
     pe.MAYOR_HOLD: "把 why 里等市长定的事问市长，答复补进会诊记录", "PHASE_NOT_APPROVED": "报市长批这一期，或从清单去掉",
@@ -273,11 +295,13 @@ class _ListRun(pe._Run):
     """一期工单在这一批里的部分。桥回成功的先记着，整批发完只读一次分区格对账；没回音的当场读格子核对。"""
 
     def __init__(self, path: Path, order: dict[str, Any], bridge: pe._Bridge, ready: pe._Ready,
-                 *, dispatches: dict[str, dict[str, int]], **options: Any) -> None:
+                 *, dispatches: dict[str, dict[str, int]], pilot_claim: Callable[..., None] | None = None,
+                 **options: Any) -> None:
         super().__init__(path, order, bridge, ready, max_ops=bc.NO_LIMIT, max_seconds=bc.NO_LIMIT, without_preview=None, receipt=None,
                          gap_approval=None, no_batch=True, keep_going=True, settle=False, **options)
         self.site: _ListSite = _ListSite(bridge, order, ready.plan)
         self.dispatches = dispatches
+        self.pilot_claim = pilot_claim
         self.sending, self.quiet = False, False
 
     def save(self) -> None:
@@ -289,7 +313,14 @@ class _ListRun(pe._Run):
         attempted_before = step["attempts"] > 0
         self.sending = True
         try:
-            return super().send(step, params)
+            if self.pilot_claim:
+                self.pilot_claim(step, params)
+            sent = super().send(step, params)
+            if self.pilot_claim and not sent:
+                step.update(state="unknown", was_sent=True)
+                self.save()
+                raise pe.Halt("STEP_UNKNOWN", "试放已经请求，格面回读未确认；冻结额度，禁止重发")
+            return sent
         finally:
             self.sending = False
             # 新响应来自正式发送，包括桥拒绝和传输异常。守卫拒绝时没有新响应。
@@ -299,8 +330,22 @@ class _ListRun(pe._Run):
                 count["retries"] += bool(count["sends"] or attempted_before)
                 count["sends"] += 1
 
+    def preview(self, step: dict[str, Any], params: dict[str, Any]) -> bool:
+        if not self.pilot_claim:
+            return super().preview(step, params)
+        path = pe._preview_path(step)
+        if path != "/build/preview/zone":
+            raise pe.Halt("PREVIEW_UNAVAILABLE", "试放须使用原生分区预演")
+        status, body = self.dry_call(path, params)
+        if not zp.preview_passed(status, body):
+            raise pe.Halt("PILOT_PREVIEW", {"status": status, "body": body})
+        self.pending = []
+        approved_demolition = self.judge(step, path, status, body)
+        step["result"]["preview"].update({k: body[k] for k in ("zoning", "coverage", "unchanged")})
+        return approved_demolition
+
     def settle(self, step: dict[str, Any], confirmed: bool) -> bool:
-        if self.sending and confirmed:
+        if self.sending and (confirmed or self.pilot_claim):
             return True  # 盘上仍是 sent，等整批对账；这时断了，下次读格子认得出
         sheet = self.site.sheet
         if self.sending:
@@ -397,6 +442,8 @@ class ZoneRelease(bc.Campaign):
 
     def __init__(self, plan_path: str | Path, approval_path: str | Path, zones_path: str | Path, *, batch: str | None = None,
                  until: str | None = None, max_ha: float | None = None, stop_on_deadlock: bool = False,
+                 pilot: str | None = None, pilot_previous: str | None = None,
+                 pilot_snapshot: str | None = None, pilot_retest: bool = False,
                  transport: Callable[..., Any] | None = None) -> None:
         super().__init__(plan_path, approval_path, [1], transport=transport)
         self.zones_path = Path(zones_path).resolve()
@@ -404,10 +451,24 @@ class ZoneRelease(bc.Campaign):
         self.home = self.shared / self.zones_path.stem
         self.campaign_id = f"zones-{self.proposal}"
         self.only = batch
+        self.pilot = Path(pilot).resolve() if pilot else None
+        self.pilot_previous = Path(pilot_previous).resolve() if pilot_previous else None
+        self.pilot_retest = pilot_retest
+        self.pilot_world: dict[str, Any] = {}
+        self.pilot_proof: dict[str, Any] | None = None
+        self.pilot_proof_sha: str | None = None
+        self.pilot_audit: dict | None = None
+        self.pilot_binding: dict[str, Any] = {}
+        self.pilot_live_edit: int | None = None
+        self.pilot_slot: str | None = None
+        if self.pilot:
+            if not batch or not pilot_snapshot or (self.pilot_previous is None) == (not pilot_retest):
+                raise pe.Halt("BAD_INPUT", "单框试放要指定批号、同帧快照和前次快照或复测")
+            self.raw = Path(pilot_snapshot).resolve()
         self.max_ha = Decimal(str(max_ha)) if max_ha is not None else None
         if self.max_ha is not None and not self.max_ha.is_finite():
             raise pe.Halt("BAD_INPUT", "--max-ha 须是有限的数字")
-        self.stop_on_deadlock = stop_on_deadlock
+        self.stop_on_deadlock = stop_on_deadlock or bool(self.pilot)
         self.first_stop: dict[str, Any] | None = None
         if until is not None and not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", until):
             raise pe.Halt("BAD_INPUT", "--until 写成 07:00 这样的游戏钟点")
@@ -416,6 +477,10 @@ class ZoneRelease(bc.Campaign):
                       + (f" --batch {batch}" if batch else "") + (f" --until {until}" if until else "")
                       + (f" --max-ha {self.max_ha:f}" if self.max_ha is not None else "")
                       + (" --stop-on-deadlock" if stop_on_deadlock else ""))
+        if self.pilot:
+            self.again += f' --pilot "{self.pilot}" --snapshot "{self.raw}"'
+            if self.pilot_previous:
+                self.again += f' --pilot-previous "{self.pilot_previous}"'
         self.sha = city_plan.plan_sha256(self.plan)
         self.audit_path = work_order_lock.DEFAULT_AUDIT_SUMMARY
         self.phase_no: dict[str, int] = {}      # 框 → 期
@@ -460,7 +525,9 @@ class ZoneRelease(bc.Campaign):
 
     def read_list(self) -> None:
         """清单 → 各批的步骤。错误攒进 list_errors，一次列全。"""
-        doc = load_json(str(self.zones_path))
+        source = self.zones_path.read_bytes()
+        self.list_sha = hashlib.sha256(source).hexdigest()
+        doc = json.loads(source.decode("utf-8-sig"))
         rows = doc.get("batches") if isinstance(doc, dict) else None
         if not isinstance(rows, list) or not rows or not all(isinstance(b, dict) and isinstance(b.get("zones"), list) and b.get("no") not in (None, "") for b in rows):
             raise pe.Halt("LIST_INVALID", "清单须有 batches，每批写 no 和 zones")
@@ -527,11 +594,214 @@ class ZoneRelease(bc.Campaign):
             raise pe.Halt("IDENTITY_MISMATCH", f"快照是 {who['save_id']}，批准文件是 {self.approval.get('save_id')}")
         self.who = {"save_id": who["save_id"], "synthetic": who["synthetic"], "city_name": (snapshot.get("state") or {}).get("cityName")}
         self.judge_phases()
+        self.check_pilot_fence()
         return snapshot
 
     def release(self) -> dict[str, Any]:
         self.approval = load_json(str(self.approval_path))
         return super().release()
+
+    def pilot_path(self) -> Path:
+        return zp.fence_path(bridge_guard.DEFAULT_LOCK_PATH, self.who, self.proposal)
+
+    def pilot_template(self) -> dict:
+        no, ops = next(iter(self.listed.items()))
+        if self.list_errors or no != self.only or len(ops) != 1:
+            raise pe.Halt("PILOT_AUTHORITY", "登记模板只适用于原清单首批唯一框")
+        step = next(iter(ops))
+        return {"approval": str(self.plan_path.with_name(f"{self.proposal}.approval.json")),
+                zp.APPROVAL_FIELD: {"schema_version": 1, "plan_sha256": self.sha, "list_sha256": self.list_sha,
+                                    "batch_id": no, "phase": self.phase_of(step), "step_id": step, "exception": zp.EXCEPTION,
+                                    "approved_by": "", "evidence": ""}}
+
+    def check_pilot_fence(self) -> None:
+        try:
+            path = self.pilot_path()
+            attempt = zp.read_attempt(path)
+            same_list = attempt and attempt["bindings"].get("list_sha256") == self.list_sha
+            if attempt and (self.pilot and not self.pilot_retest or not self.pilot and same_list and not zp.verified_retest(path, attempt)):
+                raise zp.Rejected("PILOT_REVIEW_REQUIRED", f"单框试放额度已占用；先独立回读与复测（{path}）")
+        except (zp.Rejected, OSError, ValueError) as exc:
+            raise pe.Halt(getattr(exc, "code", "PILOT_REVIEW_REQUIRED"), str(exc)) from exc
+
+    def pilot_evidence(self, snapshot: dict[str, Any]) -> None:
+        """读取正式点名授权和当前局部实证，调用者输入只能提供证据。"""
+        from pilot_evidence import validate
+
+        no, ops = next(iter(self.listed.items()))
+        if self.only != no or len(ops) != 1:
+            raise pe.Halt("PILOT_AUTHORITY", "试放只准原清单第一批，并且整批必须仅有一框")
+        step = self.batches[0][1][0]
+        op, phase = step["op_id"], self.phase_of(step["op_id"])
+        try:
+            if self.approval_path.parent != self.plan_path.parent:
+                raise zp.Rejected("PILOT_AUTHORITY", "专项授权须登记在方案同目录同名的正式批准原件")
+            approval_raw = self.approval_path.read_bytes()
+            approval = json.loads(approval_raw.decode("utf-8-sig"))
+            if approval != self.approval:
+                raise zp.Rejected("PILOT_AUTHORITY", "核对期间正式批准已换版")
+            zp.scope(approval, approval_path=self.approval_path, proposal=self.proposal, first=(no, ops),
+                     phase=phase, plan_sha=self.sha, list_sha=self.list_sha)
+            if self.rules.get("stopped_per_1000") != 4:
+                raise zp.Rejected("PILOT_AUTHORITY", "本批准的每千含迁入停驶线不是 4")
+            if self.who["synthetic"] is not False or not self.approval_path.is_file() or zp.sha(self.zones_path) != self.list_sha:
+                raise zp.Rejected("PILOT_AUTHORITY", "试放须用正式真实存档及原清单")
+            stamp = zp.native_snapshot(snapshot)
+            who = identity_of(snapshot)
+            if int(who["revision"]) != self.revision:
+                raise zp.Rejected("PILOT_SCENE", "快照早于当前工单数据版本，须重新取证")
+            self.pilot_world = snapshot
+            self.pilot_live_edit = stamp["edit_count"]
+            wo_id = f"{self.proposal}-zones-{self.zones_path.stem}-{no}"
+            record = zp.read_attempt(self.pilot_path()) if self.pilot_retest else None
+            layout = [check_table.roads_digest(snapshot), check_table.facilities_digest(snapshot)]
+            stale, revision, prior_run = self.rebuild_from([phase], stamp["frame"], layout)
+            if not self.pilot_retest and revision != self.revision:
+                raise zp.Rejected("PILOT_ORDER_STALE", "目标期需按现行流程升 revision 重编，当前试放证据不能沿用")
+            run_id = who["run_id"] if stale else prior_run
+            if record:
+                run_id, wo_id = (record["bindings"].get(k) for k in ("run_id", "wo_id"))
+            self.pilot_binding = {
+                **stamp, "save_id": who["save_id"], "synthetic": who["synthetic"], "revision": self.revision,
+                "run_id": run_id, "snapshot_run_id": who["run_id"], "wo_id": wo_id,
+                "plan_sha256": self.sha, "approval_sha256": hashlib.sha256(approval_raw).hexdigest(),
+                "list_sha256": self.list_sha, "batch_id": no, "step_id": op,
+            }
+            if not self.pilot_retest and (boxed := self.order_state(op)) is not None:
+                zp.require_unused(boxed)
+            self.pilot_proof_sha = zp.sha(self.pilot)
+            self.pilot_proof = validate(self.pilot, self.pilot_binding, snapshot, step, plan=self.plan, after=self.pilot_retest)
+            if self.pilot_proof.get("status") != "VERIFIED":
+                raise zp.Rejected("PILOT_EVIDENCE", "局部证据未验证")
+            if self.pilot_retest:
+                self.verify_pilot_retest(record, step)
+        except (OSError, ValueError) as exc:
+            raise pe.Halt(getattr(exc, "code", "PILOT_EVIDENCE"), str(exc)) from exc
+
+    def pilot_gate(self, current: dict[str, Any]) -> bc.ReleaseGate:
+        """用前次原门槛合格的真实读数喂同一个 ReleaseGate，只在当前一帧允许试放替代。"""
+        frame = self.pilot_binding["frame"]
+        try:
+            prior = load_json(str(self.pilot_previous))
+            before = zp.native_snapshot(prior)
+            who = identity_of(prior)
+            if (who["save_id"] != self.who["save_id"] or who["synthetic"] is not False
+                    or who["revision"] != str(self.revision)
+                    or any(before[k] != self.pilot_binding[k] for k in ("session_id", "load_generation", "edit_count"))
+                    or not 0 < frame - before["frame"] <= AUDIT_FRESH_H * FPH
+                    or any(digest(prior) is None or digest(prior) != digest(self.pilot_world)
+                           for digest in (check_table.roads_digest, check_table.facilities_digest))):
+                raise zp.Rejected("PILOT_PRIOR", "前次读数须为同存档、修订、载入与布局，时间早于且可比于本次停帧")
+            prior_bridge = _SnapshotBridge(prior)
+            stops, vehicles = self.pilot_native_stops(prior_bridge.read, before["frame"], live=False)
+            initial = pe._city_readings(prior_bridge, vehicles=vehicles, outages=stops)
+            if not zp.clean_stop_lines(initial):
+                raise zp.Rejected("PILOT_PRIOR", "前次四条停手线有触线或未知")
+            if not zp.clean_stop_lines(current):
+                raise zp.Rejected("STOP_LINE", "本次四条停手线有触线或未知，立即停止试放")
+            keys = ("driving_vehicles", "stopped_vehicles", "bottlenecks", "population_with_move_in")
+            if any(type(seen.get(k)) is not int or seen[k] < 0 for seen in (initial, current) for k in keys):
+                raise zp.Rejected("PILOT_TRAFFIC_UNVERIFIED", "前后车辆、瓶颈或含迁入人口缺有效原生读数")
+            released_at = self.gate.released_at if self.gate is not None else self.state.get("released_at")
+            gate = bc.ReleaseGate(before["frame"], released_at)
+            gate.feed(initial, before["frame"], self.rules, self.homes, *self.caps(initial))
+            if gate.busy:
+                raise zp.Rejected("PILOT_PRIOR", "前次原放量门槛未满足：" + "、".join(gate.busy))
+            self.gate_open = gate.feed(current, frame, self.rules, self.homes, *self.caps(current),
+                                       verified_single_zone=True)
+            return gate
+        except (OSError, ValueError) as exc:
+            raise pe.Halt(getattr(exc, "code", "PILOT_PRIOR"), str(exc)) from exc
+
+    def pilot_scene(self, *, after_save: str | None = None, after_send: bool = False) -> dict[str, Any]:
+        """锁内拒绝帧、载入、暂停状态或意外编辑变化；存基准档的清零须有原生完成结果。"""
+        state = pe._game_state(self.bridge, self.who)
+        try:
+            stamp = zp.paused_stamp(state)
+        except zp.Rejected as exc:
+            raise pe.Halt(exc.code, str(exc)) from exc
+        expected = {k: self.pilot_binding[k] for k in ("frame", "session_id", "load_generation")}
+        if any(stamp[k] != v for k, v in expected.items()):
+            raise pe.Halt("PILOT_SCENE", {"expected": expected, "found": stamp})
+        if after_save is not None and stamp["edit_count"] == 0:
+            last = state["session"].get("lastSave") or {}
+            if (last.get("status"), last.get("name"), last.get("frameIndex")) == ("completed", after_save, expected["frame"]):
+                self.pilot_live_edit = stamp["edit_count"]
+        if not after_send and stamp["edit_count"] != self.pilot_live_edit:
+            raise pe.Halt("PILOT_SCENE", "编辑计数变化且没有同帧基准档完成记录")
+        return stamp
+
+    def pilot_sample(self, *, after_send: bool = False) -> None:
+        head = self.pilot_scene(after_send=after_send)
+        observed = self.read_city()
+        tail = self.pilot_scene(after_send=after_send)
+        if head != tail or observed["frame"] != head["frame"] or not zp.clean_stop_lines(observed):
+            raise pe.Halt("STOP_LINE", "四条停手线未由同帧同载入的完整读数核为 0")
+
+    def pilot_native_stops(self, read: Callable[..., dict], frame: int, *, live: bool) -> tuple[dict, dict]:
+        report = {"stop_lines": dict.fromkeys(zp.STOP_KEYS), "issues": []}
+        vehicles = {}
+
+        def read_native(path: str, **params: Any) -> dict:
+            nonlocal vehicles
+            if path == "/city/vehicles":
+                vehicles = read(path, limit=20)
+                return vehicles
+            return read(path, **params)
+
+        try:
+            local_traffic_observe._read_stop_lines(read_native, {"frame": frame, "city_name": self.who["city_name"]}, report)
+        except (pe.Halt, bridge_guard.BridgeGuardError) as halt:
+            raise pe.Halt("STOP_LINE", {"source": "原生全城停手线读取失败", "detail": str(halt), **report}) from halt
+        stops = report["stop_lines"]
+        if live and any(type(value) is int and value > 0 for value in stops.values()):
+            deadlocks = {"deadlocks": {"items": report.get("deadlock_sample")}}
+            self.immediate_stop({**stops, "frame": frame, "deadlock_places": pe._deadlock_places(deadlocks)},
+                                "原生四条停手线")
+        if not zp.clean_stop_lines(stops):
+            raise pe.Halt("STOP_LINE", {"source": "原生四条停手线", "frame": frame, **report})
+        return stops, vehicles
+
+    def pilot_cells(self, step: dict, *, after_send: bool = False) -> None:
+        """发送前重新读取原框格；发送后核销同批格的位置与目标分区。"""
+        rect, target = step["expect"]["rect"], step["expect"]["zone"].casefold()
+
+        def local(data: dict) -> dict:
+            if data.get("cellSize") != 8 or data.get("stalenessWarning"):
+                raise pe.Halt("PILOT_CELLS_UNVERIFIED", "现场逐格没有可信的 8 米格")
+            grid = Grid(data, validate=True)
+            found = {}
+            for x, z, zone, used in grid.inside(rect):
+                if pe._inside(x, z, rect, 3.5):
+                    entry = grid.names[zone].casefold() if zone >= 0 else None, bool(used)
+                    if found.setdefault((x, z), entry) != entry:
+                        raise pe.Halt("PILOT_CELLS_UNVERIFIED", "同一个原框格的现场状态冲突")
+            return found
+
+        head = self.pilot_scene(after_send=after_send)
+        live = local(self.bridge.read("/city/zoning/cells"))
+        if (not live or head != self.pilot_scene(after_send=after_send)
+                or (before := local(self.pilot_world[sc.ZONING_CELLS_BLOCK])).keys() != live.keys()
+                or (any(name != target or used for name, used in live.values()) if after_send else before != live)):
+            raise pe.Halt("PILOT_READBACK_UNVERIFIED" if after_send else "PILOT_CELLS_UNVERIFIED",
+                          "原框格面在同帧回读时改变、缺失或未全划为目标类型")
+
+    def verify_pilot_retest(self, record: dict | None, step: dict) -> None:
+        """按独立新快照复测，保留试放发送凭据与原额度的只试一次状态。"""
+        if not record:
+            raise zp.Rejected("PILOT_REVIEW_REQUIRED", "没有一笔正式试放供复测")
+        old = record["bindings"]
+        current = self.pilot_binding
+        keys = ("save_id", "synthetic", "session_id", "load_generation", "run_id", "wo_id",
+                "plan_sha256", "approval_sha256", "list_sha256", "batch_id", "step_id")
+        order = self.order_state(step["op_id"]) or {}
+        receipt = order.get("result") or {}
+        if (any(old.get(k) != current[k] for k in keys) or current["revision"] < old["revision"]
+                or current["snapshot_run_id"] == old.get("snapshot_run_id")
+                or current["frame"] - old["frame"] < bc.AFTER_BATCH_H * FPH
+                or order.get("state") != "ok" or receipt.get("sent_frame") != old["frame"]
+                or receipt.get("sent_revision") != old["revision"] or not receipt.get("sent_at")):
+            raise zp.Rejected("PILOT_REVIEW_REQUIRED", "复测缺同载入、原工单已回读及放地后至少两游戏小时的新证据")
 
     def judge_phases(self) -> None:
         """批准、会诊扣留和 TIA：不能放的框记进 held。每轮现读，市长补了原话下一轮就放。"""
@@ -690,7 +960,7 @@ class ZoneRelease(bc.Campaign):
         except (OSError, ValueError, work_order_lock.LockError) as exc:
             stop = {"code": "BAD_INPUT", "reason": str(exc)}
         dispatches = self.state.get("dispatches", {}).values()
-        result = {"ok": stop["code"] in ("LIST_DONE", "UNTIL_REACHED", "MAX_HA_REACHED"), **stop, "simulation": simulation,
+        result = {"ok": stop["code"] in ("LIST_DONE", "UNTIL_REACHED", "MAX_HA_REACHED", "PILOT_SENT_RETEST_REQUIRED"), **stop, "simulation": simulation,
                   "sends": sum(d["sends"] for d in dispatches), "retries": sum(d["retries"] for d in dispatches)}
         if self.state and self.home.is_dir():
             (self.home / "progress.txt").write_text("\n".join([now_iso(), *self.receipt(result)]) + "\n", encoding="utf-8")
@@ -729,6 +999,8 @@ class ZoneRelease(bc.Campaign):
         self.recent_zones(snapshot)
         self.verdicts, self.frame = self.load_verdicts(snapshot=snapshot), self.raw_frame
         self.who.update(revision=self.revision, run_id=self.run_id(), wo_id=f"{self.proposal}-zones-{self.zones_path.stem}-check")
+        if self.pilot:
+            self.pilot_evidence(snapshot)
         saved = self.saved_cells(snapshot)  # 上次 check 读的那份，离人看面板的时刻最近
         if (live := self.look_live(settle=True)) is None:  # 上次发出没对账的，读完格子先对清，再看这次能不能放
             raise pe.Halt(self.found[-1]["code"], self.found[-1]["what"])
@@ -757,6 +1029,8 @@ class ZoneRelease(bc.Campaign):
                     return {"code": "UNTIL_REACHED", "reason": f"游戏时间 {self.seen.get('game_time')}，--until {self.until}"
                             + ("。这是上次定下的截止时刻，中断或停工后续跑不顺延；下次再跑才按新的一天算" if self.until_kept else "")}
                 self.round(no, steps)
+                if self.pilot and self.sent_ops:
+                    return {"code": "PILOT_SENT_RETEST_REQUIRED", "reason": "已独立读回一框。保持暂停，待另取复测证据"}
                 steps = self.pending_steps(steps)
         return self.wrap_up()
 
@@ -786,7 +1060,7 @@ class ZoneRelease(bc.Campaign):
 
     def finish_watch(self) -> None:
         """最后放的那一批还没走满 2 小时就断了或停了：补走剩下的时间，至少读一次停手线。"""
-        if not (last := self.state.get("round")):
+        if self.pilot or not (last := self.state.get("round")):
             return
         self.members = sorted({self.phase_of(op) for op in last["ops"]} & self.orders_of.keys())
         self.state["timing"] = [*self.state["timing"][-49:], {"batch": last["batch"], "at": now_iso(), "frames": 0}]
@@ -894,7 +1168,12 @@ class ZoneRelease(bc.Campaign):
         """读一次数，存下来写回执。放量条件由 stop_lines 喂。"""
         self.frame = pe._game_state(self.bridge, self.who)["simulation"]["frameIndex"]
         self.witness(self.frame)
-        self.seen = {**pe._city_readings(self.bridge), "frame": self.frame}
+        if self.pilot:
+            stops, vehicles = self.pilot_native_stops(self.bridge.read, self.frame, live=True)
+            reading = pe._city_readings(self.bridge, vehicles=vehicles, outages=stops)
+        else:
+            reading = pe._city_readings(self.bridge)
+        self.seen = {**reading, "frame": self.frame}
         self.reading0 = self.reading0 or self.seen
         self.immediate_stop(self.seen, source)
         self.jobless()  # 失业率超线持续多久要连着读
@@ -913,7 +1192,7 @@ class ZoneRelease(bc.Campaign):
             phases = self.members or sorted(set(self.phase_no.values()))
             lines = [self.lines(phase) for phase in phases] or [pe.GROWTH_STOP_LINES]
             for key, label in (("no_water", "缺水建筑"), ("sewage_backup", "污水倒灌建筑"), ("no_power", "缺电建筑")):
-                limit = min(line[f"{key}_max"] for line in lines)
+                limit = 0 if self.pilot else min(line[f"{key}_max"] for line in lines)
                 value = seen.get(key)
                 if type(value) is int and value > limit:
                     found.append(f"{label} {value}，停手线 {limit}")
@@ -971,7 +1250,8 @@ class ZoneRelease(bc.Campaign):
             self.note_deadlocks({"phase": "、".join(map(str, self.members)) or "—"})
         if self.gate and self.members and self.fed != (self.gate, self.frame):
             self.fed = self.gate, self.frame
-            self.gate_open = self.gate.feed(self.seen, self.frame, self.rules, self.homes, *self.caps(self.seen))
+            self.gate_open = self.gate.feed(self.seen, self.frame, self.rules, self.homes, *self.caps(self.seen),
+                                           verified_single_zone=bool(self.pilot_proof) and not self.pilot_retest)
         return found
 
     def why_waiting(self) -> str | None:
@@ -1009,6 +1289,8 @@ class ZoneRelease(bc.Campaign):
 
     def advance(self, hours: float, what: str) -> None:
         """放开走 hours 游戏小时，每小时停下读一次停手线。"""
+        if self.pilot:
+            raise pe.Halt("PILOT_SCENE", "试放不推进模拟；须独立取得符合原时间窗的现场读数")
         self.tell(what)
         clock = {"start_frame": self.frame, "target_frame": self.frame + int(hours * FPH)}
 
@@ -1110,6 +1392,10 @@ class ZoneRelease(bc.Campaign):
             self.homes = any(map(bc._is_housing, chosen))
             self.state["timing"] = [*self.state["timing"][-49:], {"batch": no, "at": now_iso(), "frames": len(chosen)}]
             stale, revision, run_id = self.rebuild_from(self.members, max(self.frame, self.seen["frame"]), layout)
+            if self.pilot:
+                if revision != self.pilot_binding["revision"] or (run_id and run_id != self.pilot_binding["run_id"]):
+                    raise pe.Halt("PILOT_ORDER_STALE", "期工单身份变化；当前试放证据失效")
+                run_id = self.pilot_binding["run_id"]
             if snapshot is not None:
                 revision, run_id = self.revision, pending["run_id"]
             try:
@@ -1117,8 +1403,18 @@ class ZoneRelease(bc.Campaign):
                     self.state.pop("manual_wait", None)
                     if snapshot is not None and (pending["wo_id"] != self.who["wo_id"] or self.review_snapshot(pending, no, chosen) is None):
                         raise _Restart("等待人工核验时快照或工单变过")
-                    self.start_clock()
+                    if self.pilot:
+                        self.frame = self.pilot_binding["frame"]
+                        self.pilot_sample()
+                        self.gate = self.pilot_gate(self.seen)
+                        self.fed = self.gate, self.frame
+                    else:
+                        self.start_clock()
                     summary, review = self.prepare(no, chosen, stale, pending, snapshot, refresh_review)
+                    if self.pilot:
+                        for s in chosen:
+                            if denied := self.held.get(s["op_id"]) or self.state["skips"].get(s["op_id"]):
+                                raise pe.Halt(*denied)
                     self.wait_gate(no)
                     if review is not None and snapshot is None and not refresh_review and self.frame - self.taken_frame > FPH + pe.SIM_SLACK_FRAMES:
                         # 已等到放量窗口，换一份当场采集的数据给人看，保留这一轮的合格读数。
@@ -1132,6 +1428,8 @@ class ZoneRelease(bc.Campaign):
                     self.send_round(no, chosen, summary, token)
                 return
             except _Restart as again:
+                if self.pilot:
+                    raise pe.Halt("PILOT_SCENE", again.why) from again
                 self.revision = again.revision or self.revision
                 layout = again.layout
                 self.tell(f"第 {no} 批：{again.why}，重来")
@@ -1191,8 +1489,10 @@ class ZoneRelease(bc.Campaign):
         waited = 0.0
         held: dict[int, Any] = {}
         while True:
-            reuse = saved is not None
-            if reuse:
+            reuse = saved is not None and not self.pilot
+            if self.pilot:
+                snapshot = self.pilot_world
+            elif reuse:
                 snapshot, saved = saved, None
                 self.tell(f"第 {no} 批：核对待人工确认的快照")
                 self.check_review_session(snapshot)
@@ -1227,7 +1527,7 @@ class ZoneRelease(bc.Campaign):
             if not waited and changed and (not stale or revision > self.revision):
                 raise _Restart(f"第 {'、'.join(map(str, changed))} 期工单要重编（{next(iter(changed.values()))}），revision 用 {revision}",
                                revision, layout=layout)
-            if not reuse:
+            if not reuse and not self.pilot:
                 self.keep(snapshot)
             pe._save(self.shared / "cells.json", {**{k: self.who[k] for k in ("save_id", "synthetic")}, **cells, "frame": self.frame if reuse else self.taken_frame})
             self.sort_frames(chosen)
@@ -1281,7 +1581,10 @@ class ZoneRelease(bc.Campaign):
             growth_before = {phase: self.orders_of[phase].get(pe.CITY_GROWTH_BASE) for phase in self.orders_of.keys() & set(self.members)}
             self.background = True
             try:
-                if already_sampled:
+                if self.pilot:
+                    summary, failed, self.checked = heavy()
+                    self.pilot_sample()
+                elif already_sampled:
                     # 上次已走、已记时序。按原速度等本次 full 做完，再现读一次停手线。
                     if self.hold.was_running:
                         self.hold.restore()
@@ -1332,7 +1635,7 @@ class ZoneRelease(bc.Campaign):
                 for phase in red:
                     self.hold_phase(phase, "AUDIT_BLOCKED", pe._why_blocked(jam_tolerance.narrow(summary, self.member_like(phase))), chosen)
                 return summary, None
-            if waited >= bc.AUDIT_WAIT_H:
+            if self.pilot or waited >= bc.AUDIT_WAIT_H:
                 raise pe.Halt("AUDIT_BLOCKED", pe._why_blocked(jam_tolerance.narrow(summary, self.member_like(self.members[0]))))
             self.tell(f"第 {no} 批：体检没放行，重采再检")
 
@@ -1452,6 +1755,8 @@ class ZoneRelease(bc.Campaign):
     def wait_gate(self, no: str) -> None:
         """等车流、间隔和钟点都够。等待时放开走，每小时读停手线。"""
         while not self.gate_open:
+            if self.pilot:
+                raise pe.Halt("RELEASE_WAIT", self.waiting_for())
             if self.past_until():
                 raise pe.Halt("UNTIL_REACHED", f"游戏时间 {self.seen['game_time']}，--until {self.until}；在等：{self.waiting_for()}")
             waited = (self.frame - self.gate.due(self.rules)) / FPH
@@ -1586,6 +1891,8 @@ class ZoneRelease(bc.Campaign):
         current = pe._audit_summary(self.who)
         if json.dumps(current, sort_keys=True) != json.dumps(summary, sort_keys=True):
             raise pe.Halt("AUDIT_MISMATCH", "盘上的 full 体检摘要和本轮结果不一致")
+        if self.pilot:
+            self.pilot_audit = current
         for phase in phases:
             order = self.orders_of[phase]
             plan, held = self.checked[1][phase]
@@ -1593,11 +1900,52 @@ class ZoneRelease(bc.Campaign):
             ready = pe._Ready(jam_tolerance.narrow(current, order), self.frame, plan, bool(state.get("session")), held)
             job = self.jobs[phase] = _ListRun(self.order_path(phase), order, self.bridge, ready,
                                               dispatches=self.state["dispatches"],
+                                              pilot_claim=partial(self.claim_pilot, token) if self.pilot else None,
                                               bottlenecks_max=self.bottleneck_cap(order), housing_night=bc.night_basis(self.approval))
             job.site.sheet = self.sheet
             if lost := job.rolled_back():
                 raise pe.Halt("SAVE_ROLLED_BACK", f"第 {phase} 期上次完成的 {lost} 现场已不在，可能读回了旧档")
             job.traffic = self.frame, self.seen
+
+    def claim_pilot(self, token: str, step: dict[str, Any], params: dict[str, Any]) -> None:
+        from pilot_evidence import revalidate_live
+
+        bound = self.pilot_binding
+
+        def read_scene(path: str, **params: Any) -> dict:
+            response = self.bridge.read(path, **params)
+            if path == "/city/vehicles" and response.get("area") is None and "area" in response:
+                count = (response.get("deadlocks") or {}).get("count")
+                if type(count) is int and count > 0:
+                    self.immediate_stop({"deadlocks": count, "frame": self.frame, "deadlock_places": pe._deadlock_places(response)},
+                                        "临发送原生路口核对")
+            return response
+
+        try:
+            zp.require_unused(step)
+            if (step["op_id"] != bound["step_id"] or step["route"] != "/build/zone"
+                    or step["expect"] != self.batches[0][1][0]["expect"] or params != step["params"]
+                    or zp.sha(self.approval_path) != bound["approval_sha256"] or zp.sha(self.zones_path) != bound["list_sha256"]
+                    or zp.sha(self.raw) != self.audit_snapshot or zp.sha(self.pilot) != self.pilot_proof_sha
+                    or city_plan.plan_sha256(plan_rework.expanded(city_plan.load_plan(str(self.plan_path)))) != bound["plan_sha256"]):
+                raise zp.Rejected("PILOT_AUTHORITY", "发送对象、参数或批准原件已变化")
+            self.pilot_sample()
+            self.pilot_cells(step)
+            revalidate_live(read_scene, self.pilot_proof, self.pilot_world)
+            self.pilot_sample()
+            full = pe._audit_summary(self.who)
+            if full != self.pilot_audit or not self.healthy(jam_tolerance.narrow(full, self.member_like(self.members[0]))):
+                raise zp.Rejected("AUDIT_BLOCKED", "发送前最新 full 未放行")
+            if found := self.breaches(self.seen):
+                raise pe.Halt("STOP_LINE", {"reasons": found, "last": self.brief(self.seen)})
+            gate = self.pilot_gate(self.seen)
+            if not self.gate_open:
+                raise zp.Rejected("RELEASE_WAIT", "临发送未达到原放量时窗或仍有其他交通超线：" + "、".join(gate.busy))
+            zp.claim(self.pilot_path(), bridge_guard.DEFAULT_LOCK_PATH, token, bound,
+                     {"baseline_slot": self.pilot_slot, "rect": step["expect"]["rect"], "zone": step["expect"]["zone"],
+                      "proof_sha256": self.pilot_proof_sha, "native_send_stamp": self.pilot_scene()})
+        except ValueError as exc:
+            raise pe.Halt(getattr(exc, "code", "PILOT_EVIDENCE"), str(exc)) from exc
 
     def send_round(self, no: str, chosen: list[dict[str, Any]], summary: dict[str, Any], token: str) -> None:
         if found := self.stop_lines():
@@ -1612,6 +1960,11 @@ class ZoneRelease(bc.Campaign):
         self.tell(f"第 {no} 批：存基准档")
         with self.timed("存档"):
             slot = self.baseline(token, self.who)
+        if self.pilot:
+            self.pilot_slot = slot
+            self.pilot_scene(after_save=slot)
+            self.pilot_sample()
+            self.same_layout()
         self.still()
         self.ready_jobs(batch, summary, slot, token)
         for phase, job in self.jobs.items():
@@ -1626,13 +1979,27 @@ class ZoneRelease(bc.Campaign):
         try:
             with self.timed("发送"):
                 self.send_all(no, batch)
-                self.reconcile(batch, retry=True)
+                if self.pilot and self.pilot_path().exists():
+                    if not self.idle():
+                        raise pe.Halt("STEP_UNKNOWN", "试放请求已发送，桥工具未返回空闲，等待独立对账")
+                    self.pilot_sample(after_send=True)
+                    self.pilot_cells(batch[0], after_send=True)
+                self.reconcile(batch, retry=not self.pilot)
+                if self.pilot and self.pilot_path().exists():
+                    self.pilot_sample(after_send=True)
+                    if self.order_state(batch[0]["op_id"])["state"] != "ok":
+                        job, step = self.step_of(batch[0])
+                        step.update(state="unknown", was_sent=True)
+                        job.save()
+                        raise pe.Halt("STEP_UNKNOWN", "独立格面回读未确认划上，禁止重发")
         except (pe.Halt, bridge_guard.BridgeGuardError, sim_hold.HoldError, _Restart) as halt:
             code = getattr(halt, "code", "")
             with self.timed("对账"):  # 停在已发完的框，把它们的账对清
-                if code != "STEP_UNKNOWN":
+                if code != "STEP_UNKNOWN" and not self.pilot:
                     self.reconcile(batch, retry=False)
             sent = self.close_round(batch, watched)
+            if self.pilot:
+                raise
             refused, restart = code in ("ZONING_HOUR", "ZONING_BUSY"), isinstance(halt, _Restart)
             if not (refused or restart or code == "RELEASE_WAIT") or refused and self.refusals >= 3:
                 raise
@@ -1648,6 +2015,8 @@ class ZoneRelease(bc.Campaign):
             self.save_state()
             return
         self.gate, self.gate_open = bc.ReleaseGate(self.frame, self.frame), False
+        if self.pilot:
+            return
         self.advance(bc.AFTER_BATCH_H, f"第 {no} 批放完，走 {bc.AFTER_BATCH_H:g} 游戏小时看停手线")
         del self.state["round"]  # 走满才算看完；中途断了或停了，下次先补看
         self.save_state()
@@ -1782,6 +2151,9 @@ class ZoneRelease(bc.Campaign):
 
     def finish(self, code: str) -> dict[str, Any]:
         """能放开就放开；死锁、断供、结果未定时保持暂停。上次中断时由本程序停下的，这次没再停过也由这里放开。"""
+        if self.pilot:
+            return {"released": False, "untouched": self.first_stop is None,
+                    "why": "试放停帧模式；不自动复速、关弹窗或推进复查"}
         ours = "paused_by_us" in self.state
         if self.first_stop is None and self.hold.since is None and (not ours or code in ("LOCK_BUSY", "LOCK_LEFTOVER")):
             return {"released": False, "untouched": True, **({"why": "上次中断时由本程序停下；锁被占着，这次没去放开"} if ours else {})}
@@ -2015,6 +2387,10 @@ class ZoneRelease(bc.Campaign):
         if self.approval and (who["save_id"], who["synthetic"]) != (self.approval.get("save_id"), self.approval.get("synthetic")):
             self.note("现在", "IDENTITY_MISMATCH", f"快照是 {who['save_id']}，批准文件是 {self.approval.get('save_id')}", fix="换对文件", who="主控")
         self.judge_phases()
+        try:
+            self.check_pilot_fence()
+        except pe.Halt as halt:
+            self.note("现在", halt.code, str(halt.reason), fix="用独立同载入快照复测原框", who="主控")
         file = self.home / "state.json"
         self.state = load_json(str(file)) if file.is_file() else {}
         for key, empty in (("layouts", {}), ("streaks", {}), ("last_ok", [])):
@@ -2068,6 +2444,8 @@ class ZoneRelease(bc.Campaign):
             people_cells = None if grid_evidence and any(name.startswith("<index ") for name in grid_evidence[0].names) else cells
             self.check_people(snapshot, people_cells, watching or snapshot_path is not None)
             self.check_audit(snapshot)
+            if self.pilot:
+                self.check_pilot(snapshot)
             self.check_traffic()
             self.check_growth(snapshot)
             self.check_program(snapshot)
@@ -2075,7 +2453,38 @@ class ZoneRelease(bc.Campaign):
             self.note("现在", halt.code, f"快照不全，后面的没查完：{_reason_text(halt.reason)}", fix="重新采集", who="主控")
         finally:
             self.bridge = bridge
+        if self.pilot_retest and self.pilot_proof is not None and not any(note["when"] == "现在" for note in self.found):
+            path = self.pilot_path()
+            pe._save(zp.retest_path(path), {"status": "VERIFIED", "attempt_sha256": zp.sha(path), "at": now_iso(),
+                                           "snapshot_sha256": check_table.snapshot_id(snapshot),
+                                           "evidence_sha256": zp.sha(self.pilot), "proof": self.pilot_proof})
+            self.note("提醒", "PILOT_RETEST_VERIFIED", "原框复测通过，试放额度已用完",
+                      fix="其余框按现有正式门槛单独检查", who="主控")
         return self.report(snapshot, road_evidence, zone_evidence)
+
+    def check_pilot(self, snapshot: dict[str, Any]) -> None:
+        try:
+            self.pilot_evidence(snapshot)
+            stops, _ = self.pilot_native_stops(self.bridge.read, self.frame, live=False)
+            self.seen.update(stops)
+            if not self.pilot_retest:
+                self.members = [self.phase_of(self.pilot_binding["step_id"])]
+                self.homes = bc._is_housing(self.batches[0][1][0])
+                self.gate = self.pilot_gate(self.seen)
+                if not self.gate_open:
+                    raise pe.Halt("RELEASE_WAIT", self.waiting_for())
+            summary = load_json(str(self.audit_path)) if self.audit_path.is_file() else {}
+            required = {"save_id": self.who["save_id"], "synthetic": False, "run_id": self.pilot_binding["snapshot_run_id"],
+                        "audit_scope": "full", "coverage_complete": True}
+            if (any(summary.get(k) != v for k, v in required.items())
+                    or str(summary.get("revision")) != str(self.revision)
+                    or not isinstance(summary.get("input"), str) or Path(summary["input"]).resolve() != self.raw
+                    or not self.healthy(jam_tolerance.narrow(summary, self.member_like(self.phase_of(self.pilot_binding["step_id"]))))):
+                raise pe.Halt("AUDIT_BLOCKED", pe._why_blocked(summary))
+        except pe.Halt as halt:
+            if self.pilot_retest:
+                self.pilot_proof = None
+            self.note("现在", halt.code, _reason_text(halt.reason), fix="按正式试放证据或现行门禁补齐", who="主控")
 
     def note(self, when: str, code: str, what: str, *, ops: Any = (), fix: str = "", who: str = "") -> None:
         ops = list(ops)
@@ -2122,7 +2531,11 @@ class ZoneRelease(bc.Campaign):
         self.bridge.token = token
         try:
             state = pe._game_state(self.bridge, self.who)
+            if self.pilot:
+                self.pilot_scene()
             frame = state["simulation"]["frameIndex"]
+            if self.pilot:
+                stops, vehicles = self.pilot_native_stops(self.bridge.read, frame, live=True)
             self.witness(frame)
             if frame < self.frame:
                 self.note("现在", "SAVE_ROLLED_BACK", "游戏时刻比快照还早，读回过旧档", fix="重新采集，revision 加一", who="主控")
@@ -2132,9 +2545,12 @@ class ZoneRelease(bc.Campaign):
                 return None
             cells = {**{k: self.who[k] for k in ("save_id", "synthetic")}, "frame": frame, **self.bridge.read("/city/zoning/cells")}
             pe._save(self.shared / "cells.json", cells)
-            self.seen = {**pe._city_readings(self.bridge), "frame": frame}
+            reading = pe._city_readings(self.bridge, vehicles=vehicles, outages=stops) if self.pilot else pe._city_readings(self.bridge)
+            self.seen = {**reading, "frame": frame}
             if settle:
                 self.immediate_stop(self.seen, "开工前现场读数")
+                if self.pilot:
+                    self.pilot_scene()
                 self.sheet = Grid(cells)
                 for order in self.orders_of.values():
                     self.match_sheet(order)
@@ -2331,7 +2747,8 @@ class ZoneRelease(bc.Campaign):
         gate = bc.ReleaseGate(self.frame, self.state.get("released_at"))
         left = [s for _, steps in self.batches for s in self.left_in(steps)]
         homes = any(map(bc._is_housing, left))
-        gate.feed(seen, self.frame, self.rules, homes, base, tolerated)
+        gate.feed(seen, self.frame, self.rules, homes, base, tolerated,
+                  verified_single_zone=self.pilot_proof is not None)
         rate = lambda key: f"{seen[key]}（每千人 {1000 * seen[key] / seen['population_with_move_in']:.1f}）" if (
             type(seen[key]) is int and seen["population_with_move_in"]) else "没读到"
         text = (f"游戏 {seen['game_time']}：瓶颈 {seen['bottlenecks']}/{base if tolerated is None else max(base, tolerated)}、死锁 {seen['deadlocks']}、"
@@ -2341,7 +2758,7 @@ class ZoneRelease(bc.Campaign):
         if deadlock_unread or deadlocks:
             reading = "死锁读数未核实" if deadlock_unread else f"有死锁{pe._deadlock_text(seen) or ' ' + str(deadlocks)}"
             self.note("现在", "STOP_LINE", f"{reading}。{text}", ops=[s["op_id"] for s in left],
-                      fix="先恢复死锁读数" if deadlock_unread else "仅死锁触线时，run 会停止施工，走约 10 游戏分钟重读，散了且放量条件合格才能发", who="主控")
+                      fix="先恢复死锁读数" if deadlock_unread else "首读即停，保持暂停" if self.pilot else "仅死锁触线时，run 会停止施工，走约 10 游戏分钟重读，散了且放量条件合格才能发", who="主控")
         out = {k: seen[k] for k in ("no_water", "sewage_backup", "no_power")}
         if any(type(v) is not int or v > 0 for v in out.values()):
             self.note("现在", "STOP_LINE", f"缺水 {out['no_water']}、倒灌 {out['sewage_backup']}、缺电 {out['no_power']} 栋（None 是没读到，按没过算）", fix="先修水电污", who="主控")
@@ -2468,6 +2885,8 @@ class ZoneRelease(bc.Campaign):
             out["road_readback"] = {"counts": {k: counts[k] for k in ("BUILT", "MISSING", "UNKNOWN")}, "segments": road_evidence}
         if zone_evidence is not None:
             out["zone_readback"] = zone_evidence
+        if self.pilot:
+            out["pilot"] = {"bindings": self.pilot_binding, "proof": self.pilot_proof, "retest": self.pilot_retest}
         dump_json(out, str(self.home / "check.json"))
         return out
 
@@ -2510,7 +2929,7 @@ def _grouped(held: dict[str, tuple[str, str]]) -> dict[tuple[str, str], list[str
 class _SnapshotBridge:
     """离线检查时拿快照当桥读，读法和现场同一套。"""
     BLOCKS = {"/city/overview": "city_overview", "/city/traffic": "traffic", "/city/vehicles": "vehicles", "/city/labor": "labor",
-              "/city/notifications": "notifications", "/state": "state"}
+              "/city/notifications": "notifications", "/state": "state", "/city/facts": city_facts.BLOCK}
 
     def __init__(self, snapshot: dict[str, Any]) -> None:
         self.snapshot = snapshot
@@ -2530,8 +2949,14 @@ def command(args: Any, transport: Callable[..., Any] | None = None) -> int:
     """build_campaign.py 的 check、run、status 带 --zones 时走这里。"""
     try:
         job = ZoneRelease(args.plan, args.approval, args.zones, batch=args.batch, until=getattr(args, "until", None),
-                          max_ha=getattr(args, "max_ha", None), stop_on_deadlock=getattr(args, "stop_on_deadlock", False), transport=transport)
+                          max_ha=getattr(args, "max_ha", None), stop_on_deadlock=getattr(args, "stop_on_deadlock", False),
+                          pilot=getattr(args, "pilot", None), pilot_previous=getattr(args, "pilot_previous", None),
+                          pilot_snapshot=getattr(args, "snapshot", None), pilot_retest=getattr(args, "pilot_retest", False),
+                          transport=transport)
         if args.command == "check":
+            if getattr(args, "pilot_template", False):
+                dump_json(job.pilot_template())
+                return 0
             out = job.check(args.snapshot)
             print("\n".join(job.check_text(out)))
             return 0 if out["ok"] else 2

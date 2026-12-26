@@ -1,0 +1,257 @@
+"""Exercise a real zone-release command path using the existing idle fake bridge."""
+from __future__ import annotations
+
+import copy
+import json
+import math
+from pathlib import Path
+from unittest.mock import patch
+
+from test_zone_release import ZoneCase, ZoneCity, bc, zr, city_plan, pe
+from test_zone_snapshot_cells import blocks
+import pilot_evidence
+import zoning_pilot as zp
+
+
+PASS = {"preview": True, "applied": False, "ok": True, "coverage": {"gameValidated": False}, "verdict": "pass",
+        "operation": "zone_area", "errors": [], "errorCount": 0, "warnings": [],
+        "unchanged": {"status": "PASS", "residue": {"temp": 0, "definitions": 0, "errorMarkers": 0}, "changed": []},
+        "zoning": {"changedCells": 25, "occupiedCells": 0},
+        "willHide": 0, "willDemolish": {"count": 0, "buildings": 0, "items": [], "truncated": False},
+        "demolition": {"target": [], "collateral": [], "collateralCount": 0, "collateralBuildings": 0,
+                       "rebuiltRoads": [], "rebuiltRoadCount": 0, "truncated": False},
+        "result": {"createdCount": 0, "created": [], "createdTruncated": False,
+                   "deletedCount": 0, "deleted": [], "deletedTruncated": False}}
+
+
+class PilotCity(ZoneCity):
+    def __init__(self) -> None:
+        super().__init__()
+        self.speed, self.stopped = 0, 110
+        self.session.update(editsSinceCheckpoint=2, instigatorGuid="load-1", loadedFrameIndex=0)
+        self.preview = copy.deepcopy(PASS)
+        self.facts_readable = True
+
+    def get(self, path: str, q: dict):
+        reply = super().get(path, q)
+        if path == "/state":
+            reply["simulation"]["effectiveSpeed"] = self.speed
+        elif path == "/city/vehicles":
+            reply["stoppedVehicles"] = self.stopped
+            reply["area"] = None
+        elif path == "/city/facts":
+            if not self.facts_readable:
+                return 404, {"error": "facts missing"}
+            reply = {"schemaVersion": 1, "gameVersion": "fixture", "bridgeVersion": "0.10", "frameIndex": self.frame,
+                     "cityName": "新港", "simulationPaused": True, "stalenessWarning": None,
+                     "sections": {"water": {"ok": True, "data": {"buildingsWithoutWater": 0, "buildingsWithSewageBackup": 0}},
+                                  "electricity": {"ok": True, "data": {"buildingsWithoutPower": 0}}}}
+        elif path == "/city/zoning/cells":
+            reply["cellSize"] = 8
+        return reply
+
+    def post(self, path: str, q: dict):
+        if path == "/build/preview/zone":
+            self.posts.append((path, q))
+            return self.preview
+        if path in ("/sim/run", "/sim/control", "/ui/popups/dismiss"):
+            raise AssertionError("the trial attempted to change simulation or close a popup")
+        return super().post(path, q)
+
+
+class ZonePilotTests(ZoneCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.city = PilotCity()
+        self.build_city(frames=2)
+        self.next_orders()
+        self.zones = self.zone_list(["A000"], ["A001"])
+        self.approval = self.plan_path.with_name("plan-a.approval.json")
+        plan = city_plan.load_plan(str(self.plan_path))
+        plan["synthetic"] = False
+        self.write(self.plan_path, plan)
+        self.write(self.approval, city_plan.approve(plan, [1, 2], "市长", "正式方案"))
+        approved = city_plan.plan_sha256(plan)
+        self.approve(synthetic=False, zoning_pilot={
+            "schema_version": 1, "plan_sha256": approved, "list_sha256": zp.sha(self.zones), "batch_id": "b1",
+            "phase": 1, "step_id": "A000", "exception": zp.EXCEPTION, "approved_by": "市长", "evidence": "仅试放原清单首框",
+        }, zoning_release={"interval_hours": 1, "batch_ha": 100, "housing_ha": 40, "driving_per_1000": 30,
+                           "stopped_per_1000": 4, "basis": "市长原话"})
+        self.current = self.capture("current")
+        self.city.frame -= round(bc.FPH)
+        self.city.stopped = 71
+        self.previous = self.capture("prior")
+        self.city.frame += round(bc.FPH)
+        self.city.stopped = 110
+        self.write(self.raw, self.current)
+        self.prior_path = self.dir / "prior.json"
+        self.write(self.prior_path, self.previous)
+        self.proof_path = self.dir / "proof.json"
+        self.write(self.proof_path, {"fixture": True})
+        self.record_audit()
+        self.regular_audit = zr.ZoneRelease.audit
+        self.live_check = None
+        for target in (
+            patch.object(zr.ZoneRelease, "audit", self.trial_audit),
+            patch.object(pilot_evidence, "validate", side_effect=self.validate),
+            patch.object(pilot_evidence, "revalidate_live", side_effect=self.revalidate_live, create=True),
+        ):
+            target.start()
+            self.addCleanup(target.stop)
+
+    @staticmethod
+    def write(path: Path, data: dict) -> None:
+        path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+
+    def capture(self, run: str) -> dict:
+        snap = self.taken(1)
+        state = self.city.get("/state", {})
+        native, frame = state["session"].copy(), state["simulation"]["frameIndex"]
+        snap.update(source="cs2mcp-bridge", collector="capture_snapshot.py", synthetic=False, run_id=run,
+                    state=copy.deepcopy(state), coverage={"scope": "full", "complete": True, "problems": [],
+                        "start_frame": frame, "end_frame": frame, "start_paused": True, "end_paused": True,
+                        "session_start": native, "session_end": native.copy()})
+        for block in ("traffic", "vehicles", "notifications"):
+            snap[block] = self.city.get(f"/city/{block}", {})
+        snap[zr.city_facts.BLOCK] = self.city.get("/city/facts", {})
+        snap.update(blocks(copy.deepcopy(self.city.cells)))
+        snap["zoning_cells"]["zones"] = self.city.zone_names[:]
+        return snap
+
+    def record_audit(self) -> None:
+        self.audit(synthetic=False, mode="unlimited", coverage_complete=True, run_id=self.current["run_id"],
+                   build_allowed=not self.red, build_blockers=self.red, input=str(self.raw))
+
+    @staticmethod
+    def trial_audit(job, snapshot, revision, table):
+        case = job.transport.test_case
+        summary = case.regular_audit(job, snapshot, revision, table)
+        summary.update(synthetic=False, coverage_complete=True, run_id=snapshot["run_id"], input=str(case.raw))
+        case.write(case.summary_path, summary)
+        return summary
+
+    def validate(self, path, bindings, snapshot, step, *, plan, after=False):
+        payload = json.loads(path.read_text())
+        if "invalid" in payload:
+            raise pilot_evidence.PilotEvidenceError(payload["invalid"], "synthetic reject")
+        self.assertEqual(bindings["snapshot_run_id"], snapshot["run_id"])
+        self.assertEqual(bindings["step_id"], step["op_id"])
+        self.assertEqual(bindings["list_sha256"], zp.sha(self.zones))
+        return {"status": "VERIFIED", "fixture": True}
+
+    def revalidate_live(self, read, proof, snapshot):
+        if self.live_check:
+            self.live_check()
+
+    def pilot_job(self, *, retest=False):
+        self.city.test_case = self
+        return self.job(self.zones, batch="b1", pilot=str(self.proof_path), pilot_snapshot=str(self.raw),
+                        pilot_previous=None if retest else str(self.prior_path), pilot_retest=retest)
+
+    def test_one_send_readback_and_ordinary_executor_fence(self):
+        job = self.pilot_job()
+        result = job.run()
+        self.assertEqual(result["code"], "PILOT_SENT_RETEST_REQUIRED", result)
+        self.assertEqual((result["sends"], result["retries"]), (1, 0))
+        self.assertEqual(self.zoned(), [(0, 0)])
+        self.assertEqual(self.pilot_job().run()["code"], "PILOT_REVIEW_REQUIRED")
+        self.assertEqual(self.job(self.zones, batch="b2").run()["code"], "PILOT_REVIEW_REQUIRED")
+        executor = job.jobs[1]
+        original = next(step for step in executor.order["steps"] if step["op_id"] == "A000")
+        ordinary = next(step for step in executor.order["steps"] if step["op_id"] == "A001")
+        for step in (original, {**original, "op_id": "A000-RENAMED"}):
+            with self.assertRaises(pe.Halt) as refused:
+                pe._Run.allow(executor, step)
+            self.assertEqual(refused.exception.code, "PILOT_REVIEW_REQUIRED")
+        self.assertTrue(zp.step_fenced(self.lock_path, executor.order, "other-proposal", {**original, "op_id": "renamed"}))
+        self.assertFalse(zp.step_fenced(self.lock_path, {**executor.order, "save_id": "another-city"}, "plan-a", original))
+        self.assertFalse(zp.step_fenced(self.lock_path, {**executor.order, "synthetic": True}, "plan-a", original))
+        pe._Run.allow(executor, ordinary)
+        self.assertFalse(self.lock_path.exists())
+
+    def test_approval_and_local_evidence_cannot_be_self_asserted(self):
+        self.approve(zoning_pilot=None)
+        result = self.pilot_job().run()
+        self.assertEqual(result["code"], "PILOT_AUTHORITY", result)
+        self.assertEqual(self.city.posts, [])
+
+    def test_full_red_is_not_a_stopped_vehicle_exception(self):
+        self.red = ["MANUAL_ABNORMAL:traffic_v_c_queue_lanes_speed"]
+        result = self.pilot_job().run()
+        self.assertEqual(result["code"], "AUDIT_BLOCKED", result)
+        self.assertEqual(self.city.posts, [])
+
+    def test_downstream_recheck_failure_never_sends(self):
+        def spillback():
+            raise pilot_evidence.PilotEvidenceError("PILOT_SPILLBACK", "new queue")
+
+        self.live_check = spillback
+        result = self.pilot_job().run()
+        self.assertEqual(result["code"], "PILOT_SPILLBACK", result)
+        self.assertEqual(self.zoned(), [])
+
+    def test_preview_rejects_incomplete_removal_list_or_any_occupied_cell(self):
+        self.city.preview["result"].pop("deleted")
+        result = self.pilot_job().run()
+        self.assertEqual(result["code"], "PILOT_PREVIEW", result)
+        self.assertEqual(self.zoned(), [])
+
+    def test_unknown_transport_does_not_retry(self):
+        self.city.deaf[(0, 0)] = 1
+        result = self.pilot_job().run()
+        self.assertEqual(result["code"], "PILOT_READBACK_UNVERIFIED", result)
+        self.assertEqual((result["sends"], result["retries"]), (1, 0))
+        self.assertEqual(self.pilot_job().run()["code"], "PILOT_REVIEW_REQUIRED")
+
+    def test_actual_deadlock_before_preview_preserves_pause(self):
+        self.city.deadlocks = 1
+        result = self.pilot_job().run()
+        self.assertEqual(result["code"], "STOP_LINE", result)
+        self.assertEqual(self.city.posts, [])
+        self.assertEqual(self.city.speed, 0)
+
+    def test_missing_native_outages_does_not_use_empty_notification_list(self):
+        self.city.facts_readable = False
+        self.assertEqual(self.pilot_job().run()["code"], "STOP_LINE")
+        self.assertEqual(self.city.posts, [])
+
+    def test_new_native_outage_after_preview_is_preserved(self):
+        original = self.city.get
+
+        def get(path, query):
+            value = original(path, query)
+            if path == "/city/facts" and self.city.posts:
+                value["sections"]["water"]["data"]["buildingsWithoutWater"] = 1
+            return value
+
+        with patch.object(self.city, "get", get):
+            result = self.pilot_job().run()
+        self.assertEqual(result["code"], "STOP_LINE", result)
+        self.assertIn("缺水建筑 1", result["reason"]["reasons"][0])
+        self.assertEqual(self.zoned(), [])
+
+    def test_driving_limit_and_preceding_ordinary_read_retained(self):
+        self.city.driving = 601
+        before = self.pilot_job().run()
+        self.assertEqual(before["code"], "RELEASE_WAIT", before)
+        self.assertEqual(self.city.posts, [])
+        self.city.driving = 100
+        self.previous["vehicles"]["stoppedVehicles"] = 110
+        self.write(self.prior_path, self.previous)
+        after = self.pilot_job().run()
+        self.assertEqual(after["code"], "PILOT_PRIOR", after)
+        self.assertEqual(self.city.posts, [])
+
+    def test_retest_requires_new_frame_readback_and_releases_only_ordinary_list(self):
+        sent = self.pilot_job()
+        self.assertEqual(sent.run()["code"], "PILOT_SENT_RETEST_REQUIRED")
+        self.assertFalse(self.pilot_job(retest=True).check(self.raw)["ok"])
+        self.city.frame += math.ceil(bc.AFTER_BATCH_H * bc.FPH)
+        self.current = self.capture("independent-new-sample")
+        self.write(self.raw, self.current)
+        self.record_audit()
+        checked = self.pilot_job(retest=True).check(self.raw)
+        self.assertTrue(checked["ok"], checked["problems"])
+        self.assertEqual(checked["batches"][0]["can_send"], 0)
+        self.assertEqual(self.pilot_job().run()["code"], "PILOT_REVIEW_REQUIRED")
+        self.assertEqual(len(self.zoned()), 1)

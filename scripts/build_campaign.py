@@ -311,7 +311,8 @@ class ReleaseGate:
             return self.start
         return max(self.start, self.released_at + (gap - 0.1) * FPH)
 
-    def feed(self, seen: dict[str, Any], frame: int, rules: dict[str, Any], homes: bool, base_cap: int, tolerated: int | None) -> bool:
+    def feed(self, seen: dict[str, Any], frame: int, rules: dict[str, Any], homes: bool, base_cap: int, tolerated: int | None,
+             *, verified_single_zone: bool = False) -> bool:
         """seen 是 pe._city_readings 的读数；base_cap 是批准文件容许的瓶颈数，tolerated 是市长容许条件算出的处数。"""
         paced, gap = _paced(rules), rules.get("interval_hours")
         evening = rules.get("evening_only", gap is None)
@@ -327,10 +328,16 @@ class ReleaseGate:
         else:
             jammed = seen["slow_queues"] != 0
         jammed = jammed and tolerated is None  # 容许瓶颈时，低流畅长排队一并容许
+        stopped, population = seen["stopped_vehicles"], seen["population_with_move_in"]
+        stopped_ok = type(stopped) is int and stopped < lines["stopped_vehicles_max"]
+        if (verified_single_zone and rules.get("stopped_per_1000") == 4 and type(stopped) is int
+                and type(population) is int and population >= pe.ZONE_CHECK_POPULATION):
+            absolute = rules.get("stopped_vehicles_max")
+            stopped_ok = stopped >= 0 and (absolute is None or stopped < absolute)
         busy = [name for name, ok in (
             ("瓶颈或死锁", calm), ("低速长排队", not jammed),
             ("行驶车辆", type(seen["driving_vehicles"]) is int and seen["driving_vehicles"] < lines["driving_vehicles_max"]),
-            ("停驶车辆", type(seen["stopped_vehicles"]) is int and seen["stopped_vehicles"] < lines["stopped_vehicles_max"]),
+            ("停驶车辆", stopped_ok),
         ) if not ok]
         self.busy, self.closed = busy, False
         self.refused = busy
@@ -1714,6 +1721,12 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--max-ha", type=float, default=None, help="这次最多放多少公顷")
     r.add_argument("--stop-on-deadlock", action="store_true", help="按清单放地时读到死锁立即保持暂停，不推进复查")
     c.add_argument("--snapshot", default=None, help="只看这份快照，不联机")
+    r.add_argument("--snapshot", default=None, help="单框试放使用的同帧全城快照")
+    for command in (r, c):
+        command.add_argument("--pilot", metavar="局部证据", help="只核验正式批准的首批单框试放，必须提供 --batch 和 --snapshot")
+        command.add_argument("--pilot-previous", metavar="前次快照", help="单框试放前一份达到原放量条件的同载入快照")
+    c.add_argument("--pilot-retest", action="store_true", help="离线核独立复测回执，用同一批准与清单，不产生下一框批准")
+    c.add_argument("--pilot-template", action="store_true", help="只读打印原清单首批唯一框的专项授权登记模板")
     e.add_argument("--approval", default=None, help="按这个批准文件的 zoning_release 估时")
     e.add_argument("--snapshot", default=None, help="给出快照时，顺带核前面各期的路是不是都建了；没建完的编不了单")
     for flag in ("--interval-hours", "--batch-ha", "--housing-ha"):
@@ -1722,6 +1735,16 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--gap-fill-approval", default=None, help="体检有红灯时，市长对本轮补缺口或治堵的批准（JSON）")
     r.add_argument("--without-preview", default=None, metavar="依据", help="市长批准免预演的依据（分区政策没有预演）")
     args = parser.parse_args(argv)
+    if args.command in ("run", "check"):
+        pilot = bool(args.pilot)
+        retest = getattr(args, "pilot_retest", False)
+        if getattr(args, "pilot_template", False) and (args.batch is None or pilot):
+            parser.error("--pilot-template 要指定 --batch，且不随 --pilot 使用")
+        if pilot and not (args.zones and args.batch and args.snapshot and (args.pilot_previous or retest)):
+            parser.error("--pilot 仅随 --zones、--batch、--snapshot 和 --pilot-previous 或 --pilot-retest 使用")
+        if (not pilot and (args.pilot_previous or retest or args.command == "run" and args.snapshot)
+                or retest and args.pilot_previous):
+            parser.error("试放前次快照和复测参数只在相应 --pilot 路径使用")
     if getattr(args, "zones", None):
         import zone_release  # noqa: PLC0415  它反过来用本文件的 Campaign
         return zone_release.command(args)
