@@ -52,6 +52,28 @@ HEREDOC = re.compile(r"""(?<!<)<<(?!<)-?[ \t]*(['"]?)(?P<tag>\w+)\1(?P<tail>[^\n
 HERESTRING = re.compile(r"""@(['"])\n(?P<body>.*?)\n\1@(?P<tail>[^\n]*)""", re.S)
 CD = ("cd", "chdir", "pushd", "popd", "sl", "set-location", "push-location", "pop-location")
 TEMP = dict.fromkeys(("TMP", "TEMP", "TMPDIR"), "/tmp")  # 只用来分清在不在仓库里，不必是真路径
+# 只认字面本地路径。引号里也不允许变量、反引号和其他表达式。
+PS_NAME = r"[a-z_][a-z_0-9]*"
+PS_PATH_PREFIX = r"(?:[a-z]:[/\\])?(?![/\\]{2})"
+PS_PATH = PS_PATH_PREFIX + r"[\w./\\-]+"
+PS_PATH_WITH_SPACES = PS_PATH_PREFIX + r"[\w./\\ -]+"
+PS_QUOTED_PATH = rf"(?:'{PS_PATH_WITH_SPACES}'|\"{PS_PATH_WITH_SPACES}\")"
+PS_LITERAL_READ = re.compile(
+    rf"\$(?P<name>{PS_NAME})\s*=\s*(?:"
+    rf"\[System\.IO\.File\]::ReadAllLines\(\s*{PS_QUOTED_PATH}\s*\)|"
+    rf"Get-Content[ \t]+-LiteralPath[ \t]+(?:{PS_QUOTED_PATH}|{PS_PATH})(?:[ \t]+-Encoding[ \t]+utf8)?)",
+    re.I,
+)
+PS_RANGE = r"\d+(?:\s*(?:\.\.|[+-])\s*\d+)*"
+PS_DISPLAY = re.compile(
+    rf"\${PS_NAME}(?:\[\s*{PS_RANGE}\s*\])?|"
+    rf"foreach\s*\(\s*\$(?P<index>{PS_NAME})\s+in\s+\(\s*{PS_RANGE}\s*\)\s*\)\s*\{{\s*"
+    # 弯引号也是 PowerShell 的字符串边界，不能算作格式串正文。
+    rf"'[^'\u2018-\u201b]*'\s+-f\s+\(\s*\$(?P=index)\s*[+-]\s*\d+\s*\)\s*,\s*\${PS_NAME}\[\s*\$(?P=index)\s*\]\s*\}}",
+    re.I,
+)
+PS_VAR = re.compile(rf"[$@]\{{?(?:{PS_NAME}:)?({PS_NAME})", re.I)
+PS_DYNAMIC_READ = re.compile(r"(?i)\b(?:Get-Variable|gv|PSVariable)\b|\bvariable:")
 
 
 def call(tool: str, given: dict[str, Any]) -> tuple[str, str] | None:
@@ -194,12 +216,14 @@ def _code_runs_live(code: str, cwd: str | None = ROOT.as_posix()) -> bool:
     return _live(words) and _code_ours(code, _script(words), cwd)
 
 
-def _segments(command: str) -> Iterator[tuple[list[str], list[str], str]]:
-    """按引号外的分号、换行、管道分段，给出（去掉引号的词，双引号里的 $(…) 子命令，这一段后面的分隔符）。"""
+def _segments(command: str) -> Iterator[tuple[list[str], list[str], str, int, int, bool]]:
+    """按引号外的分隔符分段，同时保留原文范围和是否在括号或脚本块内。"""
     words: list[str] = []
     inner: list[str] = []
     word: str | None = None
-    at = 0
+    at = start = 0
+    braces = parentheses = 0
+    grouped = False
     while at < len(command):
         found = TOKEN.match(command, at)
         kind, text = found.lastgroup, found[found.lastgroup]
@@ -211,16 +235,22 @@ def _segments(command: str) -> Iterator[tuple[list[str], list[str], str]]:
                 words.append(word)
                 word = None
             if kind == "sep":
-                yield words, inner, text
+                yield words, inner, text, start, found.start(), grouped
                 words, inner = [], []
+                parentheses += text == "$("
+                grouped = bool(braces or parentheses)
+                start = at
         elif kind != "comment":
             if kind == "dq":
                 text = re.sub(r"""[\\`](["'])""", r"\1", text)
                 inner += re.findall(r"\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)", text)
+            elif kind == "plain":
+                braces += text.count("{") - text.count("}")
+                parentheses += text.count("(") - text.count(")")
             word = (word or "") + text
     if word is not None:
         words.append(word)
-    yield words, inner, ""
+    yield words, inner, "", start, len(command), grouped
 
 
 def _runs(head: str) -> str | None:
@@ -231,7 +261,7 @@ def _runs(head: str) -> str | None:
     return "shell" if any(SHELL_HOST.fullmatch(word) for word in words) else None
 
 
-def runs_live_script(command: str, cwd: str | None = ROOT.as_posix()) -> bool:
+def runs_live_script(command: str, cwd: str | None = ROOT.as_posix(), *, literal_reads: bool = True) -> bool:
     """command 有没有跑本仓库的联机脚本。cwd 是执行时的目录，None 表示不知道。"""
     command = known(command.replace("\r\n", "\n"))
     bodies: list[tuple[str, str]] = []
@@ -246,23 +276,38 @@ def runs_live_script(command: str, cwd: str | None = ROOT.as_posix()) -> bool:
         return f"''{tail}"
 
     command = HERESTRING.sub(take, HEREDOC.sub(lambda m: take(m) + "\n", command))  # heredoc 正文是数据，喂给解释器的才看
+    command = re.sub(r"[\\`]\n", " ", command)
     env = {**TEMP, "CLAUDE_PROJECT_DIR": ROOT.as_posix()}
     outer: list[str | None] = []  # 进子 shell 之前的目录，出来时还原
+    read_names: set[str] = set()
+    other_segments: list[str] = []
     last = ""
-    for words, inner, sep in _segments(re.sub(r"[\\`]\n", " ", command)):
+    for words, inner, sep, start, end, grouped in _segments(command):
         env["PWD"] = cwd or "$"
         opened = (last == "$(") + (len(words[0]) - len(words[0].lstrip("(")) if words else 0)
         outer += [cwd] * opened
+        literal_read = None
+        if literal_reads:
+            source = command[start:end].strip()
+            standalone = (not grouped and not outer and not inner and "\n" not in source
+                          and last in ("", ";", "\n") and sep in ("", ";", "\n"))
+            if standalone and source.lower().startswith(("$", "foreach")):
+                # PowerShell 的管道允许在换行前后断开。
+                standalone = not command[:start].rstrip().endswith("|") and not command[end:].lstrip().startswith("|")
+                if standalone:
+                    literal_read = PS_LITERAL_READ.fullmatch(source)
+            if not literal_read and not (standalone and PS_DISPLAY.fullmatch(source)):
+                other_segments.append(source)
         last = sep
         _assign(words, sep, env)
         marked = re.findall(r"\x03(\d+)\x03", " ".join(words))
         words = [re.sub(r"\x03\d+\x03", "", w) for w in words]
         for kind, body in (bodies[int(n)] for n in marked):
-            if runs_live_script(body, cwd) or kind == "python" and _code_runs_live(body, cwd):
+            if runs_live_script(body, cwd, literal_reads=False) or kind == "python" and _code_runs_live(body, cwd):
                 return True
-        if any(runs_live_script(expand(text, env), cwd) for text in inner):
+        if any(runs_live_script(expand(text, env), cwd, literal_reads=False) for text in inner):
             return True
-        if any(map(SHELL_HOST.fullmatch, words)) and any(runs_live_script(expand(w, env), cwd) for w in words if re.search(r"\s", w)):
+        if any(map(SHELL_HOST.fullmatch, words)) and any(runs_live_script(expand(w, env), cwd, literal_reads=False) for w in words if re.search(r"\s", w)):
             return True  # bash -c "…"、pwsh -Command "…"
         if "-c" in words[:-1] and any(map(PYTHON.fullmatch, words)) and _code_runs_live(expand(words[words.index("-c") + 1], env), cwd):
             return True
@@ -290,14 +335,19 @@ def runs_live_script(command: str, cwd: str | None = ROOT.as_posix()) -> bool:
         at = next((i for i, word in enumerate(flat) if re.split(r"[/\\]", word)[-1] in LIVE), None)
         if at is not None and all(map(LAUNCHER.fullmatch, flat[:at])) and _live(flat):
             if "PYTHONPATH" in env and "-m" in words or _ours(expand(flat[at], env).lstrip("&"), cwd):
-                return True
+                if not literal_read:
+                    return True
+                read_names.add(literal_read["name"].casefold())
         move = next((i for i, word in enumerate(flat) if not LAUNCHER.fullmatch(word)), None)
         if move is not None and flat[move].lower() in CD:
             cwd = moved([expand(word, env) for word in flat[move:]], cwd)
         closed = sum(word.count(")") - word.count("(") for word in words) + (len(words[0]) - len(words[0].lstrip("(")) if words else 0)
         for _ in range(min(closed, len(outer))):
             cwd = outer.pop()
-    return False
+    # 文件内容后续若进入命令或其他无法确认的表达式，沿用已识别的联机判定。
+    return bool(read_names) and any(PS_DYNAMIC_READ.search(source) or
+                                   any(name.casefold() in read_names for name in PS_VAR.findall(source))
+                                   for source in other_segments)
 
 
 def runs_live(given: dict[str, Any], cwd: str = "") -> bool:

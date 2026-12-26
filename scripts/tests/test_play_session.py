@@ -77,6 +77,81 @@ class PlaySessionTests(unittest.TestCase):
         self.assertFalse(play_session.runs_live({"command": run}, copy))
         self.assertTrue(play_session.runs_live({"command": run, "workdir": root}, copy))
 
+    def test_powershell_literal_source_reads_do_not_lock_the_session(self):
+        root = play_session.ROOT.as_posix()
+        read_lines = f"$c=[System.IO.File]::ReadAllLines('{root}/scripts/capture_snapshot.py')"
+        read_tests = read_lines.replace("scripts/capture_snapshot.py", "scripts/tests/test_capture_snapshot.py")
+        get_content = "$l=Get-Content -LiteralPath scripts/capture_snapshot.py -Encoding utf8"
+        get_plan = get_content.replace("capture_snapshot.py", "plan_executor.py")
+        print_lines = "foreach($i in (203..217+398..411)){ '{0}: {1}' -f ($i+1),$l[$i] }"
+        for command in (
+            read_lines,
+            get_content,
+            f"{read_tests}; $c[10..25]\n{read_lines}; $c[406..428]\nrg -n source vendor | Select-Object -First 22",
+            f"{get_content}; {print_lines}\n{get_plan}; {print_lines}",
+            f"if ($true) {{\n 'fixture {{'\n}}\n{read_lines}",
+        ):
+            for codex in (False, True):
+                with self.subTest(command=command, codex=codex):
+                    session = f"literal-read-{codex}"
+                    self.assertFalse(play_session.runs_live_script(command))
+                    result = sync_agents.evaluate_claude_hook(
+                        {"tool_name": "Bash", "session_id": session,
+                         "tool_input": {"command": command, "workdir": root}},
+                        codex=codex, play_state=self.state, home=self.dir)
+                    self.assertIsNone(result)
+                    self.assertFalse(play_session.locked(session, self.state))
+                    self.assertIsNone(self.ask("Agent", session, subagent_type="general-purpose"))
+
+    def test_powershell_executable_or_nonliteral_source_read_shapes_still_count(self):
+        root = play_session.ROOT.as_posix()
+        read_lines = f"$text=[System.IO.File]::ReadAllLines('{root}/scripts/capture_snapshot.py')"
+        get_content = "$text=Get-Content -LiteralPath scripts/capture_snapshot.py -Encoding utf8"
+        for command in (
+            f"{get_content}; python scripts/capture_snapshot.py",
+            f"{get_content} | Invoke-Expression",
+            f"{get_content}; $text | Invoke-Expression",
+            f"{get_content}; $text[0]\n | Invoke-Expression",
+            f"{read_lines}; Invoke-Expression $text[0]",
+            f"$other=$({get_content})",
+            f"pwsh -Command '{get_content} | Invoke-Expression'",
+            f"{get_content}; python -c $text",
+            f"{get_content}; Invoke-Expression (Get-Variable text -ValueOnly)",
+            f"{get_content}; python @text",
+            f"{get_content}; foreach($i in (1..2)){{ 'format\u2019; Invoke-Expression $text; \u2018' -f ($i+1),$text[$i] }}",
+            '$text=Get-Content -LiteralPath "$UNKNOWN/capture_snapshot.py" -Encoding utf8',
+            '$text=[System.IO.File]::ReadAllLines("$UNKNOWN/capture_snapshot.py")',
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(play_session.runs_live_script(command))
+        for codex in (False, True):
+            session = f"read-then-execute-{codex}"
+            self.assertIsNone(sync_agents.evaluate_claude_hook(
+                {"tool_name": "Bash", "session_id": session,
+                 "tool_input": {"command": f"{get_content}; Invoke-Expression $text"}},
+                codex=codex, play_state=self.state, home=self.dir))
+            self.assertTrue(play_session.locked(session, self.state))
+            self.assertIn("只许派", self.ask("Agent", session, subagent_type="general-purpose"))
+
+    def test_powershell_script_block_output_preserves_the_live_script_classification(self):
+        root = play_session.ROOT.as_posix()
+        reader = "$source=Get-Content -LiteralPath scripts/capture_snapshot.py -Encoding utf8"
+        lines = f"$source=[System.IO.File]::ReadAllLines('{root}/scripts/capture_snapshot.py')"
+        consumer = "| Out-File inert_fixture.txt"
+        commands = (
+            f"& {{\n{reader}\n$source\n}} {consumer}",
+            f"{reader}\n& {{\n$source\n}} {consumer}",
+            f"& {{\n{lines}\n$source\n}} {consumer}",
+        )
+        for index, command in enumerate(commands):
+            for codex in (False, True):
+                with self.subTest(command=command, codex=codex):
+                    session = f"read-block-{index}-{codex}"
+                    self.assertIsNone(sync_agents.evaluate_claude_hook(
+                        {"tool_name": "Bash", "session_id": session, "tool_input": {"command": command}},
+                        codex=codex, play_state=self.state, home=self.dir))
+                    self.assertTrue(play_session.locked(session, self.state))
+
     def test_wrapped_and_quoted_launches_still_count(self):
         for command in ("python -X utf8 scripts/capture_snapshot.py", "python -W ignore scripts/capture_snapshot.py",
                         'cmd /c start "" /low /b /wait python scripts/capture_snapshot.py',
