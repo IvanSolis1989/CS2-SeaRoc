@@ -393,6 +393,49 @@ class LocalTrafficAdmissionTests(unittest.TestCase):
             local.admit(self.order, self.tia, self.evidence)
         self.assertEqual(error.exception.code, "LOCAL_PREVIEW_INVALID")
 
+    def test_recompiled_unsent_work_order_is_eligible_for_preview(self) -> None:
+        self.assertNotIn("was_sent", self.order["steps"][0])
+        evidence = self.native_evidence(bridge_version=local.PREVIEW_IMPACT_BRIDGE_VERSION)
+        evidence.pop("preview")
+        local.validate_for_preview(self.order, self.tia, evidence)
+
+        pe.compile_order(self.plan_path, self.approval_path, 1, self.city.snapshot(self.order["revision"]))
+        order = pe.load_json(str(self.wo))
+        self.assertIs(order["steps"][0]["was_sent"], False)
+        self.assertEqual(local.validate_for_preview(order, self.tia, evidence)["session"], evidence["session"])
+
+    def test_used_or_invalid_pending_step_is_refused_before_preview(self) -> None:
+        for edit in (
+            {"was_sent": True}, {"was_sent": 0}, {"was_sent": None}, {"was_sent": "false"},
+            {"sent_at": None}, {"attempts": 1}, {"attempts": False}, {"was_built": True},
+            {"state": "sent"}, {"state": "unknown"}, {"result": {"sent_frame": 0}},
+            {"result": {"local_traffic": {"sent": True}}},
+        ):
+            order = deepcopy(self.order)
+            order["steps"][0].update(edit)
+            with self.subTest(edit=edit), self.assertRaises(local.Denied) as error:
+                local.validate_for_preview(order, self.tia, self.evidence)
+            self.assertEqual(error.exception.code, "LOCAL_ORDER_ALREADY_USED")
+
+    def test_recompile_does_not_make_sent_or_unsettled_steps_eligible(self) -> None:
+        trace = {"sent_at": "2030-01-01T00:00:00Z", "local_traffic": {"sent": True}}
+        for state in ("pending", "sent", "unknown", "ok"):
+            with self.subTest(state=state):
+                previous = deepcopy(self.order)
+                previous["steps"][0].update(state=state, attempts=1, result=deepcopy(trace), was_sent=True)
+                write(self.wo, previous)
+                pe.compile_order(self.plan_path, self.approval_path, 1, self.city.snapshot(self.order["revision"] + 1))
+                order = pe.load_json(str(self.wo))
+                step = order["steps"][0]
+                self.assertIs(step["was_sent"], True)
+                self.assertEqual(step["result"]["sent_at"], trace["sent_at"])
+                if state in ("sent", "unknown"):
+                    self.assertEqual((step["state"], step["attempts"], step["result"]), (state, 1, trace))
+                    self.assertIs(step["recheck"], True)
+                with self.assertRaises(local.Denied) as error:
+                    local.validate_for_preview(order, self.tia, self.evidence)
+                self.assertEqual(error.exception.code, "LOCAL_ORDER_ALREADY_USED")
+
     def test_tia_is_independent_current_and_bound_to_the_plan(self) -> None:
         for edit in ({"plan_sha256": None}, {"wo_id": "別单"}, {"applicable": 0}, {"proposal_types": ["hub"]},
                      {"identity": {**self.tia["identity"], "revision": True}}):

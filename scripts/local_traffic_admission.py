@@ -116,7 +116,7 @@ def _approved_step(order: dict, *, after: bool) -> tuple[dict, dict, dict]:
              code, "局部准入仅限一项原位现状换型，禁止拆除、划区、强制参数或其他操作")
     if not after:
         _require(step.get("state") == "pending" and _zero(step.get("attempts")) and step.get("result") == {}
-                 and "was_sent" not in step and "sent_at" not in step,
+                 and step.get("was_sent", False) is False and "sent_at" not in step and "was_built" not in step,
                  "LOCAL_ORDER_ALREADY_USED", "局部准入只用于未尝试、未发出的待办工单")
     try:
         _read_json(order["plan"])
