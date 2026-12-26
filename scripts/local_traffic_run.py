@@ -28,6 +28,19 @@ TRACE_FIELDS = ("sent_revision", "sent_at", "sent_frame", "response", "local_tra
 ASSET_GAME_RELEASE = admission.NATIVE_UTILITY_GAME_RELEASE
 ASSET_BRIDGE_VERSION = "0.9.0-searoc.8"
 ASSET_BRIDGE_VERSIONS = (ASSET_BRIDGE_VERSION, *admission.NATIVE_UTILITY_BRIDGE_VERSIONS)
+# The locked native RoadReplacePreviewImpact labels have distinct fields.
+_PREVIEW_ENTITY_TYPES = frozenset((
+    "AREA", "ATTACHED_OBJECT", "BUILDING", "CONNECTION_LANE", "EDGE_LANE", "JUNCTION_CONTROL", "NET_AGGREGATE", "NET_EDGE",
+    "NET_NODE", "OBJECT", "OTHER_LANE", "ROAD_EDGE", "ROUTE_ELEMENT", "TRANSPORT_STOP", "UNKNOWN", "WATER_SOURCE", "ZONE_BLOCK",
+))
+_PREVIEW_READ_FAILURES = frozenset((
+    "simulation_frame_unavailable", "preview_frame_changed", "modified_count_mismatch", "native_read_unavailable",
+))
+_PREVIEW_ENTRY_REASONS = frozenset((
+    "temp_entity_deleted", "original_not_live", "exact_target_road", "target_road_unverified", "outside_target_road",
+    "native_type_unverified", "lane_owned_outside_target", "lane_temp_flags_unverified", "lane_scope_unverified",
+    "target_edge_lane",
+))
 
 
 def _local_post(bridge: pe._Bridge, path: str, params: dict) -> tuple[int, Any]:
@@ -302,6 +315,132 @@ def _problem(exc: BaseException) -> dict:
             "reason": getattr(exc, "reason", getattr(exc, "detail", str(exc)))}
 
 
+class _PreviewFailure(pe.Halt):
+    def __init__(self, cause: BaseException, diagnostic: dict) -> None:
+        problem = _problem(cause)
+        reason = problem["reason"]
+        entries = diagnostic.get("native_impact", {}).get("entries", [])
+        if isinstance(cause, admission.Denied) and any(
+                isinstance(entry, dict) and not {"classification", "reason"} <= entry.keys() for entry in entries):
+            # The admission error can include raw strings from those two fields.
+            reason = "预演修改明细含缺失或无法识别的分类或原因，字段位置见诊断"
+        super().__init__(problem["code"], reason)
+        self.diagnostic = {**diagnostic, "failure_code": problem["code"]}
+
+
+def _preview_fields(value: Any, fields: dict[str, type | frozenset[str]], path: str, issues: list[str], *,
+                    nullable: tuple[str, ...] = ()) -> dict | None:
+    """Project locked native scalars and attribute any projection loss to its field."""
+    if not isinstance(value, dict):
+        issues.append(f"{path}_not_object")
+        return None
+    result = {}
+    for key, expected in fields.items():
+        field = f"{path}.{key}"
+        if key not in value:
+            issues.append(f"{field}_missing")
+            continue
+        item = value[key]
+        if item is None and key in nullable:
+            result[key] = None
+            continue
+        if isinstance(expected, frozenset):
+            if type(item) is not str:
+                issues.append(f"{field}_invalid_type")
+                continue
+            if item not in expected:
+                issues.append(f"{field}_unknown_label")
+                continue
+        elif type(item) is not expected:
+            issues.append(f"{field}_invalid_type")
+            continue
+        elif expected is int and not -(2**31) <= item < 2**32:
+            issues.append(f"{field}_out_of_bounds")
+            continue
+        result[key] = item
+    return result
+
+
+def _preview_entry(value: Any, path: str, issues: list[str]) -> dict | None:
+    entry = _preview_fields(value, {
+        "countsAsModified": bool, "classification": frozenset(("EXTERNAL", "TARGET_DERIVED", "TARGET_ROAD", "UNKNOWN")),
+        "reason": _PREVIEW_ENTRY_REASONS, "tempType": _PREVIEW_ENTITY_TYPES, "originalType": _PREVIEW_ENTITY_TYPES,
+        "tempFlags": int, "tempDeleted": bool,
+    }, path, issues, nullable=("originalType",))
+    if entry is None:
+        return None
+    refs = {"index": int, "version": int}
+    lanes = dict.fromkeys(("startOwnerIndex", "middleOwnerIndex", "endOwnerIndex", "connectedStartCount",
+                           "connectedEndCount", "ownerBufferMatches"), int)
+    for fields, group in ((refs, ("temp", "original", "tempOwner", "originalOwner")), (lanes, ("tempLane", "originalLane"))):
+        for key in group:
+            field = f"{path}.{key}"
+            if key not in value:
+                issues.append(f"{field}_missing")
+                continue
+            if value[key] is None and key != "temp":
+                entry[key] = None
+            else:
+                projected = _preview_fields(value[key], fields, field, issues, nullable=("ownerBufferMatches",))
+                if projected is not None:
+                    entry[key] = projected
+    return entry
+
+
+def _preview_diagnostic(stage: str, status: int, body: Any, order: dict, accepted: dict) -> dict:
+    """Retain a failure-only projection of the exact response, without making a preview receipt."""
+    frame = accepted["session"]
+    diagnostic = {"kind": "local_traffic_preview_diagnostic", "usable_for_admission": False, "stage": stage,
+                  "http_status": status, "wo_id": order["wo_id"], "identity": {key: order[key] for key in IDENTITY},
+                  "expected_frame": frame["frame"], "load_generation": frame["load_generation"],
+                  "expected_session_guid": frame["session_guid"],
+                  "bridge_version": accepted["bridge_version"], "target_road": accepted["target"]["road"],
+                  "projection_complete": False, "issues": []}
+    issues = diagnostic["issues"]
+    if not isinstance(body, dict):
+        issues.append("response_not_json_object")
+        return diagnostic
+    diagnostic["native_coverage"] = _preview_fields(body.get("coverage"), {"gameValidated": bool}, "coverage", issues)
+    outcome = body.get("result")
+    if not isinstance(outcome, dict):
+        issues.append("result_missing" if "result" not in body else "result_not_object")
+        return diagnostic
+    diagnostic["native_counts"] = _preview_fields(outcome, {
+        "modified": int, "createdCount": int, "createdTruncated": bool, "deletedCount": int, "deletedTruncated": bool,
+    }, "result", issues)
+    impact = outcome.get("roadReplaceImpact")
+    if not isinstance(impact, dict):
+        issues.append("roadReplaceImpact_missing" if "roadReplaceImpact" not in outcome else "roadReplaceImpact_not_object")
+        return diagnostic
+    detail = _preview_fields(impact, {
+        "schemaVersion": int, "coverage": frozenset(("ECS_TEMP_QUERY",)), "observedFrame": int, "modifiedCount": int,
+        "additionalCount": int, "complete": bool, "truncated": bool, "reason": _PREVIEW_READ_FAILURES,
+    }, "roadReplaceImpact", issues, nullable=("observedFrame", "reason"))
+    for key in ("targetRoad", "targetPrefab"):
+        if key in impact:
+            detail[key] = _preview_fields(impact[key], {"index": int, "version": int}, f"roadReplaceImpact.{key}", issues)
+        else:
+            issues.append(f"roadReplaceImpact.{key}_missing")
+    diagnostic["native_impact"] = detail
+    entries = impact.get("entries")
+    if isinstance(entries, list):
+        detail["entries"] = [_preview_entry(item, f"roadReplaceImpact.entries[{index}]", issues)
+                             for index, item in enumerate(entries[:admission.MAX_PREVIEW_IMPACT_ENTRIES])]
+        diagnostic["received_entries"] = len(entries)
+        diagnostic["retained_entries"] = len(detail["entries"])
+        diagnostic["diagnostic_entries_truncated"] = len(entries) > len(detail["entries"])
+        if diagnostic["diagnostic_entries_truncated"]:
+            issues.append("roadReplaceImpact.entries_projection_truncated")
+    else:
+        issues.append("roadReplaceImpact.entries_missing" if "entries" not in impact else "roadReplaceImpact.entries_not_list")
+    diagnostic["projection_complete"] = not issues
+    if detail.get("complete") is False:
+        issues.append("roadReplaceImpact_native_incomplete")
+    if detail.get("truncated") is True:
+        issues.append("roadReplaceImpact_native_truncated")
+    return diagnostic
+
+
 def _confirmed(response: dict, road: dict, target: dict) -> bool:
     body = response.get("body")
     if (response.get("status") != 200 or not isinstance(body, dict) or type(body.get("replaced")) is not int
@@ -382,14 +521,24 @@ def _preview(bridge: pe._Bridge, order: dict, accepted: dict, evidence: dict, pa
         except (pe.Halt, bridge_guard.BridgeGuardError) as after:
             raise pe.Halt(after.code, {"preview": _problem(exc), "readback": _problem(after)}) from exc
         raise
-    checked = _observed(bridge, order, accepted, evidence)
+    try:
+        checked = _observed(bridge, order, accepted, evidence)
+    except (pe.Halt, bridge_guard.BridgeGuardError, KeyboardInterrupt) as exc:
+        raise _PreviewFailure(exc, _preview_diagnostic("post_preview_readback_failed", status, preview, order, accepted)) from exc
     if status != 200:
-        raise pe.Halt("LOCAL_PREVIEW_FAILED", {"status": status, "body": preview})
-    admission.validate_preview(preview, accepted["target"], native_road=accepted.get("native_utility_road"),
-                               frame=accepted["session"]["frame"], bridge_version=accepted["bridge_version"])
-    if "utility_target_prefab" in accepted and preview["roadUtilityStructure"]["targetPrefab"] != accepted["utility_target_prefab"]:
-        raise pe.Halt("LOCAL_PREVIEW_ASSET_CHANGED", "持锁真预演的目标资产实体与局部准入回执不符")
-    _same_before(before, checked)
+        raise _PreviewFailure(pe.Halt("LOCAL_PREVIEW_FAILED", {"status": status}),
+                              _preview_diagnostic("preview_http_failed", status, preview, order, accepted))
+    try:
+        admission.validate_preview(preview, accepted["target"], native_road=accepted.get("native_utility_road"),
+                                   frame=accepted["session"]["frame"], bridge_version=accepted["bridge_version"])
+        if "utility_target_prefab" in accepted and preview["roadUtilityStructure"]["targetPrefab"] != accepted["utility_target_prefab"]:
+            raise pe.Halt("LOCAL_PREVIEW_ASSET_CHANGED", "持锁真预演的目标资产实体与局部准入回执不符")
+    except (admission.Denied, pe.Halt) as exc:
+        raise _PreviewFailure(exc, _preview_diagnostic("preview_rejected", status, preview, order, accepted)) from exc
+    try:
+        _same_before(before, checked)
+    except pe.Halt as exc:
+        raise _PreviewFailure(exc, _preview_diagnostic("post_preview_readback_failed", status, preview, order, accepted)) from exc
     return {"session": accepted["session"], "edits_since_checkpoint": checked["edits_since_checkpoint"], "route": PREVIEW_ROUTE,
             "status": status, "params": params, "body": preview}, checked
 
@@ -448,6 +597,8 @@ def run(order_path: str | Path, receipt_path: str | Path | None, tia_path: str |
             return _send(paths[0], order, accepted, evidence, bridge, params, baseline, checked, preview)
         except (pe.Halt, admission.Denied, bridge_guard.BridgeGuardError, KeyboardInterrupt) as exc:
             result = {"ok": False, **_problem(exc), "wo_id": order["wo_id"]}
+            if isinstance(exc, _PreviewFailure):
+                result["diagnostic"] = exc.diagnostic
             if holding_site and result["code"] in ("LOCAL_STOP_LINE", "LOCAL_STOP_LINES_UNKNOWN", "LOCAL_STATE_CHANGED",
                                                     "LOCAL_SESSION_CHANGED", "LOCAL_READBACK_INCOMPLETE"):
                 result.update(_pause_if_running(bridge, order, accepted))

@@ -30,6 +30,8 @@ class LocalGame(saves_fixture.FakeGame):
         self.city_name = fixture.order["city_name"]
         self.scene = self.site(after=False)
         self.preview_body = evidence_fixture.preview_body()
+        self.preview_status = 200
+        self.read_status = {}
         self.capture_send = None
         self.after_preview = lambda: None
         self.after_replace = lambda: None
@@ -68,9 +70,12 @@ class LocalGame(saves_fixture.FakeGame):
         if route in ("/state", "/game/saves", "/game/save", "/sim/control", "/city/overview"):
             return super().__call__(method=method, url=url, **kwargs)
         query = dict(parse_qsl(parts.query))
+        status = 200
         if method == "GET":
             self.gets.append((route, query))
-            if route == "/build/tools/status":
+            if route in self.read_status:
+                status, value = self.read_status[route], {}
+            elif route == "/build/tools/status":
                 value = {"tools": [{"stage": "Idle"}]}
             elif route == "/city/facts" and query["sections"] == "settings":
                 value = {**self.scene.facts, "sections": {"settings": {"ok": True, "data": {"leftHandTraffic": self.left_hand_traffic}}}}
@@ -84,6 +89,7 @@ class LocalGame(saves_fixture.FakeGame):
             if route == local.PREVIEW_ROUTE:
                 self.after_preview()
                 value = self.preview_body
+                status = self.preview_status
             elif route == local.ROUTE:
                 self.capture_send = local._load(self.fixture.wo)
                 self.scene = self.site(after=True)
@@ -95,7 +101,7 @@ class LocalGame(saves_fixture.FakeGame):
                          "roads": [{"road": self.scene.roads[0]["road"]}]}
             else:
                 raise AssertionError(f"unexpected POST: {route}")
-        return {"status": 200, "body": json.dumps(value)}
+        return {"status": status, "body": json.dumps(value)}
 
 
 class RunFixture(unittest.TestCase):
@@ -185,6 +191,7 @@ class RunTests(RunFixture):
         evidence_fixture.write(self.evidence_file, self.fixture.evidence)
         output = local.run(self.fixture.wo, None, self.tia_file, self.evidence_file, preview_only=True, transport=self.game)
         self.assertEqual(output["code"], "LOCAL_PREVIEW_PASS", output)
+        self.assertNotIn("diagnostic", output)
         self.assertEqual(output["preview"]["body"]["roadUtilityStructure"]["continuity"], "UNKNOWN")
         self.assertEqual(self.sent_routes, [local.PREVIEW_ROUTE])
         self.assertEqual(self.saved_step["state"], "pending")
@@ -216,6 +223,8 @@ class RunTests(RunFixture):
         output = local.run(self.fixture.wo, None, self.tia_file, self.evidence_file, preview_only=True, transport=self.game)
         self.assertEqual(output["code"], "LOCAL_PREVIEW_INVALID", output)
         self.assertIn("roadReplaceImpact", output["reason"])
+        self.assertEqual(output["diagnostic"]["native_counts"]["modified"], 1)
+        self.assertIn("roadReplaceImpact_missing", output["diagnostic"]["issues"])
         self.assertEqual(self.sent_routes, [local.PREVIEW_ROUTE])
         self.assertEqual(self.saved_step["attempts"], 0)
         self.assertFalse(self.lock_path.exists())
@@ -223,13 +232,175 @@ class RunTests(RunFixture):
     def test_candidate_fresh_formal_preview_rejects_additional_junction_impact(self):
         self.use_native_utility(bridge_version=local.admission.PREVIEW_IMPACT_BRIDGE_VERSION)
         entries = self.game.preview_body["result"]["roadReplaceImpact"]["entries"]
-        entries[-1].update(classification="EXTERNAL", reason="live_junction_effect", tempType="JUNCTION_NODE")
+        entries[-1].update(classification="EXTERNAL", reason="outside_target_road", tempType="JUNCTION_CONTROL")
         output = self.execute()
         self.assertEqual(output["code"], "LOCAL_PREVIEW_INVALID", output)
         self.assertIn("EXTERNAL", output["reason"])
+        diagnostic = output["diagnostic"]
+        self.assertEqual(diagnostic["stage"], "preview_rejected")
+        self.assertIs(diagnostic["projection_complete"], True)
+        self.assertEqual(diagnostic["native_impact"]["entries"][-1], entries[-1])
         self.assertEqual(self.sent_routes, ["/game/save", local.PREVIEW_ROUTE])
         self.assertEqual(self.saved_step["state"], "pending")
         self.assertEqual(self.saved_step["attempts"], 0)
+
+    def test_candidate_native_truncation_projection_is_bounded_and_never_admissible(self):
+        self.use_native_utility(bridge_version=local.admission.PREVIEW_IMPACT_BRIDGE_VERSION)
+        body = self.game.preview_body
+        impact = body["result"]["roadReplaceImpact"]
+        max_entries = local.admission.MAX_PREVIEW_IMPACT_ENTRIES
+        row = impact["entries"][-1]
+        excluded = "private-lock-token-value"
+        row.update(lockToken=excluded)
+        body["diagnosticSecret"] = excluded
+        rows = impact["entries"][:]
+        # Match how .10 reports a capped native query even when no read error was recorded.
+        impact.update(complete=False, truncated=True, additionalCount=max_entries + 5,
+                      entries=rows + [row] * (max_entries - len(rows)))
+        output = local.run(self.fixture.wo, None, self.tia_file, self.evidence_file, preview_only=True, transport=self.game)
+        self.assertEqual(output["code"], "LOCAL_PREVIEW_INVALID", output)
+        diagnostic = output["diagnostic"]
+        self.assertEqual(diagnostic["kind"], "local_traffic_preview_diagnostic")
+        self.assertIs(diagnostic["usable_for_admission"], False)
+        self.assertEqual(diagnostic["http_status"], 200)
+        self.assertEqual(diagnostic["wo_id"], self.fixture.order["wo_id"])
+        self.assertEqual(diagnostic["expected_frame"], self.fixture.evidence["session"]["frame"])
+        self.assertEqual(diagnostic["expected_session_guid"], self.fixture.evidence["session"]["session_guid"])
+        self.assertEqual(diagnostic["identity"], self.fixture.evidence["identity"])
+        self.assertEqual(diagnostic["received_entries"], max_entries)
+        self.assertFalse(diagnostic["diagnostic_entries_truncated"])
+        self.assertIs(diagnostic["projection_complete"], True)
+        reported = diagnostic["native_impact"]
+        self.assertEqual(reported["coverage"], "ECS_TEMP_QUERY")
+        self.assertEqual(reported["modifiedCount"], 7)
+        self.assertEqual(reported["additionalCount"], max_entries + 5)
+        self.assertFalse(reported["complete"])
+        self.assertTrue(reported["truncated"])
+        self.assertIsNone(reported["reason"])
+        self.assertNotIn(excluded, json.dumps(output))
+        self.assertNotIn("preview", output)
+        with self.assertRaises(local.admission.Denied):
+            local.admission.admit(self.fixture.order, self.fixture.tia, {**self.fixture.evidence, "preview": diagnostic})
+        self.assertEqual(self.sent_routes, [local.PREVIEW_ROUTE])
+        self.assertEqual(self.saved_step["attempts"], 0)
+        self.assertFalse(self.lock_path.exists())
+
+        # Distinguish an unexpectedly long bridge response from the native flags it actually reported.
+        impact["entries"].append(row)
+        impact.update(complete=True, truncated=False)
+        repeated = local.run(self.fixture.wo, None, self.tia_file, self.evidence_file, preview_only=True, transport=self.game)
+        projected = repeated["diagnostic"]
+        self.assertEqual(repeated["code"], "LOCAL_PREVIEW_INVALID", repeated)
+        self.assertTrue(projected["diagnostic_entries_truncated"])
+        self.assertIs(projected["projection_complete"], False)
+        self.assertEqual(projected["received_entries"], max_entries + 1)
+        self.assertEqual(len(projected["native_impact"]["entries"]), max_entries)
+        self.assertFalse(projected["native_impact"]["truncated"])
+        self.assertEqual(self.sent_routes, [local.PREVIEW_ROUTE, local.PREVIEW_ROUTE])
+
+    def test_candidate_projection_reports_malformed_and_missing_row_fields_at_original_positions(self):
+        self.use_native_utility(bridge_version=local.admission.PREVIEW_IMPACT_BRIDGE_VERSION)
+        entries = self.game.preview_body["result"]["roadReplaceImpact"]["entries"]
+        entries[1] = None
+        entries[2].pop("classification")
+        entries[3].pop("reason")
+        entries[4].update(tempFlags=True, countsAsModified=1)
+        entries[5]["tempLane"].pop("ownerBufferMatches")
+        output = local.run(self.fixture.wo, None, self.tia_file, self.evidence_file, preview_only=True, transport=self.game)
+        self.assertEqual(output["code"], "LOCAL_PREVIEW_INVALID", output)
+        diagnostic = output["diagnostic"]
+        self.assertIs(diagnostic["projection_complete"], False)
+        self.assertTrue(diagnostic["native_impact"]["complete"])
+        self.assertIsNone(diagnostic["native_impact"]["entries"][1])
+        self.assertEqual(diagnostic["native_impact"]["entries"][0], entries[0])
+        self.assertEqual(diagnostic["received_entries"], len(entries))
+        self.assertFalse(diagnostic["diagnostic_entries_truncated"])
+        self.assertEqual(diagnostic["issues"], [
+            "roadReplaceImpact.entries[1]_not_object",
+            "roadReplaceImpact.entries[2].classification_missing",
+            "roadReplaceImpact.entries[3].reason_missing",
+            "roadReplaceImpact.entries[4].countsAsModified_invalid_type",
+            "roadReplaceImpact.entries[4].tempFlags_invalid_type",
+            "roadReplaceImpact.entries[5].tempLane.ownerBufferMatches_missing",
+        ])
+        self.assertEqual(self.sent_routes, [local.PREVIEW_ROUTE])
+        self.assertEqual(self.saved_step["attempts"], 0)
+        self.assertFalse(self.lock_path.exists())
+
+    def test_candidate_projection_and_outer_reason_omit_untrusted_labels(self):
+        self.use_native_utility(bridge_version=local.admission.PREVIEW_IMPACT_BRIDGE_VERSION)
+        row = self.game.preview_body["result"]["roadReplaceImpact"]["entries"][1]
+        untrusted = "TEST_VALUE_NOT_ALLOWED_IN_OUTPUT"
+        for classification, reason in ((untrusted, "outside_target_road"), ("EXTERNAL", untrusted)):
+            with self.subTest(field="classification" if classification == untrusted else "reason"):
+                row.update(classification=classification, reason=reason)
+                output = local.run(self.fixture.wo, None, self.tia_file, self.evidence_file, preview_only=True, transport=self.game)
+                self.assertEqual(output["code"], "LOCAL_PREVIEW_INVALID", output)
+                diagnostic = output["diagnostic"]
+                self.assertIs(diagnostic["projection_complete"], False)
+                self.assertTrue(diagnostic["native_impact"]["complete"])
+                field = "classification" if classification == untrusted else "reason"
+                self.assertNotIn(field, diagnostic["native_impact"]["entries"][1])
+                self.assertEqual(diagnostic["issues"], [f"roadReplaceImpact.entries[1].{field}_unknown_label"])
+                self.assertIn("字段位置见诊断", output["reason"])
+                self.assertNotIn(untrusted, json.dumps(output))
+                self.assertFalse(self.lock_path.exists())
+        self.assertEqual(self.sent_routes, [local.PREVIEW_ROUTE, local.PREVIEW_ROUTE])
+        self.assertEqual(self.saved_step["attempts"], 0)
+
+    def test_candidate_native_read_failure_is_retained_without_inferred_truncation(self):
+        self.use_native_utility(bridge_version=local.admission.PREVIEW_IMPACT_BRIDGE_VERSION)
+        impact = self.game.preview_body["result"]["roadReplaceImpact"]
+        impact.update(complete=False, truncated=False, reason="native_read_unavailable", entries=[])
+        output = local.run(self.fixture.wo, None, self.tia_file, self.evidence_file, preview_only=True, transport=self.game)
+        self.assertEqual(output["code"], "LOCAL_PREVIEW_INVALID", output)
+        diagnostic = output["diagnostic"]
+        self.assertEqual(diagnostic["stage"], "preview_rejected")
+        self.assertEqual(diagnostic["native_impact"]["reason"], "native_read_unavailable")
+        self.assertFalse(diagnostic["native_impact"]["truncated"])
+        self.assertIn("roadReplaceImpact_native_incomplete", diagnostic["issues"])
+        self.assertNotIn("roadReplaceImpact_native_truncated", diagnostic["issues"])
+        self.assertEqual(self.sent_routes, [local.PREVIEW_ROUTE])
+        self.assertFalse(self.lock_path.exists())
+
+    def test_legacy_count_rejection_retains_original_reason_and_no_invented_detail(self):
+        self.use_native_utility()
+        self.game.preview_body["result"]["modified"] = 7
+        output = local.run(self.fixture.wo, None, self.tia_file, self.evidence_file, preview_only=True, transport=self.game)
+        self.assertEqual(output["code"], "LOCAL_PREVIEW_INVALID", output)
+        self.assertEqual(output["reason"], "原位换型不得预报新增对象或修改多于一个独立实体")
+        diagnostic = output["diagnostic"]
+        self.assertEqual(diagnostic["stage"], "preview_rejected")
+        self.assertEqual(diagnostic["native_counts"]["modified"], 7)
+        self.assertNotIn("native_impact", diagnostic)
+        self.assertIn("roadReplaceImpact_missing", diagnostic["issues"])
+        self.assertEqual(self.sent_routes, [local.PREVIEW_ROUTE])
+        self.assertFalse(self.lock_path.exists())
+
+    def test_preview_readback_error_keeps_its_code_and_single_raw_response(self):
+        self.use_native_utility(bridge_version=local.admission.PREVIEW_IMPACT_BRIDGE_VERSION)
+        self.game.after_preview = lambda: self.game.read_status.update({"/city/facts": 503})
+        output = self.execute()
+        self.assertEqual(output["code"], "BRIDGE_READ_FAILED", output)
+        self.assertEqual(output["reason"]["status"], 503)
+        diagnostic = output["diagnostic"]
+        self.assertEqual(diagnostic["stage"], "post_preview_readback_failed")
+        self.assertEqual(diagnostic["http_status"], 200)
+        self.assertEqual(diagnostic["native_impact"]["entries"], self.game.preview_body["result"]["roadReplaceImpact"]["entries"])
+        self.assertEqual(self.sent_routes, ["/game/save", local.PREVIEW_ROUTE])
+        self.assertEqual(self.saved_step["attempts"], 0)
+
+    def test_preview_http_error_only_returns_bounded_diagnostic(self):
+        self.game.preview_status = 422
+        self.game.preview_body = {"error": "private-lock-token-value", "lockToken": "private-lock-token-value"}
+        output = local.run(self.fixture.wo, None, self.tia_file, self.evidence_file, preview_only=True, transport=self.game)
+        self.assertEqual(output["code"], "LOCAL_PREVIEW_FAILED", output)
+        self.assertEqual(output["diagnostic"]["stage"], "preview_http_failed")
+        self.assertEqual(output["diagnostic"]["http_status"], 422)
+        self.assertIn("result_missing", output["diagnostic"]["issues"])
+        self.assertNotIn("private-lock-token-value", json.dumps(output))
+        self.assertEqual(self.sent_routes, [local.PREVIEW_ROUTE])
+        self.assertFalse(self.lock_path.exists())
 
     def test_native_exact_length_passes_control_polygon_roundoff_and_leaves_postcheck_unknown(self):
         original_site = self.game.site
