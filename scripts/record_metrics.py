@@ -13,6 +13,9 @@
 - 归档时，仍在冷却期内的干预带原游戏日期转记到新行；
 - 最近几次走势读数带进新行的 trend_history（每轮 revision 递增，不带走就永远凑不齐三次）。
 
+行里的 line_load 是逐条客运线路的车数和在车人数，另记从哪一帧开始读到这条线、读过几次、最多载过几人。
+同样随新行带走，读回更早的存档时从那之前的行接着算。
+
 用法：python scripts/record_metrics.py --input logs/snapshot/raw_latest.json [--intervention tax_fare:住宅税+2%]
 """
 from __future__ import annotations
@@ -194,6 +197,47 @@ def basis_of(snapshot: Any) -> str:
     return "+".join(sorted(BASIS_SECTIONS & city_facts.confirmed_sections(snapshot)))
 
 
+def _line_load(snapshot: dict[str, Any], before: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """逐线读数，接着 before 那一行累计。读档后实体编号会变，所以按类型、编号和名字认线；停开的不记。"""
+    frame = ((snapshot.get("state") or {}).get("simulation") or {}).get("frameIndex")
+    block = snapshot.get("transit_lines")
+    lines = block.get("lines") if isinstance(block, dict) else None
+    old, found = (before or {}).get("line_load") or {}, {}
+    for line in lines or [] if _num(frame) else []:
+        on_board, vehicles = line.get("passengersOnBoard"), line.get("vehicles")
+        if line.get("isCargo") or line.get("active") is False or not (_num(on_board) and _num(vehicles)):
+            continue
+        key = line_key(line)
+        past = old.get(key) or {"since": frame, "readings": 0, "max_on_board": 0, "max_vehicles": 0}
+        again = bool(past["readings"]) and before["frame"] == frame  # 同一帧重复登记不多算一次
+        found[key] = {"vehicles": vehicles, "on_board": on_board, "since": past["since"],
+                      "readings": past["readings"] + (not again),
+                      "max_on_board": max(past["max_on_board"], on_board),
+                      "max_vehicles": max(past["max_vehicles"], vehicles)}
+    return found
+
+
+def line_key(line: dict[str, Any]) -> str:
+    return f"{line.get('type')} {line.get('number')} {line.get('name')}"
+
+
+def _last_load(rows: list[dict[str, Any]], owner: dict[str, Any], frame: Any) -> dict[str, Any] | None:
+    """同一存档里帧号不晚于 frame、最近一行带逐线读数的。"""
+    mine = [row for row in rows if row.get("line_load") and _num(row.get("frame")) and _num(frame) and row["frame"] <= frame
+            and all(identity_of(row)[key] == owner[key] for key in ("save_id", "synthetic"))]
+    return max(mine, key=lambda row: row["frame"], default=None)
+
+
+def line_load_now(snapshot: dict[str, Any], path: str | Path, *, save_id: Any, synthetic: Any) -> dict[str, dict[str, Any]]:
+    """时序里的逐线累计加上这份快照的读数，供体检用，不写文件。时序坏了由走势预测那一步报，这里只当没有历史。"""
+    try:
+        rows = _read_rows(Path(path))
+    except ValueError:
+        rows = []
+    frame = ((snapshot.get("state") or {}).get("simulation") or {}).get("frameIndex")
+    return _line_load(snapshot, _last_load(rows, {"save_id": save_id, "synthetic": synthetic}, frame))
+
+
 def _read_rows(path: Path) -> list[dict[str, Any]]:
     rows = []
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines() if path.is_file() else (), start=1):
@@ -245,7 +289,8 @@ def record(snapshot: dict[str, Any], path: Path | None = None, interventions: li
     archived: dict[Path, list[dict[str, Any]]] = {}
     carried: list[dict[str, Any]] = []
     history: dict[float, dict[str, Any]] = {}  # 帧号 -> 旧行里的走势读数
-    for row in _read_rows(target):
+    rows = _read_rows(target)
+    for row in rows:
         owner = identity_of(row)
         same_save = all(owner[k] == identity[k] for k in ("save_id", "synthetic"))
         if same_save:
@@ -282,6 +327,8 @@ def record(snapshot: dict[str, Any], path: Path | None = None, interventions: li
         row["trend"] = trend  # 与 metrics 分开：run_audit 按 metrics 判断“有指标却没登记”
     if history:
         row["trend_history"] = [history[k] for k in sorted(history)][-TREND_CARRY:]
+    if load := _line_load(snapshot, _last_load(rows, identity, frame)):
+        row["line_load"] = load
     events = carried + [{"t": now, "frame": frame, **e} for e in interventions or []]
     if events:
         row["interventions"] = events

@@ -77,6 +77,7 @@ class PlanPartsTests(unittest.TestCase):
                  {"id": "RT3", "type": "train", "cargo": True, "stops": []}, {"id": "RT4", "type": "train", "stops": []}]
         self.assertEqual([pp.owner("transit", item) for item in lines], [pp.AVIATION, pp.AVIATION, pp.FREIGHT, pp.TRANSIT])
         self.assertEqual(pp.owner("dezones", {"id": "DZ1"}), pp.LANDUSE)
+        self.assertEqual([pp.owner("upgrades", {"upgrades": names}) for names in (["trees"], ["tram", "busLane"])], [pp.ROAD, pp.TRANSIT])
 
     def test_zone_fill_lays_over_houses_the_dezone_removes(self):
         at = HOUSE["position"]

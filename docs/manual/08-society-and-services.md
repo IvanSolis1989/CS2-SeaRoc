@@ -134,12 +134,25 @@
 | `SCHOOL_RADIUS` 应急初筛 | 医疗、消防与警察 1500；诊所 300（与 `RULES_M` 共用）；垃圾 1200 | 187.5 / 37.5 / 150 | `audit_city_systems.py` 可选站点输入，消防和警察归 13，垃圾清运归 07 |
 
 - `planning_radius_proxy` 衡量建筑和站点到需求点的几何覆盖。学校学位、医院床位、路线可走性和公交运营状态另行查看教育、医疗、交通面板和街道网络。专项 `--required` 选择指定设施分档，正式 full 执行项目默认集合。
-- **半径来源**：`primary_school` 500 m、`clinic` 300 m 分别对应 GB 50180-2018 附录 C 的小学和社区卫生服务站；卫生服务中心和门诊部一级是 1000 m。该标准不含高中，`middle_school`（高中）1000 m 是借用初中半径的项目值。`clinic` 判红而诊所规模较大时，先看 1000 m 对照和面板容量再决定加建；对照结果不能用来放行。[标准参考: GB 50180-2018 表C.0.1、表C.0.2]
+- **半径来源**：`primary_school` 500 m、`clinic` 300 m 分别对应 GB 50180-2018 附录 C 的小学和社区卫生服务站；卫生服务中心和门诊部一级是 1000 m。该标准不含高中，`middle_school`（高中）1000 m 是借用初中半径的项目值。`clinic` 判红而诊所规模较大时，先看 1000 m 对照和面板容量再决定加建；对照结果不能用来放行，能不能降为提醒只看 §4.2 的游戏读数。[标准参考: GB 50180-2018 表C.0.1、表C.0.2]
 - **沿路步行抽查**：直线覆盖判绿后，在每个片区挑最远的几处住宅，沿街道和步道量实际距离：诊所、日常商业、公园按 400 m（50 格），公交站 500 m（62.5 格），轨道站 1000 m（125 格）；小学的国际参考也是 400 m，但脚本直线半径是 500 m，直线距离已超过 400 m 的住宅不按此线判，只查有没有绕行和危险过街。直线达标而沿路超出的，先补过街和步道，再考虑加设施。沿路距离只能人工量，脚本判定不变。[标准参考: UN-Habitat 城市监测框架 2022 1.2.1、1.2.2、3.2.1]
 
 ### 4.2 覆盖判定、补点与状态口径（check_service_coverage.py）
 
-- **分档**：单项服务覆盖率 ≥90% → `ok`（绿）；≥70% 且 <90% → `warn`（黄）；<70% → `critical`（红）；设施数为 0 → `missing_service`（红灯，不得算作“有覆盖”）；`health_ok = not critical_services`，任一 `critical`/`missing_service` 使 `health_ok=false` 并阻断 `build_allowed`（配合 `run_audit.py` 全量门禁）。[工具: check_service_coverage.py / run_audit.py]
+- **分档**：单项服务覆盖率 ≥90% → `ok`（绿）；≥70% 且 <90% → `warn`（黄）；<70% → `critical`（红）；设施数为 0 → `missing_service`（红灯，不得算作“有覆盖”）；`health_ok = not critical_services`，任一 `critical`/`missing_service` 使 `health_ok=false` 并阻断 `build_allowed`（配合 `run_audit.py` 全量门禁）。诊所、小学、小公园的 `critical` 另按下一条核对游戏读数。[工具: check_service_coverage.py / run_audit.py]
+- **诊所、小学、小公园先看游戏读数再定停不停工**（市长 2026-12-26 同意，原话“可以”，只限这三类）：直线半径是规划代理，游戏按道路算覆盖。代理 <70% 时，同一份快照里游戏自己的读数齐全且良好，就降为 `warn`，不停工。[工具: check_service_coverage.py][项目口径]
+
+  | 服务 | 游戏读数（`city_facts`） | 降为提醒的条件，须同时满足 |
+  |---|---|---|
+  | `clinic` | `serviceCoverage` 的 Healthcare、`healthcare` | 覆盖的住宅楼和住户都 ≥90%；患病人数 ≤ 病人容量；有在用的医疗设施，停用不超过 10% |
+  | `primary_school` | `serviceCoverage` 的 Education、`education` 的 elementary | 覆盖的住宅楼和住户都 ≥90%；小学应读人数 ≤ 学位；有在用的小学，停用不超过 10%。Education 把各级学校合成一个值，不能单凭它降级 |
+  | `small_park` | `serviceCoverage` 的 Park | 覆盖的住宅楼和住户都 ≥50%；跟着住宅补建小公园 |
+
+  - 线的来源：90% 沿用上面的绿线；50% 与体检的 `SERVICE_COVERAGE_LOW` 是同一条线（市长 2026-12-26 定）；容量线同 `HEALTHCARE_BED_SHORTAGE`、`EDUCATION_SEAT_SHORTAGE`。停用 10% 是初值，待市长确认。
+  - 读数用不上时照旧判红：没有 `city_facts`、分区读取失败、读档后的旧值、城市或模拟帧与快照不一致、建筑清单不全、分母为 0，或住宅清单与游戏统计相差加上没有覆盖数据的住宅楼超过 10%（初值，待市长确认）。设施数为 0 的 `missing_service` 不降级。
+  - 三类的游戏覆盖有一项低于 50%（住宅楼至少 20 栋）就判红，代理好看也不放过。诊所、小学的这一条是初值，待市长确认。
+  - 降级后 `services.<类别>` 保留代理覆盖率、盲区簇、`proxy_status`、`game_reading` 和 `note`，总索引的 `policy_warnings` 有 `SERVICE_COVERAGE_DOWNGRADED`，照实报给市长，不说成覆盖达标。没对过表的分区会注明；`service_actual_coverage_capacity` 仍要对表或人工核对，未核不放行。
+  - 高中、公交站和其他服务只按代理判。
 - **盲区聚合与补点**：默认 200 m 网格聚合未覆盖需求点（可 `--grid-m` 覆盖），输出质心坐标按 8 m 对齐；需求点来自 `demand_points`，缺省时从 `buildings` 取（住宅关键词 `residential/house/apartment` 或 `demand` 未置 false）；先报告完全缺失的服务。对已有设施的服务按未覆盖需求点数排序补点；某簇未覆盖需求点 ≥ `max(2, int(需求点总数×10%))` 标 high，默认最多 12 条建议（`--max-suggestions` 可调）；半径可用 `--rule KEY=M` 覆盖，单项诊断 CLI 可用 `--required` 调整必查表；正式 full 走默认集合。身份字段 `--save-id/--run-id/--synthetic/--revision` 必须完整。[工具: check_service_coverage.py]
 - **四类状态严格区分**：
   - **BOOTSTRAP**：无需求点且已核实人口为 0→ `status=BOOTSTRAP`、`applicable=false`、`reason=NOT_APPLICABLE`，输出最小路网/供电与给排水/首块低密住宅/首批入住重检的基线建议；**绝不得视为 100% 覆盖或住宅扩量绿灯**。[工具: check_service_coverage.py]
@@ -226,7 +239,7 @@
 | 触发条件（08 侧） | 联动对象 | 移交数据与先手动作 | 溯源 |
 |---|---|---|---|
 | 学位饱和度 >85%/>100%、新增住宅片区或人口增量、老龄化/死亡潮 | 05 landuse-housing-agent | 移交各学段饱和度（人工核验状态）、覆盖盲区、年龄结构；落实 TIA（单次高密≤2 完整街坊、新增人口≤10%–15%、0 人口 bootstrap≤1200、v/c 人工确认≤0.85 或完成路口通畅核实）、分期开发与学位同步 | 工具: audit_city_systems.py / 本手册 |
-| 15 分钟教育/医疗/公园覆盖 <70% 或缺失服务、新增住宅片区 | 05（+02/03 按缺口） | 移交缺失服务与最重盲区簇（8 m 对齐）；每新增住宅片区同步核查小学、基层医疗、公园和地面公交服务；保护 15/5 分钟公园与小游园不被挤占 | 工具: check_service_coverage.py |
+| 15 分钟教育/医疗/公园覆盖 <70%（含按 §4.2 降为提醒的）或缺失服务、新增住宅片区 | 05（+02/03 按缺口） | 移交缺失服务与最重盲区簇（8 m 对齐）；每新增住宅片区同步核查小学、基层医疗、公园和地面公交服务；保护 15/5 分钟公园与小游园不被挤占 | 工具: check_service_coverage.py |
 | 公交站 300/500 m、公交枢纽 1000 m、地铁 800 m 覆盖缺口、冷门线/满载/接驳 | 02 transit-rail-agent | 移交需求点覆盖缺口与未覆盖簇；低票价/加密班次/满载 >90% 先加车；票价干预冷却 2 个月；线路调整按 02 换乘≤1 标准；轨道归独立专项核验，注明实际有无轨道服务 | 工具: check_service_coverage.py / forecast_trends.py |
 | 学校/医院主干路冲突、过街/慢行、噪声/停车、P+R、公园步行可达与入口连通 | 03 active-parking-agent | 移交设施/受体坐标与敏感点；优先过街/慢行连续/停车拦截/公交接驳；噪声退界按 09 工具 T4 复核，具体道路/停车动作按 03 | 工具: audit_city_systems.py / 本手册 03 |
 | Health 负分（污染/医疗/给排水）、垃圾积压/二次污染、水/电负载与生命线；邮政/电信 | 07 utilities-grid-agent | 移交健康因子负分、垃圾/市政负载与受体清单；Health 红线先治污染源/给排水/医疗扩容；垃圾溢流未解除前不得启用高级工业污染治理或扩高密；邮政/清运设施布点归 07 | 工具: audit_city_systems.py |

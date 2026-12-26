@@ -52,6 +52,9 @@ BRIDGE_READINGS = {
 COMPANY_PROBLEM_FLOOR = 5
 ROAD_WEAR_SHARE = 0.10
 ROAD_WEAR_FLOOR = 5
+# 游戏覆盖读数低于这条线算差；住宅楼太少时不判。check_service_coverage 共用。
+COVERAGE_LOW_PCT = 50
+COVERAGE_LOW_MIN_HOMES = 20
 PANEL_SCHEMA_VERSION = 1
 OBSERVED = "BRIDGE_OBSERVED"
 REGISTRY_PATH = REPO_ROOT / "logs" / "city-facts-verification.json"
@@ -488,8 +491,8 @@ def findings(facts: dict[str, dict[str, Any]], buildings: int) -> list[dict[str,
         add("DEATHCARE_BACKLOG", "high", f"{waiting} 具遗体等待接运", {"waiting": waiting}, "补殡葬设施和灵车，核对道路可达")
     for row in _rows(_at(facts, "serviceCoverage.services")):
         name, homes, share = row.get("service"), row.get("residentialBuildings"), row.get("coveredPercent")
-        if name in ("Healthcare", "Education", "FireRescue", "Police", "Park", "PostService") and _num(homes) and homes >= 20 \
-                and _num(share) and share < 50:
+        if name in ("Healthcare", "Education", "FireRescue", "Police", "Park", "PostService") and _num(homes) \
+                and homes >= COVERAGE_LOW_MIN_HOMES and _num(share) and share < COVERAGE_LOW_PCT:
             essential = name in ("Healthcare", "Education") and share == 0 and homes >= 100
             add("SERVICE_COVERAGE_LOW", "critical" if essential else "medium" if name == "PostService" else "high",
                 f"{name} 只覆盖 {share}% 的住宅楼（{row.get('coveredBuildings')} / {homes}）",

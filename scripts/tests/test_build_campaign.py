@@ -293,6 +293,89 @@ class SkipTests(CampaignCase):
         self.assertEqual((done["code"], done["skipped"], len(self.zoned())), ("CAMPAIGN_DONE", {}, 3), done)
         self.assertTrue(waits)
 
+    def test_a_phase_cut_off_while_watching_ignores_people_from_other_phases_on_the_first_resume(self):
+        self.prepare()
+        get, seen = self.city.get, []
+
+        def cut(path: str, q: dict):
+            if path == "/city/traffic" and "Commercial Low" in self.zoned():
+                seen.append(path)
+                if len(seen) == 2:  # 放完商业，看着走到一半
+                    raise TimeoutError("桥断了")
+            return get(path, q)
+        self.city.get = cut
+        with patch.object(bc, "zone_batches", lambda steps, *_: [[s] for s in steps]):  # 第 2 期商业、住宅分两批放
+            self.campaign()
+            watched = json.loads((self.dir / "campaign" / "plan-a" / "p2-watch.json").read_text(encoding="utf-8"))
+            self.assertEqual((watched.get("finished"), "base" in watched, len(self.zoned())), (None, True, 2), watched)
+            self.city.get = get
+            self.city.population += 50_000
+            self.city.frame += 20_000
+            self.city.speed = 0
+            done = self.campaign()
+        self.assertEqual((done["code"], len(self.zoned())), ("CAMPAIGN_DONE", 3), done)
+
+    def test_running_again_at_once_keeps_the_quota_used_while_watching(self):
+        self.prepare()
+        post, get, zoned = self.city.post, self.city.get, {}
+
+        def sent(path: str, q: dict):
+            if path == "/build/zone":
+                zoned.setdefault(q["zone"], self.city.frame)
+            return post(path, q)
+
+        def grows(path: str, q: dict):
+            body = get(path, q)
+            if path == "/city/overview" and self.city.frame > zoned.get("Commercial Low", self.city.frame) + 0.9 * pe.FRAMES_PER_HOUR:
+                for key in ("population", "populationWithMoveIn"):
+                    body[key] += 3300  # 第 2 期上限 4000，到 3200 停
+            return body
+        self.city.post, self.city.get = sent, grows
+        with patch.object(bc, "zone_batches", lambda steps, *_: [[s] for s in steps]):
+            for _ in range(3):
+                stopped = self.campaign()
+                self.assertEqual((stopped["code"], len(self.zoned())), ("STOP_LINE", 2), stopped)
+
+    def test_people_seen_growing_before_homes_were_held_back_still_count(self):
+        plan = sample()
+        plan["phases"][1]["population_add_max"] = 3000  # 到 2400 停
+        self.prepare(plan)
+        self.city.unemployment = 14.0
+        self.city.open_jobs()
+        real, post = bc.Campaign.progress, self.city.post
+
+        def recovers(job, what):
+            if what.startswith("住宅等"):
+                self.city.unemployment = 2.0
+                self.city.population += 5000  # 等待时别的分期带来的
+            return real(job, what)
+
+        def sent(path: str, q: dict):
+            if path == "/build/zone":
+                self.city.population += {"Commercial Low": 2200, "Residential Medium": 300}.get(q["zone"], 0)
+            return post(path, q)
+        self.city.post = sent
+        with patch.object(bc.Campaign, "progress", recovers):
+            stopped = self.campaign()
+        self.assertEqual((stopped["code"], self.order(2)["growth_own"]["people"]), ("STOP_LINE", 2200), stopped)
+        self.assertIn("已增加 2500", str(stopped["reason"]))
+
+    def test_a_phase_resumed_by_a_later_run_ignores_people_from_other_phases(self):
+        self.prepare()
+        real = bc.Campaign.watch
+
+        def cut(job, order, hours):
+            if self.zoned():
+                raise pe.Halt("STOP_LINE", "放完第一批就停")
+            real(job, order, hours)
+        with patch.object(bc.Campaign, "watch", cut):
+            self.assertEqual(self.campaign()["code"], "STOP_LINE")
+        self.assertIn("growth_base", self.order(1))
+        self.city.population += 50_000  # 停着的时候别的分期带来的人
+        self.city.frame += 20_000
+        done = self.campaign()
+        self.assertEqual((done["code"], done["skipped"], len(self.zoned())), ("CAMPAIGN_DONE", {}, 3), done)
+
     def test_unemployment_is_ignored_before_any_job_zone_is_built(self):
         self.prepare()
         self.city.unemployment = 14.0
@@ -619,6 +702,25 @@ class RefreshTests(CampaignCase):
         self.assertTrue(table["items"] and all(item["conclusion"] == "未核" for item in table["items"]))
 
 
+    def test_too_little_land_found_by_the_audit_reaches_the_progress_and_receipt(self):
+        self.prepare()
+        told = "地放得太少。只放缺地的这几类"
+
+        def refresh(job, revision, interventions=None):
+            job.state["zoning_land"] = None
+            with patch.object(bc.capture_snapshot, "capture", return_value=({}, {"ok": True})), \
+                    patch.object(bc.capture_snapshot, "write_snapshot"), patch.object(bc.record_metrics, "record"), \
+                    patch.object(bc.run_audit, "run", return_value={"zoning_land": {"message": "地放得太少", "advice": "只放缺地的这几类"}}):
+                REAL_REFRESH(job, revision)
+            return self.collect(job, revision)
+
+        with patch.object(bc.Campaign, "refresh", refresh):
+            done = self.campaign()
+        self.assertIn(f"这批放完。放地前体检：{told}", (self.dir / "campaign" / "plan-a" / "progress.txt").read_text(encoding="utf-8"))
+        lines = bc.receipt(done)
+        self.assertLessEqual(len(lines), 15)
+        self.assertIn(f"末次体检：{told}", lines[-1])
+
     def test_a_registered_intervention_is_dropped_even_if_the_audit_then_fails(self):
         self.prepare()
         job = bc.Campaign(self.plan_path, self.plan_path.with_name("plan-a.approval.json"), [1, 2], transport=self.city)
@@ -704,7 +806,15 @@ class ReviewTests(CampaignCase):
 
 
 class RailCity(CampaignCity):
-    """放下地铁站就有地铁站台。"""
+    """放下地铁站就有地铁站台；车站和车辆段自带一段轨道。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.station_tracks = {"SubwayStation01": (100, -20), "SubwayYard01": (80, 0)}
+
+    def laid_tracks(self) -> int:
+        """方案铺的轨道，车站自带的不算。"""
+        return sum(net["prefab"] == "Twoway Subway Track" and not net["partOfBuilding"] for net in self.nets)
 
     def build(self, path: str, q: dict):
         if q.get("prefab") == "SubwayStation01":
@@ -760,7 +870,8 @@ class RailTests(CampaignCase):
         self.rule(plan, "S1", "S2", "S3")
         done = self.campaign()
         self.assertEqual((done["code"], done["skipped"]), ("CAMPAIGN_DONE", {}), done)
-        sent = [q.get("prefab") or q.get("type") for path, q in self.city.formal() if path in BUILD and "Road" not in str(q.get("prefab"))]
+        sent = [name for path, q in self.city.formal() if path in BUILD
+                for name in ([s["prefab"] for s in q["segments"]] if "segments" in q else [q.get("prefab") or q.get("type")]) if "Road" not in str(name)]
         self.assertEqual([k for k in sent if k], ["SubwayStation01"] * 3 + ["SubwayYard01"] + ["Twoway Subway Track"] * 4 + ["metro"])
         self.assertEqual({f["op_id"] for f in self.failures() if f["code"] == "TIA_CLEARED"}, {"S1", "S2", "S3"})
         self.assertIn("普通中间站（派单 a1，2026-01-02）", self.reasons()["S1"])
@@ -780,7 +891,26 @@ class RailTests(CampaignCase):
         self.rule(plan, "S3", date="2026-01-03T10:00:00")  # 后来重新认定不适用
         done = self.campaign()
         self.assertEqual((done["code"], done["skipped"]), ("CAMPAIGN_DONE", {}), done)
-        self.assertEqual(len([1 for path, q in self.city.formal() if q.get("prefab") == "Twoway Subway Track"]), 4)
+        self.assertEqual(self.city.laid_tracks(), 4)
+
+    def test_track_is_laid_in_one_batch_and_falls_back_piece_by_piece(self):
+        """实机：逐段接着铺会和刚铺的那段并成一段而被拒，14 段一次铺成。接不上的那一段退回单独铺。"""
+        for name, loose in (("一次铺成", set()), ("有一头没接上", {"T2#1"})):
+            with self.subTest(name):
+                self.setUp()
+                plan = self.rail_plan()
+                self.prepare(plan, (1,))
+                self.rule(plan, "S1", "S2", "S3")
+                self.city.unjoined = loose
+                done = self.campaign()
+                self.assertEqual((done["code"], done["skipped"]), ("CAMPAIGN_DONE", {}), done)
+                batches = [[s["id"] for s in q["segments"]] for path, q in self.city.formal() if path == "/build/network"]
+                tracks = [batch for batch in batches if any(op[0] == "T" for op in batch)]
+                if loose:
+                    self.assertNotIn("T2#1", sum(tracks, []))
+                else:
+                    self.assertEqual(tracks, [["TD#1", "T1#1", "T2#1", "T3#1"]])  # 也不和道路混在一批
+                self.assertEqual(self.city.laid_tracks(), 4)
 
     def test_a_station_no_line_stops_at_still_needs_its_ruling(self):
         """实机：线路先不停的站从停站表去掉，设施还留在本期，没有回执也被连着建了出来。"""
@@ -1228,6 +1358,28 @@ class HonestReportTests(CampaignCase):
         lines = bc.receipt(done)
         self.assertLessEqual(len(lines), 15)
         self.assertTrue(any(line.startswith("拆除记账") for line in lines) and any(line.startswith("未核实") for line in lines), lines)
+
+
+    def test_zoning_over_buildings_is_told_apart_from_demolishing(self):
+        self.prepare()
+        zone = next(z for z in sample()["zones"] if z["density"] != "high")
+        x, z = zone["rect"][0] + 8, zone["rect"][1] + 8
+        self.city.buildings = [{"entity": {"index": 7, "version": 1}, "prefab": "NA_ResidentialLow01_L1_2x2", "kind": "residential",
+                                "position": xz(x, z), "facingDegrees": 0.0, "lotMeters": {"width": 16, "depth": 16}}]
+        post = self.city.post
+
+        def occupied(path, q):
+            if path == "/build/preview/zone" and float(q["x1"]) <= x <= float(q["x2"]) and float(q["z1"]) <= z <= float(q["z2"]):
+                self.city.posts.append((path, q))
+                return {"verdict": "needs_approval", "willDemolish": {"count": 0, "items": []},
+                        "result": {"deleted": [], "deletedCount": 0}, "zoning": {"occupiedCells": 4}}
+            return post(path, q)
+        self.city.post = occupied
+        done = self.campaign()
+        self.assertEqual((done["demolished"], done.get("growables_will_clear")), ({"growable": 1}, 1), done)
+        listed = json.loads(Path(done["demolished_list"]).read_text(encoding="utf-8"))
+        self.assertEqual([(r["op"], r["will_clear"]) for r in listed], [(zone["id"], True)])
+        self.assertIn("已拆 0 栋，改分区后游戏随后会清掉 1 栋", "".join(bc.receipt(done)))
 
 
 class PaceCase(CampaignCase):

@@ -44,6 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bridge_guard  # noqa: E402
 import capture_snapshot  # noqa: E402
 import city_facts  # noqa: E402
+import city_growth_check  # noqa: E402
 import city_plan  # noqa: E402
 import consultation  # noqa: E402
 import plan_clearance  # noqa: E402
@@ -69,7 +70,7 @@ RELEASE_LINES = {"driving_vehicles_max": 800, "stopped_vehicles_max": 150}
 # zoning_release 认的键：(类型, 下限, 上限)，另有 evening_only（真假值）和说明依据的 basis。范围是初值，待市长确认。
 # 瓶颈上限总低于停手线的处数：放地门槛放宽了，推进中的停手线不动。死锁、缺水缺电、倒灌、失业率没有可改的键。
 RELEASE_BOUNDS = {
-    "batch_ha": (float, 1, 100), "housing_ha": (float, 1, 100), "interval_hours": (float, 1, 24),
+    "batch_ha": (float, 1, city_growth_check.BATCH_HA_MAX), "housing_ha": (float, 1, city_growth_check.BATCH_HA_MAX), "interval_hours": (float, 1, 24),
     "bottlenecks_max": (int, 0, pe.GROWTH_STOP_LINES["bottlenecks_min"] - 1),
     "driving_per_1000": (float, 1, 200), "stopped_per_1000": (float, 1, 50),
     "driving_vehicles_max": (int, 1, 50000), "stopped_vehicles_max": (int, 1, 10000)}
@@ -79,7 +80,7 @@ PACE_KEYS = ("batch_ha", "housing_ha", "interval_hours", "evening_only", "bottle
 SCHOOL_FILL_H = 6.0  # 划下去约 6 游戏小时住满（05 §3.5 实测）；这段时间里刚放的住宅按仍要占学位算
 DAY_HOURS, EVENING_HOUR = (12, 16), 19  # 依据白天平峰读数，晚高峰后、午夜前放
 JOBLESS_PERCENT, JOBLESS_H = 10.0, 12.0  # 失业率超线持续半个游戏日，不再放住宅
-BATCH_HA, HOUSING_HA = 15.0, 6.0
+BATCH_HA, HOUSING_HA = city_growth_check.BATCH_HA, city_growth_check.HOUSING_HA
 ISLAND_MARGIN_M = 56.0  # 分区离孤立路段这么近就先不划：进深 48 m 加半个路宽
 NOT_CHECKED = "需求、空置、中学学位、水电余量、垃圾、高压线退距"  # §3.6 里程序没查的放量条件
 
@@ -303,6 +304,8 @@ class Campaign:
                                 token=token, lock_path=bridge_guard.DEFAULT_LOCK_PATH)
         outer, self.bridge.token = self.bridge.token, token
         try:
+            if "steps" in who:
+                self.settle_growth(who["phase"])
             yield token
         finally:
             self.bridge.token = outer
@@ -539,7 +542,7 @@ class Campaign:
         result = self.unheld(partial(
             pe.run, self.order_path(order["phase"]), self.bridge.token, slot, max_ops=NO_LIMIT, max_seconds=NO_LIMIT,
             gap_fill_approval=self.gap_approval, without_preview=self.without_preview, keep_going=True, wanted=self.wanted(base), sim_params=SIM_PARAMS,
-            bottlenecks_max=self.bottleneck_cap(order), transport=self.transport))
+            bottlenecks_max=self.bottleneck_cap(order), settle=False, transport=self.transport))
         if made := result.get("interventions"):  # 下次采集时一起登记冷却期
             self.state.setdefault("interventions_from", self.frame)  # 此后时序里的同名记录算已登记
             self.state.setdefault("interventions", []).extend(made)
@@ -568,7 +571,7 @@ class Campaign:
         """推进 hours 游戏小时，每小时读一次停手线。"""
         out = self.home / f"p{order['phase']}-watch.json"
         result = self.unheld(partial(pe.observe, self.order_path(order["phase"]), self.bridge.token, out, hours=hours,
-                                     max_seconds=NO_LIMIT, sim_params=SIM_PARAMS, transport=self.transport))
+                                     max_seconds=NO_LIMIT, sim_params=SIM_PARAMS, settle=False, transport=self.transport))
         if result["code"] != "OBSERVE_DONE":
             raise pe.Halt(result["code"], result["reason"])
         self.sync()
@@ -599,6 +602,8 @@ class Campaign:
                                 approval=self.approval_path,
                                 manual_check_file=load_json(str(table)) if run_audit._manual_file_filled(table) else None)
         dump_json(summary, str(work_order_lock.DEFAULT_AUDIT_SUMMARY))
+        land = summary.get("zoning_land") or {}  # 地放得太少时，进度和回执带上体检的这句话
+        self.state["zoning_land"] = f"{land['message']}。{land['advice']}" if land.get("message") else None
         return snapshot, summary
 
     def recapture(self, revision: int, *, settle: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -929,11 +934,20 @@ class Campaign:
                   and not self.excluded(s) and not self.near(s, islands)]
         return bool(counts) and None not in counts and min(counts) > seen[0]
 
+    def settle_growth(self, phase: int) -> None:
+        """回到推进过的期：起点换成“现在的人口减去本期已带来的人”（pe.settle_growth），到放第一批时再定，等待的时间不算本期的。"""
+        order = load_json(str(self.order_path(phase)))
+        if "growth_base" in order or "growth_own" in order:
+            pe.settle_growth(self.bridge, order, counting=False)
+            pe._save(self.order_path(phase), order)
+
     def mark_growth_base(self, phase: int) -> None:
-        """本期人口上限从放第一批之前算起；等放量条件时走掉的时间不算进去。"""
+        """本期人口上限从放第一批之前算起；等放量条件时走掉的时间不算进去。工单丢了重编的，已长出的住宅仍算本期的。"""
         current = load_json(str(self.order_path(phase)))
         if "growth_base" not in current:
-            current["growth_base"] = {"population": pe._city_readings(self.bridge)["population_with_move_in"]}
+            pe.settle_growth(self.bridge, current, counting=False)
+            if "growth_base" not in current:
+                pe._growth_base(current, "growth_base", pe._city_readings(self.bridge), own=current.get("growth_own"))
             pe._save(self.order_path(phase), current)
 
     @staticmethod
@@ -1009,6 +1023,8 @@ class Campaign:
                     self.state["released_at"] = self.frame
                     self.save_state()
                     self.watch(order, AFTER_BATCH_H)
+                    if land := self.state.get("zoning_land"):
+                        self.progress(f"第 {order['phase']} 期：这批放完。放地前体检：{land}")
                     break
                 # 被划区把关退回、一块都没发出：间隔仍从更早那批算。
                 if not any(s["op_id"] in ops and pe._was_sent(s)
@@ -1050,11 +1066,17 @@ class Campaign:
                 self.check_facilities(self.built_orders())
 
     def rebase(self, phase: int, grown: int | None) -> None:
-        """回头补住宅时，本期人口上限只接着本期自己长过的算，别的分期带来的人不算进来。"""
+        """回头补住宅时，本期人口上限只接着本期自己长过的算，别的分期带来的人不算进来。
+
+        上一遍看着长过的已并进 growth_own（见 walk）；估不出的期没有这个数，才用 grown。
+        """
         population = pe._city_readings(self.bridge)["population_with_move_in"]
         if grown is None or type(population) is not int:
             return
         order = load_json(str(self.order_path(phase)))
+        own = order.get("growth_own")
+        if own and "unknown" not in own:
+            grown = own["people"]
         order["growth_base"] = {"population": population - grown}
         pe._save(self.order_path(phase), order)
 
@@ -1068,10 +1090,15 @@ class Campaign:
         if str(phase) not in held:
             self.state["done"] = [*self.state.get("done", []), phase]
         else:
-            base = load_json(str(self.order_path(phase))).get("growth_base", {}).get("population")
+            order = load_json(str(self.order_path(phase)))
+            base, own = order.get("growth_base", {}).get("population"), order.get("growth_own")
             with self.campaign_lock(revision):
                 population = pe._city_readings(self.bridge)["population_with_move_in"]
-            held[str(phase)] = population - base if type(base) is int and type(population) is int else None
+                grown = held[str(phase)] = max(0, population - base) if type(base) is int and type(population) is int else None
+                # 并进本期已带来的人，回头补住宅前按楼重估也不低于它。估不出的期起点一直没换过，差额里有别的分期的人，不并。
+                if grown is not None and own and "unknown" not in own and grown > own["people"]:
+                    own.update(people=grown, basis=f"上一遍看着走的时候全城增加 {grown} 人，比按楼估的多，按它算")
+                    pe._save(self.order_path(phase), order)
         self.save_state()
 
     def lay_waiting(self, revision: int) -> None:
@@ -1370,9 +1397,13 @@ class Campaign:
         failures = self.failures()
         demolished = {pe._record_key(r): {k: r[k] for k in ("op", "kind", "prefab", "at")}
                       for order in self.built_orders() for r in [*order.get("restore", []), *order.get("removed", [])]}
+        torn = [r for order in self.built_orders() for r in order.get("removed", []) if r["kind"] == "growable"]
+        later, uncounted = pe.zoned_over((step for order in self.built_orders() for step in order["steps"]), torn)
+        kinds = Counter(r["kind"] for r in demolished.values()) + Counter(growable=len(later))
         if self.home.is_dir():
             self.list_failures(failures)
-            dump_json(list(demolished.values()), str(self.home / "demolished.json"))
+            dump_json([*demolished.values(), *({**{k: r[k] for k in ("op", "kind", "prefab", "at")}, "will_clear": True} for r in later)],
+                      str(self.home / "demolished.json"))
         waiting: dict[str, list[str]] = {}  # 等市长定什么 → 扣着的步骤
         for order in self.built_orders():
             for step in order["steps"]:
@@ -1385,8 +1416,12 @@ class Campaign:
                 "tia_built": {item: why for item, why in self.review.items() if item not in self.unbuilt(self.review)},
                 "skipped": dict(Counter(f["code"] for f in failures if f["code"] != "UNVERIFIED")), "stage": self.state.get("stage"),
                 "unverified": len({*self.state.get("unchecked", {}), *self.state.get("unjudged", {})}),
-                "school_unchecked": self.state.get("school_unchecked", 0),
-                "demolished": dict(Counter(r["kind"] for r in demolished.values())),
+                "population_quota": {order["phase"]: note["population_quota"] for order in self.built_orders()
+                                     if (note := pe.growth_note(order, self.plan))},
+                "school_unchecked": self.state.get("school_unchecked", 0), "zoning_land": self.state.get("zoning_land"),
+                "demolished": dict(kinds),
+                **({"growables_will_clear": len(later)} if later else {}),
+                **({"growables_uncounted": uncounted} if uncounted else {}),
                 "demolished_list": str(self.home / "demolished.json"),
                 "revision": self.state.get("revision"), "failures": str(self.home / "failures.json"),
                 "pinned_slot": self.state.get("pinned_slot"),
@@ -1404,6 +1439,13 @@ def _later_text(errors: list[dict[str, Any]]) -> str:
     ours = sorted({i for e in errors for i in e["this_phase"]})
     return (f"不在这次范围的方案错误 {len(errors)} 条，不拦这一场，交主控转对口局改：{_errors_text(errors)}"
             + (f"。其中牵到这次要建的 {'、'.join(ours[:6])}：建完就只能改另一头，先问主控要不要现在改" if ours else ""))
+
+
+def _quota_text(quota: dict[int, dict[str, Any]]) -> str:
+    """各期人口额度里本期已带来多少，都是估的；没带来人的不写。"""
+    rows = [f"第 {no} 期{'估不出，仍按原起点算' if '估不出' in q['basis'] else ' %s/上限 %s' % (q['own'], q['cap'])}"
+            for no, q in quota.items() if q["own"] or "估不出" in q["basis"]]
+    return f"。续跑各期自己已带来的人（按已长出的住宅估）：{'、'.join(rows[:6])}{f' 等 {len(rows)} 期' if len(rows) > 6 else ''}" if rows else ""
 
 
 def receipt(result: dict[str, Any]) -> list[str]:
@@ -1434,10 +1476,10 @@ def receipt(result: dict[str, Any]) -> list[str]:
             lines.append(_later_text(result["later_errors"]))
         if result["unverified"]:
             lines.append(f"未核实 {result['unverified']} 项（接合或设施能不能用没核成，见清单里的 UNVERIFIED）")
-        if result["demolished"]:
-            kinds = dict(result["demolished"])
-            grown = kinds.pop("growable", 0)
-            told = "，".join([*([f"自长建筑 {grown} 栋"] if grown else []), *([str(kinds)] if kinds else [])])
+        if result["demolished"] or result.get("growables_uncounted"):
+            kinds, later = dict(result["demolished"]), result.get("growables_will_clear", 0)
+            grown = pe.grown_text(kinds.pop("growable", 0) - later, later, result.get("growables_uncounted", []))
+            told = "，".join([*([grown] if grown else []), *([str(kinds)] if kinds else [])])
             lines.append(f"拆除记账：{told}，清单 {result['demolished_list']}")
         if result["pinned_slot"]:
             lines.append(f"开工前的基准档固定在 {result['pinned_slot']}")
@@ -1454,7 +1496,9 @@ def receipt(result: dict[str, Any]) -> list[str]:
                          "满冷却期后用同一命令再运行补发")
         if result["stage"] == "zoning":
             batches = result.get("school_unchecked")
-            lines.append(f"放量时程序没查：{NOT_CHECKED}" + (f"；另有 {batches} 批的小学学位没核成" if batches else ""))
+            land = result.get("zoning_land")  # 和上一句并成一行，回执有行数上限
+            lines.append(f"放量时程序没查：{NOT_CHECKED}" + (f"；另有 {batches} 批的小学学位没核成" if batches else "")
+                         + (f"。末次体检：{land}" if land else "") + _quota_text(result.get("population_quota") or {}))
     return lines
 
 

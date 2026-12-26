@@ -41,7 +41,8 @@
 build_allowed 给 true、状态记 MAYOR_TOLERATED（不是正常）；否则照旧拦并写明是哪条。没写时结果不变。
 """
 from __future__ import annotations
-import argparse, json, math, sys, time, traceback, uuid
+import argparse, json, math, re, sys, time, traceback, uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -325,7 +326,7 @@ def _gap_sources(step: str, res: dict[str, Any]) -> list[dict[str, Any]]:
         rec = (res.get("services") or {}).get(name) or {}
         out.setdefault(f"service:{name}", {
             "step": step, "code": name, "key": f"service:{name}",
-            "detail": f"{rec.get('status')}，覆盖 {rec.get('coverage_pct')}%"})
+            "detail": rec.get("note") or f"{rec.get('status')}，覆盖 {rec.get('coverage_pct')}%"})
     for row in res.get("forecasts") or []:
         if row["severity"] in ("breached", "critical"):
             out[row["metric"]] = {
@@ -560,7 +561,28 @@ def _traffic_readings(data: Any, previous: dict[str, Any] | None = None) -> dict
 MANUAL_CONCLUSIONS = {"已确认": "confirm", "异常": "abnormal", "未核": None, "": None}
 
 
-def _manual_file(doc: Any, *, save_id: str, revision: str | None) -> tuple[dict[str, dict[str, Any]], list[str]]:
+def _stale_reading(basis: str, now: Any) -> str | None:
+    """依据写的是桥读数时，时刻要写明，且不早于本份快照的游戏时间；抄上一轮的数会被认出来。快照没给游戏时间时不查。"""
+    if "桥读数" not in basis or not (current := re.match(r"(\d{4})-(\d\d-\d\d \d\d:\d\d)", str(now or ""))):
+        return None
+    stamps = re.findall(r"桥读数\D{0,3}(\d\d-\d\d \d\d:\d\d)", basis)
+    if len(stamps) < basis.count("桥读数"):
+        return "桥读数没写时刻（写成“桥读数 月-日 时:分”）"
+    year, at = int(current[1]), datetime.strptime(f"{current[1]}-{current[2]}", "%Y-%m-%d %H:%M")
+    for stamp in stamps:
+        try:
+            read = datetime.strptime(f"{year}-{stamp}", "%Y-%m-%d %H:%M")
+        except ValueError:
+            return f"桥读数的时刻认不出：{stamp}"
+        # 没写年份：比现在晚半年以上的是上一年的，早半年以上的是跨年后刚读的。
+        ahead = (read - at).total_seconds() / 86400
+        if -183 < ahead < 0 or ahead > 183:
+            return f"桥读数是 {stamp} 的，早于本份快照 {current[2]}"
+    return None
+
+
+def _manual_file(doc: Any, *, save_id: str, revision: str | None,
+                 now: Any = None) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """解析逐项核对表，返回（指标 -> 记录，错误）。被拒的条目不进记录，对应指标保持盲区。"""
     if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
         return {}, ["MANUAL_FILE_INVALID"]
@@ -589,6 +611,9 @@ def _manual_file(doc: Any, *, save_id: str, revision: str | None) -> tuple[dict[
                 missing.append("proxy")
             if missing:
                 errors.append(f"MANUAL_FILE_MISSING_FIELD:{metric}:{','.join(missing)}")
+                continue
+            if stale := _stale_reading(str(item["basis"]), now):
+                errors.append(f"MANUAL_FILE_STALE_READING:{metric}:{stale}")
                 continue
             record.update(basis=str(item["basis"]).strip(), checked_by=str(item["checked_by"]).strip(),
                           proxy=item["proxy"])
@@ -635,6 +660,7 @@ def manual_check_template(summary: Any) -> dict[str, Any]:
     return {
         "save_id": summary.get("save_id"), "revision": revision,
         "note": "conclusion 填 已确认/异常/未核；填了结论就要写 basis、checked_by，proxy 填 true（代核）或 false。"
+                "凭桥读数代核的，basis 写成“桥读数 月-日 时:分：数字”，时刻不早于本份快照。"
                 "异常项要指明缺哪类服务时，metric 写成 METRIC:类别。",
         "items": [{"metric": o.get("metric"), "domain": o.get("domain"),
                    "manual_check_hint": o.get("manual_check_hint"), "conclusion": "未核", "basis": "",
@@ -929,7 +955,8 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
     abnormal_raw, abnormal_errors = _metric_tokens(manual_abnormal_metrics)
     records: dict[str, dict[str, Any]] = {}
     if manual_check_file is not None:
-        records, file_errors = _manual_file(manual_check_file, save_id=eff_save_id, revision=eff_revision)
+        records, file_errors = _manual_file(manual_check_file, save_id=eff_save_id, revision=eff_revision,
+                                            now=_clock(data)["game_time"])
         cli_confirmed = set(manual_tokens)
         cli_abnormal = {tok.partition(":")[0].strip() for tok in abnormal_raw}
         for metric, record in records.items():
@@ -1046,6 +1073,9 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
     gap_sources: list[dict[str, Any]] = []
     gap_blockers: list[str] = []
     gap_cash: float | None = None
+    zoning_land: dict[str, Any] | None = None
+    empty_lines: list[str] | None = None
+    idle_lines: list[str] | None = None
     nothing_to_forecast = False
     identity_errors: list[str] = []
     mode: str | None = None
@@ -1110,7 +1140,7 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
         nonlocal coverage_scope, coverage_complete, coverage_status, full_coverage, geometry_manual_review
         nonlocal road_geometry_not_applicable, road_geometry_input
         nonlocal not_applicable, no_residents, undeveloped, bootstrap_requirements
-        nonlocal gap_cash, nothing_to_forecast
+        nonlocal gap_cash, zoning_land, empty_lines, idle_lines, nothing_to_forecast
         t0 = time.perf_counter()
         entry: dict[str, Any] = {"ok": False, "status": "ERROR"}
 
@@ -1208,10 +1238,15 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
                 res = audit_road_hierarchy.audit(road_geometry_input, max_issues=400)
             elif step == "service_coverage":
                 res = check_service_coverage.check(data)
+                policy_warnings.extend({"code": "SERVICE_COVERAGE_DOWNGRADED", "source": step, "message": note}
+                                       for note in res["summary"].get("proxy_downgrades") or [])
             elif step == "city_growth":
                 res = city_growth_check.check(data, mode=str(mode), mode_source=str(mode_source or "run_audit"))
             elif step == "multimodal_transit":
-                res = audit_multimodal_transit.audit(road_geometry_input)
+                load = record_metrics.line_load_now(data, timeseries, save_id=eff_save_id, synthetic=syn)
+                res = audit_multimodal_transit.audit(
+                    road_geometry_input, empty_lines=audit_multimodal_transit.empty_lines(data, load),
+                    idle_lines=audit_multimodal_transit.lines_without_vehicles(data, load))
             elif step == "city_systems":
                 growth = steps.get("city_growth", {})
                 growth_critical = (growth.get("health_findings") or {}).get("critical", [])
@@ -1354,6 +1389,10 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
             gap_sources.extend(_gap_sources(step, res))
             if step == "city_growth":
                 gap_cash = res["summary"].get("money")
+                zoning_land = res["summary"].get("zoning_land")
+            elif step == "multimodal_transit":
+                empty_lines = res["summary"].get("lines_without_passengers")
+                idle_lines = res["summary"].get("lines_without_vehicles")
             elif step in ("city_systems", "road_hierarchy") and res["summary"]["by_severity"].get("critical", 0) > sum(
                     i.get("severity") == "critical" for i in res["issues"]):
                 gap_blockers.append(f"GAP_FILL_EVIDENCE:{step}:TRUNCATED")
@@ -1466,9 +1505,12 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
             "detail": "全城覆盖核验通过，道路及返回的路网图均为空，既有道路曲线复核不适用。",
         }
 
+    overview = data.get("city_overview")
     # 通过契约校验的读数才能当下一次的“上一次”。
     if schema_ok and not identity_errors and clock["frame"] is not None and jammed_now is not None:
-        counted = ({"bottlenecks": jam_tolerance.baseline(tolerated["tolerance"], jam["bottlenecks"], previous)}
+        counted = ({"bottlenecks": jam_tolerance.baseline(
+            tolerated["tolerance"], jam["bottlenecks"],
+            overview.get("populationWithMoveIn") if isinstance(overview, dict) else None, previous)}
                    if tolerated and tolerated["tolerance"] and jam["bottlenecks"] is not None else None)  # 有容许条件才记处数，供下次比涨幅
         history = {**history, history_key: _remember(kept, clock, jammed_now, counted)}
     if watch_text:
@@ -1658,7 +1700,6 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
     else:
         top_status = "BUILD_BLOCKED"
 
-    overview = data.get("city_overview")
     population = overview.get("population") if isinstance(overview, dict) else None
 
     tolerance_section: dict[str, Any] | None = None
@@ -1718,6 +1759,9 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
             "traffic_readings": {k: v for k, v in jam.items() if k != "places"},  # 堵点位置在 traffic_fix 里
             "traffic_history": history,
             "water_damage": _water_damage(data),
+            "zoning_land": zoning_land,  # 可划、已划、长满和需求；地不够时带 message、advice，只作提醒
+            "lines_without_vehicles": idle_lines,  # 开着却没车的客运线，按类型一条，只作提醒
+            "lines_without_passengers": empty_lines,  # 开通半天以上一直没载过人的客运线和建议，只作提醒
             "build_scope": "LIFELINES_FIRST" if bootstrap_requirements else "NORMAL",
             "bootstrap_requirements": bootstrap_requirements,
             **gap,

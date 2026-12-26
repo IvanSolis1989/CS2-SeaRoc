@@ -72,7 +72,8 @@
     net（road、track）。同一段只能改一次；一期只动一处快速路或主干路。
   - upgrades[]（可选）是道路升级件：id、phase、upgrades、side（left、right、both，相对 from→to），目标写 links（方案新路）或
     segments（现状路）。可用件见 UPGRADE_NAMES；UPGRADE_NAMES_NEW 那几种要带 roadUpgradeEdit 能力的桥。现装桥覆盖写，
-    一段路的升级写在一条里。
+    一段路的升级写在一条里。tram 是给道路加电车轨，side 写 both 是双线，单侧是一股、方向同那一侧的车流；能加的路型和
+    电车线路要满足什么见 plan_tram.py。
   - 拆除、改建快速路和主干路（改前或改后是这两级）属 T0：approve 用 --t0 点名并用 --compare
     附新旧两张对比图（png、jpg，同一编号写两次）。
   - target（可选，开局的大范围总规必填）：规模依据和本图最多能住的人口、岗位，由 mayor_brief.py target 生成；同目录要有
@@ -169,6 +170,7 @@ import plan_completeness  # noqa: E402
 import plan_footpath  # noqa: E402
 import plan_piers  # noqa: E402
 import plan_review  # noqa: E402
+import plan_tram  # noqa: E402
 import source_contract as sc  # noqa: E402
 import consultation
 from _common import (CELL_M, CLASS_CN, CLASS_ORDER, clean_id, dist, dump_json, identity_of, load_json, norm_class, now_iso,  # noqa: E402
@@ -342,7 +344,7 @@ PROTECTED_PREFIXES = ("ruins",)
 PROTECTED_WORDS = ("landmark", "monument", "signature")
 ROADWORK_ACTIONS = ("replace", "demolish")
 ROADWORK_KINDS = ("roadwork_replace", "roadwork_demolish")
-UPGRADE_NAMES = ("grass", "trees", "wideSidewalk", "soundBarrier", "parking", "lighting", "medianGrass", "medianTrees")
+UPGRADE_NAMES = ("grass", "trees", "wideSidewalk", "soundBarrier", "parking", "lighting", "medianGrass", "medianTrees", "tram")
 UPGRADE_NAMES_NEW = ("busLane", "bikeLane", "forbidBicycles", "zonesOff")  # 要带 roadUpgradeEdit 能力的桥
 UPGRADE_GENERAL = ("lighting", "medianGrass", "medianTrees")  # 整段一位，不分左右
 T0_CLASSES = ("expressway", "arterial")  # 这两级的拆除、降级，以及动地图自带的，批准时要点名
@@ -6744,11 +6746,12 @@ def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None =
     roads = _roads_by_id(plan, carried)
     _check_roadworks(plan, pieces, snapshot, phase, reworked, report)
     _check_upgrades(plan, pieces, snapshot, phase, report)
+    plan_tram.check_upgrades(plan, pieces, phase, report)
     _check_routes(plan, snapshot, report)
     _check_dezones(plan, snapshot, phase, reworked, report)
     listed = snapshot.get("road_graph") or {}
     clipped = (listed.get("roadsMatched") or 0) > len(listed.get("roads") or [])  # 现状路网没读全，绕行路线算不准
-    snapshot = _snapshot_after(plan, snapshot)  # 以下净空、接合、平交和压占都在改后的路网上查
+    today, snapshot = snapshot, _snapshot_after(plan, snapshot)  # 以下净空、接合、平交和压占都在改后的路网上查
     # 开采区的占位建筑并进设施清单参与占地类检查（view、placed）；已经建成的不再查现场。其余检查仍只看方案设施。
     lots = extraction_lots(plan)
     view = {**plan, "facilities": [*plan.get("facilities", []), *lots]} if lots else plan
@@ -6777,6 +6780,7 @@ def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None =
     ramps = _ramps(plan, pieces, built)
     if joined:
         graph = _merged_graph(pieces, existing, contacts, built)
+        plan_tram.check_lines(plan, pieces, sites, roads, today, existing, tracks, graph, phase, report)
         _check_expressways(pieces, existing, graph, ramps, report)
         _check_node_spacing(plan, pieces, existing, graph, report)
         _check_road_shape(plan, pieces, existing, graph, built, ramps, terrain, report)

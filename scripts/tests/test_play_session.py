@@ -47,17 +47,35 @@ class PlaySessionTests(unittest.TestCase):
         self.assertFalse(self.state.exists())  # 以上都没有锁定
 
     def test_which_commands_count_as_running_a_live_script(self):
-        for command in ("python scripts/capture_snapshot.py --out x", "cd /d/x && nice -n 19 timeout 590 python -u -B scripts/plan_executor.py run --wo w",
+        for command in ("python scripts/capture_snapshot.py --out x", f"cd {play_session.ROOT} && nice -n 19 timeout 590 python -u -B scripts/plan_executor.py run --wo w",
                         "py scripts/rollback_slots.py save", ".\\scripts\\capture_snapshot.py", "uv run scripts/junction_review.py sample",
                         "PYTHONUTF8=1 python \\\n scripts/plan_executor.py observe", "python scripts/capture_snapshot.py; python x.py --help",
+                        "python scripts/plan_executor.py preview --plan p --phase 1 --out f",
                         "python scripts/bridge_guard.py GET /state --execute"):
             self.assertTrue(play_session.runs_live_script(command), command)
         for command in ("python scripts/capture_snapshot.py --help", "python scripts/capture_snapshot.py -h",
                         "python scripts/plan_executor.py compile --plan p", "python scripts/rollback_slots.py status",
+                        "python scripts/plan_executor.py preview --help",
                         "python -m unittest scripts/tests/test_capture_snapshot.py", "python -m py_compile scripts/capture_snapshot.py",
                         "ruff check scripts/capture_snapshot.py", "grep -rn python scripts/capture_snapshot.py",
                         "git log --grep python -- scripts/capture_snapshot.py", "pytest scripts/tests/test_rollback_slots.py -k save"):
             self.assertFalse(play_session.runs_live_script(command), command)
+
+    def test_only_scripts_of_this_repository_count(self):
+        root, copy, run = play_session.ROOT.as_posix(), "C:/x/tmp/CS2-SeaRoc", "python scripts/plan_executor.py observe --wo a.json"
+        child = "import subprocess\nW='{}'\nsubprocess.run(['python','scripts/plan_executor.py','run'],cwd=W)"
+        for command in (f"cd {copy}; {run}", f"W={copy}; cd $W && {run}", f"python {copy}/scripts/plan_executor.py observe", f"(cd {copy} && {run})",
+                        f"T=$(mktemp -d); cp -r scripts $T; cd $T; {run}", f"bash -c 'cd {copy} && {run}'", f"cd {copy}; python -m scripts.capture_snapshot",
+                        f"python - <<'E'\n{child.format(copy)}\nE", f"$W = '{copy}'; Set-Location $W; {run}",
+                        f'Start-Process python -ArgumentList "scripts/plan_executor.py","run" -WorkingDirectory {copy}'):
+            self.assertFalse(play_session.runs_live({"command": command}, root), command)
+        # 回到本仓库、绝对路径指着本仓库，或认不出在哪个目录，都照样算
+        for command in (f"cd {copy}; cd {root}; {run}", f"(cd {copy}; ls); {run}", f"X=$(cd {copy} && pwd); {run}", f"pushd {copy}; popd; {run}",
+                        f"cd {copy} && python {root}/scripts/plan_executor.py run", "cd scripts && python plan_executor.py run", f"cd $UNKNOWN; {run}",
+                        f"W=$(git rev-parse --show-toplevel); cd $W; {run}", f"python - <<'E'\n{child.format(root)}\nE"):
+            self.assertTrue(play_session.runs_live({"command": command}, root), command)
+        self.assertFalse(play_session.runs_live({"command": run}, copy))
+        self.assertTrue(play_session.runs_live({"command": run, "workdir": root}, copy))
 
     def test_wrapped_and_quoted_launches_still_count(self):
         for command in ("python -X utf8 scripts/capture_snapshot.py", "python -W ignore scripts/capture_snapshot.py",

@@ -23,6 +23,7 @@ tools: Read, Grep, Glob, Write, Edit, Bash, mcp__cities2-kb__search_encyclopedia
 ## 专属诊断 · 从真实供给辨别需求与租金压力
 
 - 优先用已刷新且同存档的 `householdDemand`、密度建造需求和因素，再对照实际格网、同密度已建与占用格、岗位结构及有来源的租金通知。分区格、入住户数和逐户租金分别留证。
+- 开局和每轮都看 `audit_summary.json` 的 `zoning_land`（可划、已划、长满、各类需求）。需求满、地长满就按 `ZONING_LAND_SHORT` 缺的类别加大放量或补编分区，不等市长来催；新修的路两边都要编上用途，不放的写明留给什么。
 - 反例一：需求高、已划空地多，但一侧格网没生成、缺进出或市政。先修可建条件；若实际供给已可入住且密度因素、空缺岗位或家庭需求走弱，先检查供需匹配而非沿用旧批次扩大分区。
 - 反例二：地价栅格升高但同类建筑没有新投诉，不能下逐户付不起的结论；若地价近似平稳而失业、投诉或无家可归同步升高，优先核岗位、可负担供给和居民收入证据。
 - 先修已有地块和服务接入，再给小批次、连续配套和密度方案；适用高密、地标、枢纽或商业加密时，交主控按同方案证据走 TIA。逐路口 v/c 须有直接的人工核验证据，拿不到时用市长签字的路口通畅核实。高密的预计新增入住人数与现有人口须按同存档、同采集和同 revision 核证，入住估算与住宅套数分别记录。施工后以同批次实际入住人口另核搬家潮。
@@ -31,7 +32,7 @@ tools: Read, Grep, Glob, Write, Edit, Bash, mcp__cities2-kb__search_encyclopedia
 
 ## 读本册
 
-`docs/manual/05-zoning-and-housing.md` 共 336 行，一次读不完。读文件要写明起始行和行数（offset、limit），不写可能只返回一两行。按这几段依次读，读到最后一行才算读完：offset=1, limit=136；offset=137, limit=154；offset=291, limit=46。
+`docs/manual/05-zoning-and-housing.md` 共 339 行，一次读不完。读文件要写明起始行和行数（offset、limit），不写可能只返回一两行。按这几段依次读，读到最后一行才算读完：offset=1, limit=135；offset=136, limit=145；offset=281, limit=59。
 
 ## 上下文快满时
 

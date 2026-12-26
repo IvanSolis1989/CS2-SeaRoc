@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qsl, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -49,6 +49,7 @@ class FakeCity:
         self.stops: list[dict] = []
         self.lines: list[dict] = []
         self.districts: list[dict] = []
+        self.near_hidden = 0  # 附近建筑超过桥单次返回上限、没列出来的栋数
         self.cells = [[x, z, -1, 0] for x in range(4, 480, 8) for z in range(4, 480, 8)]
         self.zone_names: list[str] = []
         self.frame, self.speed, self.auto_pause, self.forced = 1000, 0, 0, None
@@ -61,6 +62,7 @@ class FakeCity:
         self.steep: set[str] = set()  # 成片路网里游戏不让建的步骤
         self.unjoined: set[str] = set()  # 游戏没报错、但桥核对出中途没接上的步骤
         self.off_level = False  # 地图自带的路与方案高度不同层：成片接口不接它，逐段接口不看高度、照样接
+        self.station_tracks: dict[str, tuple] = {}  # 车站自带的轨道：预制件 → (半长, 离地高度)；没写的站不带
         self.houses: list[dict] = []  # 路从 10 m 内经过就会拆掉
         self.refuses, self.also, self.unlisted_houses = False, [], 0  # 有楼挡路时预演回 blocked；另带的错误；清单少列几栋
         self.dragged, self.sticky = [], False  # 拆楼会带倒的别的东西；拆楼请求回成功却没拆掉
@@ -99,12 +101,14 @@ class FakeCity:
         data["state"] = {**data["state"], "simulation": {"frameIndex": self.frame}}
         for net in self.nets:
             data["road_graph"]["roads"].append({**{k: v for k, v in net.items() if k != "curve"}, "controls": net["curve"]})
+        if self.station_tracks:  # 同一段两张图里都有时按轨道算
+            data["rail_graph"] = {"junctions": [], "roads": [r for r in data["road_graph"]["roads"] if "Track" in str(r.get("prefab"))]}
         data.update(self.extra)
         return data
 
-    def snap(self, p: tuple, reach: float) -> tuple[tuple, bool]:
-        """ResolveBuildEnd：先找最近的节点，再找最近的路段，都要严格小于吸附距离。"""
-        everything = self.nets + self.native
+    def snap(self, p: tuple, reach: float, y: float | None = None) -> tuple[tuple, bool]:
+        """ResolveBuildEnd：先找最近的节点，再找最近的路段，都要严格小于吸附距离。给了 y 就只看高差 5 m 以内的。"""
+        everything = [n for n in self.nets + self.native if self.level(n, {"x": p[0], "y": y, "z": p[1]})]
         nodes = [(n[end]["x"], n[end]["z"]) for n in everything for end in ("start", "end")]
         spots = []
         for n in everything:
@@ -117,9 +121,22 @@ class FakeCity:
                 return best, True
         return p, False
 
+    @staticmethod
+    def level(n: dict, p: dict) -> bool:
+        """这条路在 p 处的高程和 p 相差不到 5 m；p 没有高程就不分。"""
+        a, b = n["start"], n["end"]
+        t = ((p["x"] - a["x"]) * (b["x"] - a["x"]) + (p["z"] - a["z"]) * (b["z"] - a["z"])) / ((b["x"] - a["x"]) ** 2 + (b["z"] - a["z"]) ** 2)
+        return p["y"] is None or abs(a["y"] + (b["y"] - a["y"]) * min(1, max(0, t)) - p["y"]) < 5
+
+    def height(self, at: tuple, y: float, near: bool = False) -> float:
+        """吸附到节点上，路端就在那个节点的高度；near 只认高差 5 m 以内的。"""
+        found = [n[end]["y"] for n in self.nets + self.native for end in ("start", "end") if math.dist(at, (n[end]["x"], n[end]["z"])) < 0.5]
+        return min((h for h in found if not near or abs(h - y) < 5), key=lambda h: abs(h - y), default=y)
+
     def segments(self, p: dict, roads: bool = False) -> int:
         """接在这一点上的路段数；从中间穿过的路会被切开，算两段。"""
-        return sum(self.touches(n, p) for n in self.nets + self.native if not roads or "Track" not in n.get("prefab", ""))
+        return sum(self.touches(n, p) for n in self.nets + self.native
+                   if (not roads or "Track" not in n.get("prefab", "")) and self.level(n, p))
 
     def edges(self) -> list[dict]:
         """游戏里的路段：在路口处切开，同一个路口编号相同。"""
@@ -128,7 +145,7 @@ class FakeCity:
             nodes += [n[end] for end in ("start", "end") if not any(math.dist(n[end].values(), p.values()) < 0.5 for p in nodes)]
         found = []
         for n in self.nets:
-            on = sorted((i for i, p in enumerate(nodes) if self.touches(n, p)), key=lambda i: math.dist(n["start"].values(), nodes[i].values()))
+            on = sorted((i for i, p in enumerate(nodes) if self.touches(n, p) and self.level(n, p)), key=lambda i: math.dist(n["start"].values(), nodes[i].values()))
             for part, (i, j) in enumerate(zip(on, on[1:])):
                 cut = {"start": nodes[i], "end": nodes[j], "curve": [v for k in (i, j) for v in (nodes[k]["x"], 100, nodes[k]["z"])],
                        "road": {"index": 1000 * n["road"]["index"] + part, "version": 1}} if len(on) > 2 else {}
@@ -177,8 +194,9 @@ class FakeCity:
                                    "segmentsConnected": self.segments(n[end]), "roadsConnected": self.segments(n[end], roads=True)}
                                   for n in near for end in ("start", "end")]}
         if path == "/city/buildings/near":
-            return {"buildings": [b for b in self.buildings if q.get("query", "") in b["prefab"]
-                                  and math.dist((x, z), (b["position"]["x"], b["position"]["z"])) <= radius]}
+            near = [b for b in self.buildings if q.get("query", "") in (b["prefab"] or "")
+                    and math.dist((x, z), (b["position"]["x"], b["position"]["z"])) <= radius]
+            return {"matched": len(near) + self.near_hidden, "buildings": near}
         if path == "/transit/stops":
             return {"stops": [s for s in self.stops if s["type"] == q["type"]
                               and math.dist((x, z), (s["position"]["x"], s["position"]["z"])) <= radius]}
@@ -301,23 +319,28 @@ class FakeCity:
 
         def met(op: str, at: dict) -> dict | None:
             """DescribePlannedEnd：先看现有路网，没有才列同批里汇到这一点的其他段。"""
-            hits = [(self.touches(n, at), n.get("road", {"index": 1, "version": 1})) for n in before + self.native]
+            hits = [(self.touches(n, at), n.get("road", {"index": 1, "version": 1})) for n in before + self.native if self.level(n, at)]
             for count, kind in ((1, "junction"), (2, "segment (split)")):
                 if found := next((road for times, road in hits if times == count), None):
                     return {"kind": kind, **found}
             others = [seg["id"] for seg, n in zip(segments, self.nets[len(before):]) if seg["id"] != op and self.touches(n, at)]
             return {"kind": "batch", "ids": others} if others else None
         for seg in segments:
-            a, d = (self.snap((seg[end]["x"], seg[end]["z"]), seg.get("snap", 8))[0] for end in ("start", "end"))
+            heights = [100 + float(seg[end].get("elev") or 0) for end in ("start", "end")]
+            a, d = (self.snap((seg[end]["x"], seg[end]["z"]), seg.get("snap", 8), y if "elev" in seg[end] else None)[0]
+                    for end, y in zip(("start", "end"), heights))
+            heights = [self.height(at, y, near=True) for at, y in zip((a, d), heights)]
             c = seg.get("controls")
             self.add_net(seg["prefab"], self.curve(a, d, c and (c[0]["x"], c[0]["z"])))
-            spots[seg["id"]], doomed[seg["id"]] = (a, d), self.doomed(a, d)
+            for end, y in zip(("start", "end"), heights):
+                self.nets[-1][end]["y"] = y
+            spots[seg["id"]], doomed[seg["id"]] = [{**xz(*at), "y": y} for at, y in zip((a, d), heights)], self.doomed(a, d)
         steep, unjoined = self.steep & set(spots), self.unjoined & set(spots)
         pieces = [{"id": op, "generated": op not in steep, "errors": [{"type": "SteepSlope"}] if op in steep else [
             {"type": "WouldDemolishBuildings", "count": len(doomed[op])}, *self.also] if self.refuses and doomed[op] else [],
                    "problems": ["not_generated"] if op in steep else ["crossing_not_joined"] if op in unjoined else [],
                    "willDemolish": doomed[op], "willDemolishCount": len(doomed[op]), **{
-                       end: {"position": xz(*at), "snappedTo": met(op, xz(*at)), "joined": self.segments(xz(*at)) >= 2 or None} for end, at in zip(("start", "end"), ends)}}
+                       end: {"position": at, "snappedTo": met(op, at), "joined": self.segments(at) >= 2 or None} for end, at in zip(("start", "end"), ends)}}
                   for op, ends in spots.items()]
         if preview or steep or unjoined or any(doomed.values()):
             self.nets = before
@@ -360,9 +383,10 @@ class FakeCity:
             if doomed and q.get("allowDemolish") != "true":
                 return 409, {"error": "would_demolish"}
             self.houses = [h for h in self.houses if h not in doomed]
+            heights = [self.height(at, 100 + float(q.get(key, 0))) for at, key in ((a, "e1"), (d, "e2"))]  # 路网图回的是路面实际高程
             self.add_net(q["prefab"], self.curve(a, d, (n["cx"], n["cz"]) if "cx" in n else None))
-            for end, key in (("start", "e1"), ("end", "e2")):  # 路网图回的是路面实际高程
-                self.nets[-1][end]["y"] += float(q.get(key, 0))
+            for end, y in zip(("start", "end"), heights):
+                self.nets[-1][end]["y"] = y
             return {"built": True, "start": {"position": xz(*a)}, "end": {"position": xz(*d)}}
         elif path == "/build/place" and q["prefab"] == "Interchange A":
             ends = [(n["x"] - 60, n["z"]), (n["x"] + 60, n["z"])]
@@ -372,6 +396,13 @@ class FakeCity:
             spot = xz(n["x"] + (self.drift if path.endswith("shoreline") else 0), n["z"])
             self.buildings.append({"entity": {"index": 900 + len(self.buildings), "version": 1},
                                    "prefab": q["prefab"], "position": spot})
+            if q["prefab"] in self.station_tracks:
+                (half, depth), turn = self.station_tracks[q["prefab"]], math.radians(float(q.get("rotation") or 0))
+                self.add_net("Twoway Subway Track", [(round(spot["x"] + side * half * math.cos(turn), 6), round(spot["z"] - side * half * math.sin(turn), 6))
+                                                     for side in (-1, 1)], partOfBuilding=True,
+                             road={"index": 500 + len(self.nets), "version": 1})  # 避开快照里原有道路的编号
+                for end in ("start", "end"):
+                    self.nets[-1][end]["y"] += depth
             return {"placed": True, "position": spot}
         elif path == "/transit/stops/place":
             self.stops.append({"type": q["type"], "position": xz(n["x"], n["z"])})
@@ -2038,10 +2069,11 @@ class BatchTests(NewBridgeCase):
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
         self.assertEqual((self.verify()["crossed"], self.verify()["complete"]), ([], True))
         # 现场却在那里并成了路口。
-        whole = next(n for n in self.city.nets if n["start"] == xz(-300, -300) and n["end"] == xz(-300, 300))
+        whole = next(n for n in self.city.nets if [(n[end]["x"], n[end]["z"]) for end in ("start", "end")] == [(-300, -300), (-300, 300)])
         self.city.nets.remove(whole)
         for a, b in (((-300, -300), (-300, 0)), ((-300, 0), (-300, 300))):
             self.city.add_net("Large Road", [a, b])
+        self.city.nets[-2]["start"]["y"] = self.city.nets[-1]["end"]["y"] = 110
         found = self.verify()
         self.assertEqual(([(s["op"], s["other"]) for s in found["crossed"]], found["unjoined"], found["islands"], found["complete"]),
                          ([("L1#1", "C#1")], {}, [], False))
@@ -2110,6 +2142,103 @@ class BatchTests(NewBridgeCase):
         steps = {s["op_id"]: s for s in pe._plan_steps(plan, 1)}
         self.assertNotIn("G/z0/0#1", steps)
         self.assertEqual(steps["L1#1"]["hosts"], [facility["prefab"]])
+
+    def track_plan(self, nodes: dict[str, tuple], links: dict[str, tuple]) -> dict:
+        """两条路以外再加几段地铁轨：nodes 是 名字 → (x, z)，都在地下 20 m；links 是 名字 → (起点, 终点[, 预制件])。"""
+        plan = self.small_plan()
+        plan["prefabs"].update({f"Twoway {kind} Track": {"type": "TrackPrefab", "network": {"width": 8, "maxSlope": 0.2, "layers": f"{kind}Track"}}
+                                for kind in ("Subway", "Train")})
+        plan["prefabs"]["SubwayStation01"] = {"building": {"lotMeters": {"width": 24, "depth": 16}}, "geometry": {"size": {"x": 24, "y": 5, "z": 16}},
+                                              "service": {}}
+        plan["nodes"] += [{"id": name, "x": x, "z": z, "elev": -20} for name, (x, z) in nodes.items()]
+        plan["links"] += [{"id": name, "phase": 1, "net": "track", "prefab": (*kind, "Twoway Subway Track")[0], "from": a, "to": b}
+                          for name, (a, b, *kind) in links.items()]
+        return plan
+
+    def station_plan(self) -> dict:
+        """S1 的站台轨道东端在 (0, 400)，往东铺三段；正对着的 S2 第 2 期才建，那一头现在是线路尽头。"""
+        plan = self.track_plan({"A": (0, 400), "B": (200, 400), "C": (400, 400), "D": (600, 400)},
+                               {"TT1": ("A", "B"), "TT2": ("B", "C"), "TT3": ("C", "D")})
+        plan["facilities"] = [{"id": name, "phase": phase, "service": "subway_station", "prefab": "SubwayStation01", "place": "free",
+                               "x": x, "z": 400, "rotation": 0} for name, phase, x in (("S1", 1, -100), ("S2", 2, 700))]
+        return plan
+
+    def lay_tracks(self, plan: dict, depth: float = -20, **options) -> dict:
+        """现场已放好第 1 期的站，修路、过检查点，再铺轨道；depth 是现场站台轨道的离地高度。"""
+        self.city.station_tracks = {"SubwayStation01": (100, depth)}
+        for f in plan["facilities"]:
+            if f["phase"] == 1:
+                self.city.build("/build/place", {key: f[key] for key in ("prefab", "x", "z", "rotation")})
+        self.start(plan)
+        self.assertEqual(self.run_order()["code"], "CHECKPOINT")
+        self.next_revision()
+        self.city.posts.clear()
+        return self.run_order(**options)
+
+    def refusing_singles(self):
+        """逐段预演一律报 InvalidShape，像真桥把新段和刚铺的那段并掉时那样。"""
+        post = self.city.post
+
+        def refuse(path, q):
+            if path == "/build/preview/road/connect":
+                return {"verdict": "blocked", "errors": [{"type": "InvalidShape"}], "errorCount": 1}
+            return post(path, q)
+        return patch.object(self.city, "post", refuse)
+
+    def test_track_must_meet_the_station_it_ends_at(self):
+        """站台轨道比方案高 8 m：成片接口不接它、预演照样回 pass。单独施工停下，连续施工只把那一段改逐段。"""
+        done = self.lay_tracks(self.station_plan())
+        self.assertEqual((done["code"], self.batches(), self.singles()), ("PHASE_DONE", [["TT1#1", "TT2#1", "TT3#1"]], 0), done)
+        self.assertEqual([s["joins"] for s in self.order()["steps"] if s["work"] == "track"], [[0], [0], [0]])
+        self.assertTrue(self.verify()["complete"], self.verify())
+        self.new_city()
+        stopped = self.lay_tracks(self.station_plan(), -12)
+        self.assertEqual((stopped["code"], stopped["reason"]["by_step"], stopped["reason"]["stations"], self.city.formal()),
+                         ("NOT_JOINED", {"TT1#1": [[0, 400]]}, {"TT1#1": ["S1"]}, []), stopped)
+        self.assertEqual([s["op_id"] for s in self.order()["steps"] if "one_by_one" in s["result"]], [])
+        done = self.run_order(keep_going=True)
+        self.assertEqual((done["code"], self.batches(), self.singles()), ("PHASE_DONE", [["TT2#1", "TT3#1"]], 1), done)
+        # 改走逐段的原因留在步骤里：建成了知道哪座站口有台阶，又被拒了也看得出该改标高，不是改线形。
+        first = next(s for s in self.order()["steps"] if s["op_id"] == "TT1#1")
+        self.assertIn("没接上S1", first["result"]["one_by_one"])
+        self.new_city()
+        self.lay_tracks(self.station_plan(), -12)
+        with self.refusing_singles():
+            self.run_order(keep_going=True)
+        first = next(s for s in self.order()["steps"] if s["op_id"] == "TT1#1")
+        self.assertEqual(first["result"]["blocked"]["code"], "PREVIEW_BLOCKED")
+        self.assertIn("没接上S1", first["result"]["blocked"]["reason"])
+
+    def test_a_road_junction_above_does_not_stand_in_for_the_station(self):
+        self.lay_tracks(self.station_plan())
+        self.city.nets = [n for n in self.city.nets if not n["partOfBuilding"]]  # 站口的股道没了，正上方却有个路口
+        for x in (-200, 200):
+            self.city.add_net("Small Road", [(0, 400), (x, 400)])
+        self.assertEqual(self.verify()["unjoined"], {"TT1#1": [[0, 400]]})
+
+    def test_tracks_sharing_a_port_must_each_meet_the_station(self):
+        """两段都停在同一个站口：彼此接上了，也不能顶替接站。"""
+        steps = [{"op_id": name, "work": "track", "at_sites": {"0": "S1"}, "expect": {"path": [[0, 0], None, [200, z]]},
+                  "params": {"x1": 0, "z1": 0, "x2": 200, "z2": z, "e1": -20, "e2": -20}} for name, z in (("A", 0), ("B", 90))]
+        end = {"snappedTo": {"kind": "batch", "ids": ["B"]}, "joined": True}
+        self.assertFalse(pe._joined(end, pe._mates(steps[0], 0, steps), {"A", "B"}))
+
+    def test_tracks_of_different_kinds_go_in_separate_batches(self):
+        plan = self.track_plan({"A": (0, 400), "B": (200, 400), "C": (400, 400), "D": (0, 600), "E": (200, 600), "F": (400, 600)},
+                               {"TT1": ("A", "B"), "TT2": ("B", "C"), "RR1": ("D", "E", "Twoway Train Track"), "RR2": ("E", "F", "Twoway Train Track")})
+        self.assertEqual(self.lay_tracks(plan)["code"], "PHASE_DONE")
+        self.assertEqual(self.batches(), [["TT1#1", "TT2#1"], ["RR1#1", "RR2#1"]])
+
+    def test_a_siding_that_leaves_mid_track_is_laid_in_the_same_batch(self):
+        plan = self.track_plan({"A": (0, 400), "B": (200, 400), "D": (100, 400), "E": (220, 520)}, {"TT1": ("A", "B"), "Y": ("D", "E")})
+        self.assertEqual(self.lay_tracks(plan)["code"], "PHASE_DONE")
+        self.assertEqual((self.batches(), self.singles()), ([["TT1#1", "Y#1"]], 0))
+
+    def test_a_refused_track_batch_is_not_told_to_go_one_by_one(self):
+        self.city.steep = {"TT2#1"}
+        stopped = self.lay_tracks(self.track_plan({"A": (0, 400), "B": (200, 400), "C": (400, 400)}, {"TT1": ("A", "B"), "TT2": ("B", "C")}))
+        self.assertEqual((stopped["code"], list(stopped["reason"]["by_step"])), ("PREVIEW_BLOCKED", ["TT2#1"]))
+        self.assertIn("轨道不要改用 --no-batch", stopped["reason"]["message"])
 
     def test_a_road_overhead_is_not_something_to_join(self):
         # 高架端头 P2 正好在 L1 上方，接的是引道 B，不是 L1。
@@ -2995,6 +3124,104 @@ class StopLineTests(ExecutorCase):
         self.city.get = original
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
 
+    def grown_city(self, homes: int, density: str = "medium") -> None:
+        """第一期一块住宅分区已划过、长出一栋 L2 的楼；全城只有这一栋。上限 500，到 400 停。"""
+        plan = self.small_plan(zones=[{**sample()["zones"][0], "zone": f"Residential {density.title()}", "density": density}])
+        plan["phases"][0]["growth_window_hours"] = 1
+        self.zone_rect = plan["zones"][0]["rect"]
+        self.write_plan(plan)
+        self.city.population = 5000
+        self.city.buildings.append({"entity": {"index": 900, "version": 1}, "kind": "residential", "facingDegrees": 0,
+                                    "prefab": f"EU_Residential{density.title()}01_L2_4x5",
+                                    "position": {"x": sum(self.zone_rect[::2]) / 2, "z": sum(self.zone_rect[1::2]) / 2}})
+        self.city.extra = {"city_facts": {"schemaVersion": 1, "sections": {"housing": {"ok": True, "data": {
+                               "total": {"households": 2500}, "byDensity": {density: {"homes": homes}}}}}},
+                           "buildings": {"buildings": list(self.city.buildings)},
+                           "city_overview": {"population": 5000, "populationWithMoveIn": 5000}}
+        self.compile()
+
+    def settled(self) -> dict:
+        """按现场重定人口上限的起点，写回工单。"""
+        order = self.order()
+        pe.settle_growth(Mock(read=lambda path, **q: self.city.get(path, q)), order)
+        self.edit_order(lambda old: (old.clear(), old.update(order)))
+        return order
+
+    def test_people_brought_by_other_phases_do_not_block_a_resumed_phase(self):
+        """第 56 期（特拉普，2026-12-26）：停着的时候别的分期带来 2.7 万人，它自己一户没长，续跑就触上限。"""
+        self.ready(1)
+        self.edit_order(lambda order: (order.pop("growth_own"), order.update(growth_base={"population": 1000})))  # 旧工单只有开工人口
+        done = self.run_order()
+        self.assertEqual((done["code"], self.order()["growth_own"]["people"]), ("PHASE_DONE", 0), done)
+
+    def test_own_people_stay_counted_through_stops_and_recompiles(self):
+        self.grown_city(homes=180)  # 180 户 × 2.1 人 = 378 人，离停手线 400 只差 22
+        self.edit_order(lambda order: order.update(growth_base={"population": 1000}))
+        for _ in range(3):
+            self.city.frame += 20_000  # 停着的时候城市自己走，别的分期又带来 1000 人
+            self.city.population += 1000
+            order = self.settled()
+            self.assertEqual((order["growth_own"]["people"], order["growth_base"]["population"]), (378, self.city.population - 378))
+            self.next_revision()
+        self.city.buildings.clear()  # 楼拆了，额度也不还
+        self.city.frame += 20_000
+        self.assertEqual(self.settled()["growth_own"]["people"], 378)
+        lines = {**pe.GROWTH_STOP_LINES, "population_add_max": 500}
+        reading = {**dict.fromkeys(("bottlenecks", "deadlocks", "no_water", "sewage_backup", "no_power"), 0), "frame": 1}
+        for more, stops in ((21, False), (22, True)):
+            found = pe._breaches({**reading, "population_with_move_in": self.city.population + more}, self.order()["growth_base"], lines, [])
+            self.assertEqual(bool(found), stops, found)
+        self.assertIn("其中 378 是续跑前本期已带来的", found[0])
+
+    def test_a_phase_that_used_its_quota_stops_and_says_it_is_an_estimate(self):
+        self.grown_city(homes=200)  # 420 人
+        stopped = self.run_order(brief=True)  # 工单是新编的，没有开工人口，现场的楼照样算
+        self.assertEqual(stopped["code"], "STOP_LINE", stopped)
+        quota = stopped["population_quota"]
+        self.assertEqual((quota["cap"], quota["own"], quota["left"]), (500, 420, 80))
+        self.assertIn("估算", quota["basis"])
+
+    def test_own_people_count_before_work_starts_even_when_the_start_was_taken_off(self):
+        self.grown_city(homes=200)  # 420 人，停手线 400
+        order = self.order()
+        pe.settle_growth(Mock(read=lambda path, **q: self.city.get(path, q)), order, counting=False)  # 连续施工在等待时停下
+        self.assertNotIn("growth_base", order)
+        self.edit_order(lambda old: (old.clear(), old.update(order)))
+        stopped = self.run_order(brief=True)
+        self.assertEqual((stopped["code"], stopped["sent"]), ("STOP_LINE", 0), stopped)
+
+    def test_observing_again_goes_on_counting_until_the_city_walks_by_itself(self):
+        self.ready()
+        self.city.per_hour = 150  # 每次看 2 小时涨 300，停手线 400
+        self.edit_order(lambda order: order.update(growth_base={"population": self.city.get("/city/overview", {})["populationWithMoveIn"]}))
+        self.assertEqual([self.observe()["code"] for _ in range(3)], ["OBSERVE_DONE", "STOP_LINE", "STOP_LINE"])
+        self.city.frame += int(pe.FRAMES_PER_HOUR)  # 被打断时没走完的那一段
+        self.assertEqual(self.observe()["code"], "STOP_LINE")
+        self.city.frame += 20_000
+        self.assertEqual(self.observe()["code"], "OBSERVE_DONE")
+
+    def test_the_old_start_is_kept_when_own_people_cannot_be_estimated(self):
+        for density, change in (("high", {}), ("medium", {"growth_rate": {}})):  # 高密没有实测口径；旧程序编的工单没带口径
+            with self.subTest(density=density):
+                self.setUp()
+                self.grown_city(200, density)
+                self.edit_order(lambda order: order.update(growth_base={"population": 1000}, **change))
+                order = self.settled()
+                self.assertEqual(order["growth_base"], {"population": 1000})
+                self.assertIn("估不出", pe.growth_note(order, json.loads(self.plan_path.read_text(encoding="utf-8")))["population_quota"]["basis"])
+
+    def test_falling_population_or_an_older_save_never_widens_the_quota(self):
+        self.grown_city(homes=100)  # 210 人
+        self.assertEqual(self.settled()["growth_base"], {"population": 4790, "own": 210})
+        holder = {"growth_base": {"population": 4790, "own": 210}}
+        for now, start in ((4600, 4390), (4900, 4390)):  # 掉了 400 又涨回来：从最低处算起，不是从 4790
+            base = pe._growth_base(holder, "growth_base", {"population_with_move_in": now}, own={"people": 210})
+            self.assertEqual(base["population"], start)
+        self.edit_order(lambda order: order["growth_own"].update(people=450))
+        self.city.frame, self.city.population = 500, 3000  # 读回旧档：按现场重估，那条时间线上带来的不算
+        order = self.settled()
+        self.assertEqual((order["growth_own"]["people"], order["growth_base"]["population"]), (210, 2790))
+
     def test_observe_keeps_the_lines_tightened_in_the_work_order(self):
         self.ready()
         self.edit_order(lambda order: [s["stop_lines"].update(population_add_max=100)
@@ -3316,8 +3543,9 @@ class BriefTests(ExecutorCase):
         self.held(stopped, "STOP_LINE")
         self.assertEqual(self.traffic(), ["pause"])
         self.city.deadlocks = 0
-        self.edit_order(lambda order: order.update(growth_base={"population": 4500}))  # 推进过：人口上限 500 也要查
-        stopped = self.brief()
+        # 推进过、停下以后城市没再自己走：人口上限 500 接着原来的起点查。
+        self.edit_order(lambda order: order.update(growth_base={"population": 4500}))
+        stopped = self.brief(speed=None)
         self.assertEqual(stopped["code"], "STOP_LINE", stopped)
         self.assertIn("人口已增加 500", stopped["reason"]["reasons"][0])
 
@@ -4169,6 +4397,25 @@ class UpgradeRunTests(RoadworkCase):
         self.assertEqual(out["code"], "UPGRADE_NOT_EFFECTIVE", out)
         self.assertEqual(self.sent("/build/upgrade"), [])
 
+    def test_tram_track_counts_only_when_the_lane_is_really_there(self) -> None:
+        for grown, code in ((True, "PHASE_DONE"), (False, "READBACK_MISMATCH")):
+            with self.subTest(grown=grown):
+                self.setUp()
+                self.city.capabilities = ["roadUpgradeEdit"]
+                read = self.city.get
+
+                def get(path: str, q: dict):
+                    body = read(path, q)
+                    if path == "/city/road-upgrades":
+                        body["lanes"] = {"hasTram": grown and "tram" in body["upgrades"]["left"]}
+                    return body
+
+                self.city.get = get
+                self.start(self.upgraded("tram", side="both"))
+                out = self.run_order()
+                self.assertEqual((out["code"], self.states()), (code, {"UP1": "ok" if grown else "failed"}), out)
+                self.assertEqual(len(self.sent("/build/upgrade")), 1)
+
     def test_an_ineffective_name_that_was_not_requested_does_not_block(self) -> None:
         self.city.capabilities = ["roadUpgradeEdit"]
         self.city.unlisted = {"lighting"}
@@ -4470,6 +4717,170 @@ class DezoneRunTests(ExecutorCase):
         self.assertEqual(self.build_all(2)["code"], "PHASE_DONE")
         self.assertEqual(self.cell_zones(), {-1})
         self.assertEqual(self.verify()["missing"], [])
+
+
+class OccupiedZoneCity(FakeCity):
+    """框 [0,0,160,96] 原来是低密住宅，换成商业。占用格按桥的 CountCells 数：格子已占用、分区会变。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.zone_names = ["EU Residential Low", "EU Commercial Low"]
+        self.extra_preview, self.surprise, self.near_reads, self.unread = {}, False, 0, False
+        for cell in self.cells:
+            if cell[0] < 160 and cell[1] < 96:
+                cell[2] = 0
+        self.stand(950, HOME_PREFAB, "residential", (32, 40))
+
+    def stand(self, index: int, prefab: str | None, kind: str | None, at: tuple, size: int = 16, **extra) -> None:
+        self.buildings.append({"entity": {"index": index, "version": 1}, "prefab": prefab, "kind": kind, "position": xz(*at),
+                               "facingDegrees": 0.0, "lotMeters": {"width": size, "depth": size}, **extra})
+        self.occupy(at, size)
+
+    def occupy(self, at: tuple, size: int = 16) -> None:
+        for cell in self.cells:
+            if max(abs(cell[0] - at[0]), abs(cell[1] - at[1])) < size / 2:
+                cell[3] = 1
+
+    def get(self, path: str, q: dict):
+        if path == "/city/buildings/near" and "query" not in q:
+            self.near_reads += 1
+            if self.unread:
+                return 500, {"error": "game busy"}
+        return super().get(path, q)
+
+    def post(self, path: str, q: dict):
+        if path != "/build/preview/zone":
+            return super().post(path, q)
+        self.posts.append((path, q))
+        x1, z1, x2, z2 = (float(q[k]) for k in ("x1", "z1", "x2", "z2"))
+        taken = sum(cell[3] for cell in self.cells if x1 <= cell[0] <= x2 and z1 <= cell[1] <= z2
+                    and (cell[2] < 0 or self.zone_names[cell[2]] != q["zone"]))
+        body = {"verdict": "needs_approval" if taken else "pass", "errors": [], "warnings": [],
+                "willDemolish": {"count": 0, "buildings": 0, "items": [], "truncated": False},
+                "result": {"deleted": [], "deletedCount": 0, "deletedTruncated": False},
+                "zoning": {"changedCells": 240, "occupiedCells": taken}}
+        return {**body, **self.extra_preview}
+
+    def build(self, path: str, q: dict):
+        if path == "/build/zone" and self.surprise and "allowDemolish" not in q:
+            return 409, {"error": "would_demolish", "applied": False, "willDemolish": {"count": 1}}
+        return super().build(path, q)
+
+
+class OccupiedZoneTests(ExecutorCase):
+    """放分区只碰到占用格：按常规放行，写明游戏随后会清掉几栋自长建筑。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.city = OccupiedZoneCity()
+
+    def ready(self, rects: tuple = ([0, 0, 160, 96],), zone: str = "EU Commercial Low") -> None:
+        self.start(self.small_plan(zones=[{"id": f"Z{n}", "phase": 1, "zone": zone, "density": "low", "rect": rect}
+                                          for n, rect in enumerate(rects, 1)]))
+        self.assertEqual(self.run_order()["code"], "CHECKPOINT")
+        self.next_revision()
+
+    def zones(self) -> list[dict]:
+        return [q for path, q in self.city.formal() if path == "/build/zone"]
+
+    def test_grown_buildings_are_counted_as_cleared_later(self):
+        self.city.stand(951, "EU_CommercialLow01_L1_2x2", "commercial", (64, 40))  # 和新分区一致，不会被清
+        for cell in self.city.cells:
+            if 56 < cell[0] < 72 and 32 < cell[1] < 48:
+                cell[2] = 1
+        self.city.stand(952, HOME_PREFAB, "residential", (200, 40))  # 框外
+        self.ready()
+        done = self.run_order()
+        self.assertEqual(done["code"], "PHASE_DONE", done)
+        self.assertEqual([("allowDemolish" in q, q["zone"]) for q in self.zones()], [(False, "EU Commercial Low")])
+        self.assertEqual({cell[2] for cell in self.city.cells if cell[0] < 160 and cell[1] < 96}, {1})
+        grown, = done["demolished"]
+        self.assertEqual((grown["kind"], grown["count"], grown["will_clear"]), ("growable", 1, 1))
+        self.assertIn("已拆 0 栋，改分区后游戏随后会清掉 1 栋", grown["note"])
+        order = self.order()
+        self.assertEqual((order.get("removed", []), order.get("restore", [])), ([], []))
+        step = next(s for s in order["steps"] if s["op_id"] == "Z1")
+        self.assertEqual([r["entity"]["index"] for r in step["result"]["zoned_over"]["growables"]], [950])
+
+    def test_building_across_two_frames_counts_once(self):
+        self.city.buildings.clear()
+        self.city.stand(953, HOME_PREFAB, "residential", (80, 40))
+        self.ready(([0, 0, 80, 96], [80, 0, 160, 96]))
+        done = self.run_order()
+        self.assertEqual((done["code"], len(self.zones()), done["demolished"][0]["count"]), ("PHASE_DONE", 2, 1), done)
+
+    def test_facilities_landmarks_and_bare_cells_go_ahead_and_are_named(self):
+        for name, stand, told in (
+                ("水塔", ("WaterTower01", "service/other"), "WaterTower01（100, 40）不受影响"),
+                ("变电站", ("TransformerStation02", "service/other"), "TransformerStation02（100, 40）不受影响"),
+                ("标志性建筑", ("SignatureOffice01_4x4", "office"), "SignatureOffice01_4x4（100, 40）不受影响"),
+                ("认不出种类", ("CN_SkylinePalace", "office"), "CN_SkylinePalace（100, 40）认不出种类"),
+                ("读不出名字", (None, None), "读不出名字的建筑（100, 40）认不出种类"),
+                ("框里没有建筑", None, "清掉自长建筑 0 栋")):
+            with self.subTest(name):
+                self.setUp()
+                self.city.buildings.clear()
+                self.city.stand(960, *stand, (100, 40), 32) if stand else self.city.occupy((100, 40))
+                self.ready()
+                done = self.run_order()
+                self.assertEqual((done["code"], len(self.zones()), done["demolished"]), ("PHASE_DONE", 1, []), done)
+                self.assertIn(told, done["zoned_over"]["Z1"])
+
+    def test_unreadable_or_cut_list_goes_ahead_without_a_count(self):
+        for name, change, why in (("读取失败", {"unread": True}, "game busy"), ("清单截断", {"near_hidden": 3}, "少 3 栋")):
+            with self.subTest(name):
+                self.setUp()
+                self.ready()
+                for key, value in change.items():
+                    setattr(self.city, key, value)
+                done = self.run_order()
+                self.assertEqual((done["code"], len(self.zones())), ("PHASE_DONE", 1), done)
+                self.assertIn("没数出来", done["zoned_over"]["Z1"])
+                self.assertIn(why, done["zoned_over"]["Z1"])
+                self.assertEqual(done["demolished"], [{"kind": "growable", "uncounted": ["Z1"],
+                                                       "note": "Z1 改分区，受影响的自长建筑没数出来"}])
+
+    def test_anything_else_to_approve_still_stops(self):
+        shop = {"index": 7, "version": 1, "prefab": "Pipe", "position": xz(40, 40)}
+        for name, extra in (("要拆东西", {"willDemolish": {"count": 1, "items": [shop]}}),
+                            ("要拆的没列全", {"willDemolish": {"count": 1, "items": []}}),
+                            ("没给要拆的清单", {"willDemolish": None}),
+                            ("会删东西", {"result": {"deleted": [None], "deletedCount": 1}}),
+                            ("预演带错误", {"errorCount": 1}),
+                            ("没给占用格数", {"zoning": None})):
+            with self.subTest(name):
+                self.setUp()
+                self.ready()
+                self.city.extra_preview = extra
+                self.assertNotEqual(self.run_order()["code"], "PHASE_DONE")
+                self.assertEqual(self.zones(), [])
+
+    def test_painting_unzoned_is_dezoning_and_still_stops(self):
+        for name in ("Unzoned", "None", "none"):
+            with self.subTest(name):
+                self.setUp()
+                self.ready(zone=name)
+                stopped = self.run_order()
+                self.assertEqual((stopped["code"], stopped["demolished"], self.zones()), ("NEEDS_APPROVAL", [], []), stopped)
+
+    def test_demolition_that_appears_after_the_preview_is_refused(self):
+        self.ready()
+        self.city.surprise = True
+        stopped = self.run_order()
+        self.assertEqual((stopped["code"], stopped["demolished"]), ("NEEDS_APPROVAL", []), stopped)
+        self.assertEqual({cell[2] for cell in self.city.cells if cell[0] < 160 and cell[1] < 96}, {0})
+
+    def test_red_audit_still_holds_it(self):
+        self.ready()
+        self.audit(build_allowed=False, build_scope=None)
+        self.assertNotEqual(self.run_order()["code"], "PHASE_DONE")
+        self.assertEqual(self.zones(), [])
+
+    def test_buildings_are_read_only_when_cells_are_occupied(self):
+        self.ready(([0, 0, 80, 96], [160, 0, 240, 80]))
+        self.city.near_reads = 0
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        self.assertEqual((len(self.zones()), self.city.near_reads), (2, 1))
 
 
 class ChangeCity(FakeCity):

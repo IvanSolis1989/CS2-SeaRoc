@@ -346,6 +346,33 @@ class ReadingsTests(Unconfirmed):
         self.assertNotIn("低密", text)
         self.assertNotIn("DEMAND_WITHOUT_LOTS", run(3, 5))
 
+    def test_too_little_land_zoned_is_reported_with_the_kinds_that_are_short(self):
+        def run(homes_empty=0, wants=100, population=5000, industry=20, **zoning):
+            level = {"lowDensity": wants, "mediumDensity": wants, "highDensity": 0}
+            zones = {"EU Residential Low": [4000, homes_empty], "EU Residential Medium": [16000, homes_empty],
+                     "Industrial Manufacturing": [10000, 100]}
+            data = {"city_overview": {"population": population, "populationWithMoveIn": population},
+                    "demand": {"residential": {"buildingDemand": level}, "commercial": {"buildingDemand": 0},
+                               "industrial": {"buildingDemand": industry}, "office": {"buildingDemand": 0}},
+                    "zoning": {"zonableCells": 200000, "zonedCells": 30000, "byZone": {
+                        name: {"cells": n, "occupied": n - free, "empty": free} for name, (n, free) in zones.items()}, **zoning}}
+            return city_growth_check.zoning_land(data)
+
+        land = run()
+        self.assertEqual((land["zoned_pct"], land["filled_pct"], land["unzoned_ha"]), (15.0, 99.7, 1088.0))
+        self.assertEqual(land["short"], ["low", "medium"])  # 工业长满但需求低，不建议
+        self.assertEqual(run(industry=100)["short"], ["low", "medium", "industrial"])
+        self.assertIn("zoning_release", land["advice"])
+        for name, quiet in {"需求低": run(wants=59), "刚放过一大批": run(homes_empty=2000), "没人": run(population=0),
+                            "可划的不多": run(zonableCells=40000)}.items():
+            with self.subTest(name):
+                self.assertEqual(quiet["status"], "OBSERVED")
+                self.assertNotIn("message", quiet)
+        for name, unread in {"没给 byZone": run(byZone=None), "没给可划格数": run(zonableCells=None), "需求读不到": run(wants=None)}.items():
+            with self.subTest(name):
+                self.assertEqual(unread["status"], "UNOBSERVABLE_MANUAL_CHECK")
+                self.assertNotIn("message", unread)
+
     def test_deposit_left_idle_while_goods_are_imported(self):
         def run(extraction, share):
             return self.read(naturalResources={"resources": [

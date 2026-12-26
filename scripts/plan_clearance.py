@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import plan_completeness
 import plan_footpath
@@ -360,25 +360,26 @@ def rail_sites(plan: dict[str, Any]) -> dict[str, str]:
     return found
 
 
-def track_ends(plan: dict[str, Any], tracks: list[Any], sites: dict[str, Any]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
-    """（轨道段 → 同类同层、与它首尾相接的轨道段, 轨道段 → 它的端点接着的车站和车辆段），都用步骤编号。
+def _rail_boxes(plan: dict[str, Any], sites: dict[str, Any]) -> list[tuple[str, str, Any, bool]]:
+    """[(车站或车辆段, 制式, 占地, 是不是车辆段)]。"""
+    import city_plan as cp
+    facilities = {f["id"]: f for f in plan.get("facilities") or []}
+    return [(name, kind, cp._lot_box(facilities[name], sites[name]), any(
+        re.search(rule, str(facilities[name].get("prefab")), re.I) for key, rule in plan_completeness.DEPOTS.items() if key != "bus"))
+        for name, kind in rail_sites(plan).items()]
+
+
+def _walk_ends(plan: dict[str, Any], tracks: list[Any], sites: dict[str, Any]) -> Iterator[tuple[int, int, float, list[int], bool, str | None]]:
+    """逐个端点给出 (轨道段下标, 0 起点 1 终点, 标高, 同类同层在此相接的轨道段, 前面有没有轨道接着走, 接着哪座车站或车辆段)。
 
     端点在车站占地边或里面就算接着它。车站自带的轨道伸出占地很远，方案的轨道常停在伸出的端头上：前面没有别的轨道接着走、
-    正对着 TRACK_REACH_M 以内一座车站的端点，也算接着那座站。到了车站这一串就断开。
-    中段从同类车站占地里穿过、站上没有节点的，也算接着它；知道那座站的轨道在哪一层时，只认同一层的。
+    正对着 TRACK_REACH_M 以内一座车站的端点，也算接着那座站。
     """
     import city_plan as cp
     kinds = [cp._net_kind(plan, "track", piece.prefab) for piece in tracks]
-    facilities = {f["id"]: f for f in plan.get("facilities") or []}
-    stations = [(name, kind, cp._lot_box(facilities[name], sites[name]), any(
-        re.search(rule, str(facilities[name].get("prefab")), re.I) for key, rule in plan_completeness.DEPOTS.items() if key != "bus"))
-        for name, kind in rail_sites(plan).items()]
-    lines = cp._Nearby()
+    stations, lines = _rail_boxes(plan, sites), cp._Nearby()
     for i, piece in enumerate(tracks):
         lines.add(i, piece.points)
-    joined: dict[str, set[str]] = {piece.op_id: set() for piece in tracks}
-    touching: dict[str, set[str]] = {piece.op_id: set() for piece in tracks}
-    levels: dict[str, list[float]] = {name: [] for name, *_ in stations}
     for i, piece in enumerate(tracks):
         for side, end, elev in ((0.0, piece.path[0], piece.e1), (1.0, piece.path[2], piece.e2)):
             x, z = cp._heading(piece.points, side)
@@ -398,13 +399,40 @@ def track_ends(plan: dict[str, Any], tracks: list[Any], sites: dict[str, Any]) -
                 facing = ((box[0][0] - end[0]) * out[0] + (box[0][1] - end[1]) * out[1]) / away if away else 1.0
                 if gap < cp.SNAP_M or not onward and away <= plan_completeness.TRACK_REACH_M and facing >= FACING_MIN:
                     near.append((gap >= cp.SNAP_M, -facing, name))
-            if near:
-                touching[piece.op_id].add(min(near)[2])
-                levels[min(near)[2]].append(elev)
-                continue
-            for j, _ in others:
-                joined[piece.op_id].add(tracks[j].op_id)
-                joined[tracks[j].op_id].add(piece.op_id)
+            yield i, int(side), elev, [j for j, _ in others], onward, min(near)[2] if near else None
+
+
+def station_ends(plan: dict[str, Any], tracks: list[Any], sites: dict[str, Any]) -> dict[str, dict[int, str]]:
+    """轨道段 → {第几端（0 起点，1 终点）: 它该接上的车站或车辆段}，用步骤编号。tracks 要给全部分期的，才看得出前面有没有轨道接着走。
+
+    车站占地里、前面还有轨道接着走的端点不算：可能只是从站下面过，它本来就接着前面那段。
+    """
+    found: dict[str, dict[int, str]] = defaultdict(dict)
+    for i, side, _, _, onward, site in _walk_ends(plan, tracks, sites):
+        if site and not onward:
+            found[tracks[i].op_id][side] = site
+    return dict(found)
+
+
+def track_ends(plan: dict[str, Any], tracks: list[Any], sites: dict[str, Any]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """（轨道段 → 同类同层、与它首尾相接的轨道段, 轨道段 → 它的端点接着的车站和车辆段），都用步骤编号。
+
+    端点怎么算接着车站见 _walk_ends；到了车站这一串就断开。
+    中段从同类车站占地里穿过、站上没有节点的，也算接着它；知道那座站的轨道在哪一层时，只认同一层的。
+    """
+    import city_plan as cp
+    kinds, stations = [cp._net_kind(plan, "track", piece.prefab) for piece in tracks], _rail_boxes(plan, sites)
+    joined: dict[str, set[str]] = {piece.op_id: set() for piece in tracks}
+    touching: dict[str, set[str]] = {piece.op_id: set() for piece in tracks}
+    levels: dict[str, list[float]] = {name: [] for name, *_ in stations}
+    for i, _, elev, others, _, site in _walk_ends(plan, tracks, sites):
+        if site:
+            touching[tracks[i].op_id].add(site)
+            levels[site].append(elev)
+            continue
+        for j in others:
+            joined[tracks[i].op_id].add(tracks[j].op_id)
+            joined[tracks[j].op_id].add(tracks[i].op_id)
     for i, piece in enumerate(tracks):
         spans = [(min(axis), max(axis)) for axis in zip(*piece.points)]
         for name, kind, box, depot in stations:

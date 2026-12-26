@@ -277,6 +277,23 @@ class ManualCheckFileTests(AuditCase):
                 if "manual_confirmed_metrics" not in extra:
                     self.assertEqual(statuses(result)[OTHER], sc.UNOBSERVABLE)
 
+    def test_bridge_readings_older_than_the_snapshot_do_not_clear(self):
+        def errors(basis, now="2029-01-09 10:29"):
+            data = city()
+            data["state"]["simulation"]["gameDateTime"] = now
+            sheet = {"save_id": IDENTITY["save_id"], "items": [row(OTHER, basis=basis)]}
+            result = self.audit(data, manual_check_file=sheet)
+            self.assertEqual(statuses(result)[OTHER] == "MANUAL_CONFIRMED", not result["manual_clearance_errors"])
+            return "".join(result["manual_clearance_errors"])
+
+        self.assertIn("MANUAL_FILE_STALE_READING:", errors("桥读数 01-07 22:05：病人 48"))  # 抄上一轮的
+        self.assertIn("没写时刻", errors("桥读数：结余 8068064"))
+        self.assertIn("早于本份快照", errors("桥读数 12-30 08:00：病人 48", now="2030-01-02 09:00"))
+        for basis in ("桥读数 01-09 10:29：病人 48", "游戏面板读数", "桥读数 01-09 10:40：病人 50"):
+            with self.subTest(basis):
+                self.assertEqual(errors(basis), "")
+        self.assertEqual(errors("桥读数 01-02 09:00：病人 48", now="2030-01-02 09:00"), "")
+
     def test_template_lists_blind_items_without_prefilling_a_conclusion(self):
         summary, table = self.dir / "summary.json", self.dir / "check.json"
         data = city(bottlenecks=(11,))
