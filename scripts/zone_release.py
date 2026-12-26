@@ -44,8 +44,9 @@ import plan_executor as pe
 import popups
 import rollback_slots
 import sim_hold
+import source_contract as sc
 import work_order_lock
-from _common import dump_json, identity_of, load_json, now_iso
+from _common import dump_json, identity_of, load_json, now_iso, raw_identity_values, validate_identity
 from zoning_grid import Grid
 
 FPH = pe.FRAMES_PER_HOUR
@@ -135,12 +136,131 @@ def explain(code: str, again: str) -> tuple[str, str, str]:
 
 # ------------------------------------------------------------------ 分区格
 
+def _snapshot_cells(snapshot: dict[str, Any], revision_floor: int) -> tuple[Grid, tuple[float, float]]:
+    """把同帧全城的逐格响应对到同源统计，防止区域查询、只读已划格或截断数据被当成全图。"""
+    who = identity_of(snapshot)
+    if (snapshot.get("source") != "cs2mcp-bridge" or snapshot.get("collector") != "capture_snapshot.py"
+            or validate_identity(who, require_revision=True) or who["synthetic"] is not False
+            or not re.fullmatch(r"[1-9][0-9]*", who["revision"])):
+        raise ValueError("缺少本时间线的正式快照来源或存档身份")
+    if int(who["revision"]) < revision_floor:
+        raise ValueError(f"逐格快照 r{who['revision']} 只供历史核对；本清单已知版本为 r{revision_floor}")
+    for key in ("save_id", "run_id", "revision", "synthetic"):
+        for field, value in raw_identity_values(snapshot, key):
+            actual = str(value).strip() if key == "revision" and type(value) in (str, int) else value
+            if actual != who[key] or key == "synthetic" and type(value) is not bool:
+                raise ValueError(f"快照身份矛盾：{field}")
+
+    coverage = snapshot.get("coverage")
+    if (not isinstance(coverage, dict) or coverage.get("scope") != "full" or coverage.get("complete") is not True
+            or coverage.get("problems") != []):
+        raise ValueError("快照未证明全城覆盖完整")
+    state = snapshot["state"]
+    simulation = state["simulation"]
+    frame = simulation["frameIndex"]
+    if (state.get("cityLoaded") is not True or state.get("isLoading") is not False
+            or not all(value is True for value in (simulation.get("paused"), coverage.get("start_paused"), coverage.get("end_paused")))
+            or not all(type(value) is int and value >= 0 and value == frame
+                       for value in (frame, coverage.get("start_frame"), coverage.get("end_frame")))):
+        raise ValueError("快照未证明采集首尾为同一暂停帧")
+    native = state.get("session")
+    for end in (coverage.get("session_start"), coverage.get("session_end")):
+        verified, _ = sc.compare_capture_sessions(native, end)
+        if (not verified or type(native.get("editsSinceCheckpoint")) is not int
+                or type(end.get("editsSinceCheckpoint")) is not int
+                or native["editsSinceCheckpoint"] < 0 or native["editsSinceCheckpoint"] != end["editsSinceCheckpoint"]):
+            raise ValueError("快照未证明首尾同一载入且无施工计数变化")
+    if not sc.compare_capture_sessions(coverage["session_start"], coverage["session_end"])[0]:
+        raise ValueError("快照首尾原生载入字段冲突")
+
+    data, zoning = snapshot[sc.ZONING_CELLS_BLOCK], snapshot.get("zoning")
+    if (not isinstance(data, dict) or type(data.get("cellSize")) not in (int, float) or data["cellSize"] != 8
+            or data.get("stalenessWarning")):
+        raise ValueError("逐格响应缺少有效的 8 米网格")
+    if (not isinstance(zoning, dict) or zoning.get("scope") != "whole city" or zoning.get("stalenessWarning")
+            or type(zoning.get("zonableCells")) is not int or zoning["zonableCells"] != data.get("count")):
+        raise ValueError("逐格回执总数与全城可划格统计不符")
+    grid = Grid(data, validate=True)
+    counts: Counter[str] = Counter()
+    occupied: Counter[str] = Counter()
+    for x, z, zone, used in data["cells"]:
+        if type(x) is not int or type(z) is not int:
+            raise ValueError("逐格坐标不是原生响应的整数米")
+        if zone >= 0:
+            name = grid.names[zone]
+            if not name.strip():
+                raise ValueError("逐格响应缺少分区类型名称")
+            counts[name] += 1
+            occupied[name] += int(used)
+    expected = {name: {"cells": count, "occupied": occupied[name], "empty": count - occupied[name]} for name, count in counts.items()}
+    summary = zoning.get("byZone")
+    if (type(zoning.get("zonedCells")) is not int or zoning["zonedCells"] != sum(counts.values())
+            or summary != expected or any(type(value) is not int for values in summary.values() for value in values.values())):
+        raise ValueError("逐格分类型划区和占用量与全城统计不符")
+
+    terrain = snapshot.get("terrain")
+    if not isinstance(terrain, dict):
+        raise ValueError("快照缺少地图世界坐标范围")
+    bounds = terrain.get("worldMin"), terrain.get("worldMax")
+    if not all(type(value) is int or type(value) is float and math.isfinite(value) for value in bounds) or bounds[0] >= bounds[1]:
+        raise ValueError("快照的地图世界坐标范围无效")
+    return grid, bounds
+
+
+def _snapshot_frame_cells(grid: Grid, bounds: tuple[float, float], expect: dict[str, Any],
+                          dezoned: list[list[float]]) -> dict[str, Any]:
+    """现场查格只覆盖游戏实际暴露的街面格，坐标精度不足的框保留未证。"""
+    rect, wanted = expect["rect"], expect["zone"].casefold()
+    if not all(bounds[0] <= coordinate <= bounds[1] for coordinate in rect):
+        return {"status": "UNKNOWN", "reason": "OUTSIDE_MAP_BOUNDS", "cells": None}
+    locations: dict[tuple[int, int], tuple[str | None, bool]] = {}
+    boundary: dict[tuple[int, int], tuple[str | None, bool]] = {}
+    excluded = set()
+    for x, z, zone, used in grid.inside(rect):
+        # 沿用逐框回读的 4 米边距，再扣除原生整数米坐标误差（最多半米）。
+        if not pe._inside(x, z, rect, 3.5):
+            continue
+        inside = pe._inside(x, z, rect, 4.5)
+        if any(pe._inside(x, z, removed, 0.5) for removed in dezoned):
+            if inside:
+                excluded.add((x, z))
+            continue
+        inside = inside and not any(pe._inside(x, z, removed, -0.5) for removed in dezoned)
+        name = grid.names[zone].casefold() if zone >= 0 else None
+        if name and name.startswith("<index "):
+            return {"status": "UNKNOWN", "reason": "ZONE_TYPE_UNRESOLVED", "cells": None}
+        observed = name, bool(used)
+        positions = locations if inside else boundary
+        if positions.setdefault((x, z), observed) != observed:
+            return {"status": "UNKNOWN", "reason": "CONFLICTING_CELL_POSITION", "cells": None}
+    if not locations:
+        if excluded and not boundary:
+            return {"status": "BUILT", "reason": "LATER_DEZONE_IN_EFFECT", "cells": {"excluded_by_dezone": len(excluded)}}
+        return {"status": "UNKNOWN", "reason": "ROUNDED_RECT_BOUNDARY" if boundary else "NO_STREET_FRONTAGE_CELLS", "cells": None}
+    target = sum(name == wanted for name, _ in locations.values())
+    pending = sum(name != wanted and not used for name, used in locations.values())
+    possibly_target = any(name == wanted for name, _ in boundary.values())
+    possibly_pending = any(name != wanted and not used for name, used in boundary.values())
+    if (not target and possibly_target) or (not pending and possibly_pending):
+        return {"status": "UNKNOWN", "reason": "ROUNDED_RECT_BOUNDARY", "cells": None}
+    cells = {"visible_locations": len(locations), "target": target, "other_unoccupied": pending, "occupied": sum(used for _, used in locations.values()),
+             "other_occupied": len(locations) - target - pending, "boundary_locations": len(boundary), "excluded_by_dezone": len(excluded)}
+    if target and pending:
+        return {"status": "PARTIAL", "reason": "TARGET_AND_OTHER_UNOCCUPIED", "cells": cells}
+    if target:
+        return {"status": "BUILT", "reason": "TARGET_ZONED", "cells": cells}
+    if pending:
+        return {"status": "MISSING", "reason": "TARGET_ABSENT_ON_VISIBLE_CELLS", "cells": cells}
+    return {"status": "UNKNOWN", "reason": "ONLY_OTHER_OCCUPIED_CELLS", "cells": cells}
+
+
 class _ListSite(pe._Site):
     """逐框核对用整批只读一次的分区格。"""
     sheet: Grid | None = None
 
     def __init__(self, bridge: pe._Bridge, order: dict[str, Any], plan: dict[str, Any]) -> None:
         super().__init__(bridge, order)
+        self.unverified_dezones: list[list[float]] = []
         if not plan.get("dezones"):  # 没有退区就不用翻更晚分期的工单
             self.dezoned = []
 
@@ -1269,13 +1389,25 @@ class ZoneRelease(bc.Campaign):
     def idle(self) -> bool:
         return pe._Run.tools_idle(self)  # 只用到 bridge
 
-    def site_of(self, phase: int) -> _ListSite:
+    def site_of(self, phase: int, *, verify_grid: Grid | None = None) -> _ListSite:
         """这一期的现场核对。更晚分期退过区的框当场读好，后台对账时就不用再碰桥。"""
-        if phase not in self.sites:
+        if phase not in self.sites or verify_grid is not None:
             site = self.sites[phase] = _ListSite(self.bridge, {**self.who, "plan": str(self.plan_path), "proposal_id": self.proposal, "phase": phase,
                                                                "neighbours": [], "steps": []}, self.plan)
+            site.verify_grid = verify_grid
             if site.dezoned is None:
-                site.dezoned = [s["expect"]["rect"] for s in site.later_changes(("dezone",))]
+                site.dezoned = []
+                for step in site.later_changes(("dezone",)):
+                    rect = step["expect"]["rect"]
+                    if verify_grid is None:
+                        site.dezoned.append(rect)
+                        continue
+                    sent_frame, sent_revision = (step["result"].get(key) for key in ("sent_frame", "sent_revision"))
+                    if (step["state"] != "ok" or type(sent_frame) is not int or not 0 <= sent_frame <= self.frame
+                            or type(sent_revision) is not int or not max(1, self.growth_floor) <= sent_revision <= self.revision):
+                        site.unverified_dezones.append(rect)
+                    elif site._dezone(step, step["expect"]) == "built":
+                        site.dezoned.append(rect)
         return self.sites[phase]
 
     def on_sheet(self, step: dict[str, Any], phase: int | None = None) -> str:
@@ -1897,24 +2029,44 @@ class ZoneRelease(bc.Campaign):
             self.held.setdefault(op, blocked)
         self.members = sorted(set(self.phase_no.values()))
         cells = None
+        embedded = snapshot_path is not None and sc.ZONING_CELLS_BLOCK in snapshot
+        stale_grid = embedded and int(who["revision"]) < self.revision
+        grid_evidence, grid_error = None, None
         bridge, watching = self.bridge, False
-        if snapshot_path is None:
+        if embedded:
+            try:
+                if self.approval and (who["save_id"], who["synthetic"]) != (self.approval.get("save_id"), self.approval.get("synthetic")):
+                    raise ValueError("快照和批准文件的存档身份不同")
+                grid_evidence = _snapshot_cells(snapshot, self.revision)
+                cells = grid_evidence[0].data
+            except ValueError as exc:
+                grid_error = str(exc)
+        elif snapshot_path is None:
             try:
                 with rollback_slots._alone(self.campaign_home):  # 拿到进程锁才说明没有放地在跑，留下的锁才算遗留
                     cells = self.look_live()
             except rollback_slots.Stop:
                 watching = True
                 self.note("现在", "LOCK_BUSY", "这个方案的放地或连续施工正在跑，这次没有现读，下面只按盘上的数据列", fix="用 status 看做到哪，等它走完再跑 check", who="施工员")
-        cells = cells or self.saved_cells(snapshot)
+        if not embedded and cells is None:
+            cells = self.saved_cells(snapshot)
         if cells is None:
-            self.note("提醒", "CELLS_UNREAD", "没读到全城分区格：哪些框已划好、哪些划不出格没查", fix="持锁联机再跑一次 check", who="施工员")
+            self.note("现在" if embedded else "提醒", "SNAPSHOT_STALE" if stale_grid else "CELLS_UNREAD",
+                      grid_error or "没读到全城分区格：哪些框已划好、哪些划不出格没查",
+                      fix="提供采集时带 --zoning-cells 的完整暂停快照" if embedded else "持锁联机再跑一次 check",
+                      who="snapshot-analyst" if embedded else "施工员")
         road_evidence = self.check_roads(snapshot)
+        zone_evidence = None
         self.bridge = _SnapshotBridge(snapshot)
         try:
+            source = "snapshot.zoning_cells" if embedded else "shared/cells.json" if cells is not None else None
+            zone_evidence = self.check_snapshot_frames(grid_evidence, grid_error, source, stale=stale_grid) if snapshot_path is not None else None
             if not self.seen:
                 self.seen = {**pe._city_readings(self.bridge), "frame": self.frame}
-            self.check_frames(cells)
-            self.check_people(snapshot, cells, watching)
+            self.check_frames(None if embedded else cells)
+            # 与现场回执保持同一工业分区指纹。某类型无法识别时不签发行业条件。
+            people_cells = None if grid_evidence and any(name.startswith("<index ") for name in grid_evidence[0].names) else cells
+            self.check_people(snapshot, people_cells, watching or snapshot_path is not None)
             self.check_audit(snapshot)
             self.check_traffic()
             self.check_growth(snapshot)
@@ -1923,7 +2075,7 @@ class ZoneRelease(bc.Campaign):
             self.note("现在", halt.code, f"快照不全，后面的没查完：{_reason_text(halt.reason)}", fix="重新采集", who="主控")
         finally:
             self.bridge = bridge
-        return self.report(snapshot, road_evidence)
+        return self.report(snapshot, road_evidence, zone_evidence)
 
     def note(self, when: str, code: str, what: str, *, ops: Any = (), fix: str = "", who: str = "") -> None:
         ops = list(ops)
@@ -2000,6 +2152,80 @@ class ZoneRelease(bc.Campaign):
     def left_in(self, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [s for s in steps if s["op_id"] not in self.held and s["op_id"] not in self.state["skips"]
                 and (self.order_state(s["op_id"]) or {}).get("state") != "ok"]
+
+    def check_snapshot_frames(self, grid_evidence: tuple[Grid, tuple[float, float]] | None, error: str | None,
+                              source: str | None, *, stale: bool = False) -> dict[str, Any]:
+        """只回读现地状态并更新本次检查的内存筛选，工单和放地进度不写盘。"""
+        frames = []
+        statuses: dict[str, list[str]] = defaultdict(list)
+        occupied, retired, conflicts, uncertain_dezone = [], [], [], []
+        phases: dict[int, _ListSite | str] = {}
+        if grid_evidence:
+            for phase in self.members:
+                try:
+                    phases[phase] = self.site_of(phase, verify_grid=grid_evidence[0])
+                except pe.Halt as halt:
+                    phases[phase] = str(halt.reason)
+                except (KeyError, TypeError) as exc:
+                    phases[phase] = f"后续退区回执字段无效：{exc}"
+        unproven_reason = {
+            "snapshot.zoning_cells": "SNAPSHOT_CELLS_STALE" if stale else "SNAPSHOT_CELLS_INVALID",
+            "shared/cells.json": "LEGACY_CACHE_NOT_SAME_CAPTURE",
+            None: "SNAPSHOT_CELLS_NOT_CAPTURED",
+        }[source]
+        for batch, steps in self.batches:
+            for step in steps:
+                op, expect = step["op_id"], step["expect"]
+                phase = self.phase_no[op]
+                site = phases.get(phase)
+                if isinstance(site, str):
+                    future = (city_plan._rect(item["rect"]) for item in self.plan.get("dezones", []) if item["phase"] > phase)
+                    if any(city_plan._rects_overlap(expect["rect"], rect) for rect in future):
+                        evidence = {"status": "UNKNOWN", "reason": "LATER_DEZONE_UNVERIFIED", "cells": None, "detail": site}
+                    else:
+                        evidence = _snapshot_frame_cells(*grid_evidence, expect, [])
+                elif site and any(city_plan._rects_overlap(expect["rect"], rect) for rect in site.unverified_dezones):
+                    evidence = {"status": "UNKNOWN", "reason": "LATER_DEZONE_RECEIPT_UNVERIFIED", "cells": None}
+                elif grid_evidence and site:
+                    evidence = _snapshot_frame_cells(*grid_evidence, expect, site.dezoned)
+                else:
+                    evidence = {"status": "UNKNOWN", "reason": unproven_reason, "cells": None}
+                status, cells = evidence["status"], evidence["cells"]
+                statuses[status].append(op)
+                if evidence["reason"] == "LATER_DEZONE_IN_EFFECT":
+                    retired.append(op)
+                dezone_check = evidence["reason"] in ("LATER_DEZONE_UNVERIFIED", "LATER_DEZONE_RECEIPT_UNVERIFIED")
+                order_state = (self.order_state(op) or {}).get("state")
+                needs_reconciliation = source == "snapshot.zoning_cells" and order_state == "ok" and status != "BUILT"
+                if dezone_check:
+                    uncertain_dezone.append(op)
+                elif needs_reconciliation:
+                    conflicts.append(op)
+                if status != "BUILT" and cells and 2 * cells["occupied"] >= cells["visible_locations"] + cells["boundary_locations"]:
+                    occupied.append(op)
+                frames.append({"batch": batch, "phase": phase, "op_id": op, "rect": expect["rect"], "zone": expect["zone"],
+                               "order_state": order_state, "needs_reconciliation": dezone_check or needs_reconciliation, **evidence})
+        if done := statuses["BUILT"]:
+            self.state["skips"].update({op: ["ALREADY_ZONED", "快照已核到目标分区或后续已退区"] for op in done})
+            if still_zoned := [op for op in done if op not in retired]:
+                self.note("提醒", "ALREADY_ZONED", "快照已核到目标分区", ops=still_zoned, fix="不用处理", who="-")
+        if retired:
+            self.note("提醒", "LATER_DEZONE_IN_EFFECT", "有效的后续退区已覆盖这些框的街面格", ops=retired, fix="不用处理", who="-")
+        if conflicts:
+            self.note("现在", "ZONE_RECONCILE_REQUIRED", "工单已记完工，当前快照未能证实目标状态；已保留防重发状态",
+                      ops=conflicts, fix="按工单和现场逐框对账", who="施工员")
+        if uncertain_dezone:
+            self.note("现在", "LATER_DEZONE_RECONCILE_REQUIRED", "这些框与后续退区范围重叠，后续完工回执未核实",
+                      ops=uncertain_dezone, fix="核对原退区工单、发送帧和现场，再确认是否需要补划", who="施工员")
+        if grid_evidence and (unverified := [op for op in statuses["UNKNOWN"] if op not in uncertain_dezone]):
+            self.note("现在", "ZONE_CELLS_UNVERIFIED", "这些框的街面格、位置或状态不足以确认；各框原因见逐格回读",
+                      ops=unverified, fix="按框核对实际临街和原生预演", who="施工员")
+        if occupied:
+            self.note("提醒", "OCCUPIED", "一半以上已核格子上已有建筑，改划后不符的自长建筑会被游戏清掉", ops=occupied,
+                      fix="不用处理；设施不受影响", who="-")
+        counts = {status: len(statuses[status]) for status in ("BUILT", "MISSING", "PARTIAL", "UNKNOWN")}
+        return {"source": source, "same_frame_verified": grid_evidence is not None, "error": error,
+                "total_frames": len(frames), "verifiable_frames": len(frames) - counts["UNKNOWN"], "counts": counts, "frames": frames}
 
     def check_frames(self, cells: dict[str, Any] | None) -> None:
         """批准、扣留、TIA、占用和划不出格。"""
@@ -2225,7 +2451,8 @@ class ZoneRelease(bc.Campaign):
         version = city_facts.versions(snapshot)
         self.note("提醒", "VERSION", f"游戏 {version[0]}、桥 {version[1]}" if version else "桥版本：不知道", fix="不用处理", who="-")
 
-    def report(self, snapshot: dict[str, Any] | None, road_evidence: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    def report(self, snapshot: dict[str, Any] | None, road_evidence: list[dict[str, Any]] | None = None,
+               zone_evidence: dict[str, Any] | None = None) -> dict[str, Any]:
         current = [item for item in self.found if item["when"] == "现在"]
         blocked = {op for item in current for op in item["ops"]}
         globally_blocked = any(not item["ops"] for item in current)
@@ -2239,6 +2466,8 @@ class ZoneRelease(bc.Campaign):
         if road_evidence is not None:
             counts = Counter(item["status"] for item in road_evidence)
             out["road_readback"] = {"counts": {k: counts[k] for k in ("BUILT", "MISSING", "UNKNOWN")}, "segments": road_evidence}
+        if zone_evidence is not None:
+            out["zone_readback"] = zone_evidence
         dump_json(out, str(self.home / "check.json"))
         return out
 
@@ -2255,6 +2484,10 @@ class ZoneRelease(bc.Campaign):
                 if proven:
                     examples = "、".join(f"第 {row['phase']} 期 {row['op_id']}（{row['reason']}）" for row in proven[:4])
                     lines.append(f"换型、复接等已证 {len(proven)} 段，包括 {examples}{'…' if len(proven) > 4 else ''}")
+        if readback := out.get("zone_readback"):
+            counts = readback["counts"]
+            lines.append(f"快照逐格可核 {readback['verifiable_frames']}/{readback['total_frames']} 框，"
+                         f"已划 {counts['BUILT']}、确缺 {counts['MISSING']}、部分 {counts['PARTIAL']}、未证 {counts['UNKNOWN']}")
         lines += [f"第 {b['no']} 批：{b['frames']} 框 {b['ha']:g} ha（{b['kinds']}），能放 {b['can_send']} 框 {b['can_send_ha']:g} ha" for b in out["batches"]]
         order = {"现在": 0, "提醒": 2}
         for number, item in enumerate(sorted(out["problems"], key=lambda i: order.get(i["when"], 1)), 1):

@@ -206,7 +206,27 @@ class Readback:
         at = [cp._nearest(piece.points, p)[1] for p in (line[0], cp._along(line, 0.5), line[-1])]
         return (max(at) - min(at)) * length >= min(1.0, length / 4)
 
-    def find(self, piece: cp.Piece, aliases: set[int]) -> Match:
+    def proves_forks(self, piece: cp.Piece, route: tuple[int, ...], competing: set[int]) -> bool:
+        """排除仅一端与已证路线共节点、另一端明确分开的竞争边。全程唯一由 find 先判。"""
+        distance = cp.polyline_length(piece.points)
+        snap = min(cp.SNAP_M, distance / 4)
+        selected = set(route)
+        for index in competing - selected:
+            if (curve := self.native(index)) is None:
+                return False
+            road = self.roads[index]
+            shared = [side for side in ("start", "end")
+                      if any(other in selected and self._same_node(index, side, other, end)
+                             for other, end in self.touching[road[side + "Node"]])]
+            if len(shared) != 1:
+                return False
+            tip = curve.points[-1 if shared[0] == "start" else 0]
+            if (min(math.dist(tip, p) for p in (piece.path[0], piece.path[2])) <= snap
+                    or min(cp._nearest(self.native(other).points, tip)[0] for other in route) <= cp.BUILT_OFFSET_M):
+                return False
+        return True
+
+    def find(self, piece: cp.Piece, aliases: set[int], *, competing: set[int] | None = None) -> Match:
         length = cp.polyline_length(piece.points)
         snap = min(cp.SNAP_M, length / 4)
         candidates = set()
@@ -216,7 +236,7 @@ class Readback:
                 if cp._aligned(piece.points, self.lines[i], at, f):
                     candidates.add(i)
         # 只碰到端点的同向续段并未占据这段方案的路幅。
-        candidates = {i for i in candidates if self._overlaps(piece, length, i)}
+        candidates = {i for i in candidates if self._overlaps(piece, length, i)} | (competing or set())
         if not candidates:
             return Match("NO_COMPATIBLE_ROAD")
         compatible = [i for i in sorted(candidates) if self.roads[i].get("partOfBuilding") is not True

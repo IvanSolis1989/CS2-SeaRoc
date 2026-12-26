@@ -1602,9 +1602,9 @@ class _Nearby:
             for j in range(self._cell(z0 - SNAP_M), self._cell(z1 + SNAP_M) + 1):
                 yield i, j
 
-    def close(self, p: Point) -> list[tuple[Any, float, float]]:
+    def close(self, p: Point, select: Callable[[Any], bool] | None = None) -> list[tuple[Any, float, float]]:
         """返回 [(条目, 距离, 最近处的长度比例)]。"""
-        return self._measure(self._buckets.get((self._cell(p[0]), self._cell(p[1])), ()), p, SNAP_M)
+        return self._measure(self._buckets.get((self._cell(p[0]), self._cell(p[1])), ()), p, SNAP_M, select)
 
     def within(self, p: Point, reach: float) -> list[tuple[Any, float, float]]:
         """同 close，但距离上限由调用方给。"""
@@ -1612,11 +1612,12 @@ class _Nearby:
         return self._measure(set().union(*(self._buckets.get((i, j), ()) for i in range(x0, x1 + 1) for j in range(z0, z1 + 1))),
                              p, reach)
 
-    def _measure(self, indexes: Any, p: Point, reach: float) -> list[tuple[Any, float, float]]:
+    def _measure(self, indexes: Any, p: Point, reach: float, select: Callable[[Any], bool] | None = None) -> list[tuple[Any, float, float]]:
         found = []
         for index in sorted(indexes):
             key, points, _, box = self._lines[index]
-            if box[0] - reach < p[0] < box[2] + reach and box[1] - reach < p[1] < box[3] + reach:
+            if (box[0] - reach < p[0] < box[2] + reach and box[1] - reach < p[1] < box[3] + reach
+                    and (select is None or select(key))):
                 gap, fraction = _nearest(points, p)
                 if gap < reach:
                     found.append((key, gap, fraction))
@@ -1626,7 +1627,12 @@ class _Nearby:
         """返回 [(条目, 最近处的长度比例)]。"""
         return [(key, fraction) for key, _, fraction in self.close(p)]
 
-    def crossings(self, points: list[Point]) -> list[tuple[Any, float, float]]:
+    def neighbors(self, points: list[Point]) -> set[Any]:
+        """与这条折线共用索引格的候选，包括相交或端点可能吸附的条目。"""
+        return {self._lines[i][0] for a, b in zip(points, points[1:])
+                for cell in self._cells(a, b) for i in self._buckets.get(cell, ())}
+
+    def crossings(self, points: list[Point], select: Callable[[Any], bool] | None = None) -> list[tuple[Any, float, float]]:
         """与折线平面相交的条目：[(条目, 交点在折线上的长度比例, 在条目上的长度比例)]。"""
         found, walked, total = [], 0.0, polyline_length(points) or 1.0
         for a, b in zip(points, points[1:]):
@@ -1634,6 +1640,8 @@ class _Nearby:
             for index in sorted(set().union(*(self._buckets.get(cell, ()) for cell in self._cells(a, b)))):
                 key, line, marks, around = self._lines[index]
                 if around[2] < box[0] or around[0] > box[2] or around[3] < box[1] or around[1] > box[3]:
+                    continue
+                if select is not None and not select(key):
                     continue
                 for c, d, passed, reached in zip(line, line[1:], marks, marks[1:]):
                     if (max(c[0], d[0]) >= box[0] and min(c[0], d[0]) <= box[2]
@@ -1646,9 +1654,11 @@ class _Nearby:
         return found
 
 
-def _hosts(pieces: list[Piece], nearby: _Nearby, i: int, end: Point, elev: float) -> list[tuple[int, float]]:
+def _hosts(pieces: list[Piece], nearby: _Nearby, i: int, end: Point, elev: float,
+           matches: list[tuple[int, float, float]] | None = None) -> list[tuple[int, float]]:
     """路段 i 的这一端要接到哪些同层道路的中段：[(路段, 在它上面的长度比例)]。"""
-    near = [(j, gap, at) for j, gap, at in nearby.close(end) if abs(pieces[j].elevation(at) - elev) < LEVEL_GAP_M]
+    near = [(j, gap, at) for j, gap, at in (nearby.close(end) if matches is None else matches)
+            if abs(pieces[j].elevation(at) - elev) < LEVEL_GAP_M]
     through = [(j, gap, at) for j, gap, at in near if min(dist(end, e) for e in (pieces[j].path[0], pieces[j].path[2])) >= SNAP_M]
     if not through:
         return []
@@ -3771,10 +3781,65 @@ def _check_covered(pieces: list[Piece], report: _Report) -> None:
                      "请拉开距离，或删掉这一段", [source, *(o for o in others if o != source)], phase, at=[r1(v) for v in p])
 
 
+class _JointContext(tuple):
+    """只在同一份快照和方案的各期之间复用空间索引，保留 joint_base 的四项。"""
+
+    @functools.cached_property
+    def planned(self) -> _Nearby:
+        return _road_index(self[0])
+
+    @functools.cached_property
+    def by_phase(self) -> dict[int, list[int]]:
+        by_phase = defaultdict(list)
+        for i, piece in enumerate(self[0]):
+            if piece.net == "road":
+                by_phase[piece.phase].append(i)
+        return by_phase
+
+    @functools.cached_property
+    def present_lines(self) -> dict[int, list[Point]]:
+        return {k: _road_points(road) for k, road in enumerate(self[1]) if k not in self[3]}
+
+    @functools.cached_property
+    def present(self) -> _Nearby:
+        present = _Nearby()
+        for k, points in self.present_lines.items():
+            present.add(k, points)
+        return present
+
+    @functools.cached_property
+    def claimed_since(self) -> Callable[[int], float]:
+        """被吸附带偏的既有段，也从第一次符合原认路条件的那期开始算自有路。"""
+        pieces, existing, _, _ = self
+        present_lines, planned = self.present_lines, self.planned
+
+        @functools.cache
+        def first(k: int) -> float:
+            points, name = present_lines[k], str(existing[k].get("prefab")).casefold()
+            u = _heading(points, 0.5)
+            at_mid = [(pieces[i].phase, _heading(pieces[i].points, at))
+                      for i, _, at in planned.close(_along(points, 0.5)) if name in pieces[i].prefabs]
+            parallel = min((no for no, v in at_mid if abs(u[0] * v[0] + u[1] * v[1]) >= PARALLEL_COS), default=math.inf)
+            if not at_mid or polyline_length(points) >= 3 * SNAP_M:
+                return parallel
+            # 短段方向可能带偏。两端和中点都已靠近同型路时，沿用原先忽略方向的判定。
+            ends = [min((pieces[i].phase for i, _, _ in planned.close(p) if name in pieces[i].prefabs), default=math.inf)
+                    for p in (points[0], points[-1])]
+            return min(parallel, max(min(no for no, _ in at_mid), *ends))
+
+        return first
+
+
+def joint_context(pieces: list[Piece], existing: list[dict[str, Any]], terrain: dict[str, Any] | None,
+                  twins: dict[int, Piece]) -> tuple[Any, ...]:
+    """用已展开的同一份方案和快照准备多期接合核对。"""
+    return _JointContext((pieces, existing, terrain, twins))
+
+
 def joint_base(plan: dict[str, Any], snapshot: dict[str, Any]) -> tuple[Any, ...]:
-    """road_joints 里各期共用的部分：整张路网、现有道路、地形、现有道路里哪些是方案已修好的。一次编几期时只算一遍。"""
+    """road_joints 里各期共用的部分：整张路网、现有道路、地形、现有道路里哪些是方案已修好的。"""
     pieces, existing, terrain = _expand(plan), _existing_roads(snapshot) or [], _usable_terrain(snapshot)
-    return pieces, existing, terrain, _twins(pieces, _built(pieces, "road", existing, terrain), "road")
+    return joint_context(pieces, existing, terrain, _twins(pieces, _built(pieces, "road", existing, terrain), "road"))
 
 
 def road_joints(plan: dict[str, Any], snapshot: dict[str, Any], phase: int,
@@ -3782,24 +3847,20 @@ def road_joints(plan: dict[str, Any], snapshot: dict[str, Any], phase: int,
     """完工后要到现场核对的地方，只列有本期道路参与的，高差离半层不到 1 m、说不准是同层还是分层的不列。
 
     meet 是方案认定两条路相接、必须共用路口的地方；apart 是一条从另一条上方或下方越过、不能共用路口的地方。other 是对方的
-    路段编号，现有道路为 None。base 是同一份方案和快照的 joint_base。
+    路段编号，现有道路为 None。base 来自同一份方案和快照的 joint_base 或 joint_context。
     """
-    pieces, existing, terrain, twins = base or joint_base(plan, snapshot)
-    planned, present = _Nearby(), _Nearby()
-    for i, piece in enumerate(pieces):
-        if piece.net == "road" and piece.phase <= phase:
-            planned.add(i, piece.points)
-    for k, road in enumerate(existing):
-        points, name = _road_points(road), str(road.get("prefab")).casefold()
-
-        def ours(p: Point, along: bool) -> bool:
-            u = _heading(points, 0.5)
-            return any(name in pieces[i].prefabs and (not along or abs(u[0] * v[0] + u[1] * v[1]) >= PARALLEL_COS)
-                       for i, _, at in planned.close(p) for v in [_heading(pieces[i].points, at)])
-        # 被吸附带偏几米的自有路段 _built 认不出来，也不能当成别人的路。很短的段走向会偏得多，改看两头。
-        short = polyline_length(points) < 3 * SNAP_M and ours(points[0], False) and ours(points[-1], False)
-        if k not in twins and not ours(_along(points, 0.5), not short):
-            present.add(k, points)
+    base = base or joint_base(plan, snapshot)
+    context = base if isinstance(base, _JointContext) else _JointContext(base)
+    pieces, existing, terrain, _ = context
+    phase_roads = context.by_phase.get(phase, ())
+    if not phase_roads:
+        return {"meet": [], "apart": []}
+    planned, present = context.planned, context.present
+    claimed_since = context.claimed_since
+    candidates = set(phase_roads)
+    # 先修道路也可能与本期相交或以端点接入本期道路。保留原扫描次序，才能保留去重时的首个坐标。
+    for i in phase_roads:
+        candidates.update(j for j in planned.neighbors(pieces[i].points) if pieces[j].phase < phase)
     out: dict[str, dict[Any, dict[str, Any]]] = {"meet": {}, "apart": {}}
     near, far = LEVEL_GAP_M - 1.0, LEVEL_GAP_M + 1.0
 
@@ -3812,32 +3873,47 @@ def road_joints(plan: dict[str, Any], snapshot: dict[str, Any], phase: int,
             prefab = prefab if j is None else pieces[j].prefab
             out[kind].setdefault(key, {"op": pieces[i].op_id, "other": other, "prefab": str(prefab), "at": [_r(p[0]), _r(p[1])]})
 
-    for i, piece in enumerate(pieces):
-        if piece.net != "road" or piece.phase > phase:
-            continue
+    def active(j: int) -> bool:
+        return pieces[j].phase <= phase
+
+    def other_road(k: int) -> bool:
+        return phase < claimed_since(k)
+
+    for i in sorted(candidates):
+        piece = pieces[i]
+        current = piece.phase == phase
+
+        def pair(j: int) -> bool:
+            return j > i and (active(j) if current else pieces[j].phase == phase)
+
         for side, end, elev in ((0.0, piece.path[0], piece.e1), (1.0, piece.path[2], piece.e2)):
-            for j, _, at in planned.close(end):
-                if j > i and abs(pieces[j].elevation(at) - elev) < LEVEL_GAP_M and min(dist(end, e) for e in (pieces[j].path[0], pieces[j].path[2])) < SNAP_M:
+            matches = planned.close(end, active)
+            for j, _, at in matches:
+                if pair(j) and abs(pieces[j].elevation(at) - elev) < LEVEL_GAP_M and min(dist(end, e) for e in (pieces[j].path[0], pieces[j].path[2])) < SNAP_M:
                     note("meet", i, j, None, end)
-            for j, _ in _hosts(pieces, planned, i, end, elev):
-                note("meet", i, j, None, end)
-            for k, _, at in sorted(present.close(end), key=lambda item: item[1])[:1]:
-                if _apart(terrain, existing[k], at, end, piece, side)[0] < near:
-                    note("meet", i, None, existing[k].get("prefab"), end)
-        for j, mine, theirs in planned.crossings(piece.points):
+            if current or any(pieces[j].phase == phase for j, _, _ in matches):
+                for j, _ in _hosts(pieces, planned, i, end, elev, matches):
+                    if current or pieces[j].phase == phase:
+                        note("meet", i, j, None, end)
+            if current:
+                for k, _, at in sorted(present.close(end, other_road), key=lambda item: item[1])[:1]:
+                    if _apart(terrain, existing[k], at, end, piece, side)[0] < near:
+                        note("meet", i, None, existing[k].get("prefab"), end)
+        for j, mine, theirs in planned.crossings(piece.points, pair):
             p = _along(piece.points, mine)
-            if j <= i or min(dist(p, e) for q in (piece, pieces[j]) for e in (q.path[0], q.path[2])) < SNAP_M and pieces[j].base == piece.base:
+            if min(dist(p, e) for q in (piece, pieces[j]) for e in (q.path[0], q.path[2])) < SNAP_M and pieces[j].base == piece.base:
                 continue
             told, real = abs(pieces[j].elevation(theirs) - piece.elevation(mine)), abs(_rise(terrain, piece, mine, pieces[j], theirs, p))
             if max(told, real) < near:
                 note("meet", i, j, None, p)
             elif min(told, real) >= far:
                 note("apart", i, j, None, p)
-        for k, mine, theirs in present.crossings(piece.points):
-            p = _along(piece.points, mine)
-            gap, limit = _apart(terrain, existing[k], theirs, p, piece, mine)
-            if gap < near or gap >= max(limit, far):
-                note("meet" if gap < near else "apart", i, None, existing[k].get("prefab"), p)
+        if current:
+            for k, mine, theirs in present.crossings(piece.points, other_road):
+                p = _along(piece.points, mine)
+                gap, limit = _apart(terrain, existing[k], theirs, p, piece, mine)
+                if gap < near or gap >= max(limit, far):
+                    note("meet" if gap < near else "apart", i, None, existing[k].get("prefab"), p)
     return {kind: list(items.values()) for kind, items in out.items()}
 
 

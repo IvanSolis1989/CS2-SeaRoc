@@ -140,6 +140,101 @@ class RoadReadbackTests(unittest.TestCase):
         self.shot["coverage"]["session_end"]["loadGeneration"] = 1
         self.assertEqual(self.checked(op)[0], {})
 
+    def fork(self, *, incoming=False, split=False):
+        name = "Highway Oneway - 1 lane"
+        self.plan["prefabs"][name] = self.plan["prefabs"]["Small Road"]
+        self.plan["links"][1]["prefab"] = name
+        a, b = self.points[1:3]
+        middle = (-500, 200)
+        self.roads[2:3] = ([self.native(3, a, middle, (3, 8), prefab=name), self.native(10, middle, b, (8, 4), prefab=name)]
+                           if split else [self.native(3, a, b, (3, 4), prefab=name)])
+        if incoming:
+            branch = self.native(9, (b[0] - 35, b[1] + 5), b, (9, 4), prefab=name)
+        elif split:
+            branch = self.native(9, middle, (middle[0] + 35, middle[1] + 5), (8, 9), prefab=name)
+        else:
+            branch = self.native(9, a, (a[0] + 35, a[1] + 5), (3, 9), prefab=name)
+        self.roads.append(branch)
+        return branch
+
+    def test_short_oneway_fork_is_not_a_second_path_for_its_whole_planned_road(self):
+        self.fork()
+        blocked, row = self.checked("L2#1")
+        self.assertEqual(blocked, {})
+        self.assertEqual((row["status"], row["reason"]), ("BUILT", "FORK_PATH_VERIFIED"))
+        self.assertEqual(row["road_refs"], [{"index": 3, "version": 1}])
+
+    def test_long_curved_fork_does_not_adopt_the_other_exit(self):
+        branch = self.fork()
+        a, b = self.points[1:3]
+        tip = (b[0] - 15, b[1] + 18)
+        branch.update(self.native(9, a, tip, (3, 9), prefab=branch["prefab"]))
+        branch["controls"][2] = branch["controls"][5] = a[1]
+        blocked, row = self.checked("L2#1")
+        self.assertEqual(blocked, {})
+        self.assertEqual(row["reason"], "FORK_PATH_VERIFIED")
+        self.assertEqual(row["road_refs"], [{"index": 3, "version": 1}])
+
+    def test_fork_readback_needs_a_current_approved_plan_and_the_planned_connection(self):
+        self.fork()
+        blocked, row = self.checked("L2#1", approval=False)
+        self.assertIn("L2#1", blocked[1].reason)
+        self.assertEqual(row["status"], "UNKNOWN")
+        self.plan["links"][2]["phase"] = 1
+        self.roads[3]["startNode"] = 99
+        blocked, row = self.checked("L2#1")
+        self.assertIn("L2#1", blocked[1].reason)
+        self.assertEqual(row["reason"], "JOINT_CHECK_FAILED")
+
+    def test_oneway_merge_can_only_prove_the_real_inbound_road(self):
+        self.fork(incoming=True)
+        blocked, row = self.checked("L2#1")
+        self.assertEqual(blocked, {})
+        self.assertEqual(row["reason"], "FORK_PATH_VERIFIED")
+        self.assertEqual(row["road_refs"], [{"index": 3, "version": 1}])
+
+    def test_a_fork_cannot_displace_a_native_road_split_into_two_connected_edges(self):
+        self.fork(split=True)
+        blocked, row = self.checked("L2#1")
+        self.assertEqual(blocked, {})
+        self.assertEqual(row["reason"], "FORK_PATH_VERIFIED")
+        self.assertEqual(row["road_refs"], [{"index": 3, "version": 1}, {"index": 10, "version": 1}])
+        self.roads[3]["startNode"] = 99
+        blocked, row = self.checked("L2#1")
+        self.assertIn("L2#1", blocked[1].reason)
+        self.assertEqual(row["status"], "UNKNOWN")
+
+    def test_cannot_discard_a_fork_with_unreadable_curve_or_mismatched_level_at_its_shared_node(self):
+        branch = self.fork()
+        controls = branch.pop("controls")
+        blocked, row = self.checked("L2#1")
+        self.assertIn("L2#1", blocked[1].reason)
+        self.assertEqual(row["reason"], "AMBIGUOUS_CURRENT_PATH")
+        branch["controls"] = controls
+        branch["start"]["y"] += 2
+        blocked, row = self.checked("L2#1")
+        self.assertIn("L2#1", blocked[1].reason)
+        self.assertEqual(row["reason"], "AMBIGUOUS_CURRENT_PATH")
+
+    def test_a_branch_with_an_unverified_end_inside_the_planned_snap_reach_remains_ambiguous(self):
+        branch = self.fork()
+        a, b = self.points[1:3]
+        branch.update(self.native(9, a, (b[0], b[1] + 5), (3, 9), prefab=branch["prefab"]))
+        blocked, row = self.checked("L2#1")
+        self.assertIn("L2#1", blocked[1].reason)
+        self.assertEqual(row["reason"], "AMBIGUOUS_CURRENT_PATH")
+
+    def test_full_length_alternative_at_the_same_nodes_or_disjoint_parallel_does_not_clear(self):
+        branch = self.fork()
+        a, b = self.points[1:3]
+        for endpoints, nodes in (((a, b), (3, 4)), (((a[0], a[1] + 2), (b[0], b[1] + 2)), (90, 91))):
+            with self.subTest(nodes=nodes):
+                branch.update(self.native(9, *endpoints, nodes, prefab=branch["prefab"]))
+                blocked, row = self.checked("L2#1")
+                self.assertIn("L2#1", blocked[1].reason)
+                self.assertEqual(row["reason"], "AMBIGUOUS_CURRENT_PATH")
+                self.assertEqual({ref["index"] for ref in row["candidate_refs"]}, {3, 9})
+
     def test_two_overlapping_roads_in_one_current_component_do_not_pass_the_legacy_match(self):
         self.roads.append(self.native(8, *self.points[1:3], (3, 4)))
         blocked, row = self.checked("L2#1")
