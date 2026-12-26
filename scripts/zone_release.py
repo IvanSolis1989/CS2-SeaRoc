@@ -1908,7 +1908,7 @@ class ZoneRelease(bc.Campaign):
         cells = cells or self.saved_cells(snapshot)
         if cells is None:
             self.note("提醒", "CELLS_UNREAD", "没读到全城分区格：哪些框已划好、哪些划不出格没查", fix="持锁联机再跑一次 check", who="施工员")
-        self.check_roads(snapshot)
+        road_evidence = self.check_roads(snapshot)
         self.bridge = _SnapshotBridge(snapshot)
         try:
             if not self.seen:
@@ -1923,7 +1923,7 @@ class ZoneRelease(bc.Campaign):
             self.note("现在", halt.code, f"快照不全，后面的没查完：{_reason_text(halt.reason)}", fix="重新采集", who="主控")
         finally:
             self.bridge = bridge
-        return self.report(snapshot)
+        return self.report(snapshot, road_evidence)
 
     def note(self, when: str, code: str, what: str, *, ops: Any = (), fix: str = "", who: str = "") -> None:
         ops = list(ops)
@@ -2189,17 +2189,21 @@ class ZoneRelease(bc.Campaign):
         else:
             self.note("提醒", "JOBLESS", "失业率和空缺岗位：不知道（读不到）。发送前失业率还读不到，run 会扣下住宅，只放工业商业", fix="看就业面板", who="主控")
 
-    def check_roads(self, snapshot: dict[str, Any]) -> None:
+    def check_roads(self, snapshot: dict[str, Any]) -> list[dict[str, Any]] | None:
         """只按快照核对未划分区的道路骨架，不依赖交通或人口读数。"""
         pending: dict[int, list[str]] = defaultdict(list)
         for _, steps in self.batches:
             for step in self.left_in(steps):
                 pending[self.phase_no[step["op_id"]]].append(step["op_id"])
+        if not pending:
+            return None
+        evidence: list[dict[str, Any]] = []
         checked = pe.check_zoning_roads(self.plan, snapshot, pending, approval=self.approval,
-                                        order_folder=self.orders, revision_floor=self.floor())
+                                        order_folder=self.orders, revision_floor=self.floor(), road_evidence=evidence)
         for phase, halt in checked.items():
             self.note("现在", halt.code, halt.reason, ops=pending[phase], fix=FRAME_HELP[halt.code],
                       who="snapshot-analyst" if halt.code == "ROAD_READBACK_INCOMPLETE" else "施工员")
+        return evidence
 
     def check_program(self, snapshot: dict[str, Any]) -> None:
         """工单、存档和桥。"""
@@ -2221,7 +2225,7 @@ class ZoneRelease(bc.Campaign):
         version = city_facts.versions(snapshot)
         self.note("提醒", "VERSION", f"游戏 {version[0]}、桥 {version[1]}" if version else "桥版本：不知道", fix="不用处理", who="-")
 
-    def report(self, snapshot: dict[str, Any] | None) -> dict[str, Any]:
+    def report(self, snapshot: dict[str, Any] | None, road_evidence: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         current = [item for item in self.found if item["when"] == "现在"]
         blocked = {op for item in current for op in item["ops"]}
         globally_blocked = any(not item["ops"] for item in current)
@@ -2232,6 +2236,9 @@ class ZoneRelease(bc.Campaign):
                             "can_send": len(left := [s for s in self.left_in(steps) if s["op_id"] not in blocked] if self.state and not globally_blocked else []),
                             "can_send_ha": _ha(left)}
                            for no, steps in self.batches]}
+        if road_evidence is not None:
+            counts = Counter(item["status"] for item in road_evidence)
+            out["road_readback"] = {"counts": {k: counts[k] for k in ("BUILT", "MISSING", "UNKNOWN")}, "segments": road_evidence}
         dump_json(out, str(self.home / "check.json"))
         return out
 
@@ -2240,13 +2247,22 @@ class ZoneRelease(bc.Campaign):
         lines = [f"开工前检查：{self.zones_path.name}，快照 r{out['revision']}，游戏 {out['game_time']}（{self.mode or '模式未读到'}）。现在就挡的 {len(now)} 条，一次列全"]
         if out["snapshot_id"]:
             lines.append(f"snapshot_id {out['snapshot_id']}")
+        if readback := out.get("road_readback"):
+            counts, segments = readback["counts"], readback["segments"]
+            if segments:
+                lines.append(f"快照道路核对已证 {counts['BUILT']} 段、缺失 {counts['MISSING']} 段、未证 {counts['UNKNOWN']} 段")
+                proven = [row for row in segments if row["status"] == "BUILT" and row["reason"] != "MATCHED"]
+                if proven:
+                    examples = "、".join(f"第 {row['phase']} 期 {row['op_id']}（{row['reason']}）" for row in proven[:4])
+                    lines.append(f"换型、复接等已证 {len(proven)} 段，包括 {examples}{'…' if len(proven) > 4 else ''}")
         lines += [f"第 {b['no']} 批：{b['frames']} 框 {b['ha']:g} ha（{b['kinds']}），能放 {b['can_send']} 框 {b['can_send_ha']:g} ha" for b in out["batches"]]
         order = {"现在": 0, "提醒": 2}
         for number, item in enumerate(sorted(out["problems"], key=lambda i: order.get(i["when"], 1)), 1):
             size = f"（{item['frames']} 框 {item['ha']:g} ha）" if item["frames"] else ""
             tail = f"。改法：{item['fix']}；谁定：{item['who']}" if item["who"] != "-" else ""
             lines.append(f"{number}. [{item['when']}] {item['code']}{size} {item['what'] if len(item['what']) <= 420 else item['what'][:419] + '…'}{tail}")
-        lines.append(f"明细（含全部框号）：{self.home / 'check.json'}")
+        detail = "全部框号和道路结果" if "road_readback" in out else "全部框号"
+        lines.append(f"明细（含{detail}）：{self.home / 'check.json'}")
         lines.append(f"下一步：{'先解掉 [现在] 的几条，再' if now else ''}跑 {self.again}")
         return lines
 

@@ -134,6 +134,7 @@ import rework_run  # noqa: E402
 import sim_hold  # noqa: E402
 import source_contract as sc  # noqa: E402
 import work_order_lock  # noqa: E402
+import zoning_road_readback  # noqa: E402
 from _common import dist, dump_json, identity_of, load_json, now_iso  # noqa: E402
 from gap_fill import LIFELINES  # noqa: E402
 from zoning_grid import Grid  # noqa: E402
@@ -956,15 +957,44 @@ def _zoning_road_changes(plan: dict[str, Any], approval: Any, roads: list[dict[s
     return incomplete, finished
 
 
-def _zoning_road_covered(no: int, step: dict[str, Any], roads: list[dict[str, Any]]) -> bool:
-    """路段沿同一个实地连通分量覆盖方案，不能用浮在同处的零散路拼出一条。"""
+def _zoning_covering_roads(no: int, step: dict[str, Any], roads: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """只返回实际覆盖整段的连通分量，附近不连通的候选不能拼在一起。"""
     groups = city_plan._Groups()
     for road in roads:
         groups.join(road["startNode"], road["endNode"])
-    lines: dict[Any, list[list[city_plan.Point]]] = defaultdict(list)
+    components: dict[Any, list[dict[str, Any]]] = defaultdict(list)
     for road in roads:
-        lines[groups.find(road["startNode"])].append(city_plan._road_points(road))
-    return any(not _missing_roads([(no, step)], component) for component in lines.values())
+        components[groups.find(road["startNode"])].append(road)
+    return [component for component in components.values()
+            if not _missing_roads([(no, step)], map(city_plan._road_points, component))]
+
+
+def _zoning_road_covered(no: int, step: dict[str, Any], roads: list[dict[str, Any]]) -> bool:
+    return bool(_zoning_covering_roads(no, step, roads))
+
+
+def _zoning_capture_state(snapshot: dict[str, Any], frame: Any) -> tuple[bool, bool]:
+    """已知采集冲突拦全部证法。新的拓扑证明还要求已提供的采集身份足以验证。"""
+    coverage = snapshot.get("coverage") or {}
+    if not isinstance(coverage, dict):
+        return False, False
+    clocks = [coverage[key] for key in ("start_frame", "end_frame") if key in coverage]
+    known_clocks = {clock for clock in [frame, *clocks] if type(clock) is int}
+    if len(known_clocks) > 1:
+        return True, False
+    if isinstance(problems := coverage.get("problems"), list) and any(
+            isinstance(problem, str) and any(reason in problem for reason in (
+                "采集期间城市被改动", "采集中途换了城市", "采集期间模拟在推进", "无法复核采集期间是否施工"))
+            for problem in problems):
+        return True, False
+    session_keys = ("session_start", "session_end")
+    if not any(key in coverage for key in session_keys):
+        return False, all(type(clock) is int and clock == frame for clock in clocks)
+    before, after = [coverage.get(key) for key in session_keys]
+    verified, changes = sc.compare_capture_sessions(before, after)
+    state = (snapshot.get("state") or {}).get("session")
+    conflict = changes or sc.compare_capture_sessions(before, state)[1] or sc.compare_capture_sessions(after, state)[1]
+    return bool(conflict), verified and not conflict and all(type(clock) is int and clock == frame for clock in clocks)
 
 
 def _zoning_road_removed(piece: city_plan.Piece, expect: dict[str, Any], terrain: dict[str, Any]) -> list[city_plan.Point]:
@@ -987,24 +1017,55 @@ def _interchange_end_state(ends: Iterable[Any], nodes: Iterable[city_plan.Point]
 
 
 def check_zoning_roads(plan: dict[str, Any], snapshot: dict[str, Any], phases: Iterable[int], *, approval: Any = None,
-                       order_folder: Path | None = None, revision_floor: int = 0) -> dict[int, Halt]:
-    """按清单划区前核对快照里的道路骨架，返回不能划的所选分期。只检查到所选期为止。"""
+                       order_folder: Path | None = None, revision_floor: int = 0,
+                       road_evidence: list[dict[str, Any]] | None = None) -> dict[int, Halt]:
+    """按清单划区前核对到所选期为止的骨架，可另收逐操作的现状证据。"""
     wanted = sorted(set(phases))
     if not wanted:
         return {}
     last = wanted[-1]
     pieces = [p for p in _layout(plan)[0] if p.net == "road" and p.phase <= last]
-    roads, terrain = city_plan._existing_roads(snapshot), city_plan._usable_terrain(snapshot)
     graph = snapshot.get("road_graph") or {}
-    if roads is None or (graph.get("roadsMatched") or 0) > len(graph["roads"]) or (pieces and terrain is None):
-        return {no: Halt("ROAD_READBACK_INCOMPLETE", "快照道路或地形数据不全，无法复核骨架，重新采集再放地") for no in wanted}
-    if any(not all(end in road and node in road and city_plan._is_num(road[end].get("y"))
-                   for end, node in (("start", "startNode"), ("end", "endNode"))) or "road" not in road for road in roads):
-        return {no: Halt("ROAD_READBACK_INCOMPLETE", "快照缺道路实体、节点或高程，重新采集再放地") for no in wanted}
+    terrain = city_plan._usable_terrain(snapshot)
+
+    def incomplete(code: str, reason: str) -> dict[int, Halt]:
+        if road_evidence is not None:
+            road_evidence.extend({"phase": p.phase, "op_id": p.op_id, "status": "UNKNOWN", "reason": code, "road_refs": []}
+                                 for p in pieces)
+        return {no: Halt("ROAD_READBACK_INCOMPLETE", reason) for no in wanted}
+
+    coverage = snapshot.get("coverage")
+    scopes = [coverage[key] for key in ("scope", "coverage_scope") if key in coverage] if isinstance(coverage, dict) else []
+    if "coverage_scope" in snapshot:
+        scopes.append(snapshot["coverage_scope"])
+    if ((isinstance(graph, dict) and graph.get("area") is not None)
+            or any(not isinstance(scope, str) or scope.strip().casefold() != "full" for scope in scopes)):
+        return incomplete("ROAD_GRAPH_PARTIAL_SCOPE", "快照声明只覆盖局部或样本，须用全城路网复核骨架再放地")
+
+    raw_roads = graph.get("roads") if isinstance(graph, dict) else None
+    matched = graph.get("roadsMatched") if isinstance(graph, dict) else None
+    if (not isinstance(raw_roads, list) or matched is not None and (type(matched) is not int or not 0 <= matched <= len(raw_roads))
+            or graph.get("complete") is False or graph.get("stalenessWarning") or (pieces and terrain is None)):
+        return incomplete("ROAD_GRAPH_INCOMPLETE", "快照道路或地形数据不全，无法复核骨架，重新采集再放地")
+
+    def fields(road: Any) -> bool:
+        return (isinstance(road, dict) and isinstance(road.get("road"), dict) and type(road["road"].get("index")) is int
+                and isinstance(road.get("prefab"), str)
+                and all(type(road.get(end + "Node")) is int and isinstance(road.get(end), dict)
+                        and all(city_plan._is_num(road[end].get(axis)) for axis in ("x", "y", "z")) for end in ("start", "end")))
+
+    if any(not fields(road) for road in raw_roads):
+        return incomplete("ROAD_FIELDS_UNAVAILABLE", "快照缺道路实体、节点或高程，重新采集再放地")
+    if len({road["road"]["index"] for road in raw_roads}) != len(raw_roads):
+        return incomplete("ROAD_ENTITY_CONFLICT", "快照中同一道路编号出现多次，重新采集再放地")
+    roads = city_plan._existing_roads(snapshot) or []
 
     who = identity_of(snapshot)
     frame = ((snapshot.get("state") or {}).get("simulation") or {}).get("frameIndex")
     revision = int(who["revision"]) if (who["revision"] or "").isdecimal() else 0
+    changed_during_capture, session_verified = _zoning_capture_state(snapshot, frame)
+    if changed_during_capture:
+        return incomplete("CAPTURE_IDENTITY_UNVERIFIED", "快照记录采集期间发生施工、换帧或换档，重新采集再放地")
 
     @functools.cache
     def read_order(no: int) -> dict[str, Any]:
@@ -1025,6 +1086,34 @@ def check_zoning_roads(plan: dict[str, Any], snapshot: dict[str, Any], phases: I
     completed: dict[int, list[dict[str, Any]]] = defaultdict(list)
     phase_read: dict[int, set[int]] = defaultdict(set)
     torn: dict[int, list[list[city_plan.Point]]] = defaultdict(list)
+    strict_ops: dict[int, dict[int, set[str]]] = defaultdict(lambda: defaultdict(set))
+    evidence: dict[tuple[int, str], dict[str, Any]] = {}
+
+    @functools.cache
+    def approved(no: int) -> bool:
+        return not city_plan.check_approval(plan, approval, no)
+
+    @functools.cache
+    def current_roads() -> zoning_road_readback.Readback:
+        return zoning_road_readback.Readback(pieces, roads, terrain, approved)
+
+    def note(no: int, op: str, status: str, reason: str, actual: Iterable[dict[str, Any]] = (),
+             candidates: Iterable[dict[str, Any]] = ()) -> None:
+        if road_evidence is None:
+            return
+
+        def refs(rows: Iterable[dict[str, Any]]) -> list[dict[str, int]]:
+            observed = {ref for row in rows if (ref := zoning_road_readback.road_ref(row))}
+            return [{"index": i, "version": v} for i, v in sorted(observed)]
+
+        one = {"phase": no, "op_id": op, "status": status, "reason": reason, "road_refs": refs(actual)}
+        if possible := refs(candidates):
+            one["candidate_refs"] = possible
+        evidence[no, op] = one
+
+    same_capture = (matched == len(raw_roads)
+                    and type(frame) is int and frame >= 0 and who["save_id"] and who["synthetic"] is not None
+                    and revision >= max(1, revision_floor) and session_verified)
     for i, piece in enumerate(pieces):
         no, path = piece.phase, piece.points
         step = {**city_plan._net_step(piece), "work": "road", "result": {}}
@@ -1054,22 +1143,58 @@ def check_zoning_roads(plan: dict[str, Any], snapshot: dict[str, Any], phases: I
                 alt.add(live["prefab"])
                 twins[road_index[live["road"]["index"]]] = piece
             here.append(live)
-        if _zoning_road_covered(no, step, here):
+        op = step["op_id"]
+        here = list({r["road"]["index"]: r for r in here}.values())
+        # 浅弯可能被一根弦线蒙混通过。只有完整实测曲线才可证明方案弯段。
+        coverage_roads = [r for r in here if piece.path[1] is None or sc.road_curve_points(r) is not None]
+        components = _zoning_covering_roads(no, step, coverage_roads)
+        if len(components) > 1 or components and zoning_road_readback.legacy_overlap(piece, components[0]):
+            missing[no].append(op)
+            note(no, op, "UNKNOWN", "AMBIGUOUS_CURRENT_PATH", candidates=(r for component in components for r in component))
+            continue
+        if components:
+            covering = components[0]
             if alt:
                 step["expect"]["alt"] = sorted(alt.union(step["expect"].get("alt", ())))
             completed[no].append(step)
-            phase_read[no].update(r["road"]["index"] for r in here)
+            phase_read[no].update(r["road"]["index"] for r in covering)
+            note(no, op, "BUILT", "APPROVED_REPLACEMENT" if any(r["prefab"] in alt for r in covering) else "MATCHED", covering)
             continue
+        match = None
+        if same_capture and approved(no):
+            eligible_aliases = {road_index[alias["road"]["index"]] for changed_at, alias in aliases
+                                if changed_at > no and alias["prefab"].casefold() in piece.prefabs}
+            match = current_roads().find(piece, eligible_aliases)
+            route = [roads[k] for k in match.roads]
+            if route and _zoning_road_covered(no, step, route):
+                extra = {r["prefab"] for r in route if r["prefab"].casefold() not in piece.prefabs}
+                if extra:
+                    step["expect"]["alt"] = sorted(extra.union(step["expect"].get("alt", ())))
+                for k in match.roads:
+                    index = roads[k]["road"]["index"]
+                    strict_ops[no][index].add(op)
+                    phase_read[no].add(index)
+                    twins.setdefault(k, piece)
+                completed[no].append(step)
+                note(no, op, "BUILT", match.reason, route)
+                continue
         pulled = [points for changed_at, expect, _ in changes if changed_at > no and expect["kind"] == "roadwork_demolish"
                   if (points := _zoning_road_removed(piece, expect, terrain))]
-        if pulled and not _missing_roads([(no, step)], [*pulled, *map(city_plan._road_points, here)]):
+        if pulled and not _missing_roads([(no, step)], [*pulled, *map(city_plan._road_points, coverage_roads)]):
             torn[no].extend(pulled)
+            note(no, op, "BUILT", "APPROVED_DEMOLITION", coverage_roads)
         elif piece.path[1] is not None and any(
                 all(min(dist(p, _xz(road[end])) for end in ("start", "end")) <= city_plan.SNAP_M for p in (path[0], path[-1]))
                 for prefab in piece.prefabs for road in curve_unread[prefab]):
-            uncertain[no].append(step["op_id"])
+            uncertain[no].append(op)
+            note(no, op, "UNKNOWN", "GEOMETRY_UNAVAILABLE",
+                 candidates=(roads[k] for k in match.candidates) if match else here)
         else:
-            missing[no].append(step["op_id"])
+            missing[no].append(op)
+            reason = ("CAPTURE_IDENTITY_UNVERIFIED" if not same_capture else "ORIGINAL_APPROVAL_UNVERIFIED" if not approved(no)
+                      else match.reason if match and not match.roads else "NO_VERIFIED_CONTINUOUS_PATH")
+            note(no, op, "MISSING" if reason == "NO_COMPATIBLE_ROAD" else "UNKNOWN", reason,
+                 candidates=(roads[k] for k in match.candidates) if match else here)
 
     nodes = {j["node"]["index"]: j for j in graph.get("junctions") or [] if "node" in j}
     touching: dict[Any, list[int]] = defaultdict(list)
@@ -1109,14 +1234,24 @@ def check_zoning_roads(plan: dict[str, Any], snapshot: dict[str, Any], phases: I
     for node, indexes in touching.items():
         around[short.find(node)].update(indexes)
     base = pieces, roads, terrain, twins
+    joint_paths = {p.op_id: p.points for p in pieces} if strict_ops else {}
     for no, steps in completed.items():
         if missing[no] or uncertain[no]:
-            continue
+            # 既有快路径仍沿用原先整期齐备后才查接点的规则。补证路线若能查先查，缺的接合也不能标已证。
+            if not strict_ops[no]:
+                continue
         order = {"steps": steps, "joints": city_plan.road_joints(plan, snapshot, no, base)}
         near = set().union(*(around[short.find(seen[k][end])] for k in phase_read[no] for end in ("startNode", "endNode")))
-        wrong = _wrong_joints(order, {s["op_id"] for s in steps}, {k: seen[k] for k in near}, nodes, torn=torn[no])
-        missing[no].extend(dict.fromkeys([*wrong["islands"], *(item["op"] for kind in ("unmet", "crossed") for item in wrong[kind])]))
+        wrong = _wrong_joints(order, {s["op_id"] for s in steps}, {k: seen[k] for k in near}, nodes, torn=torn[no],
+                              road_ops=strict_ops[no], joint_paths=joint_paths)
+        failed = list(dict.fromkeys([*wrong["islands"], *(item["op"] for kind in ("unmet", "crossed") for item in wrong[kind])]))
+        missing[no].extend(failed)
+        for op in failed:
+            if row := evidence.get((no, op)):
+                row.update(status="UNKNOWN", reason="JOINT_CHECK_FAILED", candidate_refs=row["road_refs"], road_refs=[])
 
+    if road_evidence is not None:
+        road_evidence.extend(evidence.values())
     blocked = {}
     for no in wanted:
         details = [f"第 {phase} 期 {len(ops)} 段（{'、'.join(ops[:5])}）" for phase, ops in sorted(missing.items()) if phase <= no and ops]
@@ -5688,7 +5823,9 @@ def _functions(site: _Site, order: dict[str, Any], built: set[str]) -> dict[str,
 
 
 def _wrong_joints(order: dict[str, Any], built: set[str], seen: dict[int, dict[str, Any]], nodes: dict[int, dict[str, Any]],
-                  blind: Iterable[str] = (), torn: Iterable[list[city_plan.Point]] = ()) -> dict[str, list[Any]]:
+                  blind: Iterable[str] = (), torn: Iterable[list[city_plan.Point]] = (),
+                  road_ops: dict[int, set[str]] | None = None,
+                  joint_paths: dict[str, list[city_plan.Point]] | None = None) -> dict[str, list[Any]]:
     """按路网节点逐处核对接合，各项含义见 verify。
 
     逐个端点核对只看得出附近有路口，看不出接的是谁；上下层认错时，几条新路会自成一片，或与越过的路接到一起。
@@ -5696,6 +5833,7 @@ def _wrong_joints(order: dict[str, Any], built: set[str], seen: dict[int, dict[s
     steps = [step for step in order["steps"] if step["op_id"] in built and _is_road(step)]
     lines = _Lines(city_plan._polyline(_path(step, step["result"].get("ends"))) for step in steps)
     hubs = _hubs(order)
+    step_index = {step["op_id"]: i for i, step in enumerate(steps)} if road_ops else {}
     groups, own = city_plan._Groups(), {}  # own：本期修出来的现场路段 → 它属于哪几步，立交自带的为空
     meeting: dict[int, list[tuple[set[str], str]]] = defaultdict(list)  # 路口 → 接在上面的各路段
     for index, road in seen.items():
@@ -5704,13 +5842,15 @@ def _wrong_joints(order: dict[str, Any], built: set[str], seen: dict[int, dict[s
         near = [{steps[i]["op_id"] for i, gap, _ in lines.index.close(city_plan._along(points, at)) if gap <= MID_TOLERANCE_M
                  and str(road.get("prefab")).casefold() in {name.casefold() for name in (
                      steps[i]["expect"]["prefab"], *steps[i]["expect"].get("alt", []))}} for at in (0.25, 0.5, 0.75, inner, 1 - inner)]
-        ops = near[1] if all(near[:3]) else set()
+        mapped = road_ops.get(index, set()) if road_ops else set()
+        ops = (near[1] if all(near[:3]) else set()) | mapped
         if ops or any(dist(_middle(points), at) <= reach and not under.runs_along(points) for at, reach, under in hubs):
             own[index] = ops
             groups.join(road["startNode"], road["endNode"])
-        for end, at_end in (("startNode", near[3]), ("endNode", near[4])):
-            # 游戏把同名共线的几段合成一段时，端头那一截可能属于另一步。
-            meeting[road[end]].append((ops | at_end if ops else ops, str(road.get("prefab"))))
+        for end, at_end, p in (("startNode", near[3], points[0]), ("endNode", near[4], points[-1])):
+            # 合段证据只在现场实体端头确实靠近方案该步时，才能拿它证路口接合。
+            mapped_at_end = {op for op in mapped if city_plan._nearest(lines.lines[step_index[op]], p)[0] <= city_plan.SNAP_M}
+            meeting[road[end]].append(((ops - mapped) | at_end | mapped_at_end if ops else ops, str(road.get("prefab"))))
     # 路口上接的路比本期的多，就是接到了别的路；回读里没有这个路口时不下结论。
     ends: dict[int, int] = defaultdict(int)
     for index in own:
@@ -5739,13 +5879,30 @@ def _wrong_joints(order: dict[str, Any], built: set[str], seen: dict[int, dict[s
         return False
 
     paths = {step["op_id"]: _polyline_of(step) for step in steps}
+    proved: dict[str, set[int]] = defaultdict(set)
+    for index, ops in (road_ops or {}).items():
+        for op in ops:
+            proved[op].add(index)
 
     def through(spot: dict[str, Any]) -> bool:
         """接点上没有路口，但有一整段路从本段穿到对方那条。"""
-        at, mine, theirs = tuple(spot["at"]), paths[spot["op"]], paths.get(spot["other"])
+        op, other = spot["op"], spot["other"]
+        at, mine, theirs = tuple(spot["at"]), paths[op], paths.get(other)
         same = [road for road in seen.values() if str(road.get("prefab")).casefold() == spot["prefab"].casefold()]
+        if op in proved or other in proved:
+            # 有本轮实体证据时只查已证路线。它可以是批准换型后的实体，不能用别处同名道路代替。
+            indexes = proved[op] & proved[other] if op in proved and other in proved else proved[op] | proved[other]
+            route = [seen[index] for index in indexes]
+            if not route:
+                return False
+            if theirs is None and joint_paths:
+                theirs = joint_paths.get(other)
+            names = {road["prefab"].casefold() for road in route}
+            same = [road for road in seen.values() if road["prefab"].casefold() in names or road in same]
+        else:
+            route = same
         return not _loose_end_near(at, nodes.values(), same) and any(
-            _beyond(road, at, mine) if theirs is None else _leads_to(road, at, mine, theirs) for road in same)
+            _beyond(road, at, mine) if theirs is None else _leads_to(road, at, mine, theirs) for road in route)
 
     close = city_plan._Groups()  # 只隔一小截路的路口算一处
     for road in seen.values():

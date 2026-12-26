@@ -34,6 +34,234 @@ class RoadReadbackTests(unittest.TestCase):
     def check(self, *phases, **options):
         return pe.check_zoning_roads(self.plan, self.shot, phases, **options)
 
+    @staticmethod
+    def native(index, a, b, nodes, prefab="Small Road", height=100):
+        controls = [((3 - t) * a[0] + t * b[0]) / 3 for t in (1, 2)]
+        cross = [((3 - t) * a[1] + t * b[1]) / 3 for t in (1, 2)]
+        return _old_road(index, prefab, a, b, nodes, controls=[controls[0], height, cross[0], controls[1], height, cross[1]],
+                         start={"x": a[0], "y": height, "z": a[1]}, end={"x": b[0], "y": height, "z": b[1]})
+
+    def checked(self, op, approval=True, phases=(1,), approved_phases=(1, 2), **options):
+        self.graph["roadsMatched"] = len(self.roads)
+        self.shot["state"]["simulation"] = {"frameIndex": 100}
+        evidence = []
+        approval = city_plan.approve(self.plan, list(approved_phases), "市长", "批准路线") if approval else None
+        blocked = self.check(*phases, approval=approval, road_evidence=evidence, **options)
+        return blocked, next(item for item in evidence if item["op_id"] == op)
+
+    def merged_line(self, **kwargs):
+        points = [(-600, 0), (-600, 70), (-600, 140), (-600, 300)]
+        for node, (x, z) in zip(self.plan["nodes"], points):
+            node.update(x=x, z=z)
+        self.plan["links"][-1]["phase"] = 1
+        self.roads[1:] = [self.native(7, points[0], points[-1], (2, 8), **kwargs)]
+        return "L1#1"
+
+    def shifted_start(self, joined=True):
+        endpoint = (-600, 204)
+        self.roads[1] = self.native(2, self.points[0], endpoint, (2, 3))
+        self.roads[2] = self.native(3, endpoint, self.points[2], (3 if joined else 99, 4))
+        return "L2#1"
+
+    def test_current_full_curve_proves_a_coalesced_live_edge_inside_the_approved_corridor(self):
+        op = self.merged_line()
+        blocked, row = self.checked(op)
+        self.assertEqual(blocked, {})
+        self.assertEqual(row, {"phase": 1, "op_id": op, "status": "BUILT", "reason": "CONNECTED_CURRENT_PATH",
+                               "road_refs": [{"index": 7, "version": 1}]})
+
+    def test_readback_follows_one_current_path_across_resegmented_actual_edges(self):
+        self.merged_line()
+        self.roads[1:] = [self.native(7, (-600, 0), (-600, 100), (2, 7)),
+                          self.native(8, (-600, 100), (-600, 300), (7, 8))]
+        blocked, row = self.checked("L2#1")
+        self.assertEqual(blocked, {})
+        self.assertEqual(row["road_refs"], [{"index": 7, "version": 1}, {"index": 8, "version": 1}])
+        self.roads[2]["startNode"] = 99
+        blocked, row = self.checked("L2#1")
+        self.assertIn("L2#1", blocked[1].reason)
+        self.assertEqual(row["reason"], "NO_VERIFIED_CONTINUOUS_PATH")
+
+    def test_coalesced_current_edge_cannot_skip_an_approved_branch_connection(self):
+        op = self.merged_line()
+        self.plan["nodes"].append({"id": "BRANCH_END", "x": -470, "z": 70})
+        self.plan["links"].append({"id": "branch", "phase": 1, "net": "road", "prefab": "Small Road", "from": "N1", "to": "BRANCH_END"})
+        self.roads.append(self.native(8, (-600, 70), (-470, 70), (71, 72)))
+        blocked, row = self.checked(op)
+        self.assertIn(op, blocked[1].reason)
+        self.assertEqual(row["reason"], "JOINT_CHECK_FAILED")
+
+    def test_coalesced_changed_prefab_requires_explicit_approved_registration(self):
+        op = self.merged_line(prefab="Medium Road")
+        self.assertEqual(self.checked(op)[1]["reason"], "NO_ELIGIBLE_CURRENT_ROAD")
+        for link in self.plan["links"]:
+            link["changed_to"] = ["Medium Road"]
+        blocked, row = self.checked(op)
+        self.assertEqual(blocked, {})
+        self.assertEqual(row["road_refs"], [{"index": 7, "version": 1}])
+
+    def test_coalesced_native_proof_requires_approval_capture_identity_and_curve(self):
+        op = self.merged_line()
+        self.assertEqual(self.checked(op, approval=False)[1]["reason"], "ORIGINAL_APPROVAL_UNVERIFIED")
+        self.shot["coverage"] = {"start_frame": 100, "end_frame": 101}
+        self.assertEqual(self.checked(op)[1]["reason"], "CAPTURE_IDENTITY_UNVERIFIED")
+        self.shot["coverage"] = {"start_frame": 100, "end_frame": 100,
+                                 "session_start": {"sessionGuid": "a", "loadGeneration": 1},
+                                 "session_end": {"sessionGuid": "a", "loadGeneration": 2}}
+        self.assertEqual(self.checked(op)[1]["reason"], "CAPTURE_IDENTITY_UNVERIFIED")
+        self.shot.pop("coverage")
+        self.roads[1].pop("controls")
+        self.assertEqual(self.checked(op)[1]["reason"], "GEOMETRY_UNAVAILABLE")
+
+    def test_reported_capture_changes_block_even_exact_already_recognized_roads(self):
+        op = "L2#1"
+        self.assertEqual(self.checked(op)[1]["reason"], "MATCHED")
+        for coverage in (
+                {"start_frame": 100, "end_frame": 101},
+                {"session_start": {"sessionGuid": "s", "loadGeneration": 1},
+                 "session_end": {"sessionGuid": "s", "loadGeneration": 2}},
+                {"complete": False, "start_frame": 100, "end_frame": 100,
+                 "problems": ["采集期间城市被改动（道路），请暂停施工后重采"]},
+        ):
+            with self.subTest(coverage=coverage):
+                self.shot["coverage"] = coverage
+                blocked, row = self.checked(op)
+                self.assertEqual(blocked[1].code, "ROAD_READBACK_INCOMPLETE")
+                self.assertEqual(row["reason"], "CAPTURE_IDENTITY_UNVERIFIED")
+
+    def test_incomplete_claimed_session_fails_new_proof_while_unrelated_panel_issue_does_not(self):
+        op = self.merged_line()
+        self.shot["coverage"] = {"complete": False, "start_frame": 100, "end_frame": 100, "problems": ["缺一个非道路面板"],
+                                 "session_start": {"sessionGuid": "s", "loadGeneration": 1},
+                                 "session_end": {"sessionGuid": "s"}}
+        blocked, row = self.checked(op)
+        self.assertIn(op, blocked[1].reason)
+        self.assertEqual(row["reason"], "CAPTURE_IDENTITY_UNVERIFIED")
+        self.shot["coverage"]["session_end"]["loadGeneration"] = 1
+        self.assertEqual(self.checked(op)[0], {})
+
+    def test_two_overlapping_roads_in_one_current_component_do_not_pass_the_legacy_match(self):
+        self.roads.append(self.native(8, *self.points[1:3], (3, 4)))
+        blocked, row = self.checked("L2#1")
+        self.assertIn("L2#1", blocked[1].reason)
+        self.assertEqual(row["reason"], "AMBIGUOUS_CURRENT_PATH")
+        self.assertEqual(row["candidate_refs"], [{"index": 3, "version": 1}, {"index": 8, "version": 1}])
+
+    def test_shallow_planned_curve_cannot_be_confirmed_using_only_a_readback_chord(self):
+        self.plan["links"][1]["control"] = [-500, 204]
+        blocked, row = self.checked("L2#1")
+        self.assertEqual(blocked[1].code, "ROAD_READBACK_INCOMPLETE")
+        self.assertEqual(row["reason"], "GEOMETRY_UNAVAILABLE")
+
+    def test_endpoint_shift_cannot_borrow_an_unapproved_earlier_plan_join(self):
+        op = self.shifted_start()
+        self.plan["links"][1]["phase"] = 2
+        self.assertEqual(self.checked(op, phases=(2,))[0], {})
+        blocked, row = self.checked(op, phases=(2,), approved_phases=(2,))
+        self.assertIn(op, blocked[2].reason)
+        self.assertEqual(row["reason"], "UNVERIFIED_ENDPOINT_JOIN")
+
+    def test_shift_needs_the_actual_shared_node_and_the_approved_join_line(self):
+        op = self.shifted_start()
+        blocked, row = self.checked(op)
+        self.assertEqual(blocked, {})
+        self.assertEqual(row["reason"], "ANCHORED_ENDPOINT_SHIFT")
+        self.assertEqual(row["road_refs"], [{"index": 3, "version": 1}])
+        self.shifted_start(joined=False)
+        blocked, row = self.checked(op)
+        self.assertIn(op, blocked[1].reason)
+        self.assertEqual(row["reason"], "UNVERIFIED_ENDPOINT_JOIN")
+        self.assertEqual(row["candidate_refs"], [{"index": 3, "version": 1}])
+        self.assertEqual(row["road_refs"], [])
+
+    def test_fallback_never_equates_an_offset_parallel_road_with_an_anchored_shift(self):
+        a, b = self.points[1:3]
+        self.roads[2] = self.native(3, (a[0], a[1] + 4), (b[0], b[1] + 4), (91, 92))
+        blocked, row = self.checked("L2#1")
+        self.assertIn("L2#1", blocked[1].reason)
+        self.assertEqual(row["status"], "UNKNOWN")
+        self.assertEqual(row["road_refs"], [])
+
+    def test_two_collinear_current_paths_are_ambiguous(self):
+        op = self.merged_line()
+        self.roads.append(self.native(8, (-600, 0), (-600, 300), (32, 38)))
+        blocked, row = self.checked(op)
+        self.assertIn(op, blocked[1].reason)
+        self.assertEqual(row["reason"], "AMBIGUOUS_CURRENT_PATH")
+        self.assertEqual(row["candidate_refs"], [{"index": 7, "version": 1}, {"index": 8, "version": 1}])
+
+    def test_coalesced_geometry_does_not_override_direction_building_ownership_or_layer(self):
+        name = "Small Road Oneway"
+        for problem in ("reverse", "building", "other level"):
+            with self.subTest(problem=problem):
+                op = self.merged_line(prefab=name if problem == "reverse" else "Small Road", height=120 if problem == "other level" else 100)
+                if problem == "reverse":
+                    self.plan["prefabs"][name] = self.plan["prefabs"]["Small Road"]
+                    self.plan["links"][0]["prefab"] = name
+                    self.roads[1] = self.native(7, (-600, 300), (-600, 0), (8, 2), prefab=name)
+                else:
+                    self.plan["links"][0]["prefab"] = "Small Road"
+                    self.roads[1]["partOfBuilding"] = problem == "building"
+                blocked, row = self.checked(op)
+                self.assertIn(op, blocked[1].reason)
+                self.assertEqual(row["status"], "UNKNOWN")
+                self.assertEqual(row["road_refs"], [])
+
+    def test_truncated_graph_reports_unknown_for_every_scanned_segment(self):
+        self.graph["roadsMatched"] = len(self.roads) + 1
+        evidence = []
+        self.assertEqual(self.check(1, road_evidence=evidence)[1].code, "ROAD_READBACK_INCOMPLETE")
+        self.assertEqual({row["op_id"] for row in evidence}, {"L1#1", "L2#1"})
+        self.assertEqual({(row["status"], row["reason"]) for row in evidence}, {("UNKNOWN", "ROAD_GRAPH_INCOMPLETE")})
+
+    def test_partial_scope_blocks_even_exact_current_matches(self):
+        op = "L2#1"
+        self.assertEqual(self.checked(op)[1]["reason"], "MATCHED")
+        for coverage, legacy, area in (
+                ({"scope": "full"}, None, {"x": -500, "z": 200, "radius": 400}),
+                ({"scope": "area"}, None, None),
+                (None, "sample", None),
+                ({"scope": "full", "coverage_scope": "area"}, "full", None),
+        ):
+            with self.subTest(coverage=coverage, legacy=legacy, area=area):
+                self.shot["coverage"] = coverage
+                self.shot.pop("coverage_scope", None)
+                if legacy is not None:
+                    self.shot["coverage_scope"] = legacy
+                self.graph["area"] = area
+                blocked, row = self.checked(op)
+                self.assertEqual(blocked[1].code, "ROAD_READBACK_INCOMPLETE")
+                self.assertEqual((row["status"], row["reason"], row["road_refs"]), ("UNKNOWN", "ROAD_GRAPH_PARTIAL_SCOPE", []))
+
+    def test_partial_road_graph_cannot_prove_a_coalesced_live_edge(self):
+        op = self.merged_line()
+        self.shot["coverage"] = {"scope": "full"}
+        self.graph["area"] = None
+        self.assertEqual(self.checked(op)[1]["reason"], "CONNECTED_CURRENT_PATH")
+        self.graph["area"] = {"x": -600, "z": 150, "radius": 350}
+        blocked, row = self.checked(op)
+        self.assertEqual(blocked[1].code, "ROAD_READBACK_INCOMPLETE")
+        self.assertEqual((row["status"], row["reason"], row["road_refs"]), ("UNKNOWN", "ROAD_GRAPH_PARTIAL_SCOPE", []))
+
+    def test_malformed_row_stops_readback_without_using_a_partial_graph(self):
+        self.roads[2]["start"] = [0, 1, 2]
+        blocked, row = self.checked("L2#1")
+        self.assertEqual(blocked[1].code, "ROAD_READBACK_INCOMPLETE")
+        self.assertEqual(row["reason"], "ROAD_FIELDS_UNAVAILABLE")
+
+    def test_old_road_result_cannot_reuse_a_missing_road(self):
+        self.roads.pop(2)
+        piece = next(p for p in pe._layout(self.plan)[0] if p.op_id == "L2#1")
+        step = city_plan._net_step(piece)
+        step.update(state="ok", result={"ends": [self.points[1], self.points[2]], "sent_frame": 90, "sent_revision": 1})
+        receipt = {"wo_id": "plan-a-p1", "phase": 1, "save_id": self.shot["save_id"], "synthetic": self.shot["synthetic"], "steps": [step]}
+        with tempfile.TemporaryDirectory() as folder:
+            order_folder = Path(folder)
+            (order_folder / "plan-a-p1.json").write_text(json.dumps(receipt), encoding="utf-8")
+            blocked, row = self.checked("L2#1", order_folder=order_folder)
+        self.assertIn("L2#1", blocked[1].reason)
+        self.assertEqual(row["status"], "MISSING")
+
     def test_complete_roads_and_missing_only_in_an_unselected_later_phase(self):
         self.assertEqual(self.check(1, 2), {})
         self.roads.pop()
