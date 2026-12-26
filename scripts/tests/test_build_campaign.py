@@ -1605,10 +1605,9 @@ class UnitTests(unittest.TestCase):
 
     def test_small_cities_are_not_held_to_per_thousand_caps(self):
         rules = {"driving_per_1000": 30, "stopped_per_1000": 2, "stopped_vehicles_max": 40}
-        for population, driving, stopped in ((0, 800, 40), (4999, 800, 40), (5000, 150, 10), (None, 0, 0)):
+        for population, driving in ((0, 800), (4999, 800), (5000, 150), (None, 0)):
             with self.subTest(population=population):
-                lines = bc._release_lines(rules, population)
-                self.assertEqual((lines["driving_vehicles_max"], lines["stopped_vehicles_max"]), (driving, stopped))
+                self.assertEqual(bc._release_lines(rules, population), {"driving_vehicles_max": driving})
 
     def test_batches_keep_the_manual_limits_and_put_offices_last(self):
         steps = [self.zone("o", "Office Low", 2), self.zone("a", "Residential Low", 3), self.zone("b", "Residential Low", 3),

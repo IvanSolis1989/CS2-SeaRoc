@@ -77,10 +77,11 @@ SETTLE_H, AFTER_BATCH_H = 2.0, 2.0
 AUDIT_WAIT_H, RELEASE_WAIT_H = 24.0, 48.0  # 等体检放行、等放量条件最多走几个游戏小时
 HELD_TRIES, HELD_S = 60, 10.0  # 游戏被弹窗或失焦按住时等多久
 
-# 放量口径，docs/manual/05-zoning-and-housing.md §3.6。车辆两项是单城初值，市长改口径时写进批准文件的 zoning_release。
-RELEASE_LINES = {"driving_vehicles_max": 800, "stopped_vehicles_max": 150}
+# 放量口径，docs/manual/05-zoning-and-housing.md §3.6。行驶车辆默认上限 800，可按市长批准调整。
+DRIVING_VEHICLES_MAX = 800
 # zoning_release 认的键：(类型, 下限, 上限)，另有 evening_only（真假值）和说明依据的 basis。范围是初值，待市长确认。
 # 瓶颈上限总低于停手线的处数：放地门槛放宽了，推进中的停手线不动。死锁、缺水缺电、倒灌、失业率没有可改的键。
+# 继续识别历史批准中的停驶字段，现场停驶数据仅供观察。
 RELEASE_BOUNDS = {
     "batch_ha": (float, 1, city_growth_check.BATCH_HA_MAX), "housing_ha": (float, 1, city_growth_check.BATCH_HA_MAX), "interval_hours": (float, 1, 24),
     "bottlenecks_max": (int, 0, pe.GROWTH_STOP_LINES["bottlenecks_min"] - 1),
@@ -177,18 +178,12 @@ def _paced(rules: dict[str, Any]) -> bool:
 
 
 def _release_lines(rules: dict[str, Any], population: Any) -> dict[str, float]:
-    """这次读数用的车辆上限。绝对值和每千人都写了取更严的；只写每千人就不套默认绝对值；人口读不到按不合格。
-
-    5,000 人以下不套每千人上限（按绝对值，没写用默认）：人太少时上限只剩几辆车甚至 0，永远放不了地。
-    """
+    """核本次行驶车辆上限。5,000 人以下只用绝对值，有比率时人口读不到按不合格。"""
     small = type(population) is int and population < pe.ZONE_CHECK_POPULATION
-    lines = {}
-    for name, per in (("driving_vehicles_max", "driving_per_1000"), ("stopped_vehicles_max", "stopped_per_1000")):
-        caps = [rules[name]] if name in rules else []
-        if per in rules and not small:
-            caps.append(round(rules[per] * population / 1000, 1) if type(population) is int else 0)
-        lines[name] = min(caps) if caps else RELEASE_LINES[name]
-    return lines
+    caps = [rules["driving_vehicles_max"]] if "driving_vehicles_max" in rules else []
+    if "driving_per_1000" in rules and not small:
+        caps.append(round(rules["driving_per_1000"] * population / 1000, 1) if type(population) is int else 0)
+    return {"driving_vehicles_max": min(caps) if caps else DRIVING_VEHICLES_MAX}
 
 
 def zone_batches(steps: list[dict[str, Any]], batch_ha: float | None = None,
@@ -311,8 +306,7 @@ class ReleaseGate:
             return self.start
         return max(self.start, self.released_at + (gap - 0.1) * FPH)
 
-    def feed(self, seen: dict[str, Any], frame: int, rules: dict[str, Any], homes: bool, base_cap: int, tolerated: int | None,
-             *, verified_single_zone: bool = False) -> bool:
+    def feed(self, seen: dict[str, Any], frame: int, rules: dict[str, Any], homes: bool, base_cap: int, tolerated: int | None) -> bool:
         """seen 是 pe._city_readings 的读数；base_cap 是批准文件容许的瓶颈数，tolerated 是市长容许条件算出的处数。"""
         paced, gap = _paced(rules), rules.get("interval_hours")
         evening = rules.get("evening_only", gap is None)
@@ -328,16 +322,9 @@ class ReleaseGate:
         else:
             jammed = seen["slow_queues"] != 0
         jammed = jammed and tolerated is None  # 容许瓶颈时，低流畅长排队一并容许
-        stopped, population = seen["stopped_vehicles"], seen["population_with_move_in"]
-        stopped_ok = type(stopped) is int and stopped < lines["stopped_vehicles_max"]
-        if (verified_single_zone and rules.get("stopped_per_1000") == 4 and type(stopped) is int
-                and type(population) is int and population >= pe.ZONE_CHECK_POPULATION):
-            absolute = rules.get("stopped_vehicles_max")
-            stopped_ok = stopped >= 0 and (absolute is None or stopped < absolute)
         busy = [name for name, ok in (
             ("瓶颈或死锁", calm), ("低速长排队", not jammed),
             ("行驶车辆", type(seen["driving_vehicles"]) is int and seen["driving_vehicles"] < lines["driving_vehicles_max"]),
-            ("停驶车辆", stopped_ok),
         ) if not ok]
         self.busy, self.closed = busy, False
         self.refused = busy
@@ -1724,7 +1711,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--snapshot", default=None, help="单框试放使用的同帧全城快照")
     for command in (r, c):
         command.add_argument("--pilot", metavar="局部证据", help="只核验正式批准的首批单框试放，必须提供 --batch 和 --snapshot")
-        command.add_argument("--pilot-previous", metavar="前次快照", help="单框试放前一份达到原放量条件的同载入快照")
+        command.add_argument("--pilot-previous", metavar="前次快照", help="单框试放前一份满足其余放量条件的同载入快照")
     c.add_argument("--pilot-retest", action="store_true", help="离线核独立复测回执，用同一批准与清单，不产生下一框批准")
     c.add_argument("--pilot-template", action="store_true", help="只读打印原清单首批唯一框的专项授权登记模板")
     e.add_argument("--approval", default=None, help="按这个批准文件的 zoning_release 估时")

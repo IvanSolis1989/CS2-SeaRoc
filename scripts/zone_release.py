@@ -129,7 +129,7 @@ HELP.update({
     "PILOT_SCENE": ("现场帧或编单前提已变", "施工员", "保持停帧，从当前载入重新取得同帧证据"),
     "PILOT_ORDER_STALE": ("专项证据与当前期工单不符", "施工员", "按正常编单及现场证据核对流程处理"),
     "PILOT_ORDER_USED": ("框已有执行记录", "施工员", "只独立对账，不再次发送"),
-    "PILOT_PRIOR": ("前次读数不适用", "采数员", "查找更早、同载入且过原放量门槛的合法样本"),
+    "PILOT_PRIOR": ("前次读数不适用", "采数员", "查找更早、同载入且满足其余放量门槛的合法样本"),
     "PILOT_PREVIEW": ("试放预演未确认空格变化与清理", "施工员", "核对本次原生预演，先不发送"),
     "PREVIEW_UNAVAILABLE": ("缺正常预演能力", "施工员", "核对桥版本及原生预演入口"),
     "PILOT_CELLS_UNVERIFIED": ("未证实可划格", "采数员", "同帧核对原框临街格与实际占用"),
@@ -679,7 +679,7 @@ class ZoneRelease(bc.Campaign):
             raise pe.Halt(getattr(exc, "code", "PILOT_EVIDENCE"), str(exc)) from exc
 
     def pilot_gate(self, current: dict[str, Any]) -> bc.ReleaseGate:
-        """用前次原门槛合格的真实读数喂同一个 ReleaseGate，只在当前一帧允许试放替代。"""
+        """用可比前样与本次真实读数核同一组放量条件，仍需满足间隔及钟点。"""
         frame = self.pilot_binding["frame"]
         try:
             prior = load_json(str(self.pilot_previous))
@@ -699,16 +699,15 @@ class ZoneRelease(bc.Campaign):
                 raise zp.Rejected("PILOT_PRIOR", "前次四条停手线有触线或未知")
             if not zp.clean_stop_lines(current):
                 raise zp.Rejected("STOP_LINE", "本次四条停手线有触线或未知，立即停止试放")
-            keys = ("driving_vehicles", "stopped_vehicles", "bottlenecks", "population_with_move_in")
+            keys = ("driving_vehicles", "bottlenecks", "population_with_move_in")
             if any(type(seen.get(k)) is not int or seen[k] < 0 for seen in (initial, current) for k in keys):
-                raise zp.Rejected("PILOT_TRAFFIC_UNVERIFIED", "前后车辆、瓶颈或含迁入人口缺有效原生读数")
+                raise zp.Rejected("PILOT_TRAFFIC_UNVERIFIED", "前后行驶车辆、瓶颈或含迁入人口缺有效原生读数")
             released_at = self.gate.released_at if self.gate is not None else self.state.get("released_at")
             gate = bc.ReleaseGate(before["frame"], released_at)
             gate.feed(initial, before["frame"], self.rules, self.homes, *self.caps(initial))
             if gate.busy:
-                raise zp.Rejected("PILOT_PRIOR", "前次原放量门槛未满足：" + "、".join(gate.busy))
-            self.gate_open = gate.feed(current, frame, self.rules, self.homes, *self.caps(current),
-                                       verified_single_zone=True)
+                raise zp.Rejected("PILOT_PRIOR", "前次放量门槛未满足：" + "、".join(gate.busy))
+            self.gate_open = gate.feed(current, frame, self.rules, self.homes, *self.caps(current))
             return gate
         except (OSError, ValueError) as exc:
             raise pe.Halt(getattr(exc, "code", "PILOT_PRIOR"), str(exc)) from exc
@@ -1250,8 +1249,7 @@ class ZoneRelease(bc.Campaign):
             self.note_deadlocks({"phase": "、".join(map(str, self.members)) or "—"})
         if self.gate and self.members and self.fed != (self.gate, self.frame):
             self.fed = self.gate, self.frame
-            self.gate_open = self.gate.feed(self.seen, self.frame, self.rules, self.homes, *self.caps(self.seen),
-                                           verified_single_zone=bool(self.pilot_proof) and not self.pilot_retest)
+            self.gate_open = self.gate.feed(self.seen, self.frame, self.rules, self.homes, *self.caps(self.seen))
         return found
 
     def why_waiting(self) -> str | None:
@@ -1769,7 +1767,7 @@ class ZoneRelease(bc.Campaign):
         if self.gate.refused:
             seen, lines = self.seen, self.gate.lines
             return (f"{'、'.join(self.gate.refused)}降到线内（行驶 {seen['driving_vehicles']}/{lines['driving_vehicles_max']:g}、"
-                    f"停驶 {seen['stopped_vehicles']}/{lines['stopped_vehicles_max']:g}、瓶颈 {seen['bottlenecks']}、死锁 {seen['deadlocks']}）")
+                    f"瓶颈 {seen['bottlenecks']}、死锁 {seen['deadlocks']}）")
         if self.gate.closed:
             return "19 点以后" if self.rules.get("evening_only") else "8 点以后（没有市长准许夜里放住宅的原话）"
         return "第二次合格读数或两批间隔"
@@ -2747,12 +2745,18 @@ class ZoneRelease(bc.Campaign):
         gate = bc.ReleaseGate(self.frame, self.state.get("released_at"))
         left = [s for _, steps in self.batches for s in self.left_in(steps)]
         homes = any(map(bc._is_housing, left))
-        gate.feed(seen, self.frame, self.rules, homes, base, tolerated,
-                  verified_single_zone=self.pilot_proof is not None)
-        rate = lambda key: f"{seen[key]}（每千人 {1000 * seen[key] / seen['population_with_move_in']:.1f}）" if (
-            type(seen[key]) is int and seen["population_with_move_in"]) else "没读到"
+        gate.feed(seen, self.frame, self.rules, homes, base, tolerated)
+
+        def rate(key: str) -> str:
+            count, population = seen.get(key), seen["population_with_move_in"]
+            if type(count) is not int or count < 0:
+                return "没读到"
+            if type(population) is int and population > 0:
+                return f"{count}（每千人 {1000 * count / population:.1f}）"
+            return f"{count}（每千人未知）"
+
         text = (f"游戏 {seen['game_time']}：瓶颈 {seen['bottlenecks']}/{base if tolerated is None else max(base, tolerated)}、死锁 {seen['deadlocks']}、"
-                f"行驶 {rate('driving_vehicles')}/{gate.lines['driving_vehicles_max']:g}、停驶 {rate('stopped_vehicles')}/{gate.lines['stopped_vehicles_max']:g}")
+                f"行驶 {rate('driving_vehicles')}/{gate.lines['driving_vehicles_max']:g}、停驶 {rate('stopped_vehicles')}（观察）")
         deadlocks = seen["deadlocks"]
         deadlock_unread = type(deadlocks) is not int or deadlocks < 0
         if deadlock_unread or deadlocks:

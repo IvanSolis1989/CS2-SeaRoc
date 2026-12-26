@@ -868,22 +868,19 @@ class StopTests(ZoneCase):
         self.assertEqual(sum(path == "/build/zone" for path, _ in posts[:walk]), 100)  # 重读期间一框不发
         self.assertTrue(self.last.state["deadlocks"][0]["cleared"])
 
-    def test_deadlock_that_clears_does_not_override_either_vehicle_limit(self):
-        for key, count in (("drivingVehicles", 5000), ("stoppedVehicles", 5000)):
-            with self.subTest(key=key):
-                self.setUp()
-                self.build_city(frames=8)
-                self.zone_list(self.frames_of(8))
-                self.city.speed, self.city.stride = 1, 100
-                with self.jam_during_send(3, **{key: count}):
-                    done = self.release()
-                self.assertEqual((done["code"], len(self.zoned()), len(set(self.zoned()))), ("LIST_DONE", 8, 8), done)
-                self.assertTrue(self.last.state["deadlocks"][0]["cleared"])
-                self.assertEqual([row["frames"] for row in self.last.state["rounds"]], [3, 5])
-                posts = self.city.formal()
-                walk = next(i for i, (path, q) in enumerate(posts) if path == "/sim/run" and float(q.get("hours", 0)) == 0.167)
-                next_walk = next(i for i in range(walk + 1, len(posts)) if posts[i][0] == "/sim/run" and posts[i][1].get("hours"))
-                self.assertFalse(any(path == "/build/zone" for path, _ in posts[walk:next_walk]))
+    def test_deadlock_that_clears_does_not_override_the_driving_vehicle_limit(self):
+        self.build_city(frames=8)
+        self.zone_list(self.frames_of(8))
+        self.city.speed, self.city.stride = 1, 100
+        with self.jam_during_send(3, drivingVehicles=5000):
+            done = self.release()
+        self.assertEqual((done["code"], len(self.zoned()), len(set(self.zoned()))), ("LIST_DONE", 8, 8), done)
+        self.assertTrue(self.last.state["deadlocks"][0]["cleared"])
+        self.assertEqual([row["frames"] for row in self.last.state["rounds"]], [3, 5])
+        posts = self.city.formal()
+        walk = next(i for i, (path, q) in enumerate(posts) if path == "/sim/run" and float(q.get("hours", 0)) == 0.167)
+        next_walk = next(i for i in range(walk + 1, len(posts)) if posts[i][0] == "/sim/run" and posts[i][1].get("hours"))
+        self.assertFalse(any(path == "/build/zone" for path, _ in posts[walk:next_walk]))
 
     def test_deadlock_with_water_outage_stops_without_advancing_to_recheck(self):
         self.build_city(frames=8)
@@ -1565,6 +1562,33 @@ class CheckTests(ZoneCase):
                 self.assertIn(wording, text)
         self.assertEqual(self.city.posts, [])
         self.assertFalse(self.lock_path.exists())
+
+    def test_stopped_observation_does_not_block_ordinary_check_or_run(self):
+        self.build_city(frames=1, release={"stopped_vehicles_max": 75})
+        self.zone_list(self.frames_of(1))
+        read = self.city.get
+
+        def vehicles(path, query):
+            reply = read(path, query)
+            if path == "/city/vehicles":
+                if stopped is None:
+                    reply.pop("stoppedVehicles", None)
+                else:
+                    reply["stoppedVehicles"] = stopped
+            return reply
+
+        approval = self.plan_path.with_name("plan-a.approval.json").read_bytes()
+        with patch.object(self.city, "get", vehicles):
+            for stopped in (75, 80, 5000, None):
+                with self.subTest(stopped=stopped):
+                    out, text = self.check()
+                    self.assertTrue(out["ok"], out)
+                    self.assertEqual(out["batches"][0]["can_send"], 1)
+                    self.assertIn(f"停驶 {stopped}" if stopped is not None else "停驶 没读到", text)
+                    self.assertIn("（观察）", text)
+            self.assertEqual(self.release()["code"], "LIST_DONE")
+        self.assertEqual(len(self.zoned()), 1)
+        self.assertEqual(self.plan_path.with_name("plan-a.approval.json").read_bytes(), approval)
 
     def test_global_approval_block_sets_every_batch_sendable_count_to_zero(self):
         self.build_city(frames=4)

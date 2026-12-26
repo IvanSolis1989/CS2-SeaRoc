@@ -37,7 +37,10 @@ class PilotCity(ZoneCity):
         if path == "/state":
             reply["simulation"]["effectiveSpeed"] = self.speed
         elif path == "/city/vehicles":
-            reply["stoppedVehicles"] = self.stopped
+            if self.stopped is None:
+                reply.pop("stoppedVehicles", None)
+            else:
+                reply["stoppedVehicles"] = self.stopped
             reply["area"] = None
         elif path == "/city/facts":
             if not self.facts_readable:
@@ -76,7 +79,7 @@ class ZonePilotTests(ZoneCase):
             "schema_version": 1, "plan_sha256": approved, "list_sha256": zp.sha(self.zones), "batch_id": "b1",
             "phase": 1, "step_id": "A000", "exception": zp.EXCEPTION, "approved_by": "市长", "evidence": "仅试放原清单首框",
         }, zoning_release={"interval_hours": 1, "batch_ha": 100, "housing_ha": 40, "driving_per_1000": 30,
-                           "stopped_per_1000": 4, "basis": "市长原话"})
+                           "stopped_per_1000": 4, "stopped_vehicles_max": 75, "basis": "市长原话"})
         self.current = self.capture("current")
         self.city.frame -= round(bc.FPH)
         self.city.stopped = 71
@@ -149,6 +152,8 @@ class ZonePilotTests(ZoneCase):
                         pilot_previous=None if retest else str(self.prior_path), pilot_retest=retest)
 
     def test_one_send_readback_and_ordinary_executor_fence(self):
+        self.previous["vehicles"]["stoppedVehicles"] = 5000
+        self.write(self.prior_path, self.previous)
         job = self.pilot_job()
         result = job.run()
         self.assertEqual(result["code"], "PILOT_SENT_RETEST_REQUIRED", result)
@@ -230,16 +235,29 @@ class ZonePilotTests(ZoneCase):
         self.assertIn("缺水建筑 1", result["reason"]["reasons"][0])
         self.assertEqual(self.zoned(), [])
 
-    def test_driving_limit_and_preceding_ordinary_read_retained(self):
+    def test_first_and_current_driving_limits_are_retained(self):
         self.city.driving = 601
         before = self.pilot_job().run()
         self.assertEqual(before["code"], "RELEASE_WAIT", before)
         self.assertEqual(self.city.posts, [])
         self.city.driving = 100
-        self.previous["vehicles"]["stoppedVehicles"] = 110
+        self.previous["vehicles"]["drivingVehicles"] = 600
         self.write(self.prior_path, self.previous)
         after = self.pilot_job().run()
         self.assertEqual(after["code"], "PILOT_PRIOR", after)
+        self.assertEqual(self.city.posts, [])
+
+    def test_prior_stopped_reading_at_either_former_limit_or_missing_does_not_block(self):
+        self.add_snapshot_verdicts(self.current)
+        for stopped in (75, 80, None):
+            with self.subTest(stopped=stopped):
+                if stopped is None:
+                    self.previous["vehicles"].pop("stoppedVehicles")
+                else:
+                    self.previous["vehicles"]["stoppedVehicles"] = stopped
+                self.write(self.prior_path, self.previous)
+                checked = self.pilot_job().check(self.raw)
+                self.assertTrue(checked["ok"], checked["problems"])
         self.assertEqual(self.city.posts, [])
 
     def test_retest_requires_new_frame_readback_and_releases_only_ordinary_list(self):
@@ -247,6 +265,7 @@ class ZonePilotTests(ZoneCase):
         self.assertEqual(sent.run()["code"], "PILOT_SENT_RETEST_REQUIRED")
         self.assertFalse(self.pilot_job(retest=True).check(self.raw)["ok"])
         self.city.frame += math.ceil(bc.AFTER_BATCH_H * bc.FPH)
+        self.city.stopped = None
         self.current = self.capture("independent-new-sample")
         self.write(self.raw, self.current)
         self.record_audit()
