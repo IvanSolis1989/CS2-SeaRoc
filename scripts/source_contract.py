@@ -362,7 +362,151 @@ BRIDGE_READINGS_BLOCK = city_facts.READINGS_BLOCK
 RAIL_GRAPH_BLOCK = "rail_graph"
 # 逐格区划，capture_snapshot.py --zoning-cells 才采，只给 compare_map.py 画划区对比用。
 ZONING_CELLS_BLOCK = "zoning_cells"
-NOT_AUDITED_BLOCKS = (PANEL_READINGS_BLOCK, RAIL_GRAPH_BLOCK, ZONING_CELLS_BLOCK)
+# 已知原版高压预制件的物理边，只供按范围查证；不进入体检或电力网络判断。
+HIGH_VOLTAGE_EDGES_BLOCK = "high_voltage_edges"
+NOT_AUDITED_BLOCKS = (PANEL_READINGS_BLOCK, RAIL_GRAPH_BLOCK, ZONING_CELLS_BLOCK, HIGH_VOLTAGE_EDGES_BLOCK)
+CAPTURE_SESSION_FIELDS = ("sessionGuid", "loadGeneration", "instigatorGuid", "loadedFrameIndex", "editsSinceCheckpoint")
+SWEEP_HALF_M = 8192.0  # 地图半边长 7168 m；外扩以收进贴边路段。
+MIN_TILE_HALF_M = 1.0
+ROAD_GRAPH_PATH = "/city/road-graph"
+ROAD_GRAPH_LIMIT = 3000
+ROAD_GRAPH_RADIUS_M = 2000.0
+HIGH_VOLTAGE_QUERY = "High-voltage"
+HIGH_VOLTAGE_PREFABS = ("High-voltage Line", "High-voltage Ground Cable")
+_HIGH_VOLTAGE_PREFABS_CASEFOLD = frozenset(name.casefold() for name in HIGH_VOLTAGE_PREFABS)
+
+
+def compare_capture_sessions(start: Any, end: Any) -> tuple[bool, list[str]]:
+    """返回读档实例是否核实、哪些可比字段变化。桥施工计数不含市长手动更改。"""
+    if not isinstance(start, dict) or not isinstance(end, dict):
+        return False, []
+
+    def known(key: str, value: Any) -> bool:
+        if key in ("sessionGuid", "instigatorGuid"):
+            return isinstance(value, str) and bool(value.strip("0- \t\n\r"))
+        return type(value) is int and value >= 0
+
+    comparable = [key for key in CAPTURE_SESSION_FIELDS if known(key, start.get(key)) and known(key, end.get(key))]
+    different = [key for key in comparable if start[key] != end[key]]
+    verified = not different and all(key in comparable for key in ("sessionGuid", "loadGeneration"))
+    return verified, different
+
+
+def sweep_tiles(half_extent: float, max_radius: float | None) -> list[tuple[float, float, float]]:
+    """返回基础方格 (中心 x, 中心 z, 半边长)。"""
+    side = 2 * half_extent
+    per_axis = 1 if max_radius is None else math.ceil(side / ((max_radius - 1.0) * math.sqrt(2)))
+    half = side / per_axis / 2
+    return [(-half_extent + half * (2 * i + 1), -half_extent + half * (2 * j + 1), half)
+            for i in range(per_axis) for j in range(per_axis)]
+
+
+def sweep_circle(tile: tuple[float, float, float]) -> dict[str, float]:
+    x, z, half = tile
+    # 圆外接方块。留余量覆盖请求四舍五入和桥的浮点解析误差。
+    return {"x": round(x, 3), "z": round(z, 3), "radius": round(half * math.sqrt(2) + 0.01, 3)}
+
+
+def sweep_children(tile: tuple[float, float, float]) -> list[tuple[float, float, float]]:
+    x, z, half = tile
+    return [(x + dx * half / 2, z + dz * half / 2, half / 2) for dx in (-1, 1) for dz in (-1, 1)]
+
+
+def sweep_area_matches(area: Any, request: dict[str, Any]) -> bool:
+    return isinstance(area, dict) and all(type(area.get(key)) in (int, float)
+                                         and request[key] - 0.002 <= area[key] <= request[key] + 0.002
+                                         for key in ("x", "z", "radius"))
+
+
+def high_voltage_scan_scope() -> dict[str, Any]:
+    box = {f"{bound}_{axis}": sign * SWEEP_HALF_M for axis in ("x", "z")
+           for bound, sign in (("min", -1), ("max", 1))}
+    return {"covered_box": box, "selection": "curve_midpoint_in_scan_circles", "coordinate_unit": "m"}
+
+
+def voltage_graph_declaration(note: Any) -> bool:
+    return isinstance(note, str) and "every network with nets=all" in note and "whose midpoint is in the area" in note
+
+
+def voltage_edge_key(entity: Any) -> tuple[int, int] | None:
+    if not isinstance(entity, dict) or any(type(entity.get(k)) is not int or entity[k] <= 0 for k in ("index", "version")):
+        return None
+    return entity["index"], entity["version"]
+
+
+def high_voltage_prefab(name: Any) -> bool:
+    return isinstance(name, str) and name.casefold() in _HIGH_VOLTAGE_PREFABS_CASEFOLD
+
+
+def voltage_edge_endpoints_valid(edge: dict[str, Any]) -> bool:
+    for node, position in (("startNode", "start"), ("endNode", "end")):
+        point = edge.get(position)
+        if type(edge.get(node)) is not int or edge[node] <= 0 or not isinstance(point, dict):
+            return False
+        coordinates = (point.get(axis) for axis in ("x", "y", "z"))
+        if not all(type(value) is int or (type(value) is float and math.isfinite(value)) for value in coordinates):
+            return False
+    return True
+
+
+def high_voltage_scan_error(block: Any) -> str | None:
+    """重演方格和子格查询，核对完整叶圆与已知预制件实体并集。"""
+    if not isinstance(block, dict) or block.get("endpoint") != ROAD_GRAPH_PATH or block.get("scope") != high_voltage_scan_scope():
+        return "高压证据缺端点或扫描范围"
+    if block.get("prefab_names") != list(HIGH_VOLTAGE_PREFABS) or block.get("prefab_match") != "case_insensitive_exact":
+        return "高压证据缺原版预制件匹配声明"
+    queries, edges = block.get("queries"), block.get("edges")
+    if not isinstance(queries, list) or len(queries) != 1 or not isinstance(queries[0], dict) or not isinstance(edges, list):
+        return "高压证据缺查询或边清单"
+    query = queries[0]
+    limit, pages = query.get("limit"), query.get("pages")
+    if (query.get("nets") != "all" or query.get("query") != HIGH_VOLTAGE_QUERY or not voltage_graph_declaration(query.get("note"))
+            or type(limit) is not int or not 0 < limit <= ROAD_GRAPH_LIMIT or not isinstance(pages, list)):
+        return "高压证据缺有效的桥声明或原始查询"
+    by_circle, seen = {}, set()
+    for page in pages:
+        request = page.get("request") if isinstance(page, dict) else None
+        if not isinstance(request, dict) or any(type(request.get(key)) not in (int, float) for key in ("x", "z", "radius")):
+            return "高压证据缺查询圆"
+        circle = tuple(request[key] for key in ("x", "z", "radius"))
+        if circle in by_circle:
+            return "高压证据有重复扫描圆"
+        by_circle[circle] = page
+    stack = sweep_tiles(SWEEP_HALF_M, ROAD_GRAPH_RADIUS_M)
+    while stack:
+        tile = stack.pop()
+        circle = sweep_circle(tile)
+        page = by_circle.pop(tuple(circle.values()), None)
+        request = {**circle, "limit": limit, "nets": "all", "query": HIGH_VOLTAGE_QUERY}
+        if page is None or page["request"] != request or not sweep_area_matches(page.get("area"), request):
+            return "高压证据缺基础格或子格扫描圆"
+        matched, returned, keys = page.get("roadsMatched"), page.get("returned"), page.get("edge_keys")
+        if type(matched) is not int or matched < 0 or type(returned) is not int or returned != min(matched, limit):
+            return "高压证据扫描圆计数不一致"
+        if matched > returned:
+            if page.get("used") is not False or keys != [] or tile[2] / 2 < MIN_TILE_HALF_M:
+                return "高压证据含未解决的截断"
+            stack.extend(sweep_children(tile))
+            continue
+        if page.get("used") is not True or not isinstance(keys, list) or len(keys) > returned:
+            return "高压证据缺完整叶圆或实体计数不一致"
+        page_keys = {voltage_edge_key(entity) for entity in keys}
+        if None in page_keys or len(page_keys) != len(keys):
+            return "高压证据含无效或重复的叶圆实体"
+        seen.update(page_keys)
+    if by_circle:
+        return "高压证据含未预期的扫描圆"
+    supplied = set()
+    for edge in edges:
+        if not isinstance(edge, dict) or not high_voltage_prefab(edge.get("prefab")) or not voltage_edge_endpoints_valid(edge):
+            return "高压证据含未知预制件或无效实体端点"
+        key = voltage_edge_key(edge.get("road"))
+        if key is None:
+            return "高压证据含无效输出实体"
+        supplied.add(key)
+    if len({key[0] for key in supplied}) != len(edges) or supplied != seen:
+        return "高压证据的叶圆实体并集与边清单不一致"
+    return None
 
 SOURCE_TOP_KEYS = (
     "state", "city_overview", "demand", "budget", "services", "labor", "taxes", "policies",

@@ -11,7 +11,7 @@
 - 桥接不可达或没有载入城市时不写任何文件。
 
 用法：python scripts/capture_snapshot.py --save-id <存档ID> --run-id <轮次ID> --revision <正整数> [--brief --lock-token T]
-      [--zoning-cells]
+      [--zoning-cells] [--high-voltage-edges]
 """
 from __future__ import annotations
 
@@ -41,10 +41,10 @@ from _common import REPO_ROOT, clean_id, now_iso  # noqa: E402
 COLLECTOR_VERSION = "1.0"
 ROLE = "snapshot-analyst"
 DEFAULT_OUT = REPO_ROOT / "logs" / "snapshot" / "raw_latest.json"
-# 地图半边长 7168 m，外扩到 8192 m 以收进贴边的外部连接路段。
-SWEEP_HALF_M = 8192.0
+SWEEP_HALF_M = sc.SWEEP_HALF_M
 MAX_CALLS = 5000
-MIN_TILE_HALF_M = 1.0
+MIN_TILE_HALF_M = sc.MIN_TILE_HALF_M
+ROAD_GRAPH_LIMIT = sc.ROAD_GRAPH_LIMIT
 
 GRID_LAYERS = ("groundPollution", "airPollution", "noisePollution", "groundWater",
                "groundWaterPollution", "landValue")
@@ -141,26 +141,27 @@ class Collector:
 
     def sweep(self, path: str, list_key: str, matched_key: str, *, limit: int, max_radius: float | None = None,
               on_page: Callable[[dict[str, Any]], None] | None = None, entity_field: str = "entity",
+              check_page: Callable[[dict[str, Any], dict[str, Any]], None] | None = None, reserve_calls: int = 0,
               **extra: Any) -> dict[tuple[int, int], dict[str, Any]]:
         """用一组圆覆盖全图；某个圆命中数超过单次上限就把它的方块四分后重取。"""
-        side = SWEEP_HALF_M * 2
-        # 圆外接方块，方块半边长 = 半径 / √2；端点会把半径取整截断，留 1 m 余量。
-        per_axis = 1 if max_radius is None else math.ceil(side / ((max_radius - 1.0) * math.sqrt(2)))
-        half = side / per_axis / 2
-        stack = [(-SWEEP_HALF_M + half * (2 * i + 1), -SWEEP_HALF_M + half * (2 * j + 1), half)
-                 for i in range(per_axis) for j in range(per_axis)]
+        stack = sc.sweep_tiles(SWEEP_HALF_M, max_radius)
         found: dict[tuple[int, int], dict[str, Any]] = {}
         while stack:
-            cx, cz, h = stack.pop()
-            page = self.get(path, x=round(cx, 3), z=round(cz, 3),
-                            radius=round(h * math.sqrt(2) + 0.01, 3), limit=limit, **extra)
+            if reserve_calls and self.calls >= MAX_CALLS - reserve_calls:
+                raise CaptureError(f"{path} 扫描超过请求预算（预留 {reserve_calls} 次）")
+            tile = stack.pop()
+            request = {**sc.sweep_circle(tile), "limit": limit, **extra}
+            page = self.get(path, **request)
+            if check_page is not None:
+                check_page(page, request)
             items, matched = page.get(list_key), page.get(matched_key)
             if not isinstance(items, list) or not isinstance(matched, int):
                 raise CaptureError(f"{path} 缺少 {list_key} 或 {matched_key}")
             if matched > len(items):
+                cx, cz, h = tile
                 if h / 2 < MIN_TILE_HALF_M:
                     raise CaptureError(f"{path} 在 ({cx:.0f},{cz:.0f}) 附近无法继续细分")
-                stack.extend((cx + dx * h / 2, cz + dz * h / 2, h / 2) for dx in (-1, 1) for dz in (-1, 1))
+                stack.extend(sc.sweep_children(tile))
                 continue
             for item in items:
                 found[_entity_key(item, entity_field)] = item
@@ -205,7 +206,7 @@ class Collector:
                 junctions[_entity_key(junction, "node")] = junction
 
         # curves 只有候选桥认识；旧桥忽略它，道路几何照旧按端点处理。
-        roads = self.sweep("/city/road-graph", "roads", "roadsMatched", limit=3000, max_radius=2000.0,
+        roads = self.sweep(sc.ROAD_GRAPH_PATH, "roads", "roadsMatched", limit=ROAD_GRAPH_LIMIT, max_radius=sc.ROAD_GRAPH_RADIUS_M,
                            on_page=keep, entity_field="road", curves="true", **extra)
         return {"area": None, "roadsMatched": len(roads), "roads": list(roads.values()),
                 "junctions": list(junctions.values()), **note}
@@ -235,6 +236,96 @@ def _live_state(collector: Collector) -> dict[str, Any]:
 
 def _frame(state: dict[str, Any]) -> Any:
     return (state.get("simulation") or {}).get("frameIndex")
+
+
+def _observation_clock(state: dict[str, Any]) -> dict[str, Any]:
+    sim, session = (state.get(key) for key in ("simulation", "session"))
+    sim = sim if isinstance(sim, dict) else {}
+    session = session if isinstance(session, dict) else {}
+    return {"city_name": state.get("cityName"), "paused": sim.get("paused"), "frame": sim.get("frameIndex"),
+            "load_identity": {key: session.get(key) for key in sc.CAPTURE_SESSION_FIELDS}}
+
+
+def _voltage_observation_issue(before: dict[str, Any], after: dict[str, Any]) -> tuple[bool, str | None]:
+    verified, different = sc.compare_capture_sessions(before["load_identity"], after["load_identity"])
+    if different or before["city_name"] != after["city_name"]:
+        return False, f"采集期间城市、读档身份或桥施工计数变化（{', '.join(different) or 'cityName'}）"
+    if not isinstance(before["city_name"], str) or not before["city_name"].strip():
+        return verified, "桥未声明已加载城市名称"
+    if any(clock["paused"] is not True or type(clock["frame"]) is not int or clock["frame"] < 0
+           for clock in (before, after)):
+        return verified, "采集首尾必须明确暂停且有有效模拟帧号"
+    if before["frame"] != after["frame"]:
+        return verified, "采集期间模拟帧号变化"
+    return verified, None
+
+
+def _high_voltage_edges(collector: Collector, state: dict[str, Any]) -> dict[str, Any]:
+    before = _observation_clock(state)
+    query: dict[str, Any] = {"nets": "all", "query": sc.HIGH_VOLTAGE_QUERY, "limit": ROAD_GRAPH_LIMIT, "pages": []}
+    block = {"status": sc.UNOBSERVABLE, "endpoint": sc.ROAD_GRAPH_PATH, "edges": None, "queries": [query],
+             "scope": sc.high_voltage_scan_scope(),
+             "prefab_names": list(sc.HIGH_VOLTAGE_PREFABS), "prefab_match": "case_insensitive_exact",
+             "observation": {"start": before, "note": "采集期间应停止手工施工。桥施工计数不记录市长手工更改。"}}
+    seen: dict[int, dict[str, Any]] = {}
+
+    def check_page(page: dict[str, Any], request: dict[str, Any]) -> None:
+        if not isinstance(page, dict):
+            raise CaptureError("高压扫描响应缺 JSON 对象")
+        area, note = page.get("area"), page.get("note")
+        matched, rows = page.get("roadsMatched"), page.get("roads")
+        count = len(rows) if isinstance(rows, list) else None
+        summary = {"request": request, "area": area, "roadsMatched": matched, "returned": count,
+                   "used": False, "edge_keys": []}
+        query["pages"].append(summary)
+        query.setdefault("note", note)
+        if not sc.voltage_graph_declaration(note):
+            raise CaptureError("桥响应未声明 nets=all 的中点选取范围")
+        if page.get("stalenessWarning"):
+            raise CaptureError(f"桥响应提示数据过期: {page['stalenessWarning']}")
+        if not sc.sweep_area_matches(area, request):
+            raise CaptureError("桥返回的扫描圆与请求不符")
+        if (type(matched) is not int or matched < 0 or count != min(matched, request["limit"])
+                or ("truncated" in page and page["truncated"] is not (matched > count))):
+            raise CaptureError(f"桥返回计数不一致: roadsMatched={matched!r}, returned={count}")
+        if matched > count:
+            return  # 拆分后只使用完整子圆，父圆不作为覆盖证据。
+        page_ids: set[int] = set()
+        for row in rows:
+            entity = row.get("road") if isinstance(row, dict) else None
+            key = sc.voltage_edge_key(entity)
+            if key is None:
+                raise CaptureError("扫描页有无效的物理边 ID/version")
+            edge_id, version = key
+            prefab = row.get("prefab")
+            if edge_id in page_ids or not isinstance(prefab, str) or sc.HIGH_VOLTAGE_QUERY.casefold() not in prefab.casefold():
+                raise CaptureError("扫描页有重复的物理边 ID，或预制件不符合原查询")
+            page_ids.add(edge_id)
+            if not sc.high_voltage_prefab(prefab):
+                continue
+            fields = ("road", "prefab", "startNode", "endNode", "start", "end")
+            if not sc.voltage_edge_endpoints_valid(row):
+                raise CaptureError(f"物理边 {edge_id}:{version} 缺有效节点或坐标")
+            edge = {key: row[key] for key in fields}
+            if seen.setdefault(edge_id, edge) != edge:
+                raise CaptureError(f"物理边 {edge_id} 在重叠圆内的版本或几何不一致")
+            summary["edge_keys"].append({"index": edge_id, "version": version})
+        summary["used"] = True
+
+    try:
+        _, start_issue = _voltage_observation_issue(before, before)
+        if start_issue:
+            raise CaptureError(start_issue)
+        collector.sweep(sc.ROAD_GRAPH_PATH, "roads", "roadsMatched", limit=ROAD_GRAPH_LIMIT, max_radius=sc.ROAD_GRAPH_RADIUS_M,
+                        check_page=check_page, entity_field="road", nets=query["nets"], query=query["query"],
+                        reserve_calls=4)  # 后面还要复核建筑、道路、公交站数量及收尾帧。
+        edges = list(seen.values())
+        if issue := sc.high_voltage_scan_error({**block, "edges": edges}):
+            raise CaptureError(issue)
+        block.update(status="OBSERVED", edges=edges)
+    except (CaptureError, BridgeUnavailable) as exc:
+        block["error"] = str(exc)
+    return block
 
 
 def _edits_during_capture(collector: Collector, snapshot: dict[str, Any]) -> list[str]:
@@ -405,7 +496,8 @@ def layout(fetch: Callable[..., dict[str, Any]] = guarded_fetch) -> dict[str, An
 
 
 def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., dict[str, Any]] = guarded_fetch,
-            release: Callable[[], None] | None = None, zoning_cells: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
+            release: Callable[[], None] | None = None, zoning_cells: bool = False,
+            high_voltage_edges: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     """返回 (快照, 回执)。桥接不可用时抛 BridgeUnavailable。release 在最后一次读取之后调用。"""
     started = time.monotonic()
     collector = Collector(fetch)
@@ -474,13 +566,18 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
     stale = [name for name, block in snapshot.items() if isinstance(block, dict) and block.get("stalenessWarning")]
     if stale:
         problems.append(f"读档后模拟还没跑够，{'、'.join(stale)} 可能是旧值；放开时间约 40 秒（1 倍速）再暂停重采")
+    if high_voltage_edges:
+        snapshot[sc.HIGH_VOLTAGE_EDGES_BLOCK] = _high_voltage_edges(collector, state)
     changed: list[str] = []
+    edits_issue = None
     try:
         changed = _edits_during_capture(collector, snapshot)
     except CaptureError as exc:
-        problems.append(f"无法复核采集期间是否施工：{exc}")
+        edits_issue = f"无法复核采集期间是否施工：{exc}"
     if changed:
-        problems.append(f"采集期间城市被改动（{'；'.join(changed)}），请暂停施工后重采")
+        edits_issue = f"采集期间城市被改动（{'；'.join(changed)}），请暂停施工后重采"
+    if edits_issue:
+        problems.append(edits_issue)
     end_state = _live_state(collector)
     if release:
         release()  # 施工复核和首尾帧号都读完了，之后只在本地校验和整理，游戏不用停着
@@ -489,10 +586,24 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
         problems.append("采集中途换了城市，请重新采集")
     elif first is None or first != last:
         problems.append(f"采集期间模拟在推进（帧 {first} → {last}），请先在游戏里暂停再重采")
+    before, after = _observation_clock(state), _observation_clock(end_state)
+    if high_voltage_edges:
+        voltage = snapshot[sc.HIGH_VOLTAGE_EDGES_BLOCK]
+        observation = voltage["observation"]
+        observation["snapshot"] = {key: snapshot[key] for key in ("save_id", "run_id", "revision", "synthetic")}
+        observation["end"] = after
+        observation["load_identity_verified"], issue = _voltage_observation_issue(observation["start"], observation["end"])
+        issue = "；".join(dict.fromkeys(filter(None, (voltage.get("error"), issue, edits_issue))))
+        if issue:
+            voltage.update(status=sc.UNOBSERVABLE, edges=None, error=issue)
+            failed.append(sc.HIGH_VOLTAGE_EDGES_BLOCK)
+            notes.append(f"{sc.HIGH_VOLTAGE_EDGES_BLOCK}: {issue}")
 
     snapshot["coverage"] = {
         "scope": "full", "complete": not problems, "method": "adaptive_tiles",
         "start_frame": first, "end_frame": last, "calls": collector.calls, "problems": problems,
+        "start_paused": before["paused"], "end_paused": after["paused"],
+        "session_start": before["load_identity"], "session_end": after["load_identity"],
     }
     def count(name: str, key: str) -> int | None:
         return len(snapshot[name].get(key) or []) if name in snapshot else None  # 读取失败写 null，不写 0
@@ -523,6 +634,11 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
     }
     if sc.BRIDGE_READINGS_BLOCK in snapshot:  # 现装桥的回执不增字段
         receipt["bridge_readings"] = sorted(snapshot[sc.BRIDGE_READINGS_BLOCK])
+    if high_voltage_edges:
+        name = sc.HIGH_VOLTAGE_EDGES_BLOCK
+        receipt["counts"][name] = len(voltage["edges"]) if voltage["edges"] is not None else None
+        receipt[name] = {"status": voltage["status"], "error": voltage.get("error"),
+                         "load_identity_verified": voltage["observation"]["load_identity_verified"]}
     return snapshot, receipt
 
 
@@ -553,6 +669,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--brief", action="store_true", help="短暂停：自己停下游戏，读完马上恢复（须同时给 --lock-token）")
     ap.add_argument("--lock-token", help="--brief 用的 builder-ops 工单锁 token")
     ap.add_argument("--zoning-cells", action="store_true", help="另存逐格区划（画划区对比图时用，快照会大很多）")
+    ap.add_argument("--high-voltage-edges", action="store_true", help="另存扫描范围内的已知原版高压物理边")
     args = ap.parse_args(argv)
     if args.brief != (args.lock_token is not None):
         ap.error("--brief 与 --lock-token 必须一起给")
@@ -567,6 +684,7 @@ def main(argv: list[str] | None = None) -> int:
             if short:
                 short.pause()
             snapshot, receipt = capture(save_id=save_id, run_id=run_id, revision=revision, zoning_cells=args.zoning_cells,
+                                        high_voltage_edges=args.high_voltage_edges,
                                         **({"fetch": short.fetch, "release": short.resume} if short else {}))
         finally:
             if short:

@@ -23,10 +23,18 @@ import work_order_lock  # noqa: E402
 
 FIXTURE = Path(__file__).parent / "fixtures" / "source_aligned_sample.json"
 WORLD = {"worldMin": -7168, "worldMax": 7168}
+GRAPH_NOTE = "roads = road segments (every network with nets=all) whose midpoint is in the area"
+SESSION = {"sessionGuid": "test-city", "loadGeneration": 3, "instigatorGuid": "test-save",
+           "loadedFrameIndex": 120, "editsSinceCheckpoint": 5}
 
 
 def ref(index):
     return {"index": index, "version": 1}
+
+
+def power_edge(index, prefab, x, z, length=40):
+    return {"road": {"index": index, "version": 7}, "prefab": prefab, "startNode": 15, "endNode": 28,
+            "start": {"x": x, "y": -10, "z": z}, "end": {"x": x + length, "y": 15, "z": z}}
 
 
 FACTS = {"schemaVersion": 1, "gameVersion": "1.7.0f1", "bridgeVersion": "test", "frameIndex": 5000, "sections": {}}
@@ -61,6 +69,7 @@ class FakeBridge:
                                "end": {"x": p["x"] + 40.0, "y": 10.0, "z": p["z"]},
                                "length": 40, "partOfBuilding": False, "flowPercent": 90, "volume": 12})
         self.panels = panels
+        self.power_edges = []
         self.tracks = [{"road": ref(70_000 + i), "prefab": "Double Train Track", "startNode": 9000 + i, "endNode": 9001 + i,
                         "start": {"x": p["x"], "y": 10.0, "z": p["z"]}, "end": {"x": p["x"] + 40.0, "y": 10.0, "z": p["z"]},
                         "length": 40, "partOfBuilding": False, "flowPercent": None, "volume": None}
@@ -117,12 +126,13 @@ class FakeBridge:
                     for r in hits[:min(limit, 500)]]
             return {"totalMatches": len(hits), "returned": len(page), "roads": page}
         if path == "/city/road-graph":
-            nets = self.roads + (self.tracks if q.get("nets") == "all" else [])
-            hits = self._near([n for n in nets if q.get("query", "") in n["prefab"]], mid, q, 2000.0)
+            nets = self.roads + (self.tracks + self.power_edges if q.get("nets") == "all" else [])
+            hits = self._near([n for n in nets if q.get("query", "").casefold() in n["prefab"].casefold()], mid, q, 2000.0)
             page = hits[:min(limit, 3000)]
             nodes = [{"node": ref(i), "position": {"x": 0, "y": 0, "z": 0}, "roadsConnected": 1,
                       "segmentsConnected": 1, "trafficLights": False} for r in page for i in (r["startNode"], r["endNode"])]
-            graph = {"area": {}, "roadsMatched": len(hits), "roads": page, "junctions": nodes, "note": "graph"}
+            graph = {"area": {k: float(q[k]) for k in ("x", "z", "radius")}, "roadsMatched": len(hits),
+                     "roads": page, "junctions": nodes, "note": GRAPH_NOTE}
             if self.facts and q.get("curves") == "true":
                 graph["curves"] = [self._controls(r) for r in page]
             return graph
@@ -171,8 +181,8 @@ class FakeBridge:
         return self.blocks[block]
 
 
-def run(bridge):
-    return cap.capture(save_id="save-1", run_id="run-1", revision="1", fetch=bridge.fetch)
+def run(bridge, **options):
+    return cap.capture(save_id="save-1", run_id="run-1", revision="1", fetch=bridge.fetch, **options)
 
 
 class CaptureSnapshotTests(unittest.TestCase):
@@ -398,6 +408,138 @@ class CaptureSnapshotTests(unittest.TestCase):
             self.assertNotIn(name, view)
             self.assertNotIn(name, view["_source"])
 
+    def test_paged_high_voltage_edges_are_opt_in_and_preserve_actual_endpoints(self):
+        bridge = FakeBridge(20, 20, 5, facts=FACTS)
+        bridge.blocks["state"]["session"] = SESSION
+        air = power_edge(81_001, "High-voltage Line", -10_000, 76, length=20_000)
+        cable = power_edge(81_002, "high-voltage ground cable", -100, -100)
+        bridge.power_edges = [air, cable, power_edge(81_003, "High-voltage Line Custom", 0, 0),
+                              power_edge(81_004, "Low-voltage Ground Cable", 0, 0),
+                              power_edge(81_005, "High-voltage Line", 10_000, 0)]
+        name = sc.HIGH_VOLTAGE_EDGES_BLOCK
+        normal, receipt = run(bridge)
+        self.assertNotIn(name, normal)
+        self.assertNotIn(name, receipt["counts"])
+        self.assertFalse(any(params.get("query") == "High-voltage" for _, params in bridge.calls))
+        self.assertEqual(normal["coverage"]["session_start"], SESSION)
+        self.assertEqual(normal["coverage"]["session_end"], SESSION)
+        self.assertIs(normal["coverage"]["start_paused"], True)
+        self.assertIs(normal["coverage"]["end_paused"], True)
+
+        snapshot, receipt = run(bridge, high_voltage_edges=True)
+        block = snapshot[name]
+        self.assertEqual((receipt["status"], receipt["counts"][name], block["status"]), ("CAPTURED_FULL", 2, "OBSERVED"))
+        self.assertCountEqual(block["edges"], [air, cable])
+        self.assertEqual(block["scope"], {"covered_box": {"min_x": -8192, "max_x": 8192, "min_z": -8192, "max_z": 8192},
+                                          "selection": "curve_midpoint_in_scan_circles", "coordinate_unit": "m"})
+        query = block["queries"][0]
+        self.assertEqual((query["nets"], query["query"], query["note"]), ("all", "High-voltage", GRAPH_NOTE))
+        self.assertEqual(len(query["pages"]), 36)
+        self.assertTrue(all(p["used"] and p["roadsMatched"] == p["returned"] for p in query["pages"]))
+        self.assertEqual(block["observation"]["snapshot"], {k: snapshot[k] for k in ("save_id", "run_id", "revision", "synthetic")})
+        self.assertTrue(block["observation"]["load_identity_verified"])
+        view = sc.normalize_snapshot(snapshot)
+        self.assertNotIn(name, view)
+        self.assertNotIn(name, view["_source"])
+
+    def test_high_voltage_complete_empty_and_bridge_failure_are_distinct(self):
+        bridge = FakeBridge(20, 20, 5)
+        name = sc.HIGH_VOLTAGE_EDGES_BLOCK
+        snapshot, receipt = run(bridge, high_voltage_edges=True)
+        self.assertEqual((snapshot[name]["status"], snapshot[name]["edges"], receipt["counts"][name]), ("OBSERVED", [], 0))
+        self.assertFalse(snapshot[name]["observation"]["load_identity_verified"])
+        self.assertTrue(all(value is None for value in snapshot["coverage"]["session_start"].values()))
+        answer = bridge.fetch
+
+        def fetch(path, params):
+            if params.get("query") == "High-voltage":
+                raise cap.CaptureError("bridge returned HTTP 500")
+            return answer(path, params)
+
+        bridge.fetch = fetch
+        snapshot, receipt = run(bridge, high_voltage_edges=True)
+        self.assertEqual((snapshot[name]["status"], snapshot[name]["edges"], receipt["counts"][name]), (sc.UNOBSERVABLE, None, None))
+        self.assertIn("HTTP 500", snapshot[name]["error"])
+        self.assertIn("HTTP 500", receipt[name]["error"])
+        self.assertIn(name, receipt["failed_blocks"])
+        self.assertEqual(receipt["status"], "CAPTURED_FULL")
+
+    def test_high_voltage_rejects_bad_scope_count_or_edge(self):
+        name = sc.HIGH_VOLTAGE_EDGES_BLOCK
+        bridge = FakeBridge(20, 20, 5)
+        item = power_edge(81_001, "High-voltage Line", 6600, 6600)
+        bridge.power_edges = [item]
+        answer = bridge.fetch
+        for change in ({"note": None}, {"area": {}}, {"roadsMatched": True}, {"roadsMatched": 2},
+                       {"roadsMatched": 0}, {"truncated": True}, {"roads": [{**item, "startNode": None}]},
+                       {"roads": [{**item, "start": {"x": 1, "y": float("inf"), "z": 5}}]},
+                       {"roads": [{**item, "road": {"index": 81_001, "version": "7"}}]}):
+            with self.subTest(change=change):
+                def fetch(path, params):
+                    page = answer(path, params)
+                    if params.get("query") == "High-voltage" and page["roadsMatched"]:
+                        return {**page, **change}
+                    return page
+
+                bridge.fetch = fetch
+                snapshot, receipt = run(bridge, high_voltage_edges=True)
+                self.assertEqual(receipt["status"], "CAPTURED_FULL")
+                self.assertEqual((snapshot[name]["status"], snapshot[name]["edges"]), (sc.UNOBSERVABLE, None))
+                self.assertFalse(snapshot[name]["queries"][0]["pages"][-1]["used"])
+
+    def test_high_voltage_only_uses_complete_subdivision_circles(self):
+        bridge = FakeBridge(20, 20, 5)
+        bridge.power_edges = [power_edge(81_001, "High-voltage Line", -7900, -7900),
+                              power_edge(81_002, "High-voltage Ground Cable", -6000, -6000)]
+        name = sc.HIGH_VOLTAGE_EDGES_BLOCK
+        with patch.object(cap, "ROAD_GRAPH_LIMIT", 1):
+            snapshot, _ = run(bridge, high_voltage_edges=True)
+            bridge.power_edges[1] = {**bridge.power_edges[0], "road": ref(81_002)}
+            unresolved, _ = run(bridge, high_voltage_edges=True)
+        block = snapshot[name]
+        self.assertEqual(block["status"], "OBSERVED")
+        self.assertEqual(len(block["edges"]), 2)
+        self.assertTrue(any(not p["used"] and p["roadsMatched"] > p["returned"] for p in block["queries"][0]["pages"]))
+        self.assertEqual((unresolved[name]["status"], unresolved[name]["edges"]), (sc.UNOBSERVABLE, None))
+        self.assertIn("无法继续细分", unresolved[name]["error"])
+
+    def test_high_voltage_replay_rejects_a_missing_circle_or_an_unreported_edge(self):
+        bridge = FakeBridge(20, 20, 5)
+        bridge.power_edges = [power_edge(81_001, "High-voltage Line", 6600, 6600)]
+        snapshot, _ = run(bridge, high_voltage_edges=True)
+        block = snapshot[sc.HIGH_VOLTAGE_EDGES_BLOCK]
+        query = block["queries"][0]
+        for pages in ([query["pages"][0]], query["pages"][:-1]):
+            reduced = {**block, "queries": [{**query, "pages": pages}]}
+            self.assertIn("基础格或子格", sc.high_voltage_scan_error(reduced))
+        self.assertIn("实体并集", sc.high_voltage_scan_error({**block, "edges": []}))
+        broken = {**block, "edges": [{**block["edges"][0], "prefab": "High-voltage Line Custom"}]}
+        self.assertIn("未知预制件", sc.high_voltage_scan_error(broken))
+
+    def test_high_voltage_capture_requires_a_stable_paused_frame(self):
+        name = sc.HIGH_VOLTAGE_EDGES_BLOCK
+        for change, error, captured in (({"loadGeneration": 4}, "loadGeneration", "CAPTURED_FULL"),
+                                        ({"editsSinceCheckpoint": 6}, "editsSinceCheckpoint", "CAPTURED_FULL"),
+                                        ({"paused": False}, "暂停", "CAPTURED_FULL"),
+                                        ({"frameIndex": 5001}, "帧号", "CAPTURED_INCOMPLETE")):
+            with self.subTest(change=change):
+                bridge = FakeBridge(20, 20, 5)
+                bridge.blocks["state"]["session"] = SESSION
+                answer = bridge.fetch
+
+                def fetch(path, params):
+                    block = answer(path, params)
+                    if path == "/state" and sum(p == "/state" for p, _ in bridge.calls) == 2:
+                        group = "simulation" if "paused" in change or "frameIndex" in change else "session"
+                        return {**block, group: {**block[group], **change}}
+                    return block
+
+                bridge.fetch = fetch
+                snapshot, receipt = run(bridge, high_voltage_edges=True)
+                self.assertEqual(receipt["status"], captured)
+                self.assertEqual((snapshot[name]["status"], snapshot[name]["edges"]), (sc.UNOBSERVABLE, None))
+                self.assertIn(error, snapshot[name]["error"])
+
 
 # 按桥 0.9.0-searoc.8 源码的回执字段手写的样例。
 def company(resource, lacking, expensive, road=ref(9)):
@@ -495,11 +637,11 @@ class BridgeReadingsTests(unittest.TestCase):
 class CaptureCliTests(unittest.TestCase):
     ARGS = ["--save-id", "save-1", "--run-id", "run-1", "--revision", "1"]
 
-    def cli(self, transport, out):
+    def cli(self, transport, out, *flags):
         text = io.StringIO()
         with patch.object(bridge_guard, "_urllib_transport", transport), redirect_stdout(text), \
                 patch.dict(bridge_guard.os.environ, {"CS2_BRIDGE_URL": bridge_guard.DEFAULT_BRIDGE_URL}):
-            code = cap.main([*self.ARGS, "--out", str(out)])
+            code = cap.main([*self.ARGS, "--out", str(out), *flags])
         return code, json.loads(text.getvalue())
 
     def test_every_request_passes_the_read_only_guard_and_the_file_is_written(self):
@@ -520,6 +662,24 @@ class CaptureCliTests(unittest.TestCase):
         self.assertEqual((saved["save_id"], saved["revision"], saved["synthetic"]), ("save-1", "1", False))
         self.assertEqual(len(saved["buildings"]["buildings"]), 900)
         self.assertEqual(saved["panel_readings"], PANELS)
+
+    def test_high_voltage_option_uses_the_existing_read_guard_and_persists_evidence(self):
+        bridge = FakeBridge(20, 20, 5)
+        bridge.blocks["state"]["session"] = SESSION
+        bridge.power_edges = [power_edge(81_001, "High-voltage Line", 300, 220)]
+
+        def transport(*, method, url, body, **_):
+            self.assertEqual((method, body), ("GET", None))
+            parts = urlsplit(url)
+            return {"status": 200, "body": json.dumps(bridge.fetch(parts.path, dict(parse_qsl(parts.query))))}
+
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp) / "raw_latest.json"
+            code, receipt = self.cli(transport, out, "--high-voltage-edges")
+            saved = json.loads(out.read_text(encoding="utf-8"))
+        block = saved[sc.HIGH_VOLTAGE_EDGES_BLOCK]
+        self.assertEqual((code, receipt["counts"][sc.HIGH_VOLTAGE_EDGES_BLOCK], block["status"]), (0, 1, "OBSERVED"))
+        self.assertIsNone(sc.high_voltage_scan_error(block))
 
     def test_panel_route_is_read_only(self):
         for role in ("snapshot-analyst", "builder-ops"):
