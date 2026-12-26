@@ -25,9 +25,10 @@ import os
 import re
 import sys
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LOCK_PATH = ROOT / "logs" / "work-order.lock"
@@ -251,6 +252,31 @@ def claim_local_traffic_replace(
         raise LockError(f"cannot record the local traffic replacement attempt: {exc}") from exc
 
 
+@contextmanager
+def acquisition_guard(lock_path: str | os.PathLike[str] | None = None) -> Iterator[None]:
+    """Serialize formal lock creation with idle-only approval writes.
+
+    The empty anchor stays usable by every process. Only the OS-held lock on
+    its handle is significant, and the OS releases it when a process exits.
+    """
+    anchor = ledger_path(lock_path).with_name("work-order-acquisition")
+    anchor.parent.mkdir(parents=True, exist_ok=True)
+    with anchor.open("a+b") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise LockBusyError(f"cannot take exclusive work-order acquisition guard {anchor}: {exc}") from exc
+        yield
+
+
 def acquire(
     owner: str = FORMAL_OWNER,
     save_id: str = "",
@@ -305,31 +331,32 @@ def acquire(
     if scope is not None:
         record[LOCAL_TRAFFIC_FIX] = scope
     payload = (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-    try:
-        fd = os.open(str(path), flags, 0o600)
-    except FileExistsError as exc:
-        holder = None
+    with acquisition_guard(path):
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
         try:
-            existing = read_lock(path)
-            if existing:
-                holder = {k: existing.get(k) for k in PUBLIC_FIELDS}
-        except LockError:
+            fd = os.open(str(path), flags, 0o600)
+        except FileExistsError as exc:
             holder = None
-        raise LockBusyError(f"work-order lock already held: {path} holder={holder}") from exc
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(payload)
-            fh.flush()
-            os.fsync(fh.fileno())
-    except Exception:
-        # We created this new file; remove the partial lock so a failure does
-        # not strand the single-writer lock.
+            try:
+                existing = read_lock(path)
+                if existing:
+                    holder = {k: existing.get(k) for k in PUBLIC_FIELDS}
+            except LockError:
+                holder = None
+            raise LockBusyError(f"work-order lock already held: {path} holder={holder}") from exc
         try:
-            path.unlink()
-        except OSError:
-            pass
-        raise
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except Exception:
+            # We created this new file; remove the partial lock so a failure does
+            # not strand the single-writer lock.
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            raise
     return record
 
 
