@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import agent_runs
+import powershell_source_usage
 from _common import now_iso
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,28 +66,6 @@ PS_PATH_PREFIX = r"(?:[a-z]:[/\\])?(?![/\\]{2})"
 PS_PATH = PS_PATH_PREFIX + r"[\w./\\-]+"
 PS_PATH_WITH_SPACES = PS_PATH_PREFIX + r"[\w./\\ -]+"
 PS_QUOTED_PATH = rf"(?:'{PS_PATH_WITH_SPACES}'|\"{PS_PATH_WITH_SPACES}\")"
-PS_LITERAL_READ = re.compile(
-    rf"\$(?P<name>{PS_NAME})\s*=\s*(?:"
-    rf"\[System\.IO\.File\]::ReadAllLines\(\s*(?P<net>{PS_QUOTED_PATH})\s*\)|"
-    rf"Get-Content[ \t]+(?:(?:-LiteralPath|-Path)[ \t]+)?"
-    rf"(?P<get>{PS_QUOTED_PATH}|(?!-){PS_PATH})(?:[ \t]+-Encoding[ \t]+utf8)?)",
-    re.I,
-)
-PS_RANGE = r"\d+(?:\s*(?:\.\.|[+-])\s*\d+)*"
-PS_FORMAT = r"'[^'\r\n\u2018-\u201b]*'\s+-f\s+"  # 弯引号也是 PowerShell 的字符串边界
-PS_DISPLAY = re.compile(
-    rf"\${PS_NAME}(?:\[\s*{PS_RANGE}\s*\])?|"
-    rf"foreach\s*\(\s*\$(?P<index>{PS_NAME})\s+in\s+\(\s*{PS_RANGE}\s*\)\s*\)\s*\{{\s*"
-    rf"{PS_FORMAT}\(\s*\$(?P=index)\s*[+-]\s*\d+\s*\)\s*,\s*\${PS_NAME}\[\s*\$(?P=index)\s*\]\s*\}}",
-    re.I,
-)
-PS_FOR_DISPLAY = re.compile(
-    rf"[ \t]*for\s*\(\s*\$(?P<index>{PS_NAME})\s*=\s*\d+\s*;\s*\$(?P=index)\s+-le\s+\d+\s*;"
-    rf"\s*\$(?P=index)\+\+\s*\)\s*\{{\s*{PS_FORMAT}\$(?P=index)\s*,\s*"
-    rf"\${PS_NAME}\[\s*\$(?P=index)\s*(?:-\s*\d+)?\s*\]\s*\}}[ \t]*(?=;|\n|$)",
-    re.I,
-)
-PS_SELECT_DISPLAY = re.compile(r"\|[ \t]*Select-Object[ \t]+-First[ \t]+\d+[ \t]*(?=;|\n|$)", re.I)
 STDIN_FILE = rf"(?:{PS_QUOTED_PATH}|(?!-){PS_PATH})"
 STDIN_READER = re.compile(rf"(?:cat(?:[ \t]+--)?|Get-Content(?:[ \t]+(?:-LiteralPath|-Path))?)[ \t]+({STDIN_FILE})", re.I)
 STDIN_REDIRECT = re.compile(r"(?:^0|(?<![<>\d]))<(?![<>&])")
@@ -402,10 +381,6 @@ def _segments(command: str) -> Iterator[tuple[list[str], list[str], str, int, in
     braces = parentheses = 0
     grouped = False
     while at < len(command):
-        if at == start and not grouped and (display := PS_FOR_DISPLAY.match(command, at)):
-            # 只合并完整的只读输出循环。其他循环仍逐段扫描，检查嵌套调用。
-            at = display.end()
-            continue
         found = TOKEN.match(command, at)
         kind, text = found.lastgroup, found[found.lastgroup]
         at = found.end()
@@ -518,6 +493,17 @@ def runs_live_script(command: str, cwd: str | None = ROOT.as_posix(), *, literal
 
     command = HERESTRING.sub(take, HEREDOC.sub(lambda m: take(m) + "\n", command))  # heredoc 正文是数据，喂给解释器的才看
     command = re.sub(r"[\\`]\n", " ", command)
+    proofs = list(powershell_source_usage.prove(command)) if literal_reads else []
+    if proofs:
+        # 清除已完整证明的读和显示语句，保留偏移以便按执行目录认读入的源码。
+        fragments = []
+        end = 0
+        for proof in proofs:
+            fragments.extend((command[end:proof.start], re.sub(r"[^\n]", " ", command[proof.start:proof.end])))
+            end = proof.end
+        command = "".join([*fragments, command[end:]])
+    source_reads = iter(proof for proof in proofs if proof.name)
+    read = next(source_reads, None)
     env = {**TEMP, "CLAUDE_PROJECT_DIR": ROOT.as_posix()}
     outer: list[str | None] = []  # 进子 shell 之前的目录，出来时还原
     read_names: set[str] = set()
@@ -528,7 +514,10 @@ def runs_live_script(command: str, cwd: str | None = ROOT.as_posix(), *, literal
         env["PWD"] = cwd or "$"
         opened = (last == "$(") + (len(words[0]) - len(words[0].lstrip("(")) if words else 0)
         outer += [cwd] * opened
-        literal_read = None
+        while read is not None and read.start < end:
+            if re.split(r"[/\\]", read.path)[-1] in LIVE and _ours(read.path, cwd):
+                read_names.add(read.name)
+            read = next(source_reads, None)
         source = command[start:end].strip()
         receiver, stdin_path = _redirected_stdin(source) or (source, piped_stdin)
         if stdin_path:
@@ -539,21 +528,8 @@ def runs_live_script(command: str, cwd: str | None = ROOT.as_posix(), *, literal
                 return True
         reader = STDIN_READER.fullmatch(source, STDIN_ENV_PREFIX.match(source).end()) if sep == "|" else None
         piped_stdin = reader[1].strip("'\"") if reader else ""
-        if literal_reads:
-            standalone_start = (not grouped and not outer and not inner and "\n" not in source
-                                and last in ("", ";", "\n") and not command[:start].rstrip().endswith("|"))
-            standalone = standalone_start and sep in ("", ";", "\n") and not command[end:].lstrip().startswith("|")
-            if standalone and source.lower().startswith(("$", "foreach", "for")):
-                literal_read = PS_LITERAL_READ.fullmatch(source)
-            if literal_read:
-                path = (literal_read["net"] or literal_read["get"]).strip("'\"")
-                if re.split(r"[/\\]", path)[-1] in LIVE and _ours(path, cwd):
-                    read_names.add(literal_read["name"].casefold())
-            elif not (standalone and (PS_DISPLAY.fullmatch(source) or PS_FOR_DISPLAY.fullmatch(source))
-                      or standalone_start and sep == "|" and PS_DISPLAY.fullmatch(source)
-                      and (display := PS_SELECT_DISPLAY.match(command, end))
-                      and not command[display.end():].lstrip().startswith("|")):
-                other_segments.append(source)
+        if proofs and source:
+            other_segments.append(source)
         last = sep
         _assign(words, sep, env)
         marked = re.findall(r"\x03(\d+)\x03", " ".join(words))
@@ -579,8 +555,7 @@ def runs_live_script(command: str, cwd: str | None = ROOT.as_posix(), *, literal
         at = next((i for i, word in enumerate(flat) if re.split(r"[/\\]", word)[-1] in LIVE), None)
         if at is not None and all(map(LAUNCHER.fullmatch, flat[:at])) and _live(flat):
             if "PYTHONPATH" in env and "-m" in words or _ours(expand(flat[at], env).lstrip("&"), cwd):
-                if not literal_read:
-                    return True
+                return True
         move = next((i for i, word in enumerate(flat) if not LAUNCHER.fullmatch(word)), None)
         if move is not None and flat[move].lower() in CD:
             cwd = moved([expand(word, env) for word in flat[move:]], cwd)
