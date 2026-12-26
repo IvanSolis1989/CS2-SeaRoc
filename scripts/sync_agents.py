@@ -855,8 +855,22 @@ def evaluate_claude_hook(
                 f"[CS2-BRIDGE-GUARD] direct shell/HTTP access to 127.0.0.1:8642 / localhost:8642 / "
                 f"CS2_BRIDGE_URL is forbidden; use whitelisted CS2 MCP tools via builder-ops work order",
             )
-        if session and play_session.runs_live(tool_input):
-            play_session.lock(session, "运行联机脚本", play_state)
+        if session:
+            cwd = payload.get("cwd")
+            if (payload.get("tool_target_is_remote") is True or not isinstance(cwd, str)
+                    or not re.match(r"^(?:[A-Za-z]:[/\\]|/|\\\\)", cwd)):
+                cwd = ""  # 目录未知时保留原来的本仓判定。
+            context_mode = re.search(r"__ctx_(?:execute|batch)", tool) is not None
+            play_input = tool_input
+            if tool == "Bash" or context_mode:
+                # 这两类的钩子参数不提供执行目录，不能覆盖宿主的 cwd。
+                play_input = {key: value for key, value in tool_input.items() if key not in ("cwd", "workdir")}
+            live = play_session.runs_live(play_input, cwd=cwd)
+            # Codex 旧钩子可能只给会话目录，外部工具也可能在自己的项目目录执行。
+            if not live and cwd and (codex or tool != "Bash"):
+                live = play_session.runs_live(play_input)
+            if live:
+                play_session.lock(session, "运行联机脚本", play_state)
         if agent_type in PLAN_SEATS and not codex and not _plan_command_ok(str(cmd), agent_type):
             return _hook_decision("deny", f"{agent_type} 的命令行只能跑：" + "、".join(f"python scripts/{c}" for c in _plan_commands(agent_type))
                                   + "；不接管道、重定向和变量，选项只认 --plan --plans --snapshot --phase --phases --agent --part --base --approval --ids")

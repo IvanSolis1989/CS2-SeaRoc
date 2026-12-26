@@ -10,10 +10,12 @@ OpenCode 不走这里：它的派单权限按角色名写在 opencode.jsonc 和 
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import posixpath
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -42,6 +44,8 @@ LIVE = {
     "find_buildable_zone.py": {"--review-live"},
     "city_query.py": {"--live"},
 }
+# 这些入口用 argparse 的位置子命令，参数值同名时不能当子命令。
+POSITIONAL_COMMANDS = {"plan_executor.py", "build_campaign.py", "rollback_slots.py", "junction_review.py"}
 # 脚本名前面只有这些词，才算真的在运行它；grep、ruff、python -m unittest 后面跟着脚本名的不算。
 LAUNCHER = re.compile(r"\w+=.*|\$[\w:.]+(=.*)?|=|&|!|nice|timeout|time|env|uv|run|nohup|exec|if|then|while|do|else|start|/[A-Za-z]+|"
                       r"py(\.exe)?|(.*[/\\])?(python[\d.]*|bash|sh|zsh|pwsh|powershell|cmd)(\.exe)?|-(?!m$)\S+|\d+[smh]?|")
@@ -63,18 +67,30 @@ PS_PATH_WITH_SPACES = PS_PATH_PREFIX + r"[\w./\\ -]+"
 PS_QUOTED_PATH = rf"(?:'{PS_PATH_WITH_SPACES}'|\"{PS_PATH_WITH_SPACES}\")"
 PS_LITERAL_READ = re.compile(
     rf"\$(?P<name>{PS_NAME})\s*=\s*(?:"
-    rf"\[System\.IO\.File\]::ReadAllLines\(\s*{PS_QUOTED_PATH}\s*\)|"
-    rf"Get-Content[ \t]+-LiteralPath[ \t]+(?:{PS_QUOTED_PATH}|{PS_PATH})(?:[ \t]+-Encoding[ \t]+utf8)?)",
+    rf"\[System\.IO\.File\]::ReadAllLines\(\s*(?P<net>{PS_QUOTED_PATH})\s*\)|"
+    rf"Get-Content[ \t]+(?:(?:-LiteralPath|-Path)[ \t]+)?"
+    rf"(?P<get>{PS_QUOTED_PATH}|(?!-){PS_PATH})(?:[ \t]+-Encoding[ \t]+utf8)?)",
     re.I,
 )
 PS_RANGE = r"\d+(?:\s*(?:\.\.|[+-])\s*\d+)*"
+PS_FORMAT = r"'[^'\r\n\u2018-\u201b]*'\s+-f\s+"  # 弯引号也是 PowerShell 的字符串边界
 PS_DISPLAY = re.compile(
     rf"\${PS_NAME}(?:\[\s*{PS_RANGE}\s*\])?|"
     rf"foreach\s*\(\s*\$(?P<index>{PS_NAME})\s+in\s+\(\s*{PS_RANGE}\s*\)\s*\)\s*\{{\s*"
-    # 弯引号也是 PowerShell 的字符串边界，不能算作格式串正文。
-    rf"'[^'\u2018-\u201b]*'\s+-f\s+\(\s*\$(?P=index)\s*[+-]\s*\d+\s*\)\s*,\s*\${PS_NAME}\[\s*\$(?P=index)\s*\]\s*\}}",
+    rf"{PS_FORMAT}\(\s*\$(?P=index)\s*[+-]\s*\d+\s*\)\s*,\s*\${PS_NAME}\[\s*\$(?P=index)\s*\]\s*\}}",
     re.I,
 )
+PS_FOR_DISPLAY = re.compile(
+    rf"[ \t]*for\s*\(\s*\$(?P<index>{PS_NAME})\s*=\s*\d+\s*;\s*\$(?P=index)\s+-le\s+\d+\s*;"
+    rf"\s*\$(?P=index)\+\+\s*\)\s*\{{\s*{PS_FORMAT}\$(?P=index)\s*,\s*"
+    rf"\${PS_NAME}\[\s*\$(?P=index)\s*(?:-\s*\d+)?\s*\]\s*\}}[ \t]*(?=;|\n|$)",
+    re.I,
+)
+PS_SELECT_DISPLAY = re.compile(r"\|[ \t]*Select-Object[ \t]+-First[ \t]+\d+[ \t]*(?=;|\n|$)", re.I)
+STDIN_FILE = rf"(?:{PS_QUOTED_PATH}|(?!-){PS_PATH})"
+STDIN_READER = re.compile(rf"(?:cat(?:[ \t]+--)?|Get-Content(?:[ \t]+(?:-LiteralPath|-Path))?)[ \t]+({STDIN_FILE})", re.I)
+STDIN_REDIRECT = re.compile(r"(?:^0|(?<![<>\d]))<(?![<>&])")
+STDIN_REDIRECT_FILE = re.compile(rf"[ \t]*({STDIN_FILE})(?:[ \t]+#[^\n]*)?[ \t]*$")
 PS_VAR = re.compile(rf"[$@]\{{?(?:{PS_NAME}:)?({PS_NAME})", re.I)
 PS_DYNAMIC_READ = re.compile(r"(?i)\b(?:Get-Variable|gv|PSVariable)\b|\bvariable:")
 
@@ -106,9 +122,12 @@ def _file(session: str, folder: Path | None) -> Path:
 
 def lock(session: str, by: str, folder: Path | None = None) -> None:
     file = _file(session, folder)
-    if not file.exists():
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(f"{now_iso()} {by}\n", encoding="utf-8")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with file.open("x", encoding="utf-8") as opened:
+            opened.write(f"{now_iso()} {by}\n")
+    except FileExistsError:
+        pass  # 并发钩子只保留先触发的记录
 
 
 def locked(session: str, folder: Path | None = None) -> bool:
@@ -200,23 +219,176 @@ def _script(words: list[str]) -> str:
     return next(word for word in words if re.split(r"[/\\]", word)[-1] in LIVE)
 
 
-def _live(words: list[str]) -> bool:
+def _live(words: list[str], *, positional: bool = True) -> bool:
     """words 里第一个联机脚本是不是带着联机的子命令或选项。"""
     at = next((i for i, word in enumerate(words) if re.split(r"[/\\]", word)[-1] in LIVE), None)
-    if at is None or {"-h", "--help"} & set(words):
+    if at is None:
         return False
-    needs = LIVE[re.split(r"[/\\]", words[at])[-1]]
+    script = re.split(r"[/\\]", words[at])[-1]
+    args = words[at + 1:]
+    if {"-h", "--help"} & set(args):
+        return False
+    needs = LIVE[script]
+    if script == "build_campaign.py" and (args[:1] == ["check"] if positional else "check" in args):
+        # argparse 接受 --snapshot=path 和无歧义的长选项缩写。
+        options = (word.partition("=")[0] for word in args[1:])
+        if not any(flag.startswith("--s") and "--snapshot".startswith(flag) for flag in options):
+            return True
+    if positional and script in POSITIONAL_COMMANDS:
+        cmd = args[0] if args else ""
+        if cmd.startswith(("$", "%", "`")):
+            return True  # 不能静态确认是哪条子命令
+        return cmd in needs
     return needs is None or any(word in needs or word.startswith("--") and len(word) > 2 and any(need.startswith(word) for need in needs)
-                                for word in (word.split("=", 1)[0] for word in words[at + 1:]))  # 参数名可以缩写
+                                for word in (word.split("=", 1)[0] for word in args))
 
 
-def _code_runs_live(code: str, cwd: str | None = ROOT.as_posix()) -> bool:
-    """python、js 代码里起子进程跑联机脚本：取引号里的字符串来认。"""
+def _possible_code_launch(code: str, cwd: str | None) -> bool:
+    """动态调用或未解析语言沿用保守的文本判定。"""
     if not (re.search(r"subprocess|os\.system|os\.popen|child_process|execSync|spawnSync", code)
             and re.search(r"python|sys\.executable|(?<![.\w])py(?!\w)", code)):
         return False
     words = " ".join(a or b for a, b in re.findall(r"""'([^'\n]*)'|"([^"\n]*)\"""", code)).split()
-    return _live(words) and _code_ours(code, _script(words), cwd)
+    return _live(words, positional=False) and _code_ours(code, _script(words), cwd)
+
+
+PY_PROCESS_CALLS = {
+    "subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
+    "subprocess.check_output", "subprocess.getoutput", "subprocess.getstatusoutput",
+    "os.system", "os.popen", "asyncio.create_subprocess_exec", "asyncio.create_subprocess_shell",
+}
+
+
+def _python_runs_live(code: str, cwd: str | None) -> bool:
+    """只读 AST，逐个识别字面启动参数。复杂动态参数沿用保守判定。"""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        return _possible_code_launch(code, cwd)
+    nodes = list(ast.walk(tree))
+    imports: dict[str, str] = {}
+    for node in nodes:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            prefix = f"{node.module}." if isinstance(node, ast.ImportFrom) and node.module else ""
+            imports.update((item.asname or item.name, prefix + item.name) for item in node.names)
+
+    def qualified(node: ast.AST | None) -> str:
+        if isinstance(node, ast.Name):
+            return imports.get(node.id, node.id)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            return f"{qualified(node.value)}.{node.attr}"
+        return ""
+
+    writes = Counter(node.id for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)))
+    constants = {stmt.targets[0].id: (stmt.lineno, stmt.col_offset, stmt.value.value) for stmt in tree.body
+                 if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
+                 and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)
+                 and writes[stmt.targets[0].id] == 1}
+    top_level_calls = {stmt.value for stmt in tree.body if isinstance(stmt, ast.Expr)}
+
+    def literal(node: ast.AST | None) -> str | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if qualified(node) == "sys.executable":
+            return "python"
+        return None
+
+    def static_string(value: ast.AST | None, caller: ast.Call) -> str | None:
+        if isinstance(value, ast.Name) and caller in top_level_calls and (constant := constants.get(value.id)):
+            if constant[:2] < (caller.lineno, caller.col_offset):
+                return constant[2]
+        return literal(value)
+
+    def referenced_scripts(source: str | None) -> Iterator[str]:
+        candidates = (source,) if source is not None else (
+            part.value for part in nodes if isinstance(part, ast.Constant) and isinstance(part.value, str))
+        return (item for item in candidates if re.split(r"[/\\]", item)[-1] in LIVE and _ours(item, cwd))
+
+    # 有改目录的代码时，不推断各次调用的先后。明确传入的 cwd 仍可判断。
+    if any(isinstance(node, ast.Call) and qualified(node.func) == "os.chdir" for node in nodes):
+        cwd = None
+
+    resolved_calls: set[ast.AST] = set()
+    for node in nodes:
+        if not isinstance(node, ast.Call):
+            continue
+        target = qualified(node.func)
+        kwargs = {item.arg: item.value for item in node.keywords}
+        if target == "runpy.run_path":
+            path = node.args[0] if node.args else kwargs.get("path_name")
+            name = node.args[2] if len(node.args) > 2 else kwargs.get("run_name")
+            if name is None and None not in kwargs:
+                continue
+            if isinstance(name, ast.Constant) and name.value != "__main__":
+                continue
+            run_name = static_string(name, node)
+            if (run_name is None or run_name == "__main__") and any(referenced_scripts(static_string(path, node))):
+                return True
+            continue
+        if target not in PY_PROCESS_CALLS:
+            continue
+        arg = node.args[0] if node.args else kwargs.get("args")
+        if target == "asyncio.create_subprocess_exec" and node.args:
+            arg = ast.Tuple(elts=node.args)
+        if arg is None or None in kwargs or "executable" in kwargs:
+            continue
+        directory = kwargs.get("cwd")
+        child = cwd
+        if directory is not None and not (isinstance(directory, ast.Constant) and directory.value is None):
+            value = static_string(directory, node)
+            child = absolute(value, cwd) if value else None
+        if isinstance(arg, (ast.List, ast.Tuple)):
+            items = [literal(item) for item in arg.elts]
+            if any(item is None for item in items):
+                continue
+            words = [item for item in items if item is not None]
+            if _launch_words(words, child):
+                return True
+        else:
+            shown = literal(arg)
+            if shown is None:
+                continue
+            if runs_live_script(shown, child, literal_reads=False):
+                return True
+            segments = list(_segments(shown))
+            words = segments[0][0] if len(segments) == 1 else []
+        stream = kwargs.get("stdin")
+        stdin_args = _python_stdin_args(words)
+        if stream is not None and stdin_args is not None:
+            path = None
+            if isinstance(stream, ast.Call) and qualified(stream.func) in {"open", "builtins.open", "io.open"}:
+                path = stream.args[0] if stream.args else next((item.value for item in stream.keywords if item.arg == "file"), None)
+            source = static_string(path, node)
+            # open 在父进程执行。子进程的 cwd 不决定这个输入文件位于哪个仓库。
+            if any(_live([item, *stdin_args]) for item in referenced_scripts(source)):
+                return True
+            if source is None:
+                continue  # 未知输入再用保守判断
+        resolved_calls.add(node.func)
+    dynamic = any(qualified(node) in PY_PROCESS_CALLS and node not in resolved_calls for node in nodes)
+    if not dynamic:
+        dynamic = (any(qualified(node.func) in {"exec", "eval", "__import__"}
+                       or any(qualified(arg) in {"subprocess", "os", "asyncio"} for arg in node.args)
+                       for node in nodes if isinstance(node, ast.Call))
+                   or any(f"{module}.*" in imports.values() for module in ("subprocess", "os", "asyncio")))
+    return dynamic and _possible_code_launch(code, cwd)
+
+
+def _python_stdin_args(words: list[str]) -> list[str] | None:
+    """Python 用 stdin 执行源代码时，返回随源代码传入的参数。"""
+    if not words or not PYTHON.fullmatch(words[0]):
+        return None
+    args = iter(words[1:])
+    for word in args:
+        if word in ("-X", "-W"):
+            next(args, None)
+        elif word == "--":
+            return list(args) if next(args, "-") == "-" else None
+        elif word == "-":
+            return list(args)
+        elif not re.fullmatch(r"-(?:[bBdEiIOPqRsSuvx]+|[XW]\S+)", word):
+            return None
+    return []
 
 
 def _segments(command: str) -> Iterator[tuple[list[str], list[str], str, int, int, bool]]:
@@ -228,6 +400,10 @@ def _segments(command: str) -> Iterator[tuple[list[str], list[str], str, int, in
     braces = parentheses = 0
     grouped = False
     while at < len(command):
+        if at == start and not grouped and (display := PS_FOR_DISPLAY.match(command, at)):
+            # 只合并完整的只读输出循环。其他循环仍逐段扫描，检查嵌套调用。
+            at = display.end()
+            continue
         found = TOKEN.match(command, at)
         kind, text = found.lastgroup, found[found.lastgroup]
         at = found.end()
@@ -256,12 +432,59 @@ def _segments(command: str) -> Iterator[tuple[list[str], list[str], str, int, in
     yield words, inner, "", start, len(command), grouped
 
 
-def _runs(head: str) -> str | None:
-    """这行命令把后面的正文当什么执行：shell、python，或只是文本（None）。"""
-    words = re.split(r"""[\s"'=]+""", head)
-    if any(PYTHON.fullmatch(word) for word in words):
-        return "python"
-    return "shell" if any(SHELL_HOST.fullmatch(word) for word in words) else None
+def _redirected_stdin(source: str) -> tuple[list[str], str] | None:
+    """只认未加引号的 stdin 重定向符加单个字面文件。"""
+    if "<" not in source:
+        return None
+    for token in TOKEN.finditer(source):
+        if token.lastgroup != "plain" or not (found := STDIN_REDIRECT.search(token[0])):
+            continue
+        path = STDIN_REDIRECT_FILE.match(source, token.start() + found.end())
+        head = source[:token.start() + found.start()]
+        return list(_segments(head))[-1][0], path[1].strip("'\"") if path else ""
+    return None
+
+
+def _runs(words: list[str]) -> str | None:
+    """按实际命令位识别正文的解释器，参数里的解释器名字只是数据。"""
+    for word in words:
+        word = word.lstrip("({")
+        if PYTHON.fullmatch(word):
+            return "python"
+        if SHELL_HOST.fullmatch(word):
+            return "shell"
+        if not LAUNCHER.fullmatch(word):
+            break
+    return None
+
+
+def _flat_words(words: list[str], hosts_shell: bool) -> list[str]:
+    flat: list[str] = []
+    skip = False
+    for i, word in enumerate(words):
+        if skip:
+            skip = False
+        elif word in ("-X", "-W"):  # python 带值的选项
+            skip = True
+        elif hosts_shell and i and words[i - 1].lower() in ("-c", "-lc", "-command", "/c") and re.search(r"\s", word):
+            flat.append("")  # 整句命令已单独扫描，不是脚本路径
+        elif word == "-m" and i + 1 < len(words) and f"{words[i + 1].removeprefix('scripts.')}.py" in LIVE:
+            flat.append(f"{words[i + 1].replace('.', '/')}.py")
+            skip = True
+        else:
+            flat.append(word.strip("\"'(){}"))
+    return flat
+
+
+def _launch_words(words: list[str], cwd: str | None) -> bool:
+    kind = _runs(words)
+    if kind == "shell" and any(runs_live_script(w, cwd, literal_reads=False) for w in words if re.search(r"\s", w)):
+        return True
+    if kind == "python" and "-c" in words[:-1]:
+        return _python_runs_live(words[words.index("-c") + 1], cwd)
+    flat = _flat_words(words, kind == "shell")
+    return any(re.split(r"[/\\]", word)[-1] in LIVE and all(map(LAUNCHER.fullmatch, flat[:i]))
+               and _live(flat) and _ours(word, cwd) for i, word in enumerate(flat))
 
 
 def runs_live_script(command: str, cwd: str | None = ROOT.as_posix(), *, literal_reads: bool = True) -> bool:
@@ -272,11 +495,24 @@ def runs_live_script(command: str, cwd: str | None = ROOT.as_posix(), *, literal
     def take(found: re.Match[str]) -> str:
         head = found.string[found.string.rfind("\n", 0, found.start()) + 1:found.start()]
         tail = found["tail"]
-        kind = _runs(re.split(r"&&|\|\||[;|(]", head)[-1]) or (_runs(tail) if "|" in tail else None)
+        kind = _runs(list(_segments(head))[-1][0])
+        if tail.lstrip().startswith("|"):
+            for words, _, sep, _, _, _ in _segments(tail.lstrip()[1:]):
+                kind = kind or _runs(words)
+                if sep != "|":
+                    break
+        body = found["body"]
+        first = len(bodies)
         if kind:
-            bodies.append((kind, found["body"]))
-            return f"'\x03{len(bodies) - 1}\x03'{tail}"  # 留个记号，走到这一段再看，那时才知道在哪个目录
-        return f"''{tail}"
+            bodies.append((kind, body))
+        if not found[1] or found.re is HERESTRING and found[1] == '"':
+            # 未加引号的 heredoc（或双引号 here-string）即使供程序读数据，也先展开子命令。
+            escape = r"\\" if found.re is HEREDOC else "`"
+            bodies.extend(("shell", code) for code in re.findall(rf"(?<!{escape})\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)", body))
+            if found.re is HEREDOC:
+                bodies.extend(("shell", code) for code in re.findall(r"(?<!\\)`([^`\n]*)`", body))
+        marks = "".join(f"\x03{at}\x03" for at in range(first, len(bodies)))
+        return f"'{marks}'{tail}"  # 回到该段时才知道执行目录
 
     command = HERESTRING.sub(take, HEREDOC.sub(lambda m: take(m) + "\n", command))  # heredoc 正文是数据，喂给解释器的才看
     command = re.sub(r"[\\`]\n", " ", command)
@@ -284,51 +520,51 @@ def runs_live_script(command: str, cwd: str | None = ROOT.as_posix(), *, literal
     outer: list[str | None] = []  # 进子 shell 之前的目录，出来时还原
     read_names: set[str] = set()
     other_segments: list[str] = []
+    piped_stdin = ""
     last = ""
     for words, inner, sep, start, end, grouped in _segments(command):
         env["PWD"] = cwd or "$"
         opened = (last == "$(") + (len(words[0]) - len(words[0].lstrip("(")) if words else 0)
         outer += [cwd] * opened
         literal_read = None
+        source = command[start:end].strip()
+        stdin_words, stdin_path = _redirected_stdin(source) or (words, piped_stdin)
+        if stdin_path and (stdin_args := _python_stdin_args(stdin_words)) is not None:
+            if _live([stdin_path, *stdin_args]) and _ours(stdin_path, cwd):
+                return True
+        reader = STDIN_READER.fullmatch(source) if sep == "|" else None
+        piped_stdin = reader[1].strip("'\"") if reader else ""
         if literal_reads:
-            source = command[start:end].strip()
-            standalone = (not grouped and not outer and not inner and "\n" not in source
-                          and last in ("", ";", "\n") and sep in ("", ";", "\n"))
-            if standalone and source.lower().startswith(("$", "foreach")):
-                # PowerShell 的管道允许在换行前后断开。
-                standalone = not command[:start].rstrip().endswith("|") and not command[end:].lstrip().startswith("|")
-                if standalone:
-                    literal_read = PS_LITERAL_READ.fullmatch(source)
-            if not literal_read and not (standalone and PS_DISPLAY.fullmatch(source)):
+            standalone_start = (not grouped and not outer and not inner and "\n" not in source
+                                and last in ("", ";", "\n") and not command[:start].rstrip().endswith("|"))
+            standalone = standalone_start and sep in ("", ";", "\n") and not command[end:].lstrip().startswith("|")
+            if standalone and source.lower().startswith(("$", "foreach", "for")):
+                literal_read = PS_LITERAL_READ.fullmatch(source)
+            if literal_read:
+                path = (literal_read["net"] or literal_read["get"]).strip("'\"")
+                if re.split(r"[/\\]", path)[-1] in LIVE and _ours(path, cwd):
+                    read_names.add(literal_read["name"].casefold())
+            elif not (standalone and (PS_DISPLAY.fullmatch(source) or PS_FOR_DISPLAY.fullmatch(source))
+                      or standalone_start and sep == "|" and PS_DISPLAY.fullmatch(source)
+                      and (display := PS_SELECT_DISPLAY.match(command, end))
+                      and not command[display.end():].lstrip().startswith("|")):
                 other_segments.append(source)
         last = sep
         _assign(words, sep, env)
         marked = re.findall(r"\x03(\d+)\x03", " ".join(words))
         words = [re.sub(r"\x03\d+\x03", "", w) for w in words]
         for kind, body in (bodies[int(n)] for n in marked):
-            if runs_live_script(body, cwd, literal_reads=False) or kind == "python" and _code_runs_live(body, cwd):
+            if (_python_runs_live(body, cwd) if kind == "python" else runs_live_script(body, cwd, literal_reads=False)):
                 return True
         if any(runs_live_script(expand(text, env), cwd, literal_reads=False) for text in inner):
             return True
-        if any(map(SHELL_HOST.fullmatch, words)) and any(runs_live_script(expand(w, env), cwd, literal_reads=False) for w in words if re.search(r"\s", w)):
+        kind = _runs(words)
+        if kind == "shell" and any(runs_live_script(expand(w, env), cwd, literal_reads=False) for w in words if re.search(r"\s", w)):
             return True  # bash -c "…"、pwsh -Command "…"
-        if "-c" in words[:-1] and any(map(PYTHON.fullmatch, words)) and _code_runs_live(expand(words[words.index("-c") + 1], env), cwd):
+        python_code = kind == "python" and "-c" in words[:-1]
+        if python_code and _python_runs_live(expand(words[words.index("-c") + 1], env), cwd):
             return True
-        flat: list[str] = []
-        skip = False
-        for i, word in enumerate(words):
-            if skip:
-                skip = False
-            elif word in ("-X", "-W"):  # python 带值的选项
-                skip = True
-            elif re.search(r"\s", word) and i and words[i - 1].lower() in ("-c", "-lc", "-command", "/c") and \
-                    any(map(SHELL_HOST.fullmatch, words)):
-                flat.append("")  # 整句命令上面按命令看过了，不是脚本路径
-            elif word == "-m" and i + 1 < len(words) and f"{words[i + 1].removeprefix('scripts.')}.py" in LIVE:
-                flat.append(f"{words[i + 1].replace('.', '/')}.py")  # python -m scripts.x 等于跑脚本
-                skip = True
-            else:
-                flat.append(word.strip("\"'(){}"))
+        flat = _flat_words(words[:words.index("-c")] if python_code else words, kind == "shell")
         if any(word.lower() in ("start-process", "saps") for word in flat):
             parts = re.split(r"""[\s,"']+""", " ".join(flat))
             base = next((b for a, b in zip(parts, parts[1:]) if re.fullmatch(r"(?i)-work\w*", a)), ".")
@@ -340,7 +576,6 @@ def runs_live_script(command: str, cwd: str | None = ROOT.as_posix(), *, literal
             if "PYTHONPATH" in env and "-m" in words or _ours(expand(flat[at], env).lstrip("&"), cwd):
                 if not literal_read:
                     return True
-                read_names.add(literal_read["name"].casefold())
         move = next((i for i, word in enumerate(flat) if not LAUNCHER.fullmatch(word)), None)
         if move is not None and flat[move].lower() in CD:
             cwd = moved([expand(word, env) for word in flat[move:]], cwd)
@@ -359,9 +594,10 @@ def runs_live(given: dict[str, Any], cwd: str = "") -> bool:
     if isinstance(given.get("commands"), list):
         return any(runs_live_script(str(c.get("command") or "") if isinstance(c, dict) else str(c), where) for c in given["commands"])
     text = str(given.get("command") or given.get("script") or given.get("code") or "")
-    if str(given.get("language") or "shell").lower() in ("shell", "bash", "sh", "powershell", "pwsh"):
+    language = str(given.get("language") or "shell").lower()
+    if language in ("shell", "bash", "sh", "powershell", "pwsh"):
         return runs_live_script(text, where)
-    return _code_runs_live(text, where)
+    return _python_runs_live(text, where) if language == "python" else _possible_code_launch(text, where)
 
 
 def _name_file(session: str, name: str, folder: Path | None) -> Path:
