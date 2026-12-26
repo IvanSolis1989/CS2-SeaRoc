@@ -719,27 +719,33 @@ def _check_brief_lock(token: str, identity: dict) -> dict:
     return lock
 
 
-def _brief_binding(lock: dict) -> dict:
-    path = work_order_lock.ledger_path(lock["lock_path"])
+def _brief_binding(identity: dict, lock: dict | None) -> dict:
+    path = work_order_lock.ledger_path(lock["lock_path"] if lock else bridge_guard.DEFAULT_LOCK_PATH)
     try:
         ledger = work_order_lock.read_ledger(path)
     except work_order_lock.LockError as exc:
         raise BriefError("CITY_UNREGISTERED", str(exc)) from exc
-    city = ((ledger or {}).get("cities") or {}).get(work_order_lock.city_key(lock["save_id"], False))
+    city = ((ledger or {}).get("cities") or {}).get(work_order_lock.city_key(identity["save_id"], False))
     if not city or not city.get("session_guid") or not city.get("city_name"):
         raise BriefError("CITY_UNREGISTERED", "回滚台账没有可核对的存档会话与城市名称")
+    if lock is None and identity["revision"] < city["revision_floor"]:
+        raise BriefError("CITY_REVISION_STALE", "取样 revision 属于已回滚的时间线")
     return city
 
 
-def _verify_brief_state(state: dict, binding: dict, *, paused: bool) -> dict:
+def _verify_brief_state(state: dict, binding: dict, *, paused: bool, read_only: bool = False) -> dict:
     scene = local._scene(state)
     sim = state.get("simulation") or {}
     if (scene["city_loaded"] is not True or scene["loading"] is not False
             or scene["city_name"] != binding["city_name"] or scene["identity"]["sessionGuid"] != binding["session_guid"]):
         raise BriefError("TIA_BRIEF_SCENE_CHANGED", "当前城市未就绪或与登记的存档会话不一致")
-    speed = sim.get("selectedSpeed")
-    if (type(scene["paused"]) is not bool or not _number(speed) or sim.get("forcedPause")
-            or (scene["paused"] != (speed == 0))):
+    speed = sim.get("selectedSpeed") if isinstance(sim, dict) else None
+    if read_only:
+        effective = sim.get("effectiveSpeed") if isinstance(sim, dict) else None
+        if (scene["paused"] is not True or not _number(speed, 0, 0) or not _number(effective, 0, 0)):
+            raise BriefError("TIA_BRIEF_PAUSE_UNVERIFIED", "原帧只读取样要求实际暂停，设定和生效倍速均为 0")
+    elif (type(scene["paused"]) is not bool or not _number(speed) or sim.get("forcedPause")
+          or (scene["paused"] != (speed == 0))):
         raise BriefError("TIA_BRIEF_PAUSE_UNVERIFIED", "桥未证实实际的暂停或原模拟倍速")
     session = scene["identity"]
     verified, _ = sc.compare_capture_sessions(session, session)
@@ -751,17 +757,33 @@ def _verify_brief_state(state: dict, binding: dict, *, paused: bool) -> dict:
 
 def _brief_sample(args: argparse.Namespace, identity: dict, site: dict | None, previous: dict | None,
                   pictures: str, scope: dict) -> tuple[dict, dict]:
-    lock = _check_brief_lock(args.lock_token, identity)
-    binding = _brief_binding(lock)
-    short = cap.ShortPause(args.lock_token, identity["save_id"])
+    read_only = args.paused_read_only
+    lock = _check_brief_lock(args.lock_token, identity) if args.lock_token is not None else None
+    binding = _brief_binding(identity, lock)
+    short = None if read_only else cap.ShortPause(args.lock_token, identity["save_id"])
     observation = {"identity": identity, "scope": scope, "stop_lines": {},
                    "sources": {"stop_lines": ["/city/vehicles", "/city/facts"],
                                "junctions": [sc.ROAD_GRAPH_PATH, "/city/traffic", "/city/facts"]}}
+    if read_only:
+        observation["expected_frame"] = args.expected_frame
+        observation["sources"]["bridge_role"] = bridge_guard.WRITER_ROLE if lock else cap.ROLE
     started, pause_started = time.monotonic(), None
 
     def fetch(path: str, params: dict) -> dict:
-        data = short.fetch(path, params)
-        if path == "/city/vehicles":
+        if read_only:
+            data = cap.guarded_fetch(path, params, role=bridge_guard.WRITER_ROLE if lock else cap.ROLE,
+                                     lock_token=args.lock_token)
+        else:
+            data = short.fetch(path, params)
+        if read_only and path == "/state":
+            sim = data.get("simulation")
+            sim = sim if isinstance(sim, dict) else {}
+            observation["last_simulation"] = {key: sim.get(key) for key in ("paused", "selectedSpeed", "effectiveSpeed", "forcedPause")}
+            scene = _verify_brief_state(data, binding, paused=True, read_only=True)
+            if scene["frame"] != args.expected_frame or (observation.get("before") is not None and scene != observation["before"]):
+                observation["changed_scene"] = scene
+                raise BriefError("TIA_BRIEF_SCENE_CHANGED", "原帧或已载入城市发生变化")
+        elif path == "/city/vehicles":
             reported = data.get("deadlocks")
             count = reported.get("count") if isinstance(reported, dict) else None
             if type(count) is int and count > 0:
@@ -801,13 +823,20 @@ def _brief_sample(args: argparse.Namespace, identity: dict, site: dict | None, p
 
     try:
         state = cap._live_state(collector)
-        initial = _verify_brief_state(state, binding, paused=False)
-        observation["simulation"] = {"paused_before": initial["paused"], "restored": False}
-        pause_started = time.monotonic()
-        short.hold.pause(state["simulation"])
-        before = observation["before"] = _verify_brief_state(cap._live_state(collector), binding, paused=True)
-        if not sc.compare_capture_sessions(initial["identity"], before["identity"])[0]:
-            raise BriefError("TIA_BRIEF_SCENE_CHANGED", "暂停时读档实例或桥施工计数发生变化")
+        if read_only:
+            sim = state["simulation"]
+            before = observation["before"] = local._scene(state)
+            observation["simulation"] = {"paused_before": True, "restored": False, "read_only": True,
+                                         "selectedSpeed": sim["selectedSpeed"], "effectiveSpeed": sim["effectiveSpeed"],
+                                         "forcedPause": sim.get("forcedPause"), "popup_name": "UNKNOWN"}
+        else:
+            initial = _verify_brief_state(state, binding, paused=False)
+            observation["simulation"] = {"paused_before": initial["paused"], "restored": False}
+            pause_started = time.monotonic()
+            short.hold.pause(state["simulation"])
+            before = observation["before"] = _verify_brief_state(cap._live_state(collector), binding, paused=True)
+            if not sc.compare_capture_sessions(initial["identity"], before["identity"])[0]:
+                raise BriefError("TIA_BRIEF_SCENE_CHANGED", "暂停时读档实例或桥施工计数发生变化")
         stops("before")
         if previous:
             prior = previous["samples"][0]
@@ -820,20 +849,24 @@ def _brief_sample(args: argparse.Namespace, identity: dict, site: dict | None, p
         review = take_sample(collector, identity, site=site, extra=args.add_junction, previous=previous,
                              screenshot_dir=pictures, strict_scene=before)
         stops("after")
-        after = observation["after"] = _verify_brief_state(cap._live_state(collector), binding, paused=True)
+        final_state = cap._live_state(collector)
+        after = observation["after"] = _verify_brief_state(final_state, binding, paused=True, read_only=read_only)
         if before != after or review["samples"][-1]["frame_index"] != before["frame"]:
             raise BriefError("TIA_BRIEF_SCENE_CHANGED", "采样首尾的暂停帧、载入身份或桥施工计数不一致")
         if problems := review_problems(review):
             raise BriefError(problems[0][0], problems)
-        if _check_brief_lock(args.lock_token, identity) != lock:
+        if lock is not None and _check_brief_lock(args.lock_token, identity) != lock:
             raise BriefError("LOCK_MISMATCH", "采样期间工作锁发生变化")
-        observation["paused_seconds"] = round(time.monotonic() - pause_started, 3)
-        if not initial["paused"]:
+        if read_only:
+            observation["simulation"].update(paused=True, forcedPause_after=final_state["simulation"].get("forcedPause"))
+        elif not initial["paused"]:
+            observation["paused_seconds"] = round(time.monotonic() - pause_started, 3)
             observation["simulation"].update(short.hold.restore())
             observation["simulation"]["restored"] = observation["simulation"]["paused"] is False
             if not observation["simulation"]["restored"]:
                 raise BriefError("TIA_BRIEF_RESTORE_FAILED", "未能恢复取样前的模拟倍速")
         else:
+            observation["paused_seconds"] = round(time.monotonic() - pause_started, 3)
             observation["simulation"]["paused"] = True
     except (BriefError, sim_hold.HoldError, bridge_guard.BridgeGuardError, cap.BridgeUnavailable,
             cap.CaptureError, OSError, ValueError, KeyError, TypeError) as exc:
@@ -1000,7 +1033,8 @@ def _sample(args: argparse.Namespace) -> dict:
     previous = json.loads(original[1].decode("utf-8-sig")) if original else None
     site = _parse_site(args) if args.plan or args.site or args.site_polygon else None
     pictures = pictures.as_posix() + "/"
-    if args.brief:
+    strict = args.brief or args.paused_read_only
+    if strict:
         if previous_path is not None:
             kind = PREFLIGHT_KIND if args.preflight else KIND
             if (not isinstance(previous, dict) or previous.get("kind") != kind
@@ -1030,7 +1064,7 @@ def _sample(args: argparse.Namespace) -> dict:
             "basis": review["basis"], "intersection_ids": review["required_intersection_ids"],
             "pass_through_count": len(review["pass_through_intersection_ids"]),
             "problems": summary["problems"], "next_sample_from_frame": summary["next_sample_from_frame"]}
-    if args.brief:
+    if strict:
         receipt["observation"] = observation
         if args.preflight and status != "BLOCKED":
             receipt["status"] = "PREFLIGHT" if status == "READY_FOR_SIGNOFF" else "PREFLIGHT_NEEDS_SECOND_SAMPLE"
@@ -1063,8 +1097,11 @@ def main(argv: list[str] | None = None) -> int:
     where.add_argument("--site-polygon", help="地块多边形 JSON 文件，[[x, z], ...]")
     where.add_argument("--plan", help="总规文件；与 --phase 合用，取该期全部高密分区作为地块")
     where.add_argument("--append", help="已有的首次取样文件，沿用其地块和路口清单")
-    sample.add_argument("--brief", action="store_true", help="builder-ops 持现有观察锁，停在同一帧取样")
-    sample.add_argument("--lock-token", help="--brief 所用的有效工单锁令牌")
+    mode = sample.add_mutually_exclusive_group()
+    mode.add_argument("--brief", action="store_true", help="builder-ops 持现有观察锁，停在同一帧取样")
+    mode.add_argument("--paused-read-only", action="store_true", help="保持原帧，只读前置调查，不能改变模拟状态")
+    sample.add_argument("--expected-frame", type=int, help="--paused-read-only 要求的原始模拟帧")
+    sample.add_argument("--lock-token", help="--brief 必填；--paused-read-only 可用有效工单锁令牌读取")
     scope = sample.add_mutually_exclusive_group()
     scope.add_argument("--preflight", action="store_true", help="未登记场址的前置读数，不能出签字表或 TIA 回执")
     scope.add_argument("--work-order", help="--brief 正式取样的已批准编单文件")
@@ -1085,13 +1122,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "sample" and bool(args.plan) != (args.phase is not None):
         ap.error("--plan 与 --phase 须一起给出")
     if args.command == "sample":
-        if args.brief != bool(args.lock_token) or args.brief != bool(args.preflight or args.work_order):
+        if args.paused_read_only:
+            if not args.preflight or args.expected_frame is None or args.expected_frame < 0:
+                ap.error("--paused-read-only 须同时设置 --preflight 和非负整数 --expected-frame")
+        elif args.expected_frame is not None:
+            ap.error("--expected-frame 仅用于 --paused-read-only")
+        elif args.brief != bool(args.lock_token) or args.brief != bool(args.preflight or args.work_order):
             ap.error("--brief 同时需要 --lock-token 及 --work-order 或 --preflight")
         if not any((args.site, args.site_polygon, args.plan, args.append, args.facility)):
             ap.error("须提供 --site、--site-polygon、--plan、--append 或 --facility")
         if args.facility and (not args.work_order or args.append or any(not name for name in args.facility)):
             ap.error("--facility 仅用于已批准工单的首次正式取样")
-        if args.brief and args.append and args.add_junction:
+        if (args.brief or args.paused_read_only) and args.append and args.add_junction:
             ap.error("追加取样须沿用首次取样的路口清单")
     try:
         receipt = _sample(args) if args.command == "sample" else _sheet(args)
