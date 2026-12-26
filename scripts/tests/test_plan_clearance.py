@@ -651,7 +651,7 @@ class ReviewListTests(Base):
     def test_every_warning_code_is_sorted(self):
         """新加的警告代码要在 plan_review 的表里选一边。"""
         used = set()
-        for name in ("city_plan", "plan_completeness", "plan_clearance", "plan_footpath"):
+        for name in ("city_plan", "plan_completeness", "plan_clearance", "plan_footpath", "plan_tram"):
             source = Path(base.SCRIPTS, f"{name}.py").read_text(encoding="utf-8")
             used |= set(re.findall(r'report\.warn\(\s*"([A-Z_]+)"', source))
         self.assertEqual(used - set(plan_review.FIRST) - set(plan_review.IF_CRITICAL) - plan_review.LATER, set())

@@ -67,6 +67,26 @@ class RecordMetricsTests(unittest.TestCase):
         self.assertNotIn("power_reserve_pct", result["row"]["metrics"])
         self.assertIn("外购电", result["skipped"]["power_reserve_pct"])
 
+    def test_each_passenger_line_keeps_its_peak_load_across_revisions(self):
+        def at(frame, index, on_board, vehicles=6, **kwargs):
+            s = self.snapshot(run=f"run-{frame}", frame=frame, **kwargs)
+            lines = [{"entity": {"index": index, "version": 1}, "type": "metro", "number": 3, "name": "3 号线", "isCargo": cargo,
+                      "active": True, "stops": 0, "stopList": [], "vehicles": vehicles, "passengersOnBoard": on_board}
+                     for cargo in (False, True)]
+            s["transit_lines"].update(lines=lines, totalMatches=2, returned=2)
+            return s
+
+        self.record(at(5000, 10, 0))
+        self.record(at(6000, 10, 3, revision="2"))
+        # 读档后实体编号变了，仍是同一条线；货运线不记。
+        row = self.record(at(7000, 99, 0, vehicles=5, revision="3"))["row"]
+        self.assertEqual(row["line_load"], {"metro 3 3 号线": {
+            "vehicles": 5, "on_board": 0, "since": 5000, "readings": 3, "max_on_board": 3, "max_vehicles": 6}})
+        # 体检在登记之后读同一份快照，不多算一次；读回早先的存档，后来的读数不作数。
+        same = record_metrics.line_load_now(at(7000, 99, 0, vehicles=5), self.file, save_id="save-1", synthetic=False)
+        self.assertEqual(same, row["line_load"])
+        self.assertEqual(self.record(at(5500, 10, 0, revision="4"))["row"]["line_load"]["metro 3 3 号线"]["readings"], 1)
+
     def test_pollution_reaching_a_groundwater_pump_is_recorded_apart_from_the_total(self):
         # 4x4 含水层分成左右两列（中间两列无水）：泵在左列，污染分别放在右列和左列。
         def trend(polluted_cell):

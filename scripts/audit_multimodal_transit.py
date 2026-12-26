@@ -6,6 +6,8 @@
   2) 轨交/公交枢纽换乘步行距离过长（显式 transfers、同 hub_id 跨模式、轨道站 150 m 内无公交喂给）
   3) 主干道/快速路过密开口（高速 <1000 m、主干路 <150 m）
   4) 工业货运车流穿行居住片区（工业 flow 折线穿过 residential polygon，或路段 freight_flow 超阈值）
+  5) 开通半天以上、多次读数一直没载过人的客运线路（逐线读数由 record_metrics 记在时序里）
+  6) 开着却一辆车都没有的客运线路（车库座数和基础容量能认出时判断是否已满）
 
 输入（文件或 stdin）：
 {
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import re
 import sys
 import uuid
 from collections import defaultdict
@@ -33,6 +36,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (clean_id, dump_json, load_json, parse_bool, point,  # noqa: E402
                      polyline_intersects_polygon, r1, r2, raw_identity_values, segments_intersect, with_identity)
 import source_contract as sc  # noqa: E402
+from forecast_trends import FRAMES_PER_MONTH  # noqa: E402
+from record_metrics import line_key  # noqa: E402
+
+# 线路没客的判断口径，都是初值，待市长确认。首末两次读数隔满 12 游戏小时，至少有一次落在白天，不会把夜里空车当故障。
+EMPTY_READINGS, EMPTY_HOURS = 3, 12.0
+# 时序里一直没车、头一次读到还不满这么久的线当作刚开，先不报；初值，待市长确认。
+DISPATCH_HOURS = 3.0
+# 线路类型 → (中文名, 车库叫法, 认车库的预制件名)
+DEPOT_TYPES = {"bus": ("公交", "公交车库", r"busdepot"), "tram": ("有轨电车", "电车车库", r"tramdepot"),
+               "metro": ("地铁", "地铁车辆段", r"subwayyard"), "subway": ("地铁", "地铁车辆段", r"subwayyard"),
+               "train": ("客运火车", "铁路车辆段", r"(rail|train)(yard|depot)")}
+# 不含扩建件的车位。出处：cities2-kb 的 Service buildings 表（标注核到 1.6）。公交在实城对上过（6 座停满 150 辆），
+# 电车和地铁未实机验证。表外的车库认不出容量。
+DEPOT_CAPACITY = {"BusDepot01": 25, "TramDepot01": 10, "SubwayYard01": 10}
+SOURCE_RADIUS_M, SOURCE_BUILDINGS = 400.0, 5  # 站边这么近有这么多栋住宅或岗位建筑，算这一站有客源
+SOURCE_KINDS = ("residential", "commercial", "industrial", "office")
 
 
 def _auto_run_id(prefix: str = "transit") -> str:
@@ -359,16 +378,147 @@ def _residential_polygon(raw: Any) -> list[tuple[float, float]] | None:
     return points
 
 
+def _number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _without_vehicles(line: dict) -> bool:
+    """开着、两站以上、一辆车都没有的客运线路。车数或站数读不到的不算。"""
+    stops = line.get("stops")
+    if not isinstance(stops, int):
+        stops = sum(s.get("isStop") is not False for s in line.get("stopList") or [])
+    return (not line.get("isCargo") and line.get("active") is not False
+            and type(line.get("vehicles")) is int and line["vehicles"] == 0 and stops >= 2)
+
+
+def lines_without_vehicles(snapshot: dict, load: dict[str, dict]) -> list[dict]:
+    """没车的客运线路，按类型合并成一条提醒。snapshot 是原始快照，load 见 record_metrics.line_load_now。"""
+    frame = ((snapshot.get("state") or {}).get("simulation") or {}).get("frameIndex")
+    block, listed = snapshot.get("transit_lines"), snapshot.get("buildings")
+    lines = (block.get("lines") if isinstance(block, dict) else None) or []
+    rows = listed.get("buildings") if isinstance(listed, dict) else None
+    whole = isinstance(rows, list) and listed.get("returned") == listed.get("totalMatches")
+    idle: dict[str, list[tuple[str, bool]]] = defaultdict(list)  # 类型 → [(线名, 有没有历史)]
+    for line in lines:
+        if not _without_vehicles(line):
+            continue
+        seen = load.get(line_key(line))
+        history = False
+        if seen:
+            hours = (frame - seen["since"]) * 24 / FRAMES_PER_MONTH
+            history = seen["max_vehicles"] > 0 or hours > 0  # 有过车的线不是刚开的
+            if history and seen["max_vehicles"] == 0 and hours < DISPATCH_HOURS:
+                continue
+        idle[str(line.get("type"))].append((str(line.get("name")), history))
+    found = []
+    for kind, names in idle.items():
+        label, depot_name, pattern = DEPOT_TYPES.get(kind, (kind, None, None))
+        same = [l for l in lines if str(l.get("type")) == kind and not l.get("isCargo")]
+        vehicles = sum(l["vehicles"] for l in same if _number(l.get("vehicles")))
+        partial = any(not _number(l.get("vehicles")) for l in same)
+        detail = (f"{len(names)} 条{label}线开着却没有车：{'、'.join(n for n, _ in names)}。"
+                  f"{label}客运线现在{'至少' if partial else '共'} {vehicles} 辆车")
+        donors = sorted((l for l in same if l.get("active") is not False and _number(l.get("vehicles"))
+                         and l["vehicles"] > 1 and _number(l.get("usage"))),
+                        key=lambda l: (l["usage"], -l["vehicles"], str(l.get("name"))))[:3]
+        spare = "；或把车多客少的线减几辆让出来"
+        if donors:
+            spare += "：" + "、".join(f"{l.get('name')}（{l['vehicles']} 辆，载客率 {l['usage']:.0%}）" for l in donors) + "（载客率是单次读数）"
+        check = "查车库接没接路、车出不出得来，线路和轨道断没断"
+        depots = capacity = full = None
+        if depot_name is None:
+            detail += "；这一类的车库认不出"
+            fix = "到游戏的线路面板查没车的原因"
+        elif not whole or any(not b.get("prefab") for b in rows):
+            detail += f"；建筑清单没拿全，{depot_name}座数查不准"
+            fix = f"到游戏里看{depot_name}还有没有空车位：满了就加一座{spare}；没满就{check}"
+        else:
+            prefabs = [str(b["prefab"]) for b in rows
+                       if re.search(pattern, str(b["prefab"]), re.I) and not re.search(r"extra|extension", str(b["prefab"]), re.I)]
+            depots = len(prefabs)
+            if not depots:
+                detail += f"；没有{depot_name}"
+                fix = f"先建一座{depot_name}"
+            else:
+                detail += f"；{depot_name} {depots} 座"
+                fix = f"加一座{depot_name}{spare}"
+                if all(p in DEPOT_CAPACITY for p in prefabs):
+                    capacity = sum(DEPOT_CAPACITY[p] for p in prefabs)
+                    detail += f"，按基础容量估共 {capacity} 辆（扩建件认不出）"
+                    if vehicles > capacity:
+                        detail += "，车数已超过它，应是装过扩建件，满没满不判断"
+                    elif vehicles == capacity:
+                        full = True
+                        detail += "，已满"
+                    elif not partial:
+                        full = False
+                        detail += f"，还空 {capacity - vehicles} 个车位"
+                        fix = f"按基础容量估车位还有空，不像车不够：{check}"
+                else:
+                    detail += "，容量认不出，满没满不判断"
+        new = [name for name, history in names if not history]
+        if new:
+            who = "这些线" if len(new) == len(names) else "、".join(new)
+            detail += f"。{who}没有历史读数，若是刚开的线，过几小时再看"
+        found.append({"code": "LINE_NO_VEHICLES", "severity": "medium",
+                      "entities": {"type": kind, "lines": [n for n, _ in names], "vehicles": vehicles,
+                                   "depots": depots, "depot_capacity": capacity, "full": full},
+                      "detail": detail, "fix": fix})
+    return found
+
+
+def empty_lines(snapshot: dict, load: dict[str, dict]) -> list[dict]:
+    """开通半天以上、读数够次数而在车人数一直是 0 的客运线路。snapshot 是原始快照，load 见 record_metrics.line_load_now。
+
+    先看站边有没有住宅和岗位再说原因；站点位置或建筑清单拿不全时只报现象。
+    """
+    frame = ((snapshot.get("state") or {}).get("simulation") or {}).get("frameIndex")
+    block, listed = snapshot.get("transit_lines"), snapshot.get("buildings")
+    rows = listed.get("buildings") if isinstance(listed, dict) else None
+    whole = isinstance(rows, list) and listed.get("returned") == listed.get("totalMatches")
+    homes = [p for b in rows or [] if isinstance(b, dict) and b.get("kind") in SOURCE_KINDS and (p := point(b.get("position")))]
+    found = []
+    for line in (block.get("lines") if isinstance(block, dict) else None) or []:
+        if _without_vehicles(line):
+            continue  # 归到 LINE_NO_VEHICLES
+        seen = load.get(line_key(line))
+        if not seen or seen["max_on_board"] > 0 or seen["readings"] < EMPTY_READINGS:
+            continue
+        hours = (frame - seen["since"]) * 24 / FRAMES_PER_MONTH
+        if hours < EMPTY_HOURS:
+            continue
+        stops = [s for s in line.get("stopList") or [] if s.get("isStop") is not False]
+        places = [point(s.get("position")) for s in stops]
+        detail = f"线路 {line.get('name')}（{line.get('type')}）{hours:.0f} 游戏小时里读了 {seen['readings']} 次，在车人数一直是 0，现在 {seen['vehicles']} 辆车"
+        entities = {"line": line.get("name"), "type": line.get("type"), "readings": seen["readings"], "hours": r1(hours),
+                    "vehicles": seen["vehicles"], "max_vehicles": seen["max_vehicles"]}
+        if not whole or not places or None in places:
+            cause, fix = "UNKNOWN", "站点位置或建筑清单没拿全，原因没有判断；到游戏里看站边有没有房子、车在不在动"
+        else:
+            served = sum(sum(math.hypot(p[0] - at[0], p[1] - at[1]) <= SOURCE_RADIUS_M for p in homes) >= SOURCE_BUILDINGS
+                         for at in places)
+            entities.update(stops=len(places), stops_with_source=served)
+            detail += f"；{len(places)} 站里 {served} 站 {SOURCE_RADIUS_M:.0f} m 内有住宅或岗位（至少 {SOURCE_BUILDINGS} 栋）"
+            if served < 2:  # 要有上车的一头和下车的一头
+                cause, fix = "NO_SOURCE", "没客源，先在站边放地"
+            else:
+                cause, fix = "SUSPECTED_FAULT", "疑似故障：查车在不在动、乘客能不能走进站、轨道断没断"
+        found.append({"code": "LINE_NO_PASSENGERS", "severity": "medium", "entities": {**entities, "cause": cause},
+                      "detail": detail, "fix": fix})
+    return found
+
+
 def audit(data: dict, *, high_util: float = 0.90, low_util: float = 0.30, target_util: float = 0.85,
           max_walk_m: float = 150.0, feeder_search_m: float = 500.0,
           expressway_opening_m: float = 1000.0, arterial_opening_m: float = 150.0,
           freight_threshold: float = 50.0, max_issues: int = 40,
           save_id: str | None = None, run_id: str | None = None,
-          synthetic: bool | str | None = None, revision: str | None = None) -> dict:
+          synthetic: bool | str | None = None, revision: str | None = None,
+          empty_lines: list[dict] | None = None, idle_lines: list[dict] | None = None) -> dict:
     data = sc.normalize_snapshot(data)
     city_name = _city_from_data(data)
     source_aligned = bool(data.get("_source_aligned"))
-    issues: list[dict] = []
+    issues: list[dict] = [*(empty_lines or []), *(idle_lines or [])]
     advisories: list[dict] = []
     geom_flags: set[str] = set()
     top_fid = _fidelity(data)
@@ -675,7 +825,9 @@ def audit(data: dict, *, high_util: float = 0.90, low_util: float = 0.30, target
             "action": "人工截图/游戏内面板复核曲线段与居住片区相对位置；拓扑与长度检查仍有效，几何结论不得按直线绿灯光放行",
         })
 
-    issues.sort(key=lambda x: (SEV.get(x["severity"], 9), x["code"], str(x["entities"].get("line_id", ""))))
+    # 清单只列前 max_issues 条，没车和一直没客的线排在同级最前，免得被成片的“客流偏低”挤掉。
+    first = {"LINE_NO_VEHICLES": 0, "LINE_NO_PASSENGERS": 1}
+    issues.sort(key=lambda x: (SEV.get(x["severity"], 9), first.get(x["code"], 2), x["code"], str(x["entities"].get("line_id", ""))))
     health_ok = _health_ok_from_issues(issues)
     counts: dict[str, int] = {}
     for it in issues:
@@ -686,6 +838,8 @@ def audit(data: dict, *, high_util: float = 0.90, low_util: float = 0.30, target
         "city_health_ok": health_ok,
         "summary": {
             "lines": len(lines), "stops": len(stops), "high_load_lines": high_cnt, "low_utilization_lines": low_cnt,
+            "lines_without_passengers": None if empty_lines is None else [f"{i['entities']['line']}：{i['fix']}" for i in empty_lines],
+            "lines_without_vehicles": None if idle_lines is None else [f"{i['detail']}。建议：{i['fix']}" for i in idle_lines],
             "transfer_walk_issues": transfer_issues, "rail_feeder_gaps": feeder_gaps,
             # 原生快照没有匝道属性和货运流线时这两项没查过，写 None，不写 0。
             "dense_openings": None if source_aligned and "highway_openings" not in data else dense_openings,

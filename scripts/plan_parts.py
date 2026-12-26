@@ -68,9 +68,9 @@ TOURISM, SAFETY, AVIATION = "tourism-leisure-agent", "public-safety-agent", "avi
 
 # 每个局能编什么，brief 里照抄给它。
 AGENTS = {
-    ROAD: "net=road 的 links、grids、place=interchange 的设施、kind=corridor 的 reserves、进口道加宽（widens）、现状道路改建与拆除（roadworks）、道路升级件（upgrades）",
+    ROAD: "net=road 的 links、grids、place=interchange 的设施、kind=corridor 的 reserves、进口道加宽（widens）、现状道路改建与拆除（roadworks）、道路升级件（upgrades，含 tram 的归轨道公交局）",
     TRAFFIC: "道路养护设施、路口控制（junctions）；要加宽进口道写 notes 交路网局",
-    TRANSIT: "transit 里的公交和客运轨道线（含车型、车辆数、时段、票价）、net=track 的 links、公交轨道出租的站点和场站、删线（removals）",
+    TRANSIT: "transit 里的公交和客运轨道线（含车型、车辆数、时段、票价）、net=track 的 links、给道路加电车轨（upgrades 里含 tram 的）、公交轨道出租的站点和场站、删线（removals）",
     PARKING: "net=path 的 links、停车设施",
     FREIGHT: "货运站场、货运铁路设施和货运火车线（transit 里 cargo 的 train）",
     LANDUSE: "居住、商业、办公分区（zones、zone_fill）、退区（dezones）、买地（tiles）",
@@ -120,6 +120,8 @@ def owner(kind: str, item: dict[str, Any]) -> str | None:
             return AVIATION
         if item.get("cargo"):
             return FREIGHT
+    if kind == "upgrades" and "tram" in (item.get("upgrades") or []):
+        return TRANSIT
     if kind in WHOLE_OWNERS:
         return WHOLE_OWNERS[kind]
     if kind == "links":

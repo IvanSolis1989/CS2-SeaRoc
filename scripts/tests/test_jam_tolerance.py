@@ -144,6 +144,19 @@ class StillBlockedTests(ToleranceAuditCase):
         self.register()
         self.assertTrue(self.second(jammed(24), before=jammed(12))["build_allowed"])
 
+    def test_a_few_bottlenecks_far_below_the_limit_are_not_a_surge(self):
+        self.register()  # 上限 40 处，一成是 4 处
+        calm = {"bottlenecks": 0}
+        self.assertTrue(self.second(jammed(4), before=jammed(0))["build_allowed"])
+        self.assertRed(self.second(jammed(5), before=jammed(0)), "瓶颈从 0 处涨到 5 处")
+        for limit, count, ok in ((3, 1, True), (3, 2, False)):  # 上限很小时只放过 1 处
+            with self.subTest(limit=limit, count=count):
+                found = jam_tolerance.over({"bottlenecks_max": limit, "rise_ratio_max": 2.0},
+                                           {"bottlenecks": count, "deadlocks": 0}, 5000, calm)
+                self.assertEqual(not found, ok, found)
+        dead = jam_tolerance.over({"bottlenecks_max": 40, "rise_ratio_max": 2.0}, {"bottlenecks": 1, "deadlocks": 1}, 5000, calm)
+        self.assertEqual(dead, ["死锁 1 处"])
+
     def test_a_jump_stays_blocked_until_the_count_comes_back(self):
         self.register()
         self.assertRed(self.second(jammed(25), before=jammed(12)), "瓶颈从 12 处涨到 25 处")

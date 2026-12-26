@@ -15,6 +15,77 @@ import audit_multimodal_transit
 
 
 class TransitOccupancyTests(unittest.TestCase):
+    def test_a_line_that_never_carried_anyone_is_reported_with_the_likely_cause(self):
+        hour = audit_multimodal_transit.FRAMES_PER_MONTH / 24
+        line = {"type": "metro", "number": 3, "name": "3 号线", "stopList": [
+            {"isStop": True, "position": {"x": x, "z": 0}} for x in (0, 2000)]}
+
+        def run(houses=(0, 2000), readings=3, hours=12, most=0, **changed):
+            rows = [{"kind": "residential", "position": {"x": x + i, "z": 390}} for x in houses for i in range(5)]
+            snapshot = {"state": {"simulation": {"frameIndex": 1000 + hours * hour}}, "transit_lines": {"lines": [{**line, **changed}]},
+                        "buildings": {"buildings": rows, "returned": len(rows), "totalMatches": len(rows)}}
+            seen = {"vehicles": 6, "on_board": 0, "since": 1000, "readings": readings, "max_on_board": most, "max_vehicles": 6}
+            found = audit_multimodal_transit.empty_lines(snapshot, {"metro 3 3 号线": seen})
+            crowd = [{"id": n, "name": f"L{n}", "type": "bus", "daily_riders": 1, "daily_capacity": 100} for n in range(60)]
+            report = audit_multimodal_transit.audit({"lines": crowd}, empty_lines=found)
+            self.assertTrue(report["health_ok"])
+            shown = [i["code"] for i in report["issues"]]
+            self.assertEqual(len(shown), 40)  # 客流偏低的线很多，清单装满了
+            self.assertEqual(shown.count("LINE_NO_PASSENGERS"), len(found))
+            return [(i["entities"]["cause"], i["fix"][:4]) for i in found]
+
+        self.assertEqual(run(), [("SUSPECTED_FAULT", "疑似故障")])
+        self.assertEqual(run(houses=(0,)), [("NO_SOURCE", "没客源，")])  # 只有一头有人，没有去处
+        self.assertEqual(run(stopList=[{"isStop": True}])[0][0], "UNKNOWN")
+        for quiet in ({"readings": 2}, {"hours": 11}, {"most": 3}):
+            with self.subTest(quiet):
+                self.assertEqual(run(**quiet), [])
+
+    def test_running_lines_with_no_vehicle_are_one_reminder_per_type(self):
+        hour = audit_multimodal_transit.FRAMES_PER_MONTH / 24
+
+        def line(number, vehicles, usage=0.5, **extra):
+            return {"type": "bus", "number": number, "name": f"{number} 线", "stops": 3, "vehicles": vehicles, "usage": usage,
+                    "active": True, **extra}
+
+        lines = [line(1, 0), line(2, 20, 0.1), line(3, 30, 0.9), line(4, 0, active=False), line(5, 0, isCargo=True)]
+
+        def run(depots=2, prefab="BusDepot01", load=None, changed=lines):
+            rows = [{"prefab": prefab} for _ in range(depots)]
+            snapshot = {"state": {"simulation": {"frameIndex": 100 * hour}}, "transit_lines": {"lines": changed},
+                        "buildings": {"buildings": rows, "returned": depots, "totalMatches": depots}}
+            idle = audit_multimodal_transit.lines_without_vehicles(snapshot, load or {})
+            if idle:  # 没车的线不再报没客
+                self.assertEqual(audit_multimodal_transit.empty_lines(snapshot, {"bus 1 1 线": {
+                    "vehicles": 0, "since": 0, "readings": 9, "max_on_board": 0, "max_vehicles": 0}}), [])
+            crowd = [{"id": n, "name": f"L{n}", "type": "bus", "daily_riders": 1, "daily_capacity": 100} for n in range(60)]
+            report = audit_multimodal_transit.audit({"lines": crowd}, idle_lines=idle)
+            self.assertTrue(report["health_ok"])
+            if idle:
+                self.assertEqual(report["issues"][0]["code"], "LINE_NO_VEHICLES")
+                self.assertEqual(len(report["summary"]["lines_without_vehicles"]), len(idle))
+                self.assertEqual(idle[0]["entities"]["lines"], ["1 线"])
+            return [(i["entities"]["full"], i["detail"] + i["fix"]) for i in idle]
+
+        def check(result, full, *words):
+            self.assertEqual([f for f, _ in result], [full])
+            for word in words:
+                self.assertIn(word, result[0][1])
+
+        check(run(), True, "按基础容量估共 50 辆", "已满", "2 线（20 辆，载客率 10%）、3 线", "若是刚开的线")
+        check(run(depots=3), False, "还空 25 个车位")
+        check(run(depots=1), None, "应是装过扩建件")
+        check(run(depots=0), None, "没有公交车库")
+        check(run(prefab="CompactBusDepot01"), None, "容量认不出")
+        seen = {"vehicles": 0, "on_board": 0, "readings": 2, "max_on_board": 0, "max_vehicles": 0}
+        self.assertEqual(run(load={"bus 1 1 线": {**seen, "since": 99 * hour}}), [])  # 刚开
+        old = run(load={"bus 1 1 线": {**seen, "since": 90 * hour}})
+        self.assertNotIn("若是刚开的线", old[0][1])
+        for quiet in ([line(1, 2)], [line(1, 0, active=False)], [line(1, 0, isCargo=True)], [line(1, 0, stops=1)],
+                      [{"type": "bus", "name": "1 线", "stops": 3}]):
+            with self.subTest(quiet):
+                self.assertEqual(run(changed=quiet), [])
+
     def test_full_and_traffic_read_only_instantaneous_load_from_source(self):
         sample = json.loads(FIXTURE.read_text(encoding="utf-8"))
         transit = sample["transit_lines"]

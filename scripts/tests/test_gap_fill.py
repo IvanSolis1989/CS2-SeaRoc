@@ -115,6 +115,28 @@ class GapFillTests(CityFactsCase):
         self.assertEqual(result["summary"]["gap_fill_allowed"], result["gap_fill_allowed"])
         return result
 
+    def test_clinic_radius_red_follows_the_game_reading_through_the_whole_audit(self):
+        homes = 6
+
+        def snapshot(covered):
+            row = {"service": "Healthcare", "residentialBuildings": homes, "coveredBuildings": covered,
+                   "coveredPercent": round(covered / homes * 100, 1), "coveredHouseholds": covered}
+            data = city(facts=facts_block(
+                serviceCoverage={"households": homes, "buildingsWithoutCoverageData": 0, "services": [row]},
+                healthcare={"sick": 1, "patients": 1, "patientCapacity": 100, "hospitals": 2, "hospitalsInactive": 0,
+                            "deathcare": {"waitingForTransport": 0}}))
+            data["city_facts"]["cityName"] = data["state"]["cityName"]
+            return data
+
+        with patch.dict(check_service_coverage.RULES_M, clinic=20):  # 直线代理全不覆盖
+            good, bad = self.run_city(snapshot(homes)), self.run_city(snapshot(4))
+        self.assertTrue(good["build_allowed"] and good["city_health_ok"], good["build_blockers"])
+        self.assertEqual((good["critical_service_steps"], good["gap_fill"]), ([], []))
+        self.assertIn("SERVICE_COVERAGE_DOWNGRADED", [w["code"] for w in good["policy_warnings"]])
+        self.assertFalse(bad["city_health_ok"] or bad["build_allowed"])
+        self.assertEqual([g["key"] for g in bad["gap_fill"]], ["service:clinic"])
+        self.assertIn("4/6 栋", bad["gap_fill"][0]["basis"])
+
     def test_dry_and_backed_up_buildings_turn_health_red_but_stay_fillable(self):
         def icons(kind):
             data = city()

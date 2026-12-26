@@ -28,10 +28,25 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import (DEFAULT_PROFILE, ModeUnknown, clean_id, dump_json, load_json, num, parse_bool, r1,  # noqa: E402
+from _common import (CELL_M, DEFAULT_PROFILE, ModeUnknown, clean_id, dump_json, load_json, num, parse_bool, r1,  # noqa: E402
                      raw_identity_values, resolve_mode, with_identity)
 from finance_period import cash_runway_weeks, expense_ratio  # noqa: E402
+import city_facts  # noqa: E402
 import source_contract as sc  # noqa: E402
+
+# 连续施工每批默认的总量和住宅（ha），以及批准文件里 batch_ha 能写到的上限；build_campaign 用的是同一份。
+BATCH_HA, HOUSING_HA, BATCH_HA_MAX = 15.0, 6.0, 100.0
+# “地放得太少”的门槛，都是初值，待市长确认：需求沿用 city_facts.DEMAND_STEP；一类分区空格不超过一成算长满；
+# 没划的格子还占三成以上算地还多。
+LAND_EMPTY_MAX, LAND_UNZONED_MIN = 0.10, 0.30
+HA_PER_CELL = CELL_M ** 2 / 1e4
+LAND_CLASSES = (("low", "低密住宅", "residential.buildingDemand.lowDensity"),
+                ("medium", "中密住宅", "residential.buildingDemand.mediumDensity"),
+                ("high", "高密住宅", "residential.buildingDemand.highDensity"),
+                ("commercial", "商业", "commercial.buildingDemand"),
+                ("industrial", "工业", "industrial.buildingDemand"),
+                ("office", "办公", "office.buildingDemand"))
+HOMES = ("low", "medium", "high")
 
 SEV = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
@@ -266,10 +281,82 @@ def _rci(demand: dict) -> dict[str, float]:
     return out
 
 
+def _zone_class(name: str, row: dict[str, Any]) -> str | None:
+    """区划名归到哪一类需求。密度先看桥给的 landUse，没有再看名字；住宅认不出密度的记 residential。"""
+    text = name.lower()
+    if "residential" in text:
+        given = str(row.get("density") or "").lower()
+        if given in HOMES:
+            return given
+        return next((kind for kind, word in (("high", "lowrent"), ("low", " low"), ("medium", "medium"), ("high", "high"))
+                     if word in text), "residential")
+    return next((kind for kind in ("commercial", "office", "industrial") if kind in text), None)
+
+
+def zoning_land(snapshot: Any) -> dict[str, Any]:
+    """放出去的地够不够长：可划、已划、长满、各类需求和空格。只作提醒，不参与放行判断。
+
+    地不够时带 message（现象）和 advice（怎么放）。读不到的列在 missing，不当成 0。
+    zonable 是路边所有看得见的格子，设施脚下、绿地和留白也在里面，没划的不等于都能建。
+    """
+    number = sc._finite_num
+    zoning, demand = (snapshot.get(key) if isinstance(snapshot, dict) else None for key in ("zoning", "demand"))
+    zoning, demand = (block if isinstance(block, dict) else {} for block in (zoning, demand))
+    zonable, by_zone = zoning.get("zonableCells"), zoning.get("byZone")
+    wants = {kind: _pick(demand, path) for kind, _, path in LAND_CLASSES}
+    missing = [name for name, ok in (
+        ("可划格数", number(zonable) and zonable > 0),
+        ("各类分区格数", isinstance(by_zone, dict) and all(
+            isinstance(row, dict) and number(row.get("cells")) and number(row.get("occupied")) for row in by_zone.values())
+         and (bool(by_zone) or zoning.get("zonedCells") == 0)),
+        *((f"{label}需求", number(wants[kind])) for kind, label, _ in LAND_CLASSES)) if not ok]
+    if missing:
+        return {"status": sc.UNOBSERVABLE, "missing": missing}
+    known = {row.get("zone"): row for row in (city_facts.sections(snapshot).get("landUse") or {}).get("zones") or []
+             if isinstance(row, dict)}
+    cells: dict[str | None, list[float]] = {}
+    for name, row in by_zone.items():
+        found = cells.setdefault(_zone_class(name, known.get(name) or {}), [0, 0])
+        found[0] += row["cells"]
+        found[1] += row["cells"] - row["occupied"]
+    zoned, empty = (sum(pair[i] for pair in cells.values()) for i in (0, 1))
+    spare = (zonable - zoned) * HA_PER_CELL
+    out: dict[str, Any] = {
+        "status": "OBSERVED", "zonable_cells": zonable, "zoned_cells": zoned, "zoned_pct": r1(zoned / zonable * 100),
+        "filled_pct": r1((zoned - empty) / zoned * 100) if zoned else None,
+        "unzoned_ha": r1(spare), "zoned_empty_ha": r1(empty * HA_PER_CELL),
+        "classes": [{"kind": kind, "label": label, "demand": wants[kind], "zoned_cells": cells.get(kind, [0, 0])[0],
+                     "empty_cells": cells.get(kind, [0, 0])[1]} for kind, label, _ in LAND_CLASSES]}
+    if sc.has_no_residents(snapshot) or not zoned:
+        return out
+
+    def full(kinds: tuple[str, ...]) -> bool:
+        total, free = (sum(cells.get(kind, [0, 0])[i] for kind in kinds) for i in (0, 1))
+        return free <= total * LAND_EMPTY_MAX
+
+    short = [row for row in out["classes"] if row["demand"] >= city_facts.DEMAND_STEP and full((row["kind"],))
+             # 住宅各档互相顶替：刚放过一批、合起来还有空格时，不因为某一档没划过就催。
+             and (row["kind"] not in HOMES or full((*HOMES, "residential")))]
+    if not short or spare < max(BATCH_HA, zonable * HA_PER_CELL * LAND_UNZONED_MIN):
+        return out
+    out["short"] = [row["kind"] for row in short]
+    out["message"] = (
+        f"地放得太少：可划格只划了 {out['zoned_pct']:g}%，已划的长满 {out['filled_pct']:g}%，没划的还有 {out['unzoned_ha']:,.0f} ha"
+        f"（含设施脚下、绿地和留白，不是都能建）。缺地的有 "
+        + "、".join(f"{row['label']}（需求 {row['demand']:g}，空格 {row['empty_cells']}/{row['zoned_cells']}）" for row in short))
+    out["advice"] = (
+        "只放缺地的这几类，按批准的每批上限放满，长满就放下一批"
+        + ("；高密住宅另走 TIA" if "high" in out["short"] else "")
+        + "。车流停手线、学位和失业率照旧管着。加大放量要市长点头，写进批准文件的 zoning_release；"
+        + f"已经放到上限（每批 {BATCH_HA_MAX:g} ha）还是长满的，是方案里编的分区不够，先补编")
+    return out
+
+
 def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 100000.0,
           save_id: str | None = None, run_id: str | None = None,
           synthetic: bool | str | None = None, revision: str | None = None) -> dict:
     # 注意：run_audit 已锁定身份并直接传 mode，本函数内部绝不重读画像/重解析模式。
+    land = zoning_land(data)  # 归一化会把住宅三档需求并成一个数，要在它前面算
     data = sc.normalize_snapshot(data)
     source_aligned = bool(data.get("_source_aligned"))
     prios: list[dict] = []
@@ -371,6 +458,11 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
         elif load >= 0.80:
             add("P2", f"UTILITY_{name.upper()}_EXPAND_SOON", "medium",
                 f"{name} 负载 {r1(load*100)}%（≥80% 扩容线）", f"规划下一处 {name} 扩容，避免满负荷")
+
+    # 有限资金缺现金时不催放地；缺水缺电的红灯照旧排在前面。
+    if land.get("message") and (mode != "finite" or cash_ok(money, reserve, runway, balance)):
+        add("P2", "ZONING_LAND_SHORT", "medium", land["message"],
+            ("先按上面水电排污那几条处理，再" if utility_limits_zoning else "") + land["advice"])
 
     # Service/happiness deficits (cheap, deterministic)
     hf = _pick(data, "services.happiness_factors", "happinessFactors", "wellbeing", default={}) or {}
@@ -545,7 +637,7 @@ def check(data: dict, *, mode: str, mode_source: str = "cli", reserve: float = 1
             "weekly_balance": r1(weekly_balance), "opex_ratio_pct": None if opex_ratio is None else r1(opex_ratio * 100),
             "maintenance_ratio_pct": None if maint_ratio is None else r1(maint_ratio * 100),
             "weeks_to_bankruptcy": None if runway is None else r1(runway),
-            "rci": rci, "utilities": util_status, "infrastructure_skeleton": skeleton,
+            "rci": rci, "zoning_land": land, "utilities": util_status, "infrastructure_skeleton": skeleton,
             "infrastructure_unknown": infra_unknown,
             "rail_lines_present": rail_lines_present,
             "rail_skeleton_status": sc.UNOBSERVABLE if skeleton["rail_skeleton"] is None else "OBSERVED",

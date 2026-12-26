@@ -1,7 +1,7 @@
 """play_session.py — 游玩会话只许派编制内的角色。Claude Code 和 Codex 的钩子都调这里，不单独运行。
 
 会话碰到游戏就锁定成游玩会话，直到会话结束。以下任一种都算：派出或续用施工、采数、视检三个角色；这三个角色真的调了游戏工具；
-主会话自己跑联机脚本；用了本仓库的 cs2-* 技能，或直接输入 /cs2-… 命令。
+主会话自己跑本仓库 scripts/ 下的联机脚本（按 cd 之后的路径认，别处的副本不算，认不出在哪里的照样算）；用了本仓库的 cs2-* 技能，或直接输入 /cs2-… 命令。
 锁定后只许派编制内的角色，通用助手、内置助手、fork 和动态工作流都不许，锁定前派出的通用助手也不许续用。没碰游戏的开发会话不受限。
 动态工作流里派出的子 agent 会不会经过派单钩子，官方文档没有写，所以锁定后整个不许用，没锁定时也不许在里面派碰游戏的角色。
 Codex 读技能就是读文件，没有单独的技能工具，那边不从技能起算。
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import posixpath
 import re
 from pathlib import Path
 from typing import Any, Iterator
@@ -19,7 +20,8 @@ from typing import Any, Iterator
 import agent_runs
 from _common import now_iso
 
-STATE = Path(__file__).resolve().parents[1] / "logs" / "play-sessions"  # 每个会话一个文件，互不覆盖
+ROOT = Path(__file__).resolve().parents[1]
+STATE = ROOT / "logs" / "play-sessions"  # 每个会话一个文件，互不覆盖
 GAME_ROLES = ("builder-ops", "snapshot-analyst", "carto-visual-inspector")
 SKILLS = "cs2-"
 OUT = "要开发仓库或用通用助手，请另开一个不碰游戏的会话"
@@ -28,13 +30,14 @@ CODEX_RESUME = ("followup_task", "send_message", "send_input", "resume_agent")
 # 会连到游戏的脚本，和其中真正联机的子命令或选项；None 表示怎么跑都联机。看帮助、查进度、离线编工单不算。
 LIVE = {
     "capture_snapshot.py": None,
-    "prefab_info.py": None,
-    "plan_executor.py": {"run", "observe", "verify"},
+    "prefab_info.py": {"--plan", "--names", "--catalog"},  # --find、--catalog-from-logs 不联机
+    "plan_executor.py": {"run", "observe", "verify", "preview"},
     "build_campaign.py": {"run"},
     "rollback_slots.py": {"save", "restore", "wait", "rebind", "resolve"},
     "bridge_guard.py": {"--execute"},
     "junction_review.py": {"sample"},
     "find_buildable_zone.py": {"--review-live"},
+    "city_query.py": {"--live"},
 }
 # 脚本名前面只有这些词，才算真的在运行它；grep、ruff、python -m unittest 后面跟着脚本名的不算。
 LAUNCHER = re.compile(r"\w+=.*|\$[\w:.]+(=.*)?|=|&|!|nice|timeout|time|env|uv|run|nohup|exec|if|then|while|do|else|start|/[A-Za-z]+|"
@@ -47,6 +50,8 @@ TOKEN = re.compile(r"""(?P<sep>&&|\|\||\$\(|[;|\n])|(?P<space>[ \t\r]+)|(?P<comm
                    r""""(?P<dq>(?:\\.|`.|[^"\\`])*)"|(?P<plain>\\['"]|[^\s;&|'"#$\\]+|.)""")
 HEREDOC = re.compile(r"""(?<!<)<<(?!<)-?[ \t]*(['"]?)(?P<tag>\w+)\1(?P<tail>[^\n]*)\n(?P<body>(?:.*\n)*?)[ \t]*(?P=tag)[ \t]*(?=\n|\)|$)""")
 HERESTRING = re.compile(r"""@(['"])\n(?P<body>.*?)\n\1@(?P<tail>[^\n]*)""", re.S)
+CD = ("cd", "chdir", "pushd", "popd", "sl", "set-location", "push-location", "pop-location")
+TEMP = dict.fromkeys(("TMP", "TEMP", "TMPDIR"), "/tmp")  # 只用来分清在不在仓库里，不必是真路径
 
 
 def call(tool: str, given: dict[str, Any]) -> tuple[str, str] | None:
@@ -85,25 +90,112 @@ def locked(session: str, folder: Path | None = None) -> bool:
     return _file(session, folder).exists()
 
 
+# ---------- 路径：命令动的是不是本仓库 ----------
+def absolute(path: str, cwd: str | None) -> str | None:
+    """统一成 C:/a/b 这种绝对路径；开头的变量展不开，或相对路径不知道当前目录时返回 None。"""
+    text = re.sub(r"^//[?.]/", "", path.replace("\\", "/"))
+    text = re.sub(r"^/(?:cygdrive/|mnt/)?([a-zA-Z])(?=/|$)", r"\1:", text)
+    if re.match(r"[$%`]", text):
+        return None
+    if re.match(r"~(/|$)", text):
+        text = Path.home().as_posix() + text[1:]
+    if not re.match(r"[A-Za-z]:|/", text):
+        if cwd is None:
+            return None
+        text = f"{cwd}/{text}"
+    return re.sub(r"(?<=[^/.])[. ]+(?=/|$)", "", posixpath.normpath(text))  # Windows 不认目录名末尾的点和空格
+
+
+def moved(words: list[str], cwd: str | None) -> str | None:
+    """words 是一条 cd，返回之后的目录；不知道去了哪里返回 None。"""
+    to = [w for w in words[1:] if not re.fullmatch(r"--|-\w+", w) and not (w.lower() == "/d" and len(words) > 2)]
+    if words[0].lower().startswith("pop") or to[:1] == ["-"]:
+        return None
+    return absolute(to[0], cwd) if to else cwd
+
+
+def expand(text: str, env: dict[str, str]) -> str:
+    return re.sub(r"\$\{(?:env:)?(\w+)\}|\$(?:env:)?(\w+)", lambda m: env.get(m[1] or m[2], m[0]), text)
+
+
+def known(command: str) -> str:
+    """$(pwd) 和 $(mktemp -d) 不用执行也知道在哪里。"""
+    return re.sub(r"\$\(mktemp[^()]*\)", "/tmp/mktemp", command.replace("$(pwd)", "$PWD"))
+
+
+def _assign(words: list[str], sep: str, env: dict[str, str]) -> None:
+    """记下这一段开头的变量赋值；值要执行了才知道的记成展不开。"""
+    for at, word in enumerate(words):
+        found = re.fullmatch(r"(?:\$(?:env:)?)?(\w+)=(.*)", word, re.S)
+        if found:
+            name, value = found.groups()
+        elif word.startswith("$") and words[at + 1:at + 2] == ["="]:
+            name, value = word.split(":")[-1].lstrip("$"), words[at + 2] if len(words) == at + 3 else ""
+        elif word in ("export", "declare", "local", "set"):
+            continue
+        else:
+            return
+        unknown = not value and sep == "$(" or re.match(r"[(@\[]|[A-Z]\w+-[A-Z]\w+$", value) or not found and not value
+        env[name] = "$" if unknown else expand(value, env)
+        if not found:
+            return
+
+
+def _ours(script: str, cwd: str | None) -> bool:
+    """script 是不是本仓库 scripts/ 下的；认不出在哪里的当作是。"""
+    path, home = absolute(script, cwd), f"{ROOT.as_posix()}/scripts/".casefold()
+    if path is None:
+        return True
+    fixed, unknown, _ = path.casefold().partition("$")
+    return fixed.startswith(home) or bool(unknown) and home.startswith(fixed)
+
+
+def _code_ours(code: str, script: str, cwd: str | None) -> bool:
+    """同上，script 写在 python、js 代码的引号里：看它前面接的目录和子进程的 cwd。"""
+    text = r"""(?:\w+\()?[rf]{0,2}['"]([^'"\n]*)['"]\)*(\s*[/+%])?"""
+    names = {name: value + ("/$" if more else "") for name, value, more in re.findall(rf"\b(\w+)\s*=\s*{text}", code)}
+
+    def fill(value: str) -> str:
+        return re.sub(r"\{(\w+)\}", lambda m: names.get(m[1], "$"), value)
+
+    before = re.search(rf"""\b(\w+)\)*\s*/\s*(?:['"]scripts['"]\s*/\s*)?['"]{re.escape(script)}['"]""", code)
+    if before:
+        return _ours(f"{names.get(before[1], '$')}/scripts/{re.split(r'[/\\]', script)[-1]}", cwd)
+    if not re.search(r"[/\\]", script):  # 拼出来的路径，看不出在哪里
+        return True
+    base = re.search(rf"(?:\bcwd\s*[=:]\s*|chdir\(\s*)(?:{text}|(\w+))", code)
+    if base:
+        cwd = absolute(names.get(base[3], "$") if base[3] else fill(base[1]) + ("/$" if base[2] else ""), cwd)
+    inside = re.search(r"""\bcd\s+(?:/d\s+)?([^\s;&|'"]+)\s*(?:&&|;)""", code)
+    return _ours(fill(script), absolute(fill(inside[1]), cwd) if inside else cwd)
+
+
+def _script(words: list[str]) -> str:
+    """words 里第一个联机脚本，按原来写的路径。"""
+    return next(word for word in words if re.split(r"[/\\]", word)[-1] in LIVE)
+
+
 def _live(words: list[str]) -> bool:
     """words 里第一个联机脚本是不是带着联机的子命令或选项。"""
     at = next((i for i, word in enumerate(words) if re.split(r"[/\\]", word)[-1] in LIVE), None)
     if at is None or {"-h", "--help"} & set(words):
         return False
     needs = LIVE[re.split(r"[/\\]", words[at])[-1]]
-    return needs is None or bool(needs & set(words[at + 1:]))
+    return needs is None or any(word in needs or word.startswith("--") and len(word) > 2 and any(need.startswith(word) for need in needs)
+                                for word in (word.split("=", 1)[0] for word in words[at + 1:]))  # 参数名可以缩写
 
 
-def _code_runs_live(code: str) -> bool:
+def _code_runs_live(code: str, cwd: str | None = ROOT.as_posix()) -> bool:
     """python、js 代码里起子进程跑联机脚本：取引号里的字符串来认。"""
     if not (re.search(r"subprocess|os\.system|os\.popen|child_process|execSync|spawnSync", code)
             and re.search(r"python|sys\.executable|(?<![.\w])py(?!\w)", code)):
         return False
-    return _live(" ".join(a or b for a, b in re.findall(r"""'([^'\n]*)'|"([^"\n]*)\"""", code)).split())
+    words = " ".join(a or b for a, b in re.findall(r"""'([^'\n]*)'|"([^"\n]*)\"""", code)).split()
+    return _live(words) and _code_ours(code, _script(words), cwd)
 
 
-def _segments(command: str) -> Iterator[tuple[list[str], list[str]]]:
-    """按引号外的分号、换行、管道分段，给出（去掉引号的词，双引号里的 $(…) 子命令）。"""
+def _segments(command: str) -> Iterator[tuple[list[str], list[str], str]]:
+    """按引号外的分号、换行、管道分段，给出（去掉引号的词，双引号里的 $(…) 子命令，这一段后面的分隔符）。"""
     words: list[str] = []
     inner: list[str] = []
     word: str | None = None
@@ -119,7 +211,7 @@ def _segments(command: str) -> Iterator[tuple[list[str], list[str]]]:
                 words.append(word)
                 word = None
             if kind == "sep":
-                yield words, inner
+                yield words, inner, text
                 words, inner = [], []
         elif kind != "comment":
             if kind == "dq":
@@ -128,7 +220,7 @@ def _segments(command: str) -> Iterator[tuple[list[str], list[str]]]:
             word = (word or "") + text
     if word is not None:
         words.append(word)
-    yield words, inner
+    yield words, inner, ""
 
 
 def _runs(head: str) -> str | None:
@@ -139,8 +231,9 @@ def _runs(head: str) -> str | None:
     return "shell" if any(SHELL_HOST.fullmatch(word) for word in words) else None
 
 
-def runs_live_script(command: str) -> bool:
-    command = command.replace("\r\n", "\n")
+def runs_live_script(command: str, cwd: str | None = ROOT.as_posix()) -> bool:
+    """command 有没有跑本仓库的联机脚本。cwd 是执行时的目录，None 表示不知道。"""
+    command = known(command.replace("\r\n", "\n"))
     bodies: list[tuple[str, str]] = []
 
     def take(found: re.Match[str]) -> str:
@@ -149,17 +242,29 @@ def runs_live_script(command: str) -> bool:
         kind = _runs(re.split(r"&&|\|\||[;|(]", head)[-1]) or (_runs(tail) if "|" in tail else None)
         if kind:
             bodies.append((kind, found["body"]))
+            return f"'\x03{len(bodies) - 1}\x03'{tail}"  # 留个记号，走到这一段再看，那时才知道在哪个目录
         return f"''{tail}"
 
     command = HERESTRING.sub(take, HEREDOC.sub(lambda m: take(m) + "\n", command))  # heredoc 正文是数据，喂给解释器的才看
-    if any(runs_live_script(body) or kind == "python" and _code_runs_live(body) for kind, body in bodies):
-        return True
-    for words, inner in _segments(re.sub(r"[\\`]\n", " ", command)):
-        if any(map(runs_live_script, inner)):
+    env = {**TEMP, "CLAUDE_PROJECT_DIR": ROOT.as_posix()}
+    outer: list[str | None] = []  # 进子 shell 之前的目录，出来时还原
+    last = ""
+    for words, inner, sep in _segments(re.sub(r"[\\`]\n", " ", command)):
+        env["PWD"] = cwd or "$"
+        opened = (last == "$(") + (len(words[0]) - len(words[0].lstrip("(")) if words else 0)
+        outer += [cwd] * opened
+        last = sep
+        _assign(words, sep, env)
+        marked = re.findall(r"\x03(\d+)\x03", " ".join(words))
+        words = [re.sub(r"\x03\d+\x03", "", w) for w in words]
+        for kind, body in (bodies[int(n)] for n in marked):
+            if runs_live_script(body, cwd) or kind == "python" and _code_runs_live(body, cwd):
+                return True
+        if any(runs_live_script(expand(text, env), cwd) for text in inner):
             return True
-        if any(map(SHELL_HOST.fullmatch, words)) and any(runs_live_script(w) for w in words if re.search(r"\s", w)):
+        if any(map(SHELL_HOST.fullmatch, words)) and any(runs_live_script(expand(w, env), cwd) for w in words if re.search(r"\s", w)):
             return True  # bash -c "…"、pwsh -Command "…"
-        if "-c" in words[:-1] and any(map(PYTHON.fullmatch, words)) and _code_runs_live(words[words.index("-c") + 1]):
+        if "-c" in words[:-1] and any(map(PYTHON.fullmatch, words)) and _code_runs_live(expand(words[words.index("-c") + 1], env), cwd):
             return True
         flat: list[str] = []
         skip = False
@@ -172,28 +277,38 @@ def runs_live_script(command: str) -> bool:
                     any(map(SHELL_HOST.fullmatch, words)):
                 flat.append("")  # 整句命令上面按命令看过了，不是脚本路径
             elif word == "-m" and i + 1 < len(words) and f"{words[i + 1].removeprefix('scripts.')}.py" in LIVE:
-                flat.append(f"{words[i + 1].removeprefix('scripts.')}.py")  # python -m scripts.x 等于跑脚本
+                flat.append(f"{words[i + 1].replace('.', '/')}.py")  # python -m scripts.x 等于跑脚本
                 skip = True
             else:
                 flat.append(word.strip("\"'(){}"))
         if any(word.lower() in ("start-process", "saps") for word in flat):
-            if _live(re.split(r"""[\s,"']+""", " ".join(flat))):
+            parts = re.split(r"""[\s,"']+""", " ".join(flat))
+            base = next((b for a, b in zip(parts, parts[1:]) if re.fullmatch(r"(?i)-work\w*", a)), ".")
+            if _live(parts) and _ours(expand(_script(parts), env), absolute(expand(base, env), cwd)):
                 return True
             continue
         at = next((i for i, word in enumerate(flat) if re.split(r"[/\\]", word)[-1] in LIVE), None)
         if at is not None and all(map(LAUNCHER.fullmatch, flat[:at])) and _live(flat):
-            return True
+            if "PYTHONPATH" in env and "-m" in words or _ours(expand(flat[at], env).lstrip("&"), cwd):
+                return True
+        move = next((i for i, word in enumerate(flat) if not LAUNCHER.fullmatch(word)), None)
+        if move is not None and flat[move].lower() in CD:
+            cwd = moved([expand(word, env) for word in flat[move:]], cwd)
+        closed = sum(word.count(")") - word.count("(") for word in words) + (len(words[0]) - len(words[0].lstrip("(")) if words else 0)
+        for _ in range(min(closed, len(outer))):
+            cwd = outer.pop()
     return False
 
 
-def runs_live(given: dict[str, Any]) -> bool:
-    """钩子收到的工具参数里有没有联机命令。批量工具逐条看，非 shell 语言的代码按代码看。"""
+def runs_live(given: dict[str, Any], cwd: str = "") -> bool:
+    """钩子收到的工具参数里有没有联机命令，cwd 是会话当前目录。批量工具逐条看，非 shell 语言的代码按代码看。"""
+    where = absolute(str(given.get("workdir") or given.get("cwd") or "."), absolute(cwd or ".", ROOT.as_posix()))
     if isinstance(given.get("commands"), list):
-        return any(runs_live_script(str(c.get("command") or "") if isinstance(c, dict) else str(c)) for c in given["commands"])
+        return any(runs_live_script(str(c.get("command") or "") if isinstance(c, dict) else str(c), where) for c in given["commands"])
     text = str(given.get("command") or given.get("script") or given.get("code") or "")
     if str(given.get("language") or "shell").lower() in ("shell", "bash", "sh", "powershell", "pwsh"):
-        return runs_live_script(text)
-    return _code_runs_live(text)
+        return runs_live_script(text, where)
+    return _code_runs_live(text, where)
 
 
 def _name_file(session: str, name: str, folder: Path | None) -> Path:

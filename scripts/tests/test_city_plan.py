@@ -2556,7 +2556,7 @@ class UpgradeValidateTests(unittest.TestCase):
 
     def test_names_sides_and_targets(self) -> None:
         self.assertEqual(self.upgrade_codes(self.up(names=("trees", "soundBarrier", "lighting"))), set())
-        for bad in (self.up(names=("tram",)), self.up(names=("tramStop",)), self.up(names=()), {**self.up(), "side": "up"},
+        for bad in (self.up(names=("tramSecondary",)), self.up(names=("tramStop",)), self.up(names=()), {**self.up(), "side": "up"},
                     self.up(links=["L9"]), self.up(segments=[seg("Small Road", (0, 900), (200, 900))])):
             with self.subTest(item=bad):
                 self.assertEqual(self.upgrade_codes(bad), {"BAD_FIELD"})
@@ -2581,6 +2581,121 @@ class UpgradeValidateTests(unittest.TestCase):
         self.assertEqual(self.upgrade_codes(self.up("UP1", 1, ("soundBarrier",), links=["H1"]), level="warnings", **fast), set())
         plain = city_plan.validate(rework_plan(**fast), old_town())
         self.assertNotIn("NOISE_BARRIER_MISSING", {w["code"] for w in plain["warnings"]})
+
+
+class TramTests(unittest.TestCase):
+    """给一圈现状路加电车轨，配两座站牌、一座车辆段和一条线。"""
+    BLOCK = {"S": BRANCH, "E": seg("Medium Road", (-400, 200), (-400, 400)), "N": TOP, "W": seg("Large Road", (-600, 200), (-600, 400))}
+
+    def plan(self, rails: str = "SENW", loop: str = "SN", **fields) -> dict:
+        """rails 是加轨的边，loop 是两座站牌挂的边；车辆段在北边外侧。四条边照现状写成 links，站牌才有路可挂。"""
+        corners = {"A": (-600, 200), "B": (-400, 200), "C": (-400, 400), "D": (-600, 400)}
+        ends = {"S": "AB", "E": "BC", "N": "DC", "W": "AD"}
+        plan = rework_plan(
+            nodes=[{"id": k, "x": x, "z": z, "elev": 0} for k, (x, z) in corners.items()],
+            links=[{"id": f"L{k}", "phase": 1, "net": "road", "prefab": self.BLOCK[k]["prefab"], "from": a, "to": b}
+                   for k, (a, b) in ends.items()],
+            upgrades=[{"id": f"T{k}", "phase": 2, "upgrades": ["tram"], "segments": [self.BLOCK[k]]} for k in rails],
+            facilities=[*({"id": f"P{i}", "phase": 2, "service": "tram", "place": "stop", "link": f"L{k}", "side": "right", "t": 0.5}
+                          for i, k in enumerate(loop, 1)),
+                        {"id": "TD", "phase": 2, "service": "tramdepot", "place": "roadside", "link": "LN", "side": "left", "t": 0.5,
+                         "prefab": "TramDepot01"}],
+            transit=[{"id": "T1", "phase": 2, "type": "tram", "stops": ["P1", "P2"], "depot": "TD"}])
+        plan["prefabs"]["TramDepot01"] = {"building": {"lotMeters": {"width": 152, "depth": 136}}}
+        plan.update(fields)
+        return plan
+
+    def town(self, rails: dict[str, list[bool]] | None = None) -> dict:
+        """rails 是各路型在快照里有没有轨；一种路给两个值就是有的有、有的没有。"""
+        data = old_town(_old_road(6, "Medium Road", (-400, 200), (-400, 400), (5, 6)))
+        data["rail_graph"] = {"roadsMatched": 0, "roads": []}
+        if rails is not None:
+            data["city_facts"] = {"schemaVersion": 1, "sections": {"roadTypes": {"ok": True, "data": {"types": [
+                {"prefab": name, "hasTramTrack": seen[0], "laneLayouts": [{"hasTramTrack": one} for one in seen] if seen[1:] else None}
+                for name, seen in rails.items()]}}}}
+        return data
+
+    NONE = {"Small Road": [False], "Medium Road": [False], "Large Road": [False]}
+
+    def tram(self, plan: dict, rails: dict[str, list[bool]] | None = None, level: str = "errors") -> list[tuple[str, list[str]]]:
+        result = city_plan.validate(plan, self.town(self.NONE if rails is None else rails))
+        return [(e["code"], e["ids"]) for e in result[level] if e["code"].startswith(("TRAM", "UPGRADE", "BAD_FIELD"))]
+
+    def test_only_road_types_with_tram_lanes_can_be_upgraded(self) -> None:
+        for prefab, side, level, code in (("Highway Oneway - 2 lanes", "both", "errors", "UPGRADE_NOT_SUPPORTED"),
+                                          ("Medium Road Oneway", "left", "errors", "BAD_FIELD"),
+                                          ("Mod Road", "both", "warnings", "UPGRADE_SUPPORT_UNKNOWN")):
+            up = {"id": "UP1", "phase": 1, "upgrades": ["tram"], "side": side, "segments": [seg(prefab, (-400, 200), (-200, 200))]}
+            result = city_plan.validate(rework_plan(upgrades=[up]), old_town(_old_road(6, prefab, (-400, 200), (-200, 200), (5, 7))))
+            with self.subTest(prefab=prefab):
+                self.assertEqual([e["code"] for e in result[level] if e["code"].startswith(("UPGRADE", "BAD_FIELD"))], [code])
+
+    def test_line_needs_track_under_stops_along_the_way_and_at_the_depot(self) -> None:
+        self.assertEqual(self.tram(self.plan()) + self.tram(self.plan(), level="warnings"), [])
+        errors = city_plan.validate(self.plan("SN"), self.town(self.NONE))["errors"]
+        gap = next(e for e in errors if e["code"] == "TRAM_TRACK_MISSING")
+        self.assertEqual((gap["ids"], len(gap["gaps"])), (["T1", "P1", "P2"], 1))  # 差一边就接得上，只报最省的那一段
+        self.assertEqual(self.tram(self.plan("ENW")), [("TRAM_TRACK_MISSING", ["P1"])])
+        self.assertEqual(self.tram(self.plan("SEW", "SE")), [("TRAM_TRACK_MISSING", ["T1", "TD"])])
+
+    def test_built_track_is_read_from_the_snapshot_and_gaps_in_it_only_warn(self) -> None:
+        laid = {name: [True] for name in self.NONE}
+        self.assertEqual(self.tram(self.plan(""), laid) + self.tram(self.plan(""), laid, "warnings"), [])
+        self.assertEqual({code for code, _ in self.tram(self.plan(""))}, {"TRAM_TRACK_MISSING"})
+        for unsure in ({**self.NONE, "Small Road": [True, False], "Medium Road": [True, False]}, {}):  # 同一路型不一致；没有这个块
+            self.assertEqual(self.tram(self.plan("SN"), unsure), [])
+            self.assertEqual({code for code, _ in self.tram(self.plan("SN"), unsure, "warnings")}, {"TRAM_TRACK_UNKNOWN"})
+
+    def test_straight_line_without_a_loop_cannot_turn_back(self) -> None:
+        self.assertEqual(self.tram(self.plan("WN", "WN")), [])
+        self.assertEqual([code for code, _ in self.tram(self.plan("WN", "WN"), level="warnings")], ["TRAM_NO_TURNBACK"])
+
+    def test_depot_placed_by_coordinates_uses_the_track_in_front_not_behind(self) -> None:
+        for rotation, expected in ((0, [("TRAM_TRACK_MISSING", ["T1", "TD"])]), (180, [])):  # 0 正面朝北街，没有轨；南街有
+            plan = self.plan("SEW", "SE")
+            depot = by_id(plan["facilities"], "TD")
+            for key in ("link", "side", "t"):
+                del depot[key]
+            depot.update(place="free", x=-500, z=300, rotation=rotation)
+            plan["prefabs"]["TramDepot01"]["building"]["lotMeters"] = {"width": 120, "depth": 170}
+            with self.subTest(rotation=rotation):
+                self.assertEqual(self.tram(plan), expected)
+
+    def test_gap_that_unread_tracks_may_bridge_only_warns(self) -> None:
+        def codes(level: str, plan: dict, **rail) -> set[str]:
+            town = self.town(self.NONE)
+            del town["rail_graph"]
+            return {e["code"] for e in city_plan.validate(plan, {**town, **rail})[level] if e["code"].startswith("TRAM")}
+        bridge = _old_road(50, "Double Tram Track", (-500, 200), (-500, 400), (50, 51))
+        read = {"rail_graph": {"roadsMatched": 1, "roads": [bridge]}}
+        self.assertEqual(codes("errors", self.plan("SN"), **read) | codes("warnings", self.plan("SN"), **read), set())
+        self.assertEqual((codes("errors", self.plan("SN")), codes("warnings", self.plan("SN"))), (set(), {"TRAM_TRACK_UNKNOWN"}))
+        self.assertEqual(codes("errors", self.plan("ENW")), {"TRAM_TRACK_MISSING"})  # 站牌直接挂在没有轨的路上，照报
+
+    def test_replaced_road_keeps_its_own_track_state_not_the_new_type_s(self) -> None:
+        swap = [work("RW1", "replace", self.BLOCK["E"], prefab="Large Road Divided", phase=2)]
+        for before, errors, warnings in (([False], {"TRAM_TRACK_MISSING"}, set()), ([True], set(), {"TRAM_TRACK_UNKNOWN"})):
+            rails = {**self.NONE, "Medium Road": before, "Large Road Divided": [True]}
+            plan = self.plan("SN", roadworks=swap)
+            with self.subTest(before=before):
+                self.assertEqual({code for code, _ in self.tram(plan, rails)}, errors)
+                self.assertEqual({code for code, _ in self.tram(plan, rails, "warnings")}, warnings)
+
+    def test_stop_across_the_road_from_a_single_track_is_a_warning(self) -> None:
+        for side, expected in (("right", []), ("left", [("TRAM_STOP_FAR_SIDE", ["P1"])])):
+            plan = self.plan()
+            by_id(plan["upgrades"], "TS")["side"] = side  # P1 在南街右侧
+            with self.subTest(side=side):
+                found = self.tram(plan) + self.tram(plan, level="warnings")
+                self.assertEqual([e for e in found if e[0] != "TRAM_NO_TURNBACK"], expected)
+
+    def test_track_goes_before_stops_depot_and_line(self) -> None:
+        plan = self.plan()
+        plan["links"].append({"id": "L9", "phase": 2, "net": "road", "prefab": "Small Road", "from": "C", "to": "X"})
+        plan["nodes"].append({"id": "X", "x": -200, "z": 400, "elev": 0})
+        plan["upgrades"].append({"id": "T9", "phase": 2, "upgrades": ["tram"], "links": ["L9"]})
+        steps = [s["source"] for s in city_plan.phase_steps(plan, 2) if s["route"] not in (None, "/sim/run")]
+        self.assertEqual(steps, ["L9", "TS", "TE", "TN", "TW", "T9", "P1", "P2", "TD", "T1"])
 
 
 class EndToEndTests(unittest.TestCase):
@@ -3129,6 +3244,17 @@ class CompletenessTests(unittest.TestCase):
         short = floors(seats=199, speed=150)
         self.assertIn("小学学位要 200、现有加待建 199", short[0])
         self.assertIn("墓位至少再要 150", short[0])
+
+    def test_a_plan_that_zones_little_of_the_road_frontage_is_pointed_out(self):
+        pc = city_plan.plan_completeness
+
+        def warned(ha, cells):
+            report = city_plan._Report()
+            pc._check_zoned_share({"zones": [{"id": "Z"}]}, {"zoning": {"zonableCells": cells}}, report, {"Z": SimpleNamespace(usable=ha)})
+            return [w["message"] for w in report.warnings]
+
+        self.assertIn("128 ha 的 49%", warned(63, 20000)[0])
+        self.assertEqual([warned(64, 20000), warned(63, None)], [[], []])
 
     def test_floors_count_zones_without_houses_and_name_the_unestimated_homes(self):
         pc = city_plan.plan_completeness

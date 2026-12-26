@@ -159,17 +159,47 @@
     },
     {
       "action": "shell",
-      "resource": "*python*/prefab_info.py*",
+      "resource": "*python*/prefab_info.py* --catalog*",
       "effect": "deny"
     },
     {
       "action": "shell",
-      "resource": "*python*\\prefab_info.py*",
+      "resource": "*python*\\prefab_info.py* --catalog*",
       "effect": "deny"
     },
     {
       "action": "shell",
-      "resource": "*python* prefab_info.py*",
+      "resource": "*python* prefab_info.py* --catalog*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/prefab_info.py* --names*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\prefab_info.py* --names*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* prefab_info.py* --names*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/prefab_info.py* --plan*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\prefab_info.py* --plan*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* prefab_info.py* --plan*",
       "effect": "deny"
     },
     {
@@ -185,6 +215,21 @@
     {
       "action": "shell",
       "resource": "*python* plan_executor.py* observe*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/plan_executor.py* preview*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\plan_executor.py* preview*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* plan_executor.py* preview*",
       "effect": "deny"
     },
     {
@@ -351,6 +396,21 @@
       "action": "shell",
       "resource": "*python* find_buildable_zone.py* --review-live*",
       "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/city_query.py* --live*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\city_query.py* --live*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* city_query.py* --live*",
+      "effect": "deny"
     }
   ],
   "agents": {
@@ -509,17 +569,47 @@
         },
         {
           "action": "shell",
-          "resource": "*python*/prefab_info.py*",
+          "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python*\\prefab_info.py*",
+          "resource": "*python*\\prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python* prefab_info.py*",
+          "resource": "*python* prefab_info.py* --catalog*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --plan*",
           "effect": "deny"
         },
         {
@@ -535,6 +625,21 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* preview*",
           "effect": "deny"
         },
         {
@@ -700,6 +805,21 @@
         {
           "action": "shell",
           "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* city_query.py* --live*",
           "effect": "deny"
         }
       ]
@@ -859,17 +979,47 @@
         },
         {
           "action": "shell",
-          "resource": "*python*/prefab_info.py*",
+          "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python*\\prefab_info.py*",
+          "resource": "*python*\\prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python* prefab_info.py*",
+          "resource": "*python* prefab_info.py* --catalog*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --plan*",
           "effect": "deny"
         },
         {
@@ -885,6 +1035,21 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* preview*",
           "effect": "deny"
         },
         {
@@ -1050,6 +1215,21 @@
         {
           "action": "shell",
           "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* city_query.py* --live*",
           "effect": "deny"
         }
       ]
@@ -1208,17 +1388,47 @@
         },
         {
           "action": "shell",
-          "resource": "*python*/prefab_info.py*",
+          "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python*\\prefab_info.py*",
+          "resource": "*python*\\prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python* prefab_info.py*",
+          "resource": "*python* prefab_info.py* --catalog*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --plan*",
           "effect": "deny"
         },
         {
@@ -1234,6 +1444,21 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* preview*",
           "effect": "deny"
         },
         {
@@ -1399,6 +1624,21 @@
         {
           "action": "shell",
           "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* city_query.py* --live*",
           "effect": "deny"
         }
       ]
@@ -1557,17 +1797,47 @@
         },
         {
           "action": "shell",
-          "resource": "*python*/prefab_info.py*",
+          "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python*\\prefab_info.py*",
+          "resource": "*python*\\prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python* prefab_info.py*",
+          "resource": "*python* prefab_info.py* --catalog*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --plan*",
           "effect": "deny"
         },
         {
@@ -1583,6 +1853,21 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* preview*",
           "effect": "deny"
         },
         {
@@ -1748,6 +2033,21 @@
         {
           "action": "shell",
           "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* city_query.py* --live*",
           "effect": "deny"
         }
       ]
@@ -1907,17 +2207,47 @@
         },
         {
           "action": "shell",
-          "resource": "*python*/prefab_info.py*",
+          "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python*\\prefab_info.py*",
+          "resource": "*python*\\prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python* prefab_info.py*",
+          "resource": "*python* prefab_info.py* --catalog*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --plan*",
           "effect": "deny"
         },
         {
@@ -1933,6 +2263,21 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* preview*",
           "effect": "deny"
         },
         {
@@ -2098,6 +2443,21 @@
         {
           "action": "shell",
           "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* city_query.py* --live*",
           "effect": "deny"
         }
       ]
@@ -2257,17 +2617,47 @@
         },
         {
           "action": "shell",
-          "resource": "*python*/prefab_info.py*",
+          "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python*\\prefab_info.py*",
+          "resource": "*python*\\prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python* prefab_info.py*",
+          "resource": "*python* prefab_info.py* --catalog*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --plan*",
           "effect": "deny"
         },
         {
@@ -2283,6 +2673,21 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* preview*",
           "effect": "deny"
         },
         {
@@ -2448,6 +2853,21 @@
         {
           "action": "shell",
           "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* city_query.py* --live*",
           "effect": "deny"
         }
       ]
@@ -2607,17 +3027,47 @@
         },
         {
           "action": "shell",
-          "resource": "*python*/prefab_info.py*",
+          "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python*\\prefab_info.py*",
+          "resource": "*python*\\prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python* prefab_info.py*",
+          "resource": "*python* prefab_info.py* --catalog*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --plan*",
           "effect": "deny"
         },
         {
@@ -2633,6 +3083,21 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* preview*",
           "effect": "deny"
         },
         {
@@ -2798,6 +3263,21 @@
         {
           "action": "shell",
           "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* city_query.py* --live*",
           "effect": "deny"
         }
       ]
@@ -2957,17 +3437,47 @@
         },
         {
           "action": "shell",
-          "resource": "*python*/prefab_info.py*",
+          "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python*\\prefab_info.py*",
+          "resource": "*python*\\prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python* prefab_info.py*",
+          "resource": "*python* prefab_info.py* --catalog*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --plan*",
           "effect": "deny"
         },
         {
@@ -2983,6 +3493,21 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* preview*",
           "effect": "deny"
         },
         {
@@ -3148,6 +3673,21 @@
         {
           "action": "shell",
           "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* city_query.py* --live*",
           "effect": "deny"
         }
       ]
@@ -3307,17 +3847,47 @@
         },
         {
           "action": "shell",
-          "resource": "*python*/prefab_info.py*",
+          "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python*\\prefab_info.py*",
+          "resource": "*python*\\prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python* prefab_info.py*",
+          "resource": "*python* prefab_info.py* --catalog*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --plan*",
           "effect": "deny"
         },
         {
@@ -3333,6 +3903,21 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* preview*",
           "effect": "deny"
         },
         {
@@ -3498,6 +4083,21 @@
         {
           "action": "shell",
           "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* city_query.py* --live*",
           "effect": "deny"
         }
       ]
@@ -3657,17 +4257,47 @@
         },
         {
           "action": "shell",
-          "resource": "*python*/prefab_info.py*",
+          "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python*\\prefab_info.py*",
+          "resource": "*python*\\prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python* prefab_info.py*",
+          "resource": "*python* prefab_info.py* --catalog*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --plan*",
           "effect": "deny"
         },
         {
@@ -3683,6 +4313,21 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* preview*",
           "effect": "deny"
         },
         {
@@ -3848,6 +4493,21 @@
         {
           "action": "shell",
           "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* city_query.py* --live*",
           "effect": "deny"
         }
       ]
@@ -4007,17 +4667,47 @@
         },
         {
           "action": "shell",
-          "resource": "*python*/prefab_info.py*",
+          "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python*\\prefab_info.py*",
+          "resource": "*python*\\prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python* prefab_info.py*",
+          "resource": "*python* prefab_info.py* --catalog*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --plan*",
           "effect": "deny"
         },
         {
@@ -4033,6 +4723,21 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* preview*",
           "effect": "deny"
         },
         {
@@ -4198,6 +4903,21 @@
         {
           "action": "shell",
           "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* city_query.py* --live*",
           "effect": "deny"
         }
       ]
@@ -4357,17 +5077,47 @@
         },
         {
           "action": "shell",
-          "resource": "*python*/prefab_info.py*",
+          "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python*\\prefab_info.py*",
+          "resource": "*python*\\prefab_info.py* --catalog*",
           "effect": "deny"
         },
         {
           "action": "shell",
-          "resource": "*python* prefab_info.py*",
+          "resource": "*python* prefab_info.py* --catalog*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --names*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\prefab_info.py* --plan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* prefab_info.py* --plan*",
           "effect": "deny"
         },
         {
@@ -4383,6 +5133,21 @@
         {
           "action": "shell",
           "resource": "*python* plan_executor.py* observe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* preview*",
           "effect": "deny"
         },
         {
@@ -4548,6 +5313,21 @@
         {
           "action": "shell",
           "resource": "*python* find_buildable_zone.py* --review-live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* city_query.py* --live*",
           "effect": "deny"
         }
       ]

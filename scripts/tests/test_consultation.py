@@ -147,6 +147,9 @@ class ConsultationTests(unittest.TestCase):
         self.assertEqual((major, sorted(wanted)), (["含现状道路改建或拆除"], ["road-network-agent", "traffic-control-agent"]))
         upgrade = {"id": "UP1", "phase": 2, "upgrades": ["trees"], "links": ["L1"]}
         self.assertEqual(cs.needs({**bare, "upgrades": [upgrade]}, {2}), ([], {"road-network-agent": "有道路升级"}))
+        tram = {**upgrade, "upgrades": ["tram"]}  # 给道路加电车轨按轨道算，归轨道公交局
+        major, wanted = cs.needs({**bare, "upgrades": [tram]}, {2})
+        self.assertEqual((major, sorted(wanted)), (["含轨道"], ["active-parking-agent", "transit-rail-agent"]))
 
     def test_air_water_freight_lines_and_dezones_call_in_their_owners(self):
         bare = {**self.plan, "zones": [], "links": [], "grids": [], "facilities": [], "transit": []}

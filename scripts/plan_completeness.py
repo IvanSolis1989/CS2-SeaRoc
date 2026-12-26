@@ -60,6 +60,7 @@ RAIL_DEPOT = {"metro": (r"subway|metro", r"subway ?(yard|depot|station)"), "trai
 # 车站、车场自带的轨道伸出占地很远，预制件响应里又没有端头坐标：accept02-a 的地铁站轨端离中心 100 m，这里放到 150 m
 # （初值，待市长确认），只抓“根本没画接轨”。
 TRACK_REACH_M = 150.0
+ZONED_SHARE_MIN = 0.5  # 分区总面积不到现有可划路边的一半就提醒；初值，待市长确认
 USED_SHARE = 0.5  # 一条线顺着走廊走过的长度达到走廊最长处的一半，算用掉了；初值，待市长确认
 MOVABLE = re.compile(r"draw ?bridge|lift ?bridge|bascule", re.I)
 
@@ -150,6 +151,7 @@ def check(plan: dict[str, Any], snapshot: dict[str, Any], report: Any, *, phase:
     if consultation._zone_ha(plan.get("zones") or []) >= consultation.LARGE_PLAN_HA:
         _check_categories(plan, snapshot, report)
         _check_floors(plan, snapshot, report, standing, sites, cover, estimate)
+        _check_zoned_share(plan, snapshot, report, cover)
     _check_estimate(plan, stats, report)
     _check_zone_names(plan, snapshot, phase, report)
     _check_districts(plan, snapshot, report)
@@ -320,6 +322,22 @@ def _check_floors(plan: dict[str, Any], snapshot: dict[str, Any], report: Any, s
             text += f"。未含没有实测密度的住宅分区（{skipped}），实际要得更多"
         report.warn("SERVICE_FLOOR", f"新区建成约增 {added} 人，按现状比例外推（初值，待市长确认）：{text}",
                     agent=PUBLIC, added_population=added)
+
+
+def _check_zoned_share(plan: dict[str, Any], snapshot: dict[str, Any], report: Any, cover: dict[str, Any]) -> None:
+    """全部分期的分区只占现有可划路边的几成。
+
+    分母只有已建成的路，方案里新修的路还没算，真实占比只会更低；分母含设施脚下、绿地和留白，所以只提醒。
+    """
+    zoning = snapshot.get("zoning")
+    cells = zoning.get("zonableCells") if isinstance(zoning, dict) else None
+    if not sc._finite_num(cells) or cells <= 0:
+        return
+    planned, room = sum(cover[z["id"]].usable for z in plan.get("zones") or []), cells * CELL_M ** 2 / 1e4
+    if planned < room * ZONED_SHARE_MIN:
+        report.warn("ZONED_SHARE_LOW", f"方案全部分区共 {planned:.0f} ha，只占现有可划路边 {room:.0f} ha 的 {planned / room:.0%}"
+                    "（新修的路还没算进去；可划路边含设施脚下、绿地和留白）。路两边都要有用途：补编分区，不放的写明留给什么",
+                    agent="landuse-housing-agent", planned_ha=round(planned), zonable_ha=round(room))
 
 
 def _check_estimate(plan: dict[str, Any], stats: list[dict[str, Any]], report: Any) -> None:

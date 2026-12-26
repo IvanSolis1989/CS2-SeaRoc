@@ -339,7 +339,9 @@ def needs(plan: dict[str, Any], phases: set[int]) -> tuple[list[str], dict[str, 
     rail = any(map(RAIL.match, kinds)) or any(RAIL.match(str(link.get("net"))) or link.get("net") == "track" for link in links)
     # 删轨道骨干和新建一样算大规模。
     rail = rail or any(r.get("kind") == "line" and r.get("type") in RAIL_LINES for r in items.get("removals", []))
-    works = items.get("roadworks", [])
+    works, upgrades = items.get("roadworks", []), items.get("upgrades", [])
+    laid = [u for u in upgrades if "tram" in (u.get("upgrades") or [])]  # 给道路加电车轨归轨道公交局
+    rail = rail or bool(laid)
     rail = rail or any(w.get("net") == "track" for w in works)
     torn = any(w.get("action") == "demolish" for w in works)
     dense = any(zone.get("density") == "high" for zone in zones)
@@ -367,7 +369,7 @@ def needs(plan: dict[str, Any], phases: set[int]) -> tuple[list[str], dict[str, 
     utilities = kinds & {"electricity", "water", "sewage", "garbage", "telecom"}
     # 只请查得出具体问题的：没编过这一期内容的局才要交意见（见 authored），理由就是要它查什么。
     wanted = {agent: why for agent, flag, why in (
-        ("road-network-agent", roads or bool(works) or bool(items.get("upgrades")),
+        ("road-network-agent", roads or bool(works) or len(upgrades) > len(laid),
          "有新路" if roads else "改建现状道路" if works else "有道路升级"),
         ("traffic-control-agent", roads or bool(works), "新路口的控制和间距" if roads else "现状路口有改动"),
         ("transit-rail-agent", rail or dropped or any(kind.startswith("bus") for kind in kinds), "有公交或轨道"),

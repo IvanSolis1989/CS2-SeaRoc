@@ -30,7 +30,7 @@ description: 新区开荒与全城总规：先查可建地块和地形约束，�
 - **全图可建面积按连片区算**：`find_buildable_zone.py` 给的是候选矩形。snapshot-analyst 另按 8 m 地形分窗算连片区和坡度分级，并列出对外接口、架桥和取排水点。[实测: 特拉普，2026-12，桥 0.9.0-searoc.5，单城样本：矩形合计 3228 ha，约为连片可建 7327 ha 的 44%]
 - **首轮采齐预制件原文**：第一轮就用 `cs2_prefab_info` 采常用设施，含各级学校、医疗、消防、警务、邮政、殡葬、垃圾、公交车库、公园和道路养护站、水泵、污水、电厂、管线、桥和立交。缺原文的设施编不进方案（`DATA_MISSING`）。规划公园时一并排公园养护站。
 - **拆了还回去就行**（市长 2026-12-24）：在一次暂停里可以拆开道路、高速和连带的设施，恢复运行前接好路、重放设施，查法见 `docs/agents/builder-ops.md`。只有还不回去的才停下请示。自长建筑挡了规划直接拆，不绕线、不报批、不用还（市长 2026-12-25），`validate` 只在每期 `stats` 的 `growables_demolished` 报栋数。
-- **开荒与分期**：动手前按 `cs2-live-probe` 对表，缺资产检查做完才能存任何档或基准槽。单一对外接口按 05 §7 过渡；每期劳动力账按 05 §3.5，划区放量与停手按 05 §3.6。
+- **开荒与分期**：动手前按 `cs2-live-probe` 对表，缺资产检查做完才能存任何档或基准槽。单一对外接口按 05 §7 过渡；每期劳动力账按 05 §3.5，划区放量与停手按 05 §3.6。开局和每轮都看 `audit_summary.json` 的 `zoning_land`：需求满、已划的长满就加大放量（改 `zoning_release` 要市长点头），已经放到上限的补编分区；新修的路两边都要有用途。
 
 ## 流程
 1. 读 `logs/lessons-learned.md`；确认经济模式已锁定且身份/版本一致；snapshot-analyst 采数并跑 full 体检（明确现有人口为 0 且确无需求点 → `BOOTSTRAP`/NOT_APPLICABLE，仅表示覆盖检查处于冷启动；已有居民却无需求点或人口缺证 → `DATA_MISSING`、health_ok=false 阻断 build）。**仅 `--profile full` 且含全部 19 个 `FULL_REQUIRED_BLOCKS`（`state`、`city_overview`、`budget`、`demand`、`services`、`labor`、`roads`、`buildings`、`terrain`、`gridmaps`、`zoning`、`notifications`、`traffic`、`vehicles`、`road_graph`、`transit_stops`、`transit_lines`、`production`、`resources`）且计数元数据一致可给出施工放行 `build_allowed`；缺块/自报 full 判 `MISSING_REQUIRED_BLOCK`/`COVERAGE_INCOMPLETE` 不放行；任一专项 `health_ok=false` 判 `STEP_HEALTH_FAIL`/`CITY_HEALTH_NOT_OK` 阻断 build；traffic/economy/utility/probe 只诊断，不得作施工依据。** run_id 统一口径：显式 `--run-id <run_id>` 严格只保留该 run_id 行；缺省不传 `--run-id` 时同 `save_id`+`synthetic` 多 run 历史全部参与斜率（summary/map/decisions 仍绑定当前 run_id；demo 仍须显式完整 `run_id`）。

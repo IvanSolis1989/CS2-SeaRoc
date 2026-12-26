@@ -29,6 +29,7 @@ NOT_APPLIED, INVALID = "JAM_TOLERANCE_NOT_APPLIED", "JAM_TOLERANCE_INVALID"
 BOUNDS = {"bottlenecks_max": (int, 1, 200), "bottlenecks_per_1000": (float, 0.01, 2.0),
           "rise_ratio_max": (float, 1.0, 3.0)}
 RISE_DEFAULT = 2.0
+RISE_FLOOR = 0.10  # 处数不超过容许上限的一成（至少 1 处）时不比涨幅：基数很小，多一处就是好几倍。初值，待市长确认
 NO_PREVIOUS = "没有可比的上一次瓶颈数（要有早 0.5–6 游戏小时、且写了容许条件之后的一次体检），过一段游戏时间再体检一次"
 
 
@@ -142,15 +143,19 @@ def over(tolerance: dict[str, Any], jam: dict[str, Any], population: Any,
         wrong.append(f"瓶颈 {count} 处，超过容许上限 {limit} 处")
     if not finite(before):
         wrong.append(NO_PREVIOUS)
-    elif count > before * tolerance["rise_ratio_max"]:
+    elif _surged(tolerance, count, before, limit):
         wrong.append(f"瓶颈从 {before} 处涨到 {count} 处，超过容许涨幅（不超过 {tolerance['rise_ratio_max']:g} 倍）")
     return wrong
 
 
-def baseline(tolerance: dict[str, Any], count: int, previous: dict[str, Any] | None) -> int:
+def _surged(tolerance: dict[str, Any], count: int, before: int, limit: int | None) -> bool:
+    return count > max(1, (limit or 0) * RISE_FLOOR) and count > before * tolerance["rise_ratio_max"]
+
+
+def baseline(tolerance: dict[str, Any], count: int, population: Any, previous: dict[str, Any] | None) -> int:
     """记给下一次比涨幅的处数。涨过头时仍记原来的，否则停一小时处数不变又会放行；从 0 涨起来的没有倍数可比，记本次。"""
     before = previous.get("bottlenecks") if previous else None
-    return before if before and count > before * tolerance["rise_ratio_max"] else count
+    return before if before and _surged(tolerance, count, before, cap(tolerance, population)) else count
 
 
 def _ranges(phases: list[int]) -> str:
