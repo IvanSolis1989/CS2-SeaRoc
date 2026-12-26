@@ -1,0 +1,2916 @@
+diff --git a/CS2MCP.Bridge/BridgePreview.cs b/CS2MCP.Bridge/BridgePreview.cs
+index 02b85b1..dd45348 100644
+--- a/CS2MCP.Bridge/BridgePreview.cs
++++ b/CS2MCP.Bridge/BridgePreview.cs
+@@ -413,6 +413,8 @@ namespace CS2MCP
+         private (int temp, int marked, int definitions) Residue()
+             => (m_Temps.CalculateEntityCount(), m_Marked.CalculateEntityCount(), m_Definitions.CalculateEntityCount());
+ 
++        internal bool HasResidue => Residue() != (0, 0, 0);
++
+         public object DescribeResidue()
+         {
+             var residue = Residue();
+@@ -420,12 +422,19 @@ namespace CS2MCP
+         }
+ 
+         /// <summary>还有残留或被隐藏的现有对象，且没到次数上限时返回 true，工具应再 Clear 一帧。</summary>
+-        public bool NeedsAnotherClear()
++        public bool NeedsAnotherClear(bool extraResidue = false)
+         {
+-            return PreviewVerdict.ClearAgain(++m_Clears, Residue() != (0, 0, 0),
++            return PreviewVerdict.ClearAgain(++m_Clears, extraResidue || HasResidue,
+                 m_Touched.Any(entity => EM.Exists(entity) && EM.HasComponent<Hidden>(entity)));
+         }
+ 
++        internal void TrackOriginal(Entity entity)
++        {
++            if (entity != Entity.Null) m_Touched.Add(entity);
++        }
++
++        internal bool IntegrityPass => (string)Verify()["status"] == "PASS";
++
+         private Dictionary<string, object> Verify()
+         {
+             var residue = Residue();
+diff --git a/CS2MCP.Bridge/BridgeRoadToolSystem.Network.cs b/CS2MCP.Bridge/BridgeRoadToolSystem.Network.cs
+index edc14ee..84457d5 100644
+--- a/CS2MCP.Bridge/BridgeRoadToolSystem.Network.cs
++++ b/CS2MCP.Bridge/BridgeRoadToolSystem.Network.cs
+@@ -90,14 +90,19 @@ namespace CS2MCP
+         {
+             Unity.Mathematics.Random random = RandomSeed.Next().GetRandom(0);
+             EntityCommandBuffer commandBuffer = m_ToolOutputBarrier.CreateCommandBuffer();
+-            foreach (NetworkPiece piece in m_Network.Plan.Pieces)
++            AddNetworkDefinitions(commandBuffer, m_Network, random);
++        }
++
++        internal static void AddNetworkDefinitions(EntityCommandBuffer commandBuffer, NetworkBatch batch, Unity.Mathematics.Random random)
++        {
++            foreach (NetworkPiece piece in batch.Plan.Pieces)
+             {
+-                NetworkTerminal start = m_Network.Plan.Terminals[piece.Start], end = m_Network.Plan.Terminals[piece.End];
++                NetworkTerminal start = batch.Plan.Terminals[piece.Start], end = batch.Plan.Terminals[piece.End];
+                 Bezier4x3 curve = ToBezier(piece.Curve);
+                 Entity entity = commandBuffer.CreateEntity();
+                 commandBuffer.AddComponent(entity, new CreationDefinition
+                 {
+-                    m_Prefab = m_Network.Prefabs[piece.Segment],
++                    m_Prefab = batch.Prefabs[piece.Segment],
+                     m_RandomSeed = random.NextInt(),
+                     m_Flags = CreationFlags.SubElevation,
+                 });
+@@ -108,17 +113,17 @@ namespace CS2MCP
+                     m_Length = MathUtils.Length(curve),
+                     m_FixedIndex = -1,
+                     m_Elevation = new float2((float)math.min(start.Elevation, end.Elevation), (float)math.max(start.Elevation, end.Elevation)),
+-                    m_StartPosition = NetworkCoursePos(start, curve, 0f, CoursePosFlags.IsFirst),
+-                    m_EndPosition = NetworkCoursePos(end, curve, 1f, CoursePosFlags.IsLast),
++                    m_StartPosition = NetworkCoursePos(batch, start, curve, 0f, CoursePosFlags.IsFirst),
++                    m_EndPosition = NetworkCoursePos(batch, end, curve, 1f, CoursePosFlags.IsLast),
+                 });
+             }
+         }
+ 
+-        private CoursePos NetworkCoursePos(NetworkTerminal terminal, Bezier4x3 curve, float courseDelta, CoursePosFlags flag)
++        private static CoursePos NetworkCoursePos(NetworkBatch batch, NetworkTerminal terminal, Bezier4x3 curve, float courseDelta, CoursePosFlags flag)
+         {
+             return new CoursePos
+             {
+-                m_Entity = Attached(terminal),
++                m_Entity = terminal.Road < 0 ? Entity.Null : ToEntity(terminal.Node ?? batch.Roads[terminal.Road].Ref),
+                 m_SplitPosition = (float)terminal.Split,
+                 m_Position = ToFloat3(terminal.Position),
+                 m_Elevation = (float)terminal.Elevation,
+diff --git a/CS2MCP.Bridge/BridgeToolSystem.HubPreview.cs b/CS2MCP.Bridge/BridgeToolSystem.HubPreview.cs
+new file mode 100644
+index 0000000..ee02ed4
+--- /dev/null
++++ b/CS2MCP.Bridge/BridgeToolSystem.HubPreview.cs
+@@ -0,0 +1,421 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using System.Text;
++using Game;
++using Game.Common;
++using Game.Net;
++using Game.Prefabs;
++using Game.PSI;
++using Game.SceneFlow;
++using Game.Simulation;
++using Game.Tools;
++using Newtonsoft.Json.Linq;
++using Unity.Collections;
++using Unity.Entities;
++using Unity.Jobs;
++using Unity.Mathematics;
++
++namespace CS2MCP
++{
++    public sealed partial class BridgeToolSystem
++    {
++        internal sealed class HubPreviewPlan
++        {
++            internal HubJointPreviewRequest Input;
++            internal BridgeRoadToolSystem.NetworkBatch Batch;
++            internal Entity Anchor;
++            internal object Facility, Waterway;
++            internal HubPreviewIdentity Before;
++            internal HubTempPortEvidence Ports;
++            internal HubImpact Impact;
++            internal HubAccess Access;
++            internal bool Begun, Inspected;
++            internal string Refusal;
++        }
++
++        internal sealed class HubImpact
++        {
++            public bool complete, safe;
++            internal bool OriginalsComplete;
++            public int existingAffectedCount, issueCount;
++            public readonly List<object> existingAffected = new List<object>();
++            public readonly List<object> nativeIssues = new List<object>();
++        }
++
++        internal sealed class HubAccess
++        {
++            internal readonly List<Entity> Edges = new List<Entity>();
++            internal readonly List<object> Segments = new List<object>();
++            internal string Refusal;
++        }
++
++        private const int kHubRecords = 128;
++        private HubPreviewPlan m_HubPreview;
++        private bool m_HubCleanupPending, m_HubCleanupNeedsReload;
++        private int m_HubInterruptedAtFrame;
++        private HubPreviewIdentity m_HubCleanupIdentity;
++        private EntityQuery m_HubTemps, m_HubMarked;
++
++        internal bool HubPreviewBusy => m_HubPreview != null;
++        internal bool HasHubResidue => m_Preview.HasResidue || !m_HubTemps.IsEmptyIgnoreFilter;
++        internal bool HubCleanupPending
++        {
++            get
++            {
++                if (!m_HubCleanupPending) return false;
++                BridgeSystem bridge = World.GetExistingSystemManaged<BridgeSystem>();
++                if (bridge != null && !bridge.IsLoading && bridge.LoadGeneration != m_HubCleanupIdentity.LoadGeneration)
++                {
++                    m_HubCleanupPending = false;
++                    return false;
++                }
++                if (m_HubCleanupNeedsReload || UnityEngine.Time.frameCount <= m_HubInterruptedAtFrame) return true;
++                if (!HasHubResidue && ReadHubIdentity(World, m_HubCleanupIdentity, out _) && m_Preview.IntegrityPass)
++                    m_HubCleanupPending = false;
++                return m_HubCleanupPending;
++            }
++        }
++        internal bool HubCleanupNeedsReload => m_HubCleanupPending && m_HubCleanupNeedsReload;
++
++        private void RememberUnverifiedHubCleanup(HubPreviewPlan hub, bool integrityChanged)
++        {
++            if (!hub.Begun) return;
++            m_HubCleanupPending = true;
++            m_HubCleanupNeedsReload = !hub.Inspected || hub.Impact?.OriginalsComplete != true || integrityChanged;
++            m_HubInterruptedAtFrame = UnityEngine.Time.frameCount;
++            m_HubCleanupIdentity = hub.Input.Expected;
++        }
++
++        internal static bool ReadHubIdentity(World world, HubPreviewIdentity expected, out HubPreviewIdentity observed)
++        {
++            BridgeSystem bridge = world.GetExistingSystemManaged<BridgeSystem>();
++            SimulationSystem simulation = world.GetExistingSystemManaged<SimulationSystem>();
++            observed = default;
++            if (bridge == null || simulation == null || GameManager.instance?.gameMode != GameMode.Game || bridge.IsLoading)
++                return false;
++            observed = new HubPreviewIdentity(Telemetry.GetCurrentSession().ToString(), bridge.LoadGeneration,
++                simulation.frameIndex, bridge.EditsSinceCheckpoint);
++            return expected.Matches(observed) && simulation.selectedSpeed == 0f && simulation.smoothSpeed == 0f;
++        }
++
++        internal bool TryQueueHubPreview(Entity prefabEntity, PrefabBase prefab, float3 position, quaternion rotation,
++            BridgeRequest request, HubPreviewPlan hub)
++        {
++            if (m_Stage != Stage.Idle || m_HubPreview != null || HasHubResidue
++                || !(m_ToolSystem.activeTool is DefaultToolSystem)
++                || request.PreviewOperation != HubJointPreviewRequest.Operation)
++                return false;
++            m_PendingKind = OperationKind.Object;
++            m_PendingPrefabEntity = prefabEntity;
++            m_PendingPrefab = prefab;
++            m_PendingPosition = position;
++            m_PendingRotation = rotation;
++            m_PendingRequest = request;
++            m_HubPreview = hub;
++            Activate();
++            return true;
++        }
++
++        private void BeginHubPreview()
++        {
++            HubPreviewPlan hub = m_HubPreview;
++            if (m_PendingRequest.Abandoned || !ReadHubIdentity(World, hub.Input.Expected, out hub.Before) || HasHubResidue)
++            {
++                hub.Refusal = "hub_scene_changed_before_generation";
++                applyMode = ApplyMode.None;
++                CompletePending(InterruptedHubResponse(hub.Refusal));
++                Deactivate();
++                return;
++            }
++
++            m_Preview.Begin();
++            hub.Begun = true;
++            applyMode = ApplyMode.Clear;
++            CreatePlacementDefinitions();
++            if (hub.Batch != null)
++            {
++                // Both writers use this active tool and its one output barrier before either is inspected or cleared.
++                BridgeRoadToolSystem.AddNetworkDefinitions(m_ToolOutputBarrier.CreateCommandBuffer(), hub.Batch,
++                    RandomSeed.Next().GetRandom(0));
++            }
++            m_Stage = Stage.HubInspect;
++        }
++
++        private void InspectHubPreview(ref JobHandle inputDeps)
++        {
++            applyMode = ApplyMode.Clear;
++            inputDeps = DestroyDefinitions(m_DefinitionQuery, m_ToolOutputBarrier, inputDeps);
++            HubPreviewPlan hub = m_HubPreview;
++            bool current = ReadHubIdentity(World, hub.Input.Expected, out _) && !m_PendingRequest.Abandoned;
++            bool nativeAllows = GetAllowApply() && !m_Preview.HasErrors && !m_ToolSystem.ignoreErrors;
++            hub.Impact = ReadHubImpact(hub.Anchor);
++            hub.Access = hub.Batch == null ? null : ReadHubAccess(hub);
++            bool chain = hub.Access?.Refusal == null;
++            if (current && chain)
++            {
++                hub.Ports = HubTempPorts.Capture(EntityManager, m_PendingPrefabEntity, m_PendingPosition, m_PendingRotation,
++                    hub.Input.Waterway, hub.Anchor, hub.Batch == null ? Entity.Null : hub.Batch.Prefabs[0],
++                    hub.Batch?.Segments.Count ?? 0, hub.Access?.Edges);
++            }
++            if (!current) hub.Refusal = "hub_scene_changed_before_validation";
++            else if (!nativeAllows) hub.Refusal = "hub_native_validation_refused";
++            else if (!hub.Impact.complete || !hub.Impact.safe) hub.Refusal = "hub_impact_unsafe_or_incomplete";
++            else if (!chain) hub.Refusal = hub.Access.Refusal;
++            else if (hub.Ports?.Complete != true || hub.Input.Joint && !hub.Ports.Connected)
++                hub.Refusal = "hub_native_ports_or_connection_unverified";
++
++            m_Preview.Inspect(nativeAllows && hub.Refusal == null,
++                new PreviewVerdict.Subject { Missing = hub.Ports?.Building == null });
++            hub.Inspected = true;
++            m_Stage = Stage.PreviewVerify;
++        }
++
++        private BridgeResponse RespondHubPreview(BridgeResponse response)
++        {
++            HubPreviewPlan hub = m_HubPreview;
++            JObject body = JObject.Parse(Encoding.UTF8.GetString(response.Body));
++            bool same = ReadHubIdentity(World, hub.Input.Expected, out HubPreviewIdentity after);
++            string unchanged = body["unchanged"]?["status"]?.Value<string>();
++            bool cleared = hub.Inspected && hub.Impact?.OriginalsComplete == true && !HasHubResidue && unchanged == "PASS";
++            if (!cleared) RememberUnverifiedHubCleanup(hub, unchanged == "CHANGED");
++            bool passed = hub.Inspected && same && cleared && hub.Refusal == null
++                && !m_PendingRequest.Abandoned && body["verdict"]?.Value<string>() == "pass";
++            string reason = hub.Refusal;
++            if (!cleared) reason = "hub_cleanup_or_integrity_unverified";
++            else if (!same) reason = "hub_scene_identity_changed";
++            else if (m_PendingRequest.Abandoned) reason = "hub_caller_abandoned";
++            else if (!passed && reason == null) reason = "hub_native_preview_not_passed";
++
++            body["ok"] = passed;
++            if (!passed && body["verdict"]?.Value<string>() == "pass") body["verdict"] = "inconclusive";
++            if (!passed && body["error"] == null) body["error"] = reason;
++            if (body["coverage"] is JObject coverage)
++            {
++                coverage["gameValidated"] = hub.Inspected;
++                coverage["scope"] = HubScope(hub);
++                coverage["sameTempScene"] = hub.Input.Joint && hub.Inspected && hub.Access?.Refusal == null
++                    && hub.Access?.Edges.Count == hub.Batch.Segments.Count && hub.Ports?.Building != null;
++            }
++            body["hubJoint"] = JObject.FromObject(new
++            {
++                schemaVersion = HubJointPreviewRequest.SchemaVersion, mode = hub.Input.Mode, kind = hub.Input.Kind,
++                facility = hub.Facility, anchor = HubReference(hub.Anchor),
++                before = hub.Begun ? hub.Before.Report : null, after = after.Report, temporaryPorts = hub.Ports,
++                segments = hub.Access?.Segments, waterway = hub.Waterway, impact = hub.Impact,
++                cleanupVerified = cleared, applied = false, ok = passed, reason,
++                proofScope = HubScope(hub), navigationStatus = HubNavigationStatus(hub),
++                airportRoadBindingStatus = HubAirportRoadBindingStatus(hub),
++                airportExistingRoadProbeVerified = passed && !hub.Input.Waterway && !hub.Input.Joint
++                    && hub.Ports?.ExistingRoadBindingStatus == "OBSERVED_LIVE_ROAD"
++                    && hub.Ports.TrackRoadClearance == "SEPARATED_NATIVE_LANE_ENVELOPES",
++                formalSendAuthorized = false,
++            });
++            return BridgeResponse.Json(body, response.Status);
++        }
++
++        private BridgeResponse InterruptedHubResponse(string reason)
++        {
++            HubPreviewPlan hub = m_HubPreview;
++            // ToolSystem owns clearing after another tool takes over. Keep later bridge writes out until readback sees zero residue.
++            RememberUnverifiedHubCleanup(hub, false);
++            ReadHubIdentity(World, hub.Input.Expected, out HubPreviewIdentity after);
++            return BridgePreview.Unverified(m_PendingRequest, 409, reason).With("hubJoint", new
++            {
++                schemaVersion = HubJointPreviewRequest.SchemaVersion, mode = hub.Input.Mode, kind = hub.Input.Kind,
++                facility = hub.Facility, anchor = HubReference(hub.Anchor),
++                before = hub.Begun ? hub.Before.Report : null, after = after.Report, temporaryPorts = hub.Ports,
++                segments = hub.Access?.Segments, waterway = hub.Waterway, impact = hub.Impact,
++                cleanupVerified = false, applied = false, ok = false, reason,
++                proofScope = HubScope(hub), navigationStatus = HubNavigationStatus(hub),
++                airportRoadBindingStatus = HubAirportRoadBindingStatus(hub),
++                airportExistingRoadProbeVerified = false,
++                formalSendAuthorized = false,
++            });
++        }
++
++        private static string HubScope(HubPreviewPlan hub) => hub.Input.Joint
++            ? "facility_and_local_access_in_one_native_temp_scene" : "facility_only_native_temp_port_probe";
++
++        private static string HubNavigationStatus(HubPreviewPlan hub) => hub.Input.Waterway
++            ? "UNVERIFIED_VESSEL_CLEARANCE_CROSSINGS_OUTSIDE_ROUTE_AND_BERTH" : null;
++
++        private static string HubAirportRoadBindingStatus(HubPreviewPlan hub)
++        {
++            if (hub.Input.Waterway) return null;
++            if (!hub.Input.Joint) return hub.Ports?.ExistingRoadBindingStatus ?? "UNOBSERVABLE";
++            // RoadConnectionSystem's normal search excludes Temp edges. Do not turn a position, existing road
++            // attachment, or absence of overlap into proof that the candidate Temp access serves the building.
++            return hub.Ports?.Connected == true ? "OBSERVED_ON_CANDIDATE_TEMP_ROAD" : "UNVERIFIED_ON_CANDIDATE_TEMP_ROAD";
++        }
++
++        private HubImpact ReadHubImpact(Entity anchor)
++        {
++            var result = new HubImpact { complete = true, safe = true };
++            using (NativeArray<Entity> all = m_HubTemps.ToEntityArray(Allocator.Temp))
++            {
++                result.complete = all.Length <= HubTempPorts.TempLimit;
++                if (!result.complete)
++                {
++                    result.safe = false;
++                    return result;
++                }
++                foreach (Entity entity in all)
++                {
++                    Temp temp = EntityManager.GetComponentData<Temp>(entity);
++                    Entity original = temp.m_Original;
++                    if (original == Entity.Null) continue;
++                    bool anchorOnly = IsHubAnchorUpdate(entity, temp, anchor);
++                    result.safe &= anchorOnly;
++                    AddHubAffected(result, original, entity, temp.m_Flags.ToString(),
++                        anchorOnly ? "same_pinned_node" : "unverified_existing_entity_change");
++                }
++            }
++
++            using (NativeArray<Entity> marked = m_HubMarked.ToEntityArray(Allocator.Temp))
++            {
++                foreach (Entity entity in marked)
++                {
++                    if (EntityManager.HasComponent<Temp>(entity)) continue;
++                    result.safe = false;
++                    AddHubAffected(result, entity, Entity.Null, null, "native_mark_on_existing_entity");
++                }
++            }
++
++            List<BridgePreview.Issue> issues = m_Preview.Issues();
++            result.issueCount = issues.Count;
++            result.nativeIssues.AddRange(issues.Take(kHubRecords).Select(issue => new
++            {
++                type = issue.Type, error = issue.Error, owner = HubReference(issue.Owner), target = HubReference(issue.Target),
++                position = new { x = issue.Position.x, y = issue.Position.y, z = issue.Position.z },
++            }));
++            result.OriginalsComplete = true;
++            result.complete = result.existingAffectedCount <= kHubRecords && result.issueCount <= kHubRecords;
++            result.safe &= result.complete && result.issueCount == 0;
++            return result;
++        }
++
++        private void AddHubAffected(HubImpact result, Entity original, Entity temporary, string flags, string classification)
++        {
++            m_Preview.TrackOriginal(original);
++            result.existingAffectedCount++;
++            if (result.existingAffected.Count >= kHubRecords) return;
++            result.existingAffected.Add(new
++            {
++                original = HubReference(original), temporary = HubReference(temporary), flags, classification,
++                originalEntity = EntityManager.Exists(original) ? m_Preview.Describe(original) : null,
++            });
++        }
++
++        private bool IsHubAnchorUpdate(Entity entity, Temp temp, Entity anchor)
++        {
++            if (temp.m_Original != anchor || anchor == Entity.Null || !EntityManager.Exists(anchor)
++                || EntityManager.HasComponent<Deleted>(anchor) || EntityManager.HasComponent<Deleted>(entity)
++                || !EntityManager.HasComponent<Node>(entity) || !EntityManager.HasComponent<Node>(anchor)
++                || !EntityManager.HasComponent<PrefabRef>(entity) || !EntityManager.HasComponent<PrefabRef>(anchor))
++                return false;
++            const TempFlags geometryPreserved = TempFlags.Modify | TempFlags.Regenerate | TempFlags.Essential | TempFlags.IsLast;
++            return (temp.m_Flags & ~geometryPreserved) == 0
++                && EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab == EntityManager.GetComponentData<PrefabRef>(anchor).m_Prefab
++                && math.all(EntityManager.GetComponentData<Node>(entity).m_Position == EntityManager.GetComponentData<Node>(anchor).m_Position);
++        }
++
++        private HubAccess ReadHubAccess(HubPreviewPlan hub)
++        {
++            var result = new HubAccess();
++            var batch = hub.Batch;
++            var newEdges = new List<Entity>();
++            using (NativeArray<Entity> all = m_HubTemps.ToEntityArray(Allocator.Temp))
++            {
++                if (all.Length > HubTempPorts.TempLimit)
++                {
++                    result.Refusal = "hub_native_temp_limit";
++                    return result;
++                }
++                foreach (Entity entity in all)
++                {
++                    Temp temp = EntityManager.GetComponentData<Temp>(entity);
++                    if (temp.m_Original != Entity.Null || (temp.m_Flags & (TempFlags.Delete | TempFlags.Cancel)) != 0
++                        || EntityManager.HasComponent<Deleted>(entity) || !EntityManager.HasComponent<Edge>(entity)) continue;
++                    if (!EntityManager.HasComponent<Owner>(entity) || EntityManager.GetComponentData<Owner>(entity).m_Owner == Entity.Null)
++                        newEdges.Add(entity);
++                }
++            }
++            if (newEdges.Count != batch.Segments.Count)
++            {
++                result.Refusal = "hub_native_new_top_level_edge_count_mismatch";
++                return result;
++            }
++
++            Entity previous = Entity.Null;
++            for (int i = 0; i < batch.Plan.Pieces.Count; i++)
++            {
++                NetworkPiece piece = batch.Plan.Pieces[i];
++                Entity[] candidates = newEdges.Where(e => IsHubCourseMatch(e, batch.Prefabs[i], piece.Curve, hub.Input.Waterway)).ToArray();
++                if (candidates.Length != 1)
++                {
++                    result.Refusal = "hub_native_segment_missing_or_ambiguous";
++                    return result;
++                }
++                Entity edge = candidates[0];
++                newEdges.Remove(edge);
++                Edge ends = EntityManager.GetComponentData<Edge>(edge);
++                Entity start = ends.m_Start, end = ends.m_End;
++                if (!HubNodeAt(start, batch.Plan.Terminals[piece.Start].Position, hub.Input.Waterway))
++                    (start, end) = (end, start);
++                bool last = i == batch.Plan.Pieces.Count - 1;
++                Entity original = EntityManager.HasComponent<Temp>(end)
++                    ? EntityManager.GetComponentData<Temp>(end).m_Original : end;
++                bool endpointsMatch = HubNodeAt(start, batch.Plan.Terminals[piece.Start].Position, hub.Input.Waterway)
++                    && HubNodeAt(end, batch.Plan.Terminals[piece.End].Position, hub.Input.Waterway);
++                if (!endpointsMatch || i > 0 && start != previous || last && original != hub.Anchor)
++                {
++                    result.Refusal = "hub_native_segment_not_joined_as_planned";
++                    return result;
++                }
++                previous = end;
++                result.Edges.Add(edge);
++                result.Segments.Add(new
++                {
++                    id = batch.Segments[i].Id, edge = HubReference(edge), startNode = HubReference(start), endNode = HubReference(end),
++                    originalAnchor = last ? HubReference(original) : null, joined = true,
++                });
++            }
++            return result;
++        }
++
++        private bool HubNodeAt(Entity entity, NetworkPoint planned, bool waterway)
++        {
++            if (!EntityManager.HasComponent<Node>(entity) || EntityManager.HasComponent<Deleted>(entity)) return false;
++            float3 position = EntityManager.GetComponentData<Node>(entity).m_Position;
++            float3 target = BridgeRoadToolSystem.ToFloat3(planned);
++            return (waterway ? math.all(position.xz == target.xz) : math.distance(position.xz, target.xz) <= 1f)
++                && math.abs(position.y - target.y) <= 3f;
++        }
++
++        private bool IsHubCourseMatch(Entity edge, Entity prefab, NetworkCurve planned, bool waterway)
++        {
++            if (!EntityManager.HasComponent<PrefabRef>(edge) || !EntityManager.HasComponent<Curve>(edge)
++                || EntityManager.GetComponentData<PrefabRef>(edge).m_Prefab != prefab) return false;
++            Curve native = EntityManager.GetComponentData<Curve>(edge);
++            NetworkCurve actual = BridgeRoadToolSystem.ToNetworkCurve(native.m_Bezier);
++            if (waterway)
++            {
++                // The site verifier covered this curve's horizontal centerline. It cannot be transferred to a different curve.
++                NetGeometryData geometry = EntityManager.GetComponentData<NetGeometryData>(prefab);
++                if (!HubWaterway.ValidSegmentLength(native.m_Length, geometry.m_EdgeLengthRange.min,
++                    geometry.m_EdgeLengthRange.max)) return false;
++                var expected = BridgeRoadToolSystem.ToBezier(planned);
++                var curve = native.m_Bezier;
++                return math.all(curve.a.xz == expected.a.xz & curve.b.xz == expected.b.xz
++                    & curve.c.xz == expected.c.xz & curve.d.xz == expected.d.xz)
++                    || math.all(curve.a.xz == expected.d.xz & curve.b.xz == expected.c.xz
++                    & curve.c.xz == expected.b.xz & curve.d.xz == expected.a.xz);
++            }
++            return NetworkTopology.Deviation(actual, planned, 1, out double height) <= 1 && height <= 3
++                && NetworkTopology.Covers(new[] { actual }, planned, 1);
++        }
++
++        private static object HubReference(Entity entity) => entity == Entity.Null ? null : new { index = entity.Index, version = entity.Version };
++    }
++}
+diff --git a/CS2MCP.Bridge/BridgeToolSystem.cs b/CS2MCP.Bridge/BridgeToolSystem.cs
+index a8d213e..2afeb23 100644
+--- a/CS2MCP.Bridge/BridgeToolSystem.cs
++++ b/CS2MCP.Bridge/BridgeToolSystem.cs
+@@ -35,6 +35,7 @@ namespace CS2MCP
+             Idle,
+             CreateDefinitions,
+             Apply,
++            HubInspect,
+             PreviewVerify,
+             Finish,
+         }
+@@ -107,6 +108,12 @@ namespace CS2MCP
+             m_CityConfigurationSystem = base.World.GetOrCreateSystemManaged<CityConfigurationSystem>();
+             m_Preview = new BridgePreview(World);
+             m_DefinitionQuery = GetDefinitionQuery();
++            m_HubTemps = GetEntityQuery(ComponentType.ReadOnly<Temp>());
++            m_HubMarked = GetEntityQuery(new EntityQueryDesc
++            {
++                Any = new[] { ComponentType.ReadOnly<Error>(), ComponentType.ReadOnly<Warning>(), ComponentType.ReadOnly<Override>() },
++                None = new[] { ComponentType.ReadOnly<Deleted>() },
++            });
+         }
+ 
+         internal object DescribeResidue()
+@@ -276,7 +283,9 @@ namespace CS2MCP
+         {
+             if (m_Stage != Stage.Idle && m_ToolSystem.activeTool != this)
+             {
+-                CompletePending(m_Preview.Active
++                CompletePending(HubPreviewBusy
++                    ? InterruptedHubResponse("hub_preview_interrupted: check tool status for pending native cleanup")
++                    : m_Preview.Active
+                     ? BridgePreview.Unverified(m_PendingRequest, 409,
+                         "preview_interrupted: another tool became active; nothing was built, check cs2_tool_status for residue")
+                     : m_StampReceipt != null
+@@ -305,6 +314,11 @@ namespace CS2MCP
+                 switch (m_Stage)
+                 {
+                     case Stage.CreateDefinitions:
++                        if (HubPreviewBusy)
++                        {
++                            BeginHubPreview();
++                            break;
++                        }
+                         applyMode = ApplyMode.Clear;
+                         if (IsBuildingWork && BuildingWorkOwnerGone())
+                         {
+@@ -353,6 +367,10 @@ namespace CS2MCP
+                         m_Stage = Stage.Apply;
+                         break;
+ 
++                    case Stage.HubInspect:
++                        InspectHubPreview(ref inputDeps);
++                        break;
++
+                     case Stage.Apply:
+                         if (m_Preview.Active)
+                         {
+@@ -410,14 +428,15 @@ namespace CS2MCP
+                         break;
+ 
+                     case Stage.PreviewVerify:
+-                        if (m_Preview.NeedsAnotherClear())
++                        if (m_Preview.NeedsAnotherClear(HubPreviewBusy && HasHubResidue))
+                         {
+                             applyMode = ApplyMode.Clear;
+                             inputDeps = DestroyDefinitions(m_DefinitionQuery, m_ToolOutputBarrier, inputDeps);
+                             break;
+                         }
+                         applyMode = ApplyMode.None;
+-                        CompletePending(m_Preview.Respond(m_PendingRequest));
++                        BridgeResponse preview = m_Preview.Respond(m_PendingRequest);
++                        CompletePending(HubPreviewBusy ? RespondHubPreview(preview) : preview);
+                         Deactivate();
+                         break;
+ 
+@@ -444,10 +463,13 @@ namespace CS2MCP
+                     if (m_Stage != Stage.PreviewVerify)
+                     {
+                         m_Preview.Fail(e);
++                        if (HubPreviewBusy) m_HubPreview.Refusal = "hub_native_preview_failed";
+                         m_Stage = Stage.PreviewVerify;
+                         return inputDeps;
+                     }
+-                    CompletePending(BridgePreview.Unverified(m_PendingRequest, 500, $"preview_failed: {e.GetType().Name}: {e.Message}"));
++                    CompletePending(HubPreviewBusy
++                        ? InterruptedHubResponse("hub_cleanup_unverified: " + e.GetType().Name)
++                        : BridgePreview.Unverified(m_PendingRequest, 500, $"preview_failed: {e.GetType().Name}: {e.Message}"));
+                     Deactivate();
+                     return inputDeps;
+                 }
+@@ -562,6 +584,7 @@ namespace CS2MCP
+         {
+             m_Stage = Stage.Idle;
+             requireZones = false;
++            m_HubPreview = null;
+             m_PendingRequest = null;
+             m_PendingPrefab = null;
+             m_PendingPrefabEntity = Entity.Null;
+diff --git a/CS2MCP.Bridge/HttpBridgeServer.cs b/CS2MCP.Bridge/HttpBridgeServer.cs
+index c1a0a95..e208f64 100644
+--- a/CS2MCP.Bridge/HttpBridgeServer.cs
++++ b/CS2MCP.Bridge/HttpBridgeServer.cs
+@@ -156,7 +156,9 @@ namespace CS2MCP
+             }
+ 
+             m_EnqueueToMainThread(request);
+-            int timeoutMs = request.Path == "/build/network" || request.Path == "/build/preview/network" ? NetworkTimeoutMs : MainThreadTimeoutMs;
++            bool hubPreview = request.Path == HubJointPreviewRequest.Path;
++            int timeoutMs = request.Path == "/build/network" || request.Path == "/build/preview/network" || hubPreview
++                ? NetworkTimeoutMs : MainThreadTimeoutMs;
+             BridgeResponse response = request.WaitForResponse(timeoutMs);
+             if (response == null) request.Abandoned = true;
+             if (response == null && request.TerraformLifetime != null)
+@@ -173,6 +175,12 @@ namespace CS2MCP
+                 }, 503);
+             }
+             if (response == null && request.Path == "/build/network") return BridgeResponse.Json(NetworkRequest.NoAnswer(timeoutMs / 1000), 503);
++            if (response == null && hubPreview)
++                return BridgeResponse.Json(new
++                {
++                    preview = true, applied = false, ok = false, cleanupVerified = false,
++                    error = "hub_preview_deadline: read tool status and verify cleanup before further work",
++                }, 503);
+             return response ?? BridgeResponse.Error(503,
+                 $"simulation thread did not respond within {timeoutMs / 1000}s (game still loading, or bridge system disabled)");
+         }
+diff --git a/CS2MCP.Bridge/HubJointPreviewRequest.cs b/CS2MCP.Bridge/HubJointPreviewRequest.cs
+new file mode 100644
+index 0000000..6e29867
+--- /dev/null
++++ b/CS2MCP.Bridge/HubJointPreviewRequest.cs
+@@ -0,0 +1,204 @@
++using System;
++using System.Collections.Generic;
++using System.Globalization;
++using System.IO;
++using System.Linq;
++using Newtonsoft.Json;
++using Newtonsoft.Json.Linq;
++
++namespace CS2MCP
++{
++    /// <summary>Strict request for the dedicated preview-only route. Shared with offline fixtures.</summary>
++    internal sealed class HubJointPreviewRequest
++    {
++        internal const int SchemaVersion = 1;
++        internal const string Path = "/build/preview/hub-joint";
++        internal const string Operation = "hub_joint_preview";
++        internal const int MaxSegments = 12;
++
++        internal string Mode, Kind, Prefab;
++        internal float X, Z, RotationDegrees;
++        internal NetworkRef? Anchor;
++        internal List<NetworkSegment> Segments;
++        internal HubPreviewIdentity Expected;
++
++        internal bool Joint => Mode == "joint";
++        internal bool Waterway => Kind == "seaway";
++        internal bool AllowedFacility => Waterway
++            ? Prefab == "CargoHarbor01"
++            : Prefab == "InternationalAirport01";
++
++        internal static bool TryParse(string body, out HubJointPreviewRequest request, out string error)
++        {
++            request = null;
++            JObject root;
++            try
++            {
++                using var reader = new JsonTextReader(new StringReader(body ?? ""))
++                {
++                    DateParseHandling = DateParseHandling.None,
++                    MaxDepth = 12,
++                };
++                root = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
++                if (reader.Read()) throw new JsonReaderException("unexpected content after the JSON object");
++            }
++            catch (JsonException exception)
++            {
++                error = "invalid_hub_json: " + exception.Message;
++                return false;
++            }
++
++            if (!Fields(root, "schemaVersion", "mode", "kind", "facility", "expected", "segments", "anchor")
++                || !Integer(root["schemaVersion"], 1, 1, out _))
++            {
++                error = "invalid_hub_schema";
++                return false;
++            }
++            string mode = Text(root["mode"]), kind = Text(root["kind"]);
++            if ((mode != "probe" && mode != "joint") || (kind != "seaway" && kind != "airport-road"))
++            {
++                error = "invalid_hub_mode_or_kind";
++                return false;
++            }
++            if (!Fields(root["facility"] as JObject, "prefab", "x", "z", "rotationDegrees")
++                || !(root["facility"] is JObject facility)
++                || Text(facility["prefab"]) is not string prefab || prefab.Length == 0 || prefab.Length > 120
++                || !Number(facility["x"], 100000, out float x) || !Number(facility["z"], 100000, out float z)
++                || !Number(facility["rotationDegrees"], 360, out float rotation))
++            {
++                error = "invalid_hub_facility";
++                return false;
++            }
++            if (!HubPreviewIdentity.TryParse(root["expected"] as JObject, out HubPreviewIdentity identity))
++            {
++                error = "invalid_hub_expected_identity";
++                return false;
++            }
++
++            var parsed = new HubJointPreviewRequest
++            {
++                Mode = mode, Kind = kind, Prefab = prefab, X = x, Z = z,
++                RotationDegrees = rotation, Expected = identity,
++            };
++            if (mode == "probe")
++            {
++                if (root["segments"] != null || root["anchor"] != null)
++                {
++                    error = "probe_does_not_take_network";
++                    return false;
++                }
++            }
++            else
++            {
++                if (!(root["segments"] is JArray items) || items.Count == 0 || items.Count > MaxSegments
++                    || !Fields(root["anchor"] as JObject, "index", "version") || !(root["anchor"] is JObject anchor)
++                    || !Integer(anchor["index"], 1, int.MaxValue, out long index)
++                    || !Integer(anchor["version"], 1, int.MaxValue, out long version))
++                {
++                    error = "joint_requires_bounded_segments_and_anchor";
++                    return false;
++                }
++                parsed.Anchor = new NetworkRef((int)index, (int)version);
++                var problems = new List<NetworkProblem>();
++                parsed.Segments = NetworkRequest.Parse(new JObject { ["segments"] = items }.ToString(Formatting.None), problems);
++                if (problems.Count > 0)
++                {
++                    error = "invalid_hub_segments: " + string.Join("; ", problems.Select(p => p.Id + " " + p.Problem));
++                    return false;
++                }
++                if (!StrictChain(parsed.Segments, parsed.Anchor.Value))
++                {
++                    error = "hub_segments_require_one_ordered_chain_and_one_pinned_live_end";
++                    return false;
++                }
++            }
++
++            request = parsed;
++            error = null;
++            return true;
++        }
++
++        private static bool StrictChain(IReadOnlyList<NetworkSegment> segments, NetworkRef anchor)
++        {
++            var endpoints = new HashSet<(double x, double z)> { (segments[0].Start.X, segments[0].Start.Z) };
++            for (int i = 0; i < segments.Count; i++)
++            {
++                NetworkSegment segment = segments[i];
++                if (segment.Prefab != segments[0].Prefab || segment.Start.Node.HasValue || segment.Start.Edge.HasValue
++                    || segment.End.Edge.HasValue || !endpoints.Add((segment.End.X, segment.End.Z))) return false;
++                if (i > 0)
++                {
++                    NetworkEnd previous = segments[i - 1].End;
++                    if (previous.X != segment.Start.X || previous.Z != segment.Start.Z || previous.Elevation != segment.Start.Elevation)
++                        return false;
++                }
++                if (i == segments.Count - 1)
++                {
++                    if (!segment.End.Node.HasValue || !segment.End.Node.Value.Equals(anchor)) return false;
++                }
++                else if (segment.End.Node.HasValue) return false;
++            }
++            return true;
++        }
++
++        internal static bool Fields(JObject value, params string[] allowed)
++            => value != null && value.Properties().All(property => allowed.Contains(property.Name, StringComparer.Ordinal));
++
++        private static string Text(JToken value) => value?.Type == JTokenType.String ? value.Value<string>() : null;
++
++        internal static bool Integer(JToken token, long min, long max, out long value)
++        {
++            value = 0;
++            return token?.Type == JTokenType.Integer
++                && long.TryParse(token.ToString(Formatting.None), NumberStyles.Integer, CultureInfo.InvariantCulture, out value)
++                && value >= min && value <= max;
++        }
++
++        private static bool Number(JToken token, float limit, out float value)
++        {
++            value = 0;
++            return (token?.Type == JTokenType.Integer || token?.Type == JTokenType.Float)
++                && float.TryParse(token.ToString(Formatting.None), NumberStyles.Float, CultureInfo.InvariantCulture, out value)
++                && !float.IsNaN(value) && !float.IsInfinity(value) && Math.Abs(value) <= limit;
++        }
++    }
++
++    internal readonly struct HubPreviewIdentity
++    {
++        internal readonly string SessionGuid;
++        internal readonly int LoadGeneration, EditsSinceCheckpoint;
++        internal readonly uint FrameIndex;
++
++        internal HubPreviewIdentity(string sessionGuid, int loadGeneration, uint frameIndex, int editCount)
++        {
++            SessionGuid = sessionGuid;
++            LoadGeneration = loadGeneration;
++            FrameIndex = frameIndex;
++            EditsSinceCheckpoint = editCount;
++        }
++
++        internal object Report => new
++        {
++            sessionGuid = SessionGuid, loadGeneration = LoadGeneration, frameIndex = FrameIndex,
++            editsSinceCheckpoint = EditsSinceCheckpoint,
++        };
++
++        internal bool Matches(HubPreviewIdentity observed) => string.Equals(SessionGuid, observed.SessionGuid, StringComparison.Ordinal)
++            && LoadGeneration == observed.LoadGeneration && FrameIndex == observed.FrameIndex
++            && EditsSinceCheckpoint == observed.EditsSinceCheckpoint;
++
++        internal static bool TryParse(JObject value, out HubPreviewIdentity identity)
++        {
++            identity = default;
++            if (!HubJointPreviewRequest.Fields(value, "sessionGuid", "loadGeneration", "frameIndex", "editsSinceCheckpoint")
++                || value["sessionGuid"]?.Type != JTokenType.String || !Guid.TryParse(value["sessionGuid"].Value<string>(), out Guid id)
++                || id == Guid.Empty
++                || !HubJointPreviewRequest.Integer(value["loadGeneration"], 0, int.MaxValue, out long generation)
++                || !HubJointPreviewRequest.Integer(value["frameIndex"], 0, uint.MaxValue, out long frame)
++                || !HubJointPreviewRequest.Integer(value["editsSinceCheckpoint"], 0, int.MaxValue, out long editCount))
++                return false;
++            identity = new HubPreviewIdentity(value["sessionGuid"].Value<string>(), (int)generation, (uint)frame, (int)editCount);
++            return true;
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/HubTempPorts.cs b/CS2MCP.Bridge/HubTempPorts.cs
+new file mode 100644
+index 0000000..1ebe380
+--- /dev/null
++++ b/CS2MCP.Bridge/HubTempPorts.cs
+@@ -0,0 +1,769 @@
++using System.Collections.Generic;
++using System.Linq;
++using Colossal.Entities;
++using Game.Common;
++using Game.Net;
++using Game.Prefabs;
++using Game.Tools;
++using Newtonsoft.Json;
++using Unity.Collections;
++using Unity.Entities;
++using Unity.Mathematics;
++using SubNet = Game.Net.SubNet;
++using SubLane = Game.Net.SubLane;
++using PathNode = Game.Pathfind.PathNode;
++
++namespace CS2MCP
++{
++    internal sealed class HubTempPortEvidence
++    {
++        [JsonProperty("complete")] public bool Complete { get; internal set; }
++        [JsonProperty("connected")] public bool Connected { get; internal set; }
++        [JsonProperty("reason")] public string Reason { get; internal set; }
++        [JsonProperty("building")] public object Building { get; internal set; }
++        [JsonProperty("buildingRoad")] public object BuildingRoad { get; internal set; }
++        [JsonProperty("trackRoadClearance")] public string TrackRoadClearance { get; internal set; }
++        [JsonProperty("trackRoadConflict")] public object TrackRoadConflict { get; internal set; }
++        [JsonProperty("lanePath")] public object LanePath { get; internal set; } = new { status = "UNOBSERVABLE" };
++        [JsonProperty("facilityBinding")] public string FacilityBinding { get; internal set; } = "UNOBSERVABLE";
++        [JsonProperty("existingRoadBindingStatus")] public string ExistingRoadBindingStatus { get; internal set; } = "UNOBSERVABLE";
++        [JsonProperty("existingRoad")] public object ExistingRoad { get; internal set; }
++        [JsonProperty("cargoShipStop")] public object CargoShipStop { get; internal set; }
++        [JsonProperty("trackLanes")] public List<object> TrackLanes { get; } = new List<object>();
++        [JsonProperty("waterPorts")] public List<object> WaterPorts { get; } = new List<object>();
++        [JsonProperty("accessEdges")] public List<object> AccessEdges { get; } = new List<object>();
++        [JsonProperty("links")] public List<object> Links { get; } = new List<object>();
++        [JsonProperty("limits")] public object Limits => new { tempEntities = HubTempPorts.TempLimit,
++            bufferEntries = HubTempPorts.BufferLimit, reportedLanes = HubTempPorts.BufferLimit };
++    }
++
++    /// <summary>Evidence from one pre-Clear set of native Temp objects. Never creates entities or applies changes.</summary>
++    internal static class HubTempPorts
++    {
++        internal const int TempLimit = 8192;
++        internal const int BufferLimit = 512;
++
++        internal static HubTempPortEvidence Capture(EntityManager em, Entity prefab, float3 position, quaternion rotation,
++            bool waterway, Entity externalNode = default, Entity accessPrefab = default, int segmentCount = 0,
++            IReadOnlyList<Entity> accessEdges = null)
++        {
++            var result = new HubTempPortEvidence();
++            EntityQuery temps = em.CreateEntityQuery(ComponentType.ReadOnly<Temp>());
++            try
++            {
++                if (temps.CalculateEntityCount() > TempLimit) return Unknown(result, "TEMP_ENTITY_LIMIT");
++                using (NativeArray<Entity> entities = temps.ToEntityArray(Allocator.Temp))
++                {
++                    return Capture(em, entities, prefab, position, rotation, waterway, externalNode, accessPrefab, segmentCount,
++                        accessEdges, result);
++                }
++            }
++            finally
++            {
++                temps.Dispose();
++            }
++        }
++
++        private static HubTempPortEvidence Capture(EntityManager em, NativeArray<Entity> temps, Entity prefab,
++            float3 position, quaternion rotation, bool waterway, Entity externalNode, Entity accessPrefab, int segmentCount,
++            IReadOnlyList<Entity> accessEdges, HubTempPortEvidence result)
++        {
++            Entity building = Entity.Null;
++            foreach (Entity entity in temps)
++            {
++                if (!IsNewRoot(em, entity, prefab) || !em.HasComponent<Game.Buildings.Building>(entity)
++                    || !em.TryGetComponent(entity, out Game.Objects.Transform pose)
++                    || !SamePose(pose.m_Position, pose.m_Rotation, position, rotation)) continue;
++                if (building != Entity.Null) return Unknown(result, "TEMP_BUILDING_AMBIGUOUS");
++                building = entity;
++            }
++            if (building == Entity.Null) return Unknown(result, "TEMP_BUILDING_NOT_IDENTIFIED");
++
++            var buildingData = em.GetComponentData<Game.Buildings.Building>(building);
++            var observedPose = em.GetComponentData<Game.Objects.Transform>(building);
++            result.Building = new { entity = Ref(building), prefab = Ref(prefab), owner = Ref(OwnerOf(em, building)),
++                position = Point(observedPose.m_Position), rotation = Rotation(observedPose.m_Rotation),
++                tempFlags = em.GetComponentData<Temp>(building).m_Flags.ToString(), source = "Temp+PrefabRef+Transform+Owner" };
++            result.BuildingRoad = new { edge = Ref(buildingData.m_RoadEdge), curvePosition = buildingData.m_RoadEdge == Entity.Null
++                ? (float?)null : FiniteValue(buildingData.m_CurvePosition), source = "Game.Buildings.Building.m_RoadEdge" };
++
++            var ownedNets = new HashSet<Entity>();
++            var ownedObjects = new HashSet<Entity>();
++            if (!ReadSubNets(em, building, building, ownedObjects, ownedNets))
++                return Unknown(result, "BUILDING_SUBNET_READ_INCOMPLETE");
++
++            var railLanes = new List<LaneSample>();
++            bool doubleTrack = false;
++            int observedLaneCount = 0;
++            var portEdges = new Dictionary<Entity, List<NetSample>>();
++            foreach (Entity net in ownedNets)
++            {
++                bool relevant = waterway ? em.HasComponent<Waterway>(net) : em.HasComponent<TrainTrack>(net);
++                if (!relevant || !em.HasComponent<Edge>(net)) continue;
++                var lanes = new List<LaneSample>();
++                if (!ReadLanes(em, net, waterway ? RoadTypes.Watercraft : RoadTypes.None, lanes) || lanes.Count == 0
++                    || !TryEdge(em, net, out Edge edge))
++                    return Unknown(result, "OWNED_TRANSPORT_LANES_INCOMPLETE");
++                observedLaneCount += lanes.Count;
++                if (observedLaneCount > BufferLimit) return Unknown(result, "EVIDENCE_LANE_LIMIT");
++
++                if (waterway)
++                {
++                    var owned = new NetSample(net, OwnerOf(em, net), edge, lanes);
++                    AddPort(portEdges, edge.m_Start, owned);
++                    AddPort(portEdges, edge.m_End, owned);
++                }
++                else
++                {
++                    railLanes.AddRange(lanes);
++                    doubleTrack |= lanes.Select(lane => lane.Entity).Distinct().Count() >= 2;
++                    result.TrackLanes.Add(DescribeEdge(net, OwnerOf(em, net), edge, lanes));
++                }
++            }
++
++            if (waterway)
++            {
++                result.CargoShipStop = ObserveCargoShipStop(em, ownedObjects, portEdges);
++                foreach (KeyValuePair<Entity, List<NetSample>> port in portEdges)
++                {
++                    // A one-edge native terminal may be an entrance. The joint preview must prove which one joins.
++                    if (port.Value.Count != 1) continue;
++                    Entity node = port.Key;
++                    NetSample internalEdge = port.Value[0];
++                    float3 nodePosition = em.GetComponentData<Node>(node).m_Position;
++                    if (!math.all(math.isfinite(nodePosition)) || !HasConnectedEdge(em, node, internalEdge.Entity))
++                        return Unknown(result, "WATER_PORT_NODE_OWNED_EDGE_MISMATCH");
++                    result.WaterPorts.Add(new
++                    {
++                        node = Ref(node), owner = Ref(OwnerOf(em, node)), position = Point(nodePosition),
++                        internalEdge = internalEdge.Describe(), role = "NATIVE_WATERWAY_TERMINAL_CANDIDATE",
++                    });
++                }
++                if (result.WaterPorts.Count == 0) return Unknown(result, "NATIVE_WATER_PORT_UNOBSERVED");
++            }
++            else if (!doubleTrack)
++            {
++                return Unknown(result, "NATIVE_DOUBLE_TRACK_UNOBSERVED");
++            }
++
++            if (externalNode == Entity.Null && accessPrefab == Entity.Null && segmentCount == 0 && accessEdges == null)
++            {
++                if (!waterway) ReadExistingAirportRoad(em, buildingData, railLanes, result);
++                result.Complete = true;
++                result.Reason = "NATIVE_PORTS_OBSERVED";
++                return result;
++            }
++
++            if (!Alive(em, externalNode) || !em.HasComponent<Node>(externalNode) || em.HasComponent<Temp>(externalNode)
++                || !Alive(em, accessPrefab) || segmentCount < 1 || accessEdges?.Count != segmentCount)
++                return Unknown(result, "EXTERNAL_NODE_OR_ACCESS_PREFAB_UNVERIFIED");
++
++            var access = new Dictionary<Entity, NetSample>();
++            RoadTypes roadType = waterway ? RoadTypes.Watercraft : RoadTypes.Car;
++            foreach (Entity entity in temps)
++            {
++                if (!IsNewRoot(em, entity, accessPrefab) || !em.HasComponent<Edge>(entity)) continue;
++                if (!(waterway ? em.HasComponent<Waterway>(entity) : em.HasComponent<Road>(entity))
++                    || !TryEdge(em, entity, out Edge edge))
++                    return Unknown(result, "ACCESS_EDGE_CLASS_OR_ENDPOINTS_UNVERIFIED");
++                var lanes = new List<LaneSample>();
++                if (!ReadLanes(em, entity, roadType, lanes) || !lanes.Any(lane => UsableVehicleLane(lane.VehicleFlags)))
++                    return Unknown(result, "ACCESS_VEHICLE_LANES_UNOBSERVED");
++                observedLaneCount += lanes.Count;
++                if (observedLaneCount > BufferLimit) return Unknown(result, "EVIDENCE_LANE_LIMIT");
++                var sample = new NetSample(entity, OwnerOf(em, entity), edge, lanes);
++                access.Add(entity, sample);
++                result.AccessEdges.Add(sample.Describe());
++            }
++            if (access.Count != segmentCount || !new HashSet<Entity>(accessEdges).SetEquals(access.Keys))
++                return Unknown(result, "ACCESS_EDGE_IDENTITY_MISMATCH");
++
++            // Only actual versioned endpoints can anchor the access path, including a native clone of the pinned node.
++            var spans = access.Values.ToDictionary(edge => edge.Entity, edge => edge.Ends);
++            Entity[] anchors = spans.Values.SelectMany(edge => new[] { edge.m_Start, edge.m_End }).Distinct()
++                .Where(node => IsPinnedNode(em, node, externalNode)).ToArray();
++            if (anchors.Length != 1 || !TryTrace(spans, anchors[0], out List<Entity> route, out List<Entity> nodes))
++                return Unknown(result, "PINNED_ACCESS_CHAIN_UNVERIFIED");
++
++            var connectorLanes = new List<LaneSample>();
++            var transfers = new List<JunctionTransfer>();
++            if (!LinkExternal(em, anchors[0], externalNode, access[route[0]], roadType, waterway ? accessPrefab : Entity.Null,
++                result, connectorLanes, out JunctionTransfer external))
++                return Unknown(result, "NATIVE_EXTERNAL_LANE_LINK_UNOBSERVED");
++            transfers.Add(external);
++            for (int i = 1; i < route.Count; i++)
++            {
++                if (!Link(em, nodes[i], access[route[i - 1]], access[route[i]], roadType, result, connectorLanes,
++                    out JunctionTransfer middle))
++                    return Unknown(result, "NATIVE_INTERMEDIATE_LANE_LINK_UNOBSERVED");
++                transfers.Add(middle);
++            }
++
++            if (waterway)
++            {
++                Entity tail = nodes[nodes.Count - 1];
++                if (!portEdges.TryGetValue(tail, out List<NetSample> ends) || ends.Count != 1)
++                    return Unknown(result, "NATIVE_WATER_PORT_NODE_NOT_SHARED");
++                if (!Link(em, tail, access[route[route.Count - 1]], ends[0], roadType, result, connectorLanes,
++                    out JunctionTransfer terminal))
++                    return Unknown(result, "NATIVE_WATER_PORT_LANE_LINK_UNOBSERVED");
++                transfers.Add(terminal);
++                result.FacilityBinding = "OWNED_WATERWAY_NODE";
++            }
++
++            if (!TryCompose(transfers.Select(link => link.Forward).ToArray(), out List<LaneTransfer> forward)
++                || !TryCompose(transfers.AsEnumerable().Reverse().Select(link => link.Reverse).ToArray(), out List<LaneTransfer> reverse))
++                return Unknown(result, "CONTINUOUS_NATIVE_LANE_PATH_UNOBSERVED");
++            result.LanePath = new
++            {
++                status = "CONTINUOUS_NATIVE_BIDIRECTIONAL",
++                forward = forward.Select(DescribeTransfer).ToArray(), reverse = reverse.Select(DescribeTransfer).ToArray(),
++            };
++
++            if (!waterway)
++            {
++                result.TrackRoadClearance = CheckTrackRoadClearance(em, railLanes,
++                    access.Values.SelectMany(edge => edge.Lanes).Concat(connectorLanes).ToList(), result);
++                if (result.TrackRoadClearance != "SEPARATED_NATIVE_LANE_ENVELOPES")
++                    return Unknown(result, "TRACK_ROAD_CLEARANCE_UNVERIFIED");
++                if (!Alive(em, buildingData.m_RoadEdge) || !math.isfinite(buildingData.m_CurvePosition)
++                    || buildingData.m_CurvePosition < 0f || buildingData.m_CurvePosition > 1f)
++                    return Unknown(result, "NATIVE_BUILDING_ROAD_BINDING_UNOBSERVED");
++                if (buildingData.m_RoadEdge != route[route.Count - 1])
++                    return Unknown(result, "NATIVE_BUILDING_BOUND_TO_OTHER_ROAD");
++                result.FacilityBinding = "BUILDING_ROAD_EDGE";
++            }
++
++            result.Complete = true;
++            result.Connected = true;
++            result.Reason = "NATIVE_SAME_SCENE_ACCESS_PROVED";
++            return result;
++        }
++
++        // Only feet-on-the-ground versioned topology. The caller still has to verify native lane transitions.
++        internal static bool TryTrace(Dictionary<Entity, Edge> edges, Entity start, out List<Entity> route, out List<Entity> nodes)
++        {
++            route = new List<Entity>();
++            nodes = new List<Entity> { start };
++            if (start == Entity.Null || edges.Count == 0) return false;
++            var used = new HashSet<Entity>();
++            var seen = new HashSet<Entity> { start };
++            Entity from = start;
++            for (int i = 0; i < edges.Count; i++)
++            {
++                var choices = edges.Where(edge => !used.Contains(edge.Key)
++                    && (edge.Value.m_Start == from || edge.Value.m_End == from)).ToArray();
++                if (choices.Length != 1 || choices[0].Key == Entity.Null) return false;
++                KeyValuePair<Entity, Edge> next = choices[0];
++                Entity to = next.Value.m_Start == from ? next.Value.m_End : next.Value.m_Start;
++                if (to == Entity.Null || !seen.Add(to)) return false;
++                used.Add(next.Key);
++                route.Add(next.Key);
++                nodes.Add(to);
++                from = to;
++            }
++            return true;
++        }
++
++        private static bool LinkExternal(EntityManager em, Entity anchor, Entity pinned, NetSample access, RoadTypes roadType,
++            Entity waterwayPrefab, HubTempPortEvidence result, List<LaneSample> connectors, out JunctionTransfer transfer)
++        {
++            transfer = null;
++            if (!em.HasBuffer<ConnectedEdge>(anchor) || !em.HasBuffer<ConnectedEdge>(pinned)) return false;
++            DynamicBuffer<ConnectedEdge> edges = em.GetBuffer<ConnectedEdge>(anchor, isReadOnly: true);
++            if (edges.Length > BufferLimit) return false;
++            foreach (ConnectedEdge entry in edges)
++            {
++                Entity actual = entry.m_Edge;
++                if (actual == access.Entity || !TryEdge(em, actual, out Edge currentEnds)) continue;
++                Entity original = em.TryGetComponent(actual, out Temp temp) ? temp.m_Original : actual;
++                if (!Alive(em, original) || em.HasComponent<Temp>(original) || !em.TryGetComponent(original, out Edge ends)
++                    || (ends.m_Start != pinned && ends.m_End != pinned) || !HasConnectedEdge(em, pinned, original)) continue;
++                if (waterwayPrefab != Entity.Null)
++                {
++                    if (!em.HasComponent<Waterway>(original) || !em.TryGetComponent(original, out PrefabRef originalPrefab)
++                        || originalPrefab.m_Prefab != waterwayPrefab) continue;
++                }
++                else if (!em.HasComponent<Road>(original)) continue;
++                var lanes = new List<LaneSample>();
++                if (ReadLanes(em, actual, roadType, lanes) && lanes.Any(lane => UsableVehicleLane(lane.VehicleFlags))
++                    && Link(em, anchor, new NetSample(actual, OwnerOf(em, actual), currentEnds, lanes), access, roadType,
++                        result, connectors, out transfer, original, pinned)) return true;
++            }
++            return false;
++        }
++
++        private static bool Link(EntityManager em, Entity node, NetSample first, NetSample second, RoadTypes kind,
++            HubTempPortEvidence evidence, List<LaneSample> connectors, out JunctionTransfer transfer,
++            Entity externalOriginal = default, Entity pinned = default)
++        {
++            transfer = new JunctionTransfer();
++            if ((first.Ends.m_Start != node && first.Ends.m_End != node) || (second.Ends.m_Start != node && second.Ends.m_End != node)
++                || !HasConnectedEdge(em, node, first.Entity) || !HasConnectedEdge(em, node, second.Entity)) return false;
++            var lanes = new List<LaneSample>();
++            if (!ReadLanes(em, node, kind, lanes)) return false;
++            LaneSample observedForward = null, observedReverse = null, forward = null, reverse = null;
++            var coverage = new List<LaneSample>();
++            foreach (LaneSample lane in lanes)
++            {
++                CarLaneFlags flags = lane.VehicleFlags;
++                if (!UsableVehicleLane(flags)) continue;
++                int direction = LinkDirection(lane.StartPath.GetOwnerIndex(), lane.EndPath.GetOwnerIndex(), first.Entity, second.Entity);
++                if (direction == 0) continue;
++                coverage.Add(lane);
++                bool twoWay = (flags & CarLaneFlags.Twoway) != 0;
++                if (direction > 0 || twoWay)
++                {
++                    observedForward ??= lane;
++                    if (TryTransfer(node, first, second, lane, direction < 0, out LaneTransfer step))
++                    {
++                        transfer.Forward.Add(step);
++                        forward ??= lane;
++                    }
++                }
++                if (direction < 0 || twoWay)
++                {
++                    observedReverse ??= lane;
++                    if (TryTransfer(node, second, first, lane, direction > 0, out LaneTransfer step))
++                    {
++                        transfer.Reverse.Add(step);
++                        reverse ??= lane;
++                    }
++                }
++            }
++            evidence.Links.Add(new { node = Ref(node), first = Ref(first.Entity), second = Ref(second.Entity),
++                pinned = Ref(pinned), externalOriginal = Ref(externalOriginal), exampleForward = forward?.Describe(),
++                exampleReverse = reverse?.Describe(), observedForward = observedForward?.Describe(), observedReverse = observedReverse?.Describe(),
++                forwardTransferCount = transfer.Forward.Count, reverseTransferCount = transfer.Reverse.Count,
++                matchingLaneCount = transfer.Forward.Count + transfer.Reverse.Count,
++                source = "Node.ConnectedEdge + SubLane + CarLane + Lane.PathNode" });
++            if (forward == null || reverse == null || connectors.Count + coverage.Count > BufferLimit) return false;
++            connectors.AddRange(coverage);
++            return true;
++        }
++
++        private static bool TryTransfer(Entity node, NetSample from, NetSample to, LaneSample connector, bool reversed, out LaneTransfer step)
++        {
++            step = default;
++            if (!TryTraversal(from, reversed ? connector.EndPath : connector.StartPath, false, out LaneTraversal start)
++                || !TryTraversal(to, reversed ? connector.StartPath : connector.EndPath, true, out LaneTraversal end)) return false;
++            step = new LaneTransfer { From = start, To = end, Node = node, Via = connector.Entity,
++                FromEdge = from.Entity, ToEdge = to.Entity };
++            return true;
++        }
++
++        private static bool TryTraversal(NetSample edge, PathNode endpoint, bool departing, out LaneTraversal traversal)
++        {
++            traversal = default;
++            if (endpoint.GetOwnerIndex() != edge.Entity.Index) return false;
++            foreach (LaneSample lane in edge.Lanes)
++            {
++                if (!UsableVehicleLane(lane.VehicleFlags)) continue;
++                int direction = EndpointDirection(endpoint, lane.StartPath, lane.EndPath, departing,
++                    (lane.VehicleFlags & CarLaneFlags.Twoway) != 0);
++                if (direction == 0) continue;
++                if (traversal.Lane != Entity.Null) return false;
++                traversal = new LaneTraversal { Lane = lane.Entity, Reverse = direction < 0 };
++            }
++            return traversal.Lane != Entity.Null;
++        }
++
++        // Exact native token equality includes lane index, secondary-node bit and curve position.
++        internal static int EndpointDirection(PathNode endpoint, PathNode start, PathNode end, bool departing, bool twoWay)
++        {
++            if (start.Equals(end)) return 0;
++            if (endpoint.Equals(departing ? start : end)) return 1;
++            return twoWay && endpoint.Equals(departing ? end : start) ? -1 : 0;
++        }
++
++        internal static bool TryCompose(List<LaneTransfer>[] links, out List<LaneTransfer> path)
++        {
++            path = new List<LaneTransfer>();
++            var byStep = new List<Dictionary<LaneTraversal, LaneTransfer>>();
++            foreach (List<LaneTransfer> candidates in links)
++            {
++                var previous = byStep.Count == 0 ? null : byStep[byStep.Count - 1];
++                var reachable = new Dictionary<LaneTraversal, LaneTransfer>();
++                foreach (LaneTransfer step in candidates)
++                {
++                    if (step.From.Lane != Entity.Null && step.To.Lane != Entity.Null
++                        && (previous == null || previous.TryGetValue(step.From, out LaneTransfer prior) && prior.ToEdge == step.FromEdge)
++                        && !reachable.ContainsKey(step.To))
++                        reachable.Add(step.To, step);
++                }
++                if (reachable.Count == 0) return false;
++                byStep.Add(reachable);
++            }
++            if (byStep.Count == 0) return false;
++            LaneTraversal tail = byStep[byStep.Count - 1].Keys.First();
++            for (int i = byStep.Count - 1; i >= 0; i--)
++            {
++                LaneTransfer step = byStep[i][tail];
++                path.Add(step);
++                tail = step.From;
++            }
++            path.Reverse();
++            return true;
++        }
++
++        private static void ReadExistingAirportRoad(EntityManager em, Game.Buildings.Building building,
++            List<LaneSample> rails, HubTempPortEvidence result)
++        {
++            Entity road = building.m_RoadEdge;
++            var lanes = new List<LaneSample>();
++            if (!TryEdge(em, road, out Edge ends) || em.HasComponent<Temp>(road) || !em.HasComponent<Road>(road)
++                || !em.TryGetComponent(road, out PrefabRef prefab)
++                || !em.TryGetComponent(road, out Curve curve) || !IsFinite(curve.m_Bezier)
++                || !math.isfinite(building.m_CurvePosition) || building.m_CurvePosition < 0f || building.m_CurvePosition > 1f
++                || !ReadLanes(em, road, RoadTypes.Car, lanes) || !lanes.Any(lane => UsableVehicleLane(lane.VehicleFlags))) return;
++            result.ExistingRoadBindingStatus = "OBSERVED_LIVE_ROAD";
++            result.ExistingRoad = new
++            {
++                road = DescribeEdge(road, OwnerOf(em, road), ends, lanes), prefab = Ref(prefab.m_Prefab),
++                curve = DescribeCurve(curve.m_Bezier), curvePosition = building.m_CurvePosition,
++            };
++            result.TrackRoadClearance = CheckTrackRoadClearance(em, rails, lanes, result);
++        }
++
++        private static object ObserveCargoShipStop(EntityManager em, HashSet<Entity> objects, Dictionary<Entity, List<NetSample>> ports)
++        {
++            var lanes = new HashSet<Entity>(ports.Values.SelectMany(edges => edges).SelectMany(edge => edge.Lanes).Select(lane => lane.Entity));
++            var stops = new List<object>();
++            int bound = 0;
++            foreach (Entity entity in objects)
++            {
++                if (!em.HasComponent<Game.Routes.TransportStop>(entity) || !em.TryGetComponent(entity, out PrefabRef prefab)
++                    || !em.TryGetComponent(prefab.m_Prefab, out TransportStopData stop)
++                    || stop.m_TransportType != TransportType.Ship || !stop.m_CargoTransport) continue;
++                bool hasAccess = em.TryGetComponent(entity, out Game.Routes.AccessLane access)
++                    && Alive(em, access.m_Lane) && lanes.Contains(access.m_Lane)
++                    && math.isfinite(access.m_CurvePos) && access.m_CurvePos >= 0f && access.m_CurvePos <= 1f;
++                if (hasAccess) bound++;
++                stops.Add(new
++                {
++                    entity = Ref(entity), prefab = Ref(prefab.m_Prefab), owner = Ref(OwnerOf(em, entity)),
++                    accessLane = Ref(access.m_Lane), accessPosition = access.m_Lane == Entity.Null ? null : FiniteValue(access.m_CurvePos),
++                    ownedWatercraftLane = hasAccess,
++                });
++            }
++            return new { status = bound == 0 ? "NATIVE_CARGO_SHIP_STOP_BINDING_UNOBSERVABLE" : "NATIVE_CARGO_SHIP_STOP_LANE_OBSERVED",
++                stops, source = "TransportStop + TransportStopData.Ship/CargoTransport + AccessLane" };
++        }
++
++        // PathNode stores owner indexes only. Link requires exact versioned Edge/ConnectedEdge
++        // identities and current lane Owner references before using these packed indexes.
++        internal static int LinkDirection(int start, int end, Entity first, Entity second)
++        {
++            if (first == Entity.Null || second == Entity.Null || first.Index == second.Index) return 0;
++            if (start == first.Index && end == second.Index) return 1;
++            return start == second.Index && end == first.Index ? -1 : 0;
++        }
++
++        internal static bool UsableVehicleLane(CarLaneFlags flags)
++            => (flags & (CarLaneFlags.Forbidden | CarLaneFlags.Unsafe | CarLaneFlags.PublicOnly)) == 0;
++
++        private static bool ReadSubNets(EntityManager em, Entity building, Entity owner, HashSet<Entity> visited, HashSet<Entity> nets)
++        {
++            if (visited.Count >= BufferLimit || !visited.Add(owner)) return false;
++            if (em.HasBuffer<SubNet>(owner))
++            {
++                DynamicBuffer<SubNet> netBuffer = em.GetBuffer<SubNet>(owner, isReadOnly: true);
++                if (netBuffer.Length > BufferLimit) return false;
++                foreach (SubNet entry in netBuffer)
++                {
++                    Entity net = entry.m_SubNet;
++                    if (!Alive(em, net)) return false;
++                    if (em.HasComponent<Edge>(net)
++                        && (!OwnedBy(em, net, building) || !nets.Add(net) || nets.Count > BufferLimit)) return false;
++                }
++            }
++            if (!em.HasBuffer<Game.Objects.SubObject>(owner)) return true;
++            DynamicBuffer<Game.Objects.SubObject> objects = em.GetBuffer<Game.Objects.SubObject>(owner, isReadOnly: true);
++            if (objects.Length > BufferLimit) return false;
++            foreach (Game.Objects.SubObject item in objects)
++            {
++                Entity subObject = item.m_SubObject;
++                if (!Alive(em, subObject) || !OwnedBy(em, subObject, building)
++                    || !ReadSubNets(em, building, subObject, visited, nets)) return false;
++            }
++            return true;
++        }
++
++        private static bool ReadLanes(EntityManager em, Entity owner, RoadTypes roadType, List<LaneSample> lanes)
++        {
++            if (!em.HasBuffer<SubLane>(owner)) return false;
++            DynamicBuffer<SubLane> source = em.GetBuffer<SubLane>(owner, isReadOnly: true);
++            if (source.Length > BufferLimit) return false;
++            foreach (SubLane entry in source)
++            {
++                Entity entity = entry.m_SubLane;
++                if (!Alive(em, entity) || OwnerOf(em, entity) != owner) return false;
++                if (em.HasComponent<MasterLane>(entity)) continue;
++                bool rail = roadType == RoadTypes.None;
++                if (!(rail ? em.HasComponent<Game.Net.TrackLane>(entity) : em.HasComponent<Game.Net.CarLane>(entity))) continue;
++                if (!em.TryGetComponent(entity, out PrefabRef lanePrefab) || !Alive(em, lanePrefab.m_Prefab)) return false;
++                if (rail)
++                {
++                    if (!em.TryGetComponent(lanePrefab.m_Prefab, out TrackLaneData track)) return false;
++                    if ((track.m_TrackTypes & TrackTypes.Train) == 0) continue;
++                }
++                else
++                {
++                    if (!em.TryGetComponent(lanePrefab.m_Prefab, out CarLaneData car)) return false;
++                    if ((car.m_RoadTypes & roadType) == 0) continue;
++                }
++                if (!em.TryGetComponent(entity, out Lane lane) || !em.TryGetComponent(entity, out Curve curve)
++                    || !em.TryGetComponent(lanePrefab.m_Prefab, out NetLaneData layout)
++                    || !math.isfinite(layout.m_Width) || layout.m_Width <= 0f || !IsFinite(curve.m_Bezier)) return false;
++                var sample = new LaneSample
++                {
++                    Entity = entity, Owner = owner, Prefab = lanePrefab.m_Prefab, Curve = curve.m_Bezier, Width = layout.m_Width,
++                    StartPath = lane.m_StartNode, EndPath = lane.m_EndNode,
++                    Method = entry.m_PathMethods.ToString(),
++                };
++                if (rail)
++                {
++                    var trackLane = em.GetComponentData<Game.Net.TrackLane>(entity);
++                    sample.Flags = trackLane.m_Flags.ToString();
++                    sample.AccessRestriction = trackLane.m_AccessRestriction;
++                }
++                else
++                {
++                    var carLane = em.GetComponentData<Game.Net.CarLane>(entity);
++                    sample.VehicleFlags = carLane.m_Flags;
++                    sample.Flags = carLane.m_Flags.ToString();
++                    sample.AccessRestriction = carLane.m_AccessRestriction;
++                }
++                lanes.Add(sample);
++            }
++            return true;
++        }
++
++        private static string CheckTrackRoadClearance(EntityManager em, List<LaneSample> rails, List<LaneSample> roads,
++            HubTempPortEvidence result)
++        {
++            if ((long)rails.Count * roads.Count > TempLimit) return "CLEARANCE_PAIR_LIMIT";
++            var roadIds = new HashSet<Entity>(roads.Select(lane => lane.Entity));
++            var railIds = new HashSet<Entity>(rails.Select(lane => lane.Entity));
++            foreach (LaneSample lane in rails.Concat(roads))
++            {
++                if (!em.HasBuffer<LaneOverlap>(lane.Entity)) continue;
++                DynamicBuffer<LaneOverlap> overlaps = em.GetBuffer<LaneOverlap>(lane.Entity, isReadOnly: true);
++                if (overlaps.Length > BufferLimit) return "NATIVE_LANE_OVERLAP_LIMIT";
++                var otherIds = roadIds.Contains(lane.Entity) ? railIds : roadIds;
++                foreach (LaneOverlap overlap in overlaps)
++                {
++                    if (!otherIds.Contains(overlap.m_Other)) continue;
++                    result.TrackRoadConflict = new
++                    {
++                        lane = Ref(lane.Entity), other = Ref(overlap.m_Other), flags = overlap.m_Flags.ToString(),
++                        source = "Game.Net.LaneOverlap",
++                    };
++                    return "NATIVE_ROAD_TRACK_LANE_OVERLAP";
++                }
++            }
++            foreach (LaneSample rail in rails)
++            {
++                foreach (LaneSample road in roads)
++                {
++                    // Even if the overlap job has not emitted a record, disjoint planar
++                    // native lane envelopes prove separation. Anything closer remains unknown.
++                    float margin = (rail.Width + road.Width) * 0.5f;
++                    if (PlanarSeparated(rail.Curve, road.Curve, margin, 8)) continue;
++                    result.TrackRoadConflict = new { rail = Ref(rail.Entity), road = Ref(road.Entity), margin,
++                        source = "Game.Net.Curve + Game.Prefabs.NetLaneData.m_Width" };
++                    return "POTENTIAL_ROAD_TRACK_INTERSECTION";
++                }
++            }
++            return "SEPARATED_NATIVE_LANE_ENVELOPES";
++        }
++
++        internal static bool PlanarSeparated(Colossal.Mathematics.Bezier4x3 first, Colossal.Mathematics.Bezier4x3 second,
++            float margin, int divisions)
++        {
++            if (!math.isfinite(margin) || margin < 0f || !IsFinite(first) || !IsFinite(second)) return false;
++            Box(first, out float2 minA, out float2 maxA);
++            Box(second, out float2 minB, out float2 maxB);
++            if (math.any(maxA + margin < minB) || math.any(maxB + margin < minA)) return true;
++            if (divisions == 0) return false;
++            if (math.cmax(maxA - minA) >= math.cmax(maxB - minB))
++            {
++                Split(first, out var left, out var right);
++                return PlanarSeparated(left, second, margin, divisions - 1) && PlanarSeparated(right, second, margin, divisions - 1);
++            }
++            Split(second, out var start, out var end);
++            return PlanarSeparated(first, start, margin, divisions - 1) && PlanarSeparated(first, end, margin, divisions - 1);
++        }
++
++        private static void Box(Colossal.Mathematics.Bezier4x3 curve, out float2 min, out float2 max)
++        {
++            min = math.min(math.min(curve.a.xz, curve.b.xz), math.min(curve.c.xz, curve.d.xz));
++            max = math.max(math.max(curve.a.xz, curve.b.xz), math.max(curve.c.xz, curve.d.xz));
++        }
++
++        private static void Split(Colossal.Mathematics.Bezier4x3 curve, out Colossal.Mathematics.Bezier4x3 left,
++            out Colossal.Mathematics.Bezier4x3 right)
++        {
++            float3 ab = (curve.a + curve.b) * 0.5f;
++            float3 bc = (curve.b + curve.c) * 0.5f;
++            float3 cd = (curve.c + curve.d) * 0.5f;
++            float3 abc = (ab + bc) * 0.5f, bcd = (bc + cd) * 0.5f;
++            float3 middle = (abc + bcd) * 0.5f;
++            left = new Colossal.Mathematics.Bezier4x3(curve.a, ab, abc, middle);
++            right = new Colossal.Mathematics.Bezier4x3(middle, bcd, cd, curve.d);
++        }
++
++        private static bool Alive(EntityManager em, Entity entity) => entity != Entity.Null && em.Exists(entity)
++            && !em.HasComponent<Deleted>(entity)
++            && (!em.TryGetComponent(entity, out Temp temp) || !RoadUtilityStructure.IsDiscarded(temp.m_Flags));
++
++        private static Entity OwnerOf(EntityManager em, Entity entity)
++            => em.TryGetComponent(entity, out Owner owner) ? owner.m_Owner : Entity.Null;
++
++        private static bool OwnedBy(EntityManager em, Entity entity, Entity root)
++        {
++            for (int depth = 0; depth < 16 && Alive(em, entity); depth++)
++            {
++                entity = OwnerOf(em, entity);
++                if (entity == root) return true;
++            }
++            return false;
++        }
++
++        private static bool IsNewRoot(EntityManager em, Entity entity, Entity prefab)
++            => Alive(em, entity) && em.TryGetComponent(entity, out Temp temp) && temp.m_Original == Entity.Null
++                && (temp.m_Flags & TempFlags.Create) != 0 && OwnerOf(em, entity) == Entity.Null
++                && em.TryGetComponent(entity, out PrefabRef reference) && reference.m_Prefab == prefab;
++
++        internal static bool SamePose(float3 actual, quaternion actualRotation, float3 requested, quaternion requestedRotation)
++            => math.all(math.isfinite(actual)) && math.all(math.isfinite(requested))
++                && math.distancesq(actual, requested) <= 0.0025f
++                && math.abs(math.lengthsq(actualRotation.value) - 1f) <= 0.001f
++                && math.abs(math.lengthsq(requestedRotation.value) - 1f) <= 0.001f
++                && math.abs(math.dot(actualRotation.value, requestedRotation.value)) >= 0.999999f;
++
++        private static bool TryEdge(EntityManager em, Entity entity, out Edge edge)
++        {
++            edge = default;
++            return Alive(em, entity) && em.TryGetComponent(entity, out edge) && edge.m_Start != edge.m_End
++                && Alive(em, edge.m_Start) && em.HasComponent<Node>(edge.m_Start)
++                && Alive(em, edge.m_End) && em.HasComponent<Node>(edge.m_End);
++        }
++
++        private static bool HasConnectedEdge(EntityManager em, Entity node, Entity edge)
++        {
++            if (!em.HasBuffer<ConnectedEdge>(node)) return false;
++            DynamicBuffer<ConnectedEdge> edges = em.GetBuffer<ConnectedEdge>(node, isReadOnly: true);
++            if (edges.Length > BufferLimit) return false;
++            int matches = 0;
++            foreach (ConnectedEdge value in edges) if (value.m_Edge == edge) matches++;
++            return matches == 1;
++        }
++
++        private static bool IsPinnedNode(EntityManager em, Entity nativeNode, Entity pinned)
++            => nativeNode == pinned || (em.TryGetComponent(nativeNode, out Temp temp) && temp.m_Original == pinned);
++
++        private static void AddPort(Dictionary<Entity, List<NetSample>> ports, Entity node, NetSample edge)
++        {
++            if (!ports.TryGetValue(node, out List<NetSample> entries))
++                ports.Add(node, entries = new List<NetSample>());
++            entries.Add(edge);
++        }
++
++        private static HubTempPortEvidence Unknown(HubTempPortEvidence evidence, string reason)
++        {
++            evidence.Reason = reason;
++            return evidence;
++        }
++
++        private static bool IsFinite(Colossal.Mathematics.Bezier4x3 curve) => math.all(math.isfinite(curve.a))
++            && math.all(math.isfinite(curve.b)) && math.all(math.isfinite(curve.c)) && math.all(math.isfinite(curve.d));
++
++        private static object Ref(Entity entity) => entity == Entity.Null ? null : new { index = entity.Index, version = entity.Version };
++        private static float? FiniteValue(float value) => math.isfinite(value) ? value : (float?)null;
++        private static object Point(float3 position)
++            => new { x = FiniteValue(position.x), y = FiniteValue(position.y), z = FiniteValue(position.z) };
++        private static object Rotation(quaternion rotation) => new { rotation.value.x, rotation.value.y, rotation.value.z, rotation.value.w };
++        private static object DescribeCurve(Colossal.Mathematics.Bezier4x3 curve) =>
++            new[] { Point(curve.a), Point(curve.b), Point(curve.c), Point(curve.d) };
++        private static object DescribeEdge(Entity entity, Entity owner, Edge edge, List<LaneSample> lanes)
++            => new { edge = Ref(entity), owner = Ref(owner), startNode = Ref(edge.m_Start), endNode = Ref(edge.m_End),
++                lanes = lanes.Select(lane => lane.Describe()).ToArray() };
++
++        private static object DescribeTraversal(LaneTraversal traversal) => new { lane = Ref(traversal.Lane), reverse = traversal.Reverse };
++
++        private static object DescribeTransfer(LaneTransfer transfer)
++            => new { from = DescribeTraversal(transfer.From), to = DescribeTraversal(transfer.To), via = Ref(transfer.Via),
++                node = Ref(transfer.Node), fromEdge = Ref(transfer.FromEdge), toEdge = Ref(transfer.ToEdge) };
++
++        internal struct LaneTraversal : System.IEquatable<LaneTraversal>
++        {
++            public Entity Lane;
++            public bool Reverse;
++
++            public bool Equals(LaneTraversal other) => Lane == other.Lane && Reverse == other.Reverse;
++            public override bool Equals(object other) => other is LaneTraversal traversal && Equals(traversal);
++            public override int GetHashCode() => (Lane.GetHashCode() * 397) ^ Reverse.GetHashCode();
++        }
++
++        internal struct LaneTransfer
++        {
++            public LaneTraversal From;
++            public LaneTraversal To;
++            public Entity Via;
++            public Entity Node;
++            public Entity FromEdge;
++            public Entity ToEdge;
++        }
++
++        private sealed class JunctionTransfer
++        {
++            public readonly List<LaneTransfer> Forward = new List<LaneTransfer>();
++            public readonly List<LaneTransfer> Reverse = new List<LaneTransfer>();
++        }
++
++        private sealed class NetSample
++        {
++            public readonly Entity Entity;
++            public readonly Entity Owner;
++            public readonly Edge Ends;
++            public readonly List<LaneSample> Lanes;
++
++            public NetSample(Entity entity, Entity owner, Edge ends, List<LaneSample> lanes)
++            {
++                Entity = entity;
++                Owner = owner;
++                Ends = ends;
++                Lanes = lanes;
++            }
++
++            public object Describe() => DescribeEdge(Entity, Owner, Ends, Lanes);
++        }
++
++        private sealed class LaneSample
++        {
++            public Entity Entity;
++            public Entity Owner;
++            public Entity Prefab;
++            public Colossal.Mathematics.Bezier4x3 Curve;
++            public float Width;
++            public PathNode StartPath;
++            public PathNode EndPath;
++            public string Method;
++            public CarLaneFlags VehicleFlags;
++            public string Flags;
++            public Entity AccessRestriction;
++
++            public object Describe() => new
++            {
++                entity = Ref(Entity), owner = Ref(Owner), prefab = Ref(Prefab), width = Width, pathMethods = Method,
++                flags = Flags, accessRestriction = Ref(AccessRestriction),
++                startOwnerIndex = StartPath.GetOwnerIndex(), endOwnerIndex = EndPath.GetOwnerIndex(),
++                startPath = Path(StartPath), endPath = Path(EndPath), curve = DescribeCurve(Curve),
++            };
++
++            private static object Path(PathNode node) => new { ownerIndex = node.GetOwnerIndex(), laneIndex = node.GetLaneIndex(),
++                secondary = node.IsSecondary(), curvePosition = FiniteValue(node.GetCurvePos()) };
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/HubWaterway.cs b/CS2MCP.Bridge/HubWaterway.cs
+new file mode 100644
+index 0000000..63c88da
+--- /dev/null
++++ b/CS2MCP.Bridge/HubWaterway.cs
+@@ -0,0 +1,392 @@
++using System;
++using System.Collections.Generic;
++using Colossal.Mathematics;
++using Game.Areas;
++using Game.Common;
++using Game.Net;
++using Game.Prefabs;
++using Game.Simulation;
++using Game.Tools;
++using Unity.Collections;
++using Unity.Entities;
++using Unity.Jobs;
++using Unity.Mathematics;
++using NetNode = Game.Net.Node;
++
++namespace CS2MCP
++{
++    internal sealed class HubWaterwayEvidence
++    {
++        internal bool Accepted;
++        internal Entity PrefabEntity;
++        internal PrefabBase Prefab;
++        internal Entity Terminal;
++        internal float2 FirstPoint;
++        internal object Report;
++    }
++
++    public sealed partial class RequestHandlers
++    {
++        private bool TryReadHubWaterway(IReadOnlyList<NetworkSegment> segments, NetworkRef terminal,
++            out HubWaterwayEvidence evidence)
++        {
++            evidence = new HubWaterwayEvidence();
++            string refusal = HubWaterway.ShapeRefusal(segments, terminal);
++            if (refusal != null) return RejectHubWaterway(evidence, refusal);
++
++            if (!TryFindPrefabByName(NetPrefabQuery, HubWaterway.PrefabName, out Entity prefabEntity, out PrefabBase prefab)
++                || prefab.GetType() != typeof(WaterwayPrefab)
++                || !EntityManager.HasComponent<WaterwayData>(prefabEntity)
++                || !EntityManager.HasComponent<NetData>(prefabEntity)
++                || !EntityManager.HasComponent<NetGeometryData>(prefabEntity)
++                || !EntityManager.HasComponent<PlaceableNetData>(prefabEntity))
++                return RejectHubWaterway(evidence, "UNKNOWN_MEDIUM_SEAWAY_PREFAB_OR_COMPONENTS");
++
++            NetData net = EntityManager.GetComponentData<NetData>(prefabEntity);
++            NetGeometryData geometry = EntityManager.GetComponentData<NetGeometryData>(prefabEntity);
++            PlaceableNetData placeable = EntityManager.GetComponentData<PlaceableNetData>(prefabEntity);
++            bool locked = IsLocked(prefabEntity);
++            var asset = new
++            {
++                name = prefab.name, type = prefab.GetType().Name, locked,
++                layers = net.m_RequiredLayers.ToString(), connectsTo = net.m_ConnectLayers.ToString(),
++                width = geometry.m_DefaultWidth,
++                segmentLength = new { min = geometry.m_EdgeLengthRange.min, max = geometry.m_EdgeLengthRange.max },
++                elevationRange = new { min = placeable.m_ElevationRange.min, max = placeable.m_ElevationRange.max },
++            };
++            if (locked) return RejectHubWaterway(evidence, "MEDIUM_SEAWAY_LOCKED", asset);
++            if (net.m_RequiredLayers != Layer.Waterway || net.m_ConnectLayers != Layer.Waterway
++                || !HubWaterway.PrefabGeometryMatches(geometry.m_EdgeLengthRange.min, geometry.m_EdgeLengthRange.max,
++                    placeable.m_ElevationRange.min, placeable.m_ElevationRange.max, geometry.m_DefaultWidth))
++                return RejectHubWaterway(evidence, "UNKNOWN_MEDIUM_SEAWAY_NATIVE_CONTRACT", asset);
++
++            Entity node = new Entity { Index = terminal.Index, Version = terminal.Version };
++            if (!IsLiveHubWaterwayNode(node, prefabEntity) || !EntityManager.HasBuffer<ConnectedEdge>(node))
++                return RejectHubWaterway(evidence, "UNKNOWN_MEDIUM_SEAWAY_TERMINAL", new { asset, requested = Ref(node) });
++            var incident = new HashSet<Entity>();
++            foreach (ConnectedEdge connection in EntityManager.GetBuffer<ConnectedEdge>(node, isReadOnly: true))
++            {
++                Entity edge = connection.m_Edge;
++                if (!TryReadHubWaterwayEdge(node, edge, prefabEntity, out _))
++                    return RejectHubWaterway(evidence, "UNKNOWN_MEDIUM_SEAWAY_TERMINAL_EDGE", new { asset, terminal = Ref(node), edge = Ref(edge) });
++                if (!incident.Add(edge))
++                    return RejectHubWaterway(evidence, "UNKNOWN_DUPLICATE_TERMINAL_EDGE", new { asset, terminal = Ref(node), edge = Ref(edge) });
++            }
++            if (incident.Count != 1)
++                return RejectHubWaterway(evidence, "MEDIUM_SEAWAY_TERMINAL_IS_NOT_A_TAIL", new { asset, terminal = Ref(node), count = incident.Count });
++
++            float3 position = EntityManager.GetComponentData<NetNode>(node).m_Position;
++            NetworkEnd last = segments[segments.Count - 1].End;
++            if (!math.all(math.isfinite(position)) || !HubWaterway.SameXZ(last, position.xz))
++                return RejectHubWaterway(evidence, "MEDIUM_SEAWAY_TAIL_COORDINATES_MISMATCH", new
++                {
++                    asset, terminal = Ref(node),
++                    position = new { x = FiniteOrNull(position.x), y = FiniteOrNull(position.y), z = FiniteOrNull(position.z) },
++                });
++
++            var lines = new List<HubWaterway.Line>();
++            foreach (NetworkSegment segment in segments)
++            {
++                var line = new HubWaterway.Line(HubWaterway.Point(segment.Start), HubWaterway.Point(segment.End));
++                double length = math.distance((double2)line.Start, (double2)line.End);
++                if (!HubWaterway.ValidSegmentLength(length, geometry.m_EdgeLengthRange.min, geometry.m_EdgeLengthRange.max))
++                    return RejectHubWaterway(evidence, "MEDIUM_SEAWAY_NATIVE_SEGMENT_LENGTH", new { asset, segment = segment.Id, lengthMeters = length });
++                lines.Add(line);
++            }
++
++            if (!TryReadOwnedWaterwayTriangles(out List<Triangle2> ownedTriangles))
++                return RejectHubWaterway(evidence, "UNKNOWN_OWNED_TILE_TRIANGULATION", asset);
++
++            WaterSurfaceData<SurfaceWater> water = World.GetOrCreateSystemManaged<WaterSystem>().GetSurfaceData(out JobHandle waterJobs);
++            waterJobs.Complete();
++            if (!HubWaterway.HasReadableWaterSurface(ref water))
++                return RejectHubWaterway(evidence, "UNKNOWN_NATIVE_WATER_SURFACE", asset);
++
++            var route = new List<object>();
++            for (int i = 0; i < lines.Count; i++)
++            {
++                HubWaterway.Line line = lines[i];
++                if (!HubWaterway.Covered(line, ownedTriangles))
++                    return RejectHubWaterway(evidence, "MEDIUM_SEAWAY_CENTERLINE_OUTSIDE_OWNED_TILES", new { asset, segment = segments[i].Id });
++                if (!HubWaterway.TryMinimumDepth(line, ref water, out double minimumDepth))
++                    return RejectHubWaterway(evidence, "UNKNOWN_CENTERLINE_WATER_DEPTH", new { asset, segment = segments[i].Id });
++                if (minimumDepth <= 0)
++                    return RejectHubWaterway(evidence, "MEDIUM_SEAWAY_CENTERLINE_NOT_CONTINUOUSLY_WET", new { asset, segment = segments[i].Id, minimumDepthMeters = minimumDepth });
++                route.Add(new
++                {
++                    id = segments[i].Id,
++                    start = new { x = line.Start.x, z = line.Start.y },
++                    end = new { x = line.End.x, z = line.End.y },
++                    minimumDepthMeters = minimumDepth,
++                });
++            }
++
++            Entity existingEdge = Entity.Null;
++            foreach (Entity edge in incident) existingEdge = edge;
++            evidence.Accepted = true;
++            evidence.Prefab = prefab;
++            evidence.PrefabEntity = prefabEntity;
++            evidence.Terminal = node;
++            evidence.FirstPoint = lines[0].Start;
++            evidence.Report = new
++            {
++                status = "READY_FOR_NATIVE_PREVIEW",
++                gameValidated = false,
++                asset,
++                tail = new { node = Ref(node), position = new { position.x, position.y, position.z }, edge = Ref(existingEdge) },
++                route,
++                ownershipScope = "continuous centerline in the union of owned MapTile triangles",
++                waterScope = "continuous centerline minimum from the native water depth grid; positive depth is not vessel clearance",
++                crossings = ReadWaterwayCrossingCandidates(lines, existingEdge, geometry.m_DefaultWidth * 0.5f),
++                fullWidthAndVesselClearance = "UNKNOWN_REQUIRES_NATIVE_EVIDENCE",
++                cargoPortJoin = "UNKNOWN_REQUIRES_NATIVE_TEMPORARY_GRAPH",
++                outsideRouteCapability = "UNKNOWN_REQUIRES_NATIVE_ROUTE_EVIDENCE",
++            };
++            return true;
++        }
++
++        private static float? FiniteOrNull(float number) => math.isfinite(number) ? number : (float?)null;
++
++        private static bool RejectHubWaterway(HubWaterwayEvidence evidence, string reason, object facts = null)
++        {
++            evidence.Report = new { status = "PREFLIGHT_REFUSED", reason, facts, gameValidated = false };
++            return false;
++        }
++
++        private bool IsLiveHubWaterwayEntity(Entity entity, Entity prefabEntity)
++            => EntityManager.Exists(entity) && !EntityManager.HasComponent<Deleted>(entity)
++                && !EntityManager.HasComponent<Temp>(entity) && EntityManager.HasComponent<Waterway>(entity)
++                && EntityManager.HasComponent<PrefabRef>(entity)
++                && EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab == prefabEntity;
++
++        private bool IsLiveHubWaterwayNode(Entity node, Entity prefabEntity)
++            => IsLiveHubWaterwayEntity(node, prefabEntity) && EntityManager.HasComponent<NetNode>(node);
++
++        private bool TryReadHubWaterwayEdge(Entity node, Entity edge, Entity prefabEntity, out Entity other)
++        {
++            other = Entity.Null;
++            if (!IsLiveHubWaterwayEntity(edge, prefabEntity) || !EntityManager.HasComponent<Edge>(edge)) return false;
++            Edge ends = EntityManager.GetComponentData<Edge>(edge);
++            if (ends.m_Start == node) other = ends.m_End;
++            else if (ends.m_End == node) other = ends.m_Start;
++            return other != node && IsLiveHubWaterwayNode(other, prefabEntity);
++        }
++
++        private bool TryReadOwnedWaterwayTriangles(out List<Triangle2> result)
++        {
++            result = new List<Triangle2>();
++            using NativeArray<Entity> tiles = MapTileAreaQuery.ToEntityArray(Allocator.Temp);
++            if (tiles.Length == 0) return false;
++            foreach (Entity tile in tiles)
++            {
++                if (EntityManager.HasComponent<Native>(tile)) continue;
++                if (!EntityManager.HasBuffer<Game.Areas.Node>(tile) || !EntityManager.HasBuffer<Triangle>(tile)) return false;
++                DynamicBuffer<Game.Areas.Node> nodes = EntityManager.GetBuffer<Game.Areas.Node>(tile, isReadOnly: true);
++                DynamicBuffer<Triangle> triangles = EntityManager.GetBuffer<Triangle>(tile, isReadOnly: true);
++                if (nodes.Length < 3 || triangles.Length == 0) return false;
++                foreach (Triangle item in triangles)
++                {
++                    if (math.any(item.m_Indices < 0) || math.any(item.m_Indices >= nodes.Length)) return false;
++                    Triangle2 triangle = AreaUtils.GetTriangle2(nodes, item);
++                    if (!HubWaterway.ValidTriangle(triangle)) return false;
++                    result.Add(triangle);
++                }
++            }
++            return true;
++        }
++
++        private object ReadWaterwayCrossingCandidates(List<HubWaterway.Line> lines, Entity expectedTailEdge, float halfWidth)
++        {
++            const int limit = 64;
++            int count = 0;
++            var candidates = new List<object>();
++            using NativeArray<Entity> edges = NetEdgeQuery.ToEntityArray(Allocator.Temp);
++            foreach (Entity edge in edges)
++            {
++                if (edge == expectedTailEdge) continue;
++                Bounds2 bounds = MathUtils.Bounds(EntityManager.GetComponentData<Curve>(edge).m_Bezier.xz);
++                Entity prefab = EntityManager.GetComponentData<PrefabRef>(edge).m_Prefab;
++                float otherWidth = EntityManager.HasComponent<NetGeometryData>(prefab)
++                    ? EntityManager.GetComponentData<NetGeometryData>(prefab).m_DefaultWidth * 0.5f : 0f;
++                if (!lines.Exists(line => HubWaterway.IntersectsBounds(line, bounds.min - halfWidth - otherWidth,
++                    bounds.max + halfWidth + otherWidth))) continue;
++                count++;
++                if (candidates.Count == limit) continue;
++                candidates.Add(new
++                {
++                    entity = Ref(edge), prefab = PrefabNameOf(edge),
++                    waterway = EntityManager.HasComponent<Waterway>(edge),
++                    hasOwner = EntityManager.HasComponent<Owner>(edge),
++                });
++            }
++            return new { status = "HORIZONTAL_CANDIDATES_ONLY", count, truncated = count > limit, candidates };
++        }
++    }
++
++    internal static class HubWaterway
++    {
++        internal const string PrefabName = "Medium Seaway";
++        private const int MaxSegments = 16;
++
++        internal readonly struct Line
++        {
++            internal readonly float2 Start;
++            internal readonly float2 End;
++
++            internal Line(float2 start, float2 end)
++            {
++                Start = start;
++                End = end;
++            }
++        }
++
++        internal static string ShapeRefusal(IReadOnlyList<NetworkSegment> segments, NetworkRef terminal)
++        {
++            if (terminal.Index <= 0 || terminal.Version <= 0) return "VERSIONED_MEDIUM_SEAWAY_TAIL_REQUIRED";
++            if (segments == null || segments.Count < 1 || segments.Count > MaxSegments) return "INVALID_MEDIUM_SEAWAY_CHAIN_LENGTH";
++            var ids = new HashSet<string>(StringComparer.Ordinal);
++            var positions = new HashSet<float2>();
++            for (int i = 0; i < segments.Count; i++)
++            {
++                NetworkSegment segment = segments[i];
++                if (segment == null || string.IsNullOrEmpty(segment.Id) || !ids.Add(segment.Id)
++                    || !string.Equals(segment.Prefab, PrefabName, StringComparison.Ordinal) || segment.Controls == null || segment.Controls.Length != 0)
++                    return "EXACT_MEDIUM_SEAWAY_STRAIGHT_SEGMENTS_REQUIRED";
++                if (!ValidEndpoint(segment.Start) || !ValidEndpoint(segment.End)
++                    || segment.Start.Node.HasValue || !Nullable.Equals(segment.End.Node, i == segments.Count - 1 ? (NetworkRef?)terminal : null))
++                    return "MEDIUM_SEAWAY_ONLY_EXPLICIT_TAIL_ATTACHMENT_ALLOWED";
++                if (i == 0) positions.Add(Point(segment.Start));
++                if ((i > 0 && !SameXZ(segment.Start, Point(segments[i - 1].End))) || !positions.Add(Point(segment.End)))
++                    return "MEDIUM_SEAWAY_CHAIN_NOT_CONTIGUOUS_OR_REPEATS_POINT";
++            }
++            return null;
++        }
++
++        private static bool ValidEndpoint(NetworkEnd end)
++            => end != null && math.all(math.isfinite(Point(end))) && end.Elevation.GetValueOrDefault() == 0 && !end.Edge.HasValue;
++
++        internal static float2 Point(NetworkEnd end) => new float2((float)end.X, (float)end.Z);
++        internal static bool SameXZ(NetworkEnd end, float2 point) => math.all(Point(end) == point);
++
++        internal static bool PrefabGeometryMatches(float minimum, float maximum, float low, float high, float width)
++            => math.isfinite(minimum) && minimum >= 0 && minimum < maximum && maximum == 1000
++                && low == 0 && high == 0 && math.isfinite(width) && width > 0;
++
++        internal static bool ValidSegmentLength(double length, float minimum, float maximum)
++            => length > 0 && length >= minimum && length <= maximum;
++
++        internal static bool ValidTriangle(Triangle2 triangle)
++            => math.all(math.isfinite(triangle.a)) && math.all(math.isfinite(triangle.b)) && math.all(math.isfinite(triangle.c))
++                && Cross((double2)triangle.b - triangle.a, (double2)triangle.c - triangle.a) != 0;
++
++        internal static bool Covered(Line line, List<Triangle2> triangles)
++        {
++            var intervals = new List<(double min, double max)>();
++            foreach (Triangle2 triangle in triangles)
++            {
++                double low = 0, high = 1;
++                double winding = Math.Sign(Cross((double2)triangle.b - triangle.a, (double2)triangle.c - triangle.a));
++                if (ClipEdge(line, triangle.a, triangle.b, winding, ref low, ref high)
++                    && ClipEdge(line, triangle.b, triangle.c, winding, ref low, ref high)
++                    && ClipEdge(line, triangle.c, triangle.a, winding, ref low, ref high))
++                    intervals.Add((low, high));
++            }
++            intervals.Sort((first, second) => first.min.CompareTo(second.min));
++            double coveredTo = 0;
++            foreach ((double low, double high) in intervals)
++            {
++                if (low > coveredTo) return false;
++                coveredTo = Math.Max(high, coveredTo);
++                if (coveredTo == 1) return true;
++            }
++            return false;
++        }
++
++        private static bool ClipEdge(Line line, double2 a, double2 b, double winding, ref double low, ref double high)
++        {
++            double start = winding * Cross(b - a, (double2)line.Start - a);
++            double end = winding * Cross(b - a, (double2)line.End - a);
++            if (start < 0 && end < 0) return false;
++            if (start < 0) low = Math.Max(low, start / (start - end));
++            else if (end < 0) high = Math.Min(high, start / (start - end));
++            return low <= high;
++        }
++
++        private static double Cross(double2 a, double2 b) => a.x * b.y - a.y * b.x;
++
++        internal static bool IntersectsBounds(Line line, float2 min, float2 max)
++            => ClipSlab(line.Start.x, line.End.x, min.x, max.x, out double enterX, out double exitX)
++                && ClipSlab(line.Start.y, line.End.y, min.y, max.y, out double enterZ, out double exitZ)
++                && Math.Max(0, Math.Max(enterX, enterZ)) <= Math.Min(1, Math.Min(exitX, exitZ));
++
++        private static bool ClipSlab(double start, double end, double min, double max, out double enter, out double exit)
++        {
++            enter = 0;
++            exit = 1;
++            if (start == end) return start >= min && start <= max;
++            enter = (min - start) / (end - start);
++            exit = (max - start) / (end - start);
++            if (enter > exit) (enter, exit) = (exit, enter);
++            return true;
++        }
++
++        internal static bool HasReadableWaterSurface(ref WaterSurfaceData<SurfaceWater> water)
++            => water.isCreated && water.hasDepths && math.all(water.resolution.xz > 1)
++                && math.all(math.isfinite(water.scale)) && math.all(water.scale > 0) && math.all(math.isfinite(water.offset))
++                && (long)water.resolution.x * water.resolution.z <= water.depths.Length;
++
++        internal static bool TryMinimumDepth(Line line, ref WaterSurfaceData<SurfaceWater> water, out double minimum)
++        {
++            minimum = double.PositiveInfinity;
++            float2 start = WaterUtils.ToSurfaceSpace(ref water, new float3(line.Start.x, 0, line.Start.y)).xz;
++            float2 end = WaterUtils.ToSurfaceSpace(ref water, new float3(line.End.x, 0, line.End.y)).xz;
++            if (!math.all(math.isfinite(start)) || !math.all(math.isfinite(end)) || math.any(math.min(start, end) < 0)
++                || math.any(math.max(start, end) >= (float2)water.resolution.xz - 1)) return false;
++
++            // WaterUtils.SampleDepth interpolates the four grid corners bilinearly. Between grid crossings its
++            // restriction to a straight segment is quadratic, so endpoints and an interior minimum suffice.
++            var cuts = new List<double> { 0, 1 };
++            AddGridCuts(start.x, end.x, cuts);
++            AddGridCuts(start.y, end.y, cuts);
++            cuts.Sort();
++            NativeArray<SurfaceWater> samples = water.depths;
++            int width = water.resolution.x;
++            double2 delta = (double2)end - start;
++            for (int i = 1; i < cuts.Count; i++)
++            {
++                if (cuts[i - 1] == cuts[i]) continue;
++                double2 first = start + delta * cuts[i - 1];
++                double2 last = start + delta * cuts[i];
++                int2 cell = (int2)math.floor((first + last) * 0.5);
++                int lower = cell.y * width + cell.x;
++                int upper = lower + width;
++                double low = MinimumDepthInCell(samples[lower].m_Depth, samples[lower + 1].m_Depth,
++                    samples[upper].m_Depth, samples[upper + 1].m_Depth, first.x - cell.x, first.y - cell.y,
++                    last.x - cell.x, last.y - cell.y);
++                if (double.IsNaN(low) || double.IsInfinity(low)) return false;
++                minimum = Math.Min(minimum, Math.Max(0, low / water.scale.y - water.offset.y));
++            }
++            return !double.IsInfinity(minimum);
++        }
++
++        private static void AddGridCuts(double first, double last, List<double> cuts)
++        {
++            for (int grid = (int)Math.Floor(Math.Min(first, last)) + 1; grid < Math.Max(first, last); grid++)
++                cuts.Add((grid - first) / (last - first));
++        }
++
++        internal static double MinimumDepthInCell(double d00, double d10, double d01, double d11,
++            double xStart, double zStart, double xEnd, double zEnd)
++        {
++            double cross = d11 - d10 - d01 + d00;
++            double dx = xEnd - xStart, dz = zEnd - zStart;
++            double a = cross * dx * dz;
++            double b = (d10 - d00 + cross * zStart) * dx + (d01 - d00 + cross * xStart) * dz;
++            double c = d00 + (d10 - d00) * xStart + (d01 - d00) * zStart + cross * xStart * zStart;
++            double minimum = Math.Min(c, a + b + c);
++            if (a <= 0) return minimum;
++            double t = -b / (2 * a);
++            return t > 0 && t < 1 ? Math.Min(minimum, (a * t + b) * t + c) : minimum;
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/Mod.cs b/CS2MCP.Bridge/Mod.cs
+index e9d2359..69f837c 100644
+--- a/CS2MCP.Bridge/Mod.cs
++++ b/CS2MCP.Bridge/Mod.cs
+@@ -7,11 +7,12 @@ namespace CS2MCP
+     public sealed class Mod : IMod
+     {
+         public const string Name = "CS2MCP";
+-        public const string Version = "0.9.0-searoc.10";
++        public const string Version = "0.9.0-searoc.12";
+ 
+         /// <summary>脚本按这些名字探测新能力（/ping 回执）。</summary>
+         public static readonly string[] Capabilities =
+         {
++            "hubJointPreview",           // Dedicated preview-only facility and access definitions in one native scene.
+             "roadUtilityEvidence",      // /city/road-utility-evidence: read-only utility flow graph for one road
+             "junctionApproachControls", // /build/junction 接受 bans、crosswalks
+             "junctionPreview",          // /build/junction 支持 dryRun=true 与 /build/preview/junction
+diff --git a/CS2MCP.Bridge/PreviewVerdict.cs b/CS2MCP.Bridge/PreviewVerdict.cs
+index af9bdfa..0eb7bd7 100644
+--- a/CS2MCP.Bridge/PreviewVerdict.cs
++++ b/CS2MCP.Bridge/PreviewVerdict.cs
+@@ -127,6 +127,7 @@ namespace CS2MCP
+ 
+         public static string Scope(string operation)
+         {
++            if (operation == "hub_joint_preview") return "facility_and_access_in_one_native_temp_scene";
+             return operation == "build_network" ? "network_batch_against_current_city" : "single_operation_against_current_city";
+         }
+ 
+@@ -144,6 +145,8 @@ namespace CS2MCP
+                     return new[] { later, batch, "游戏几乎不校验拆除", "拆路后哪些建筑断路" };
+                 case "zone_area":
+                     return new[] { later, batch, "游戏不校验划区，这里只有格子差异", "建筑是否转为待拆" };
++                case "hub_joint_preview":
++                    return new[] { later, "正式施工、运营、货运航线、泊位及使用能力须独立验收" };
+                 case "build_network":
+                     return new[] { later, "施工后仍要回读" };
+                 case "place_transit_stop":
+diff --git a/CS2MCP.Bridge/RequestHandlers.HubPreview.cs b/CS2MCP.Bridge/RequestHandlers.HubPreview.cs
+new file mode 100644
+index 0000000..57c4834
+--- /dev/null
++++ b/CS2MCP.Bridge/RequestHandlers.HubPreview.cs
+@@ -0,0 +1,167 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using Game;
++using Game.Common;
++using Game.Net;
++using Game.Prefabs;
++using Game.Simulation;
++using Game.Tools;
++using Newtonsoft.Json.Linq;
++using Unity.Entities;
++using Unity.Mathematics;
++
++namespace CS2MCP
++{
++    public sealed partial class RequestHandlers
++    {
++        private BridgeResponse PreviewHubJoint(BridgeRequest request)
++        {
++            if (request.Query.Count != 0) return HubRefusal(400, "hub_preview_requires_json_body");
++            if (!HubJointPreviewRequest.TryParse(request.Body, out HubJointPreviewRequest input, out string problem))
++                return HubRefusal(400, problem);
++
++            BridgeToolSystem tool = World.GetOrCreateSystemManaged<BridgeToolSystem>();
++            bool identityMatches = BridgeToolSystem.ReadHubIdentity(World, input.Expected, out HubPreviewIdentity observed);
++            if (request.Abandoned || !identityMatches)
++                return HubRefusal(409, "hub_identity_or_pause_changed", observed: observed.Report);
++            if (!(World.GetOrCreateSystemManaged<ToolSystem>().activeTool is DefaultToolSystem) || tool.HasHubResidue)
++                return HubRefusal(409, "hub_requires_idle_default_tool_without_preview_residue");
++
++            if (!input.AllowedFacility
++                || !TryFindPrefabByName(BuildingPrefabQuery, input.Prefab, out Entity prefabEntity, out PrefabBase prefab)
++                || !string.Equals(input.Prefab, prefab.name, StringComparison.Ordinal))
++                return HubRefusal(404, "hub_facility_prefab_not_available");
++            if (IsLocked(prefabEntity)) return HubRefusal(409, "hub_facility_prefab_locked");
++
++            BridgeResponse siteError = HubFacilityPose(input, prefabEntity, out float3 position,
++                out quaternion rotation, out float actualRotation, out object shoreline);
++            if (siteError != null) return siteError;
++            var facility = new
++            {
++                prefab = prefab.name, x = input.X, z = input.Z, rotationDegrees = input.RotationDegrees,
++                position = new { x = position.x, y = position.y, z = position.z }, appliedRotationDegrees = actualRotation,
++                shoreline,
++            };
++
++            BridgeRoadToolSystem.NetworkBatch batch = null;
++            Entity anchor = default;
++            object waterway = null;
++            if (input.Joint)
++            {
++                BridgeResponse networkError = HubAccessPlan(input, out batch, out anchor, out waterway);
++                if (networkError != null) return networkError;
++            }
++            request.PreviewNotes = new { input.Mode, input.Kind, facility, anchor = HubEntity(anchor), segmentCount = input.Segments?.Count ?? 0 };
++            if (!tool.TryQueueHubPreview(prefabEntity, prefab, position, rotation, request, new BridgeToolSystem.HubPreviewPlan
++                {
++                    Input = input, Facility = facility, Anchor = anchor, Batch = batch, Waterway = waterway,
++                }))
++                return HubRefusal(409, "hub_tool_busy");
++            return null;
++        }
++
++        private BridgeResponse HubFacilityPose(HubJointPreviewRequest input, Entity prefabEntity, out float3 position,
++            out quaternion rotation, out float rotationDegrees, out object shoreline)
++        {
++            position = default;
++            rotation = default;
++            rotationDegrees = default;
++            shoreline = null;
++            if (!EntityManager.HasComponent<PlaceableObjectData>(prefabEntity))
++                return HubRefusal(409, "hub_facility_native_placement_unavailable");
++
++            Game.Objects.PlacementFlags flags = EntityManager.GetComponentData<PlaceableObjectData>(prefabEntity).m_Flags;
++            if (((flags & Game.Objects.PlacementFlags.Shoreline) != 0) != input.Waterway)
++                return HubRefusal(409, "hub_facility_native_placement_kind_mismatch");
++            if (input.Waterway)
++                return CalculateShorelinePose(prefabEntity, input.X, input.Z, out position, out rotation, out rotationDegrees, out shoreline)
++                    ?.With("applied", false);
++
++            TerrainHeightData terrain = World.GetOrCreateSystemManaged<TerrainSystem>().GetHeightData();
++            position = new float3(input.X, 0f, input.Z);
++            position.y = TerrainUtils.SampleHeight(ref terrain, position);
++            if (!math.isfinite(position.y)) return HubRefusal(409, "hub_native_ground_unavailable");
++            rotationDegrees = input.RotationDegrees;
++            rotation = quaternion.RotateY(math.radians(rotationDegrees));
++            return null;
++        }
++
++        private BridgeResponse HubAccessPlan(HubJointPreviewRequest input, out BridgeRoadToolSystem.NetworkBatch batch,
++            out Entity anchor, out object waterway)
++        {
++            batch = null;
++            waterway = null;
++            NetworkRef pinned = input.Anchor.Value;
++            anchor = new Entity { Index = pinned.Index, Version = pinned.Version };
++            if (!EntityManager.Exists(anchor) || EntityManager.HasComponent<Temp>(anchor)
++                || EntityManager.HasComponent<Deleted>(anchor) || !EntityManager.HasComponent<Node>(anchor))
++                return HubRefusal(409, "hub_anchor_not_live");
++            string name = input.Segments[0].Prefab;
++            Entity networkPrefab;
++            if (input.Waterway)
++            {
++                bool waterReady = TryReadHubWaterway(input.Segments, pinned, out HubWaterwayEvidence evidence);
++                waterway = evidence.Report;
++                if (!waterReady || !evidence.Accepted || evidence.Terminal != anchor)
++                    return HubRefusal(409, "hub_waterway_site_unverified", site: waterway);
++                if (JObject.FromObject(evidence.Report)["crossings"]?["truncated"]?.Value<bool>() != false)
++                    return HubRefusal(409, "hub_waterway_crossing_inventory_incomplete", site: waterway);
++                networkPrefab = evidence.PrefabEntity;
++            }
++            else if (!TryFindPrefabByName(RoadPrefabQuery, name, out networkPrefab, out PrefabBase prefab)
++                || !string.Equals(name, prefab.name, StringComparison.Ordinal))
++                return HubRefusal(409, "hub_airport_access_requires_an_exact_road_prefab");
++
++            if (!EntityManager.HasComponent<NetData>(networkPrefab) || !EntityManager.HasComponent<NetGeometryData>(networkPrefab)
++                || IsLocked(networkPrefab))
++                return HubRefusal(409, "hub_access_prefab_unavailable", site: waterway);
++
++            var prefabs = new Dictionary<string, Entity>(StringComparer.Ordinal) { [name] = networkPrefab };
++            var site = new NetworkSite(this, input.Segments, prefabs, anchor, input.Waterway);
++            // Do not snap or split the candidate against adjacent branches of the live node.
++            var plan = NetworkTopology.Plan(input.Segments, site.Roads, site);
++            if (plan.Problems.Count > 0)
++                return HubRefusal(409, "hub_native_course_planning_refused", site: waterway, problems: plan.Problems);
++            if (!PlanKeptChain(plan, input, pinned, networkPrefab))
++                return HubRefusal(409, "hub_course_changed_or_uses_an_unpinned_connection", site: waterway);
++            batch = new BridgeRoadToolSystem.NetworkBatch
++            {
++                Segments = input.Segments, Prefabs = input.Segments.Select(_ => networkPrefab).ToArray(),
++                Plan = plan, Roads = site.Roads,
++            };
++            return null;
++        }
++
++        private bool PlanKeptChain(NetworkPlan plan, HubJointPreviewRequest input, NetworkRef anchor, Entity networkPrefab)
++        {
++            int segmentCount = input.Segments.Count;
++            if (plan.Pieces.Count != segmentCount) return false;
++            var geometry = EntityManager.GetComponentData<NetGeometryData>(networkPrefab);
++            for (int i = 0; i < segmentCount; i++)
++            {
++                var piece = plan.Pieces[i];
++                if (piece.Segment != i || piece.Start != plan.Start[i] || piece.End != plan.End[i]
++                    || plan.Terminals[piece.Start].Road >= 0) return false;
++                if (input.Waterway)
++                {
++                    NetworkSegment source = input.Segments[i];
++                    var bezier = BridgeRoadToolSystem.ToBezier(piece.Curve);
++                    if (!HubWaterway.SameXZ(source.Start, bezier.a.xz) || !HubWaterway.SameXZ(source.End, bezier.d.xz)
++                        || !HubWaterway.ValidSegmentLength(Colossal.Mathematics.MathUtils.Length(bezier),
++                            geometry.m_EdgeLengthRange.min, geometry.m_EdgeLengthRange.max)) return false;
++                }
++                NetworkTerminal terminal = plan.Terminals[piece.End];
++                if (i == segmentCount - 1)
++                    return terminal.Road >= 0 && terminal.Node.HasValue && terminal.Node.Value.Equals(anchor);
++                if (terminal.Road >= 0 || piece.End != plan.Start[i + 1]) return false;
++            }
++            return false;
++        }
++
++        private static object HubEntity(Entity entity) => entity == Entity.Null ? null : new { index = entity.Index, version = entity.Version };
++
++        private static BridgeResponse HubRefusal(int status, string error, object observed = null, object site = null, object problems = null)
++            => BridgeResponse.Json(new { preview = true, applied = false, ok = false, error, observed, site, problems }, status);
++    }
++}
+diff --git a/CS2MCP.Bridge/RequestHandlers.Network.cs b/CS2MCP.Bridge/RequestHandlers.Network.cs
+index afeef92..8428ea7 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Network.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Network.cs
+@@ -122,10 +122,13 @@ namespace CS2MCP
+             private readonly List<NetData> m_RoadNets = new List<NetData>();
+             private TerrainHeightData m_Terrain;
+             private WaterSurfaceData<SurfaceWater> m_Water;
++            private readonly bool m_Waterway;
+ 
+-            public NetworkSite(RequestHandlers handlers, List<NetworkSegment> segments, Dictionary<string, Entity> prefabs)
++            public NetworkSite(RequestHandlers handlers, List<NetworkSegment> segments, Dictionary<string, Entity> prefabs,
++                Entity requiredAnchor = default, bool waterway = false)
+             {
+                 EntityManager em = handlers.EntityManager;
++                m_Waterway = waterway;
+                 m_Terrain = handlers.World.GetOrCreateSystemManaged<TerrainSystem>().GetHeightData();
+                 m_Water = handlers.World.GetOrCreateSystemManaged<WaterSystem>().GetSurfaceData(out JobHandle waterDeps);
+                 waterDeps.Complete();
+@@ -150,6 +153,8 @@ namespace CS2MCP
+                         NetData net = em.GetComponentData<NetData>(prefab);
+                         if (!nets.Any(n => NetUtils.CanConnect(n, net))) continue;
+                         Edge ends = em.GetComponentData<Edge>(edge);
++                        if (requiredAnchor != Entity.Null && (ends.m_Start != requiredAnchor && ends.m_End != requiredAnchor
++                            || em.HasComponent<Owner>(edge))) continue;
+                         m_RoadNets.Add(net);
+                         Roads.Add(new NetworkRoad
+                         {
+@@ -163,7 +168,7 @@ namespace CS2MCP
+                             StartElevation = ElevationOf(em, ends.m_Start),
+                             EndElevation = ElevationOf(em, ends.m_End),
+                             HalfWidth = HalfWidthOf(em, prefab),
+-                            CanSplit = handlers.AllowEdgeSplit(edge),
++                            CanSplit = requiredAnchor == Entity.Null && handlers.AllowEdgeSplit(edge),
+                         });
+                     }
+                 }
+@@ -183,11 +188,13 @@ namespace CS2MCP
+             public double Ground(double x, double z, double elevation, int segment)
+             {
+                 WaterUtils.SampleHeight(ref m_Water, ref m_Terrain, new float3((float)x, 0f, (float)z), out float terrain, out float water, out float depth);
++                if (m_Waterway) return water;
+                 return elevation < -1 || depth < 0.2f ? terrain : math.max(terrain, water + m_ElevationLimits[segment] * 2f);
+             }
+ 
+             public NetworkCurve FollowTerrain(NetworkCurve curve, bool startFixed, bool endFixed)
+             {
++                if (m_Waterway) return curve;
+                 Bezier4x3 bezier = BridgeRoadToolSystem.ToBezier(curve);
+                 var raw = new Curve { m_Bezier = bezier, m_Length = MathUtils.Length(bezier) };
+                 Bezier4x3 adjusted = NetUtils.AdjustPosition(raw, startFixed, false, endFixed, ref m_Terrain).m_Bezier;
+diff --git a/CS2MCP.Bridge/RequestHandlers.Placement.cs b/CS2MCP.Bridge/RequestHandlers.Placement.cs
+index 1416a4b..f627ff0 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Placement.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Placement.cs
+@@ -468,6 +468,34 @@ namespace CS2MCP
+             }
+             bool dryRun = request.TryGetBool("dryRun", out bool rawDryRun) && rawDryRun;
+ 
++            BridgeResponse poseError = CalculateShorelinePose(prefabEntity, x, z, out float3 position,
++                out quaternion rotation, out _, out object computed);
++            if (poseError != null) return poseError;
++            if (dryRun)
++            {
++                return BridgeResponse.Json(new { dryRun = true, gameValidated = false, prefab = prefab.name, computed });
++            }
++            if (TransitToolsBusy(out error))
++            {
++                return error;
++            }
++            request.PreviewNotes = new { prefab = prefab.name, computed };
++            BridgeToolSystem tool = World.GetOrCreateSystemManaged<BridgeToolSystem>();
++            if (!tool.TryQueuePlacement(prefabEntity, prefab, position, rotation, request))
++            {
++                return BridgeResponse.Error(409, "another build operation is in progress, retry shortly");
++            }
++            // Completed asynchronously by BridgeToolSystem, like cs2_place_building.
++            return null;
++        }
++
++        private BridgeResponse CalculateShorelinePose(Entity prefabEntity, float x, float z, out float3 position,
++            out quaternion rotation, out float rotationDegrees, out object computed)
++        {
++            position = default;
++            rotation = default;
++            rotationDegrees = default;
++            computed = null;
+             // Same radius and offset as ObjectToolSystem.SnapJob.Execute passes to SnapShoreline.
+             float radius = 1f;
+             if (EntityManager.HasComponent<BuildingData>(prefabEntity))
+@@ -533,14 +561,14 @@ namespace CS2MCP
+                 return BridgeResponse.Error(409, "could not work out which way the shore faces here; move the point along the coast");
+             }
+             float waterSurfaceHeight = surface.x / surface.y;
+-            float3 position = default;
++            position = default;
+             position.xz = math.lerp(wet.xz, dry.xz, 0.5f);
+             position.y = waterSurfaceHeight + offset.y;
+             position += direction * offset.z;
+-            quaternion rotation = ToolUtils.CalculateRotation(direction.xz);
+-            float rotationDegrees = math.degrees(math.atan2(direction.x, direction.z));
++            rotation = ToolUtils.CalculateRotation(direction.xz);
++            rotationDegrees = math.degrees(math.atan2(direction.x, direction.z));
+ 
+-            object computed = new
++            computed = new
+             {
+                 position = new { x = position.x, y = position.y, z = position.z },
+                 rotationDegrees,
+@@ -550,21 +578,6 @@ namespace CS2MCP
+                 shorelinePlacement = (flags & Game.Objects.PlacementFlags.Shoreline) != 0,
+                 roadAccess = RoadAccessHint(prefabEntity, position, direction.xz),
+             };
+-            if (dryRun)
+-            {
+-                return BridgeResponse.Json(new { dryRun = true, gameValidated = false, prefab = prefab.name, computed });
+-            }
+-            if (TransitToolsBusy(out error))
+-            {
+-                return error;
+-            }
+-            request.PreviewNotes = new { prefab = prefab.name, computed };
+-            BridgeToolSystem tool = World.GetOrCreateSystemManaged<BridgeToolSystem>();
+-            if (!tool.TryQueuePlacement(prefabEntity, prefab, position, rotation, request))
+-            {
+-                return BridgeResponse.Error(409, "another build operation is in progress, retry shortly");
+-            }
+-            // Completed asynchronously by BridgeToolSystem, like cs2_place_building.
+             return null;
+         }
+     }
+diff --git a/CS2MCP.Bridge/RequestHandlers.Preview.cs b/CS2MCP.Bridge/RequestHandlers.Preview.cs
+index 8d0bd7c..e8abca0 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Preview.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Preview.cs
+@@ -64,7 +64,9 @@ namespace CS2MCP
+         {
+             string rest = request.Path.Substring(kPreviewPrefix.Length);
+             string route = (rest.StartsWith("transit/", StringComparison.Ordinal) ? "/" : "/build/") + rest;
+-            if (!kPreviewOperations.TryGetValue(route, out string operation))
++            bool hub = request.Path == HubJointPreviewRequest.Path;
++            if (hub) request.PreviewOperation = HubJointPreviewRequest.Operation;
++            if (!kPreviewOperations.TryGetValue(route, out string operation) && !hub)
+             {
+                 return BridgeResponse.Error(404, $"no game-validated preview for {route}; nothing was built");
+             }
+@@ -79,6 +81,7 @@ namespace CS2MCP
+             {
+                 return BridgeResponse.Error(409, "a grid job is running; nothing was built");
+             }
++            if (hub) return PreviewHubJoint(request);
+             request.Query.Remove("dryRun");
+             request.PreviewOperation = operation;
+             request.Path = route;
+diff --git a/CS2MCP.Bridge/RequestHandlers.ToolStatus.cs b/CS2MCP.Bridge/RequestHandlers.ToolStatus.cs
+index 8c2bab4..4c409f7 100644
+--- a/CS2MCP.Bridge/RequestHandlers.ToolStatus.cs
++++ b/CS2MCP.Bridge/RequestHandlers.ToolStatus.cs
+@@ -13,13 +13,16 @@ namespace CS2MCP
+         {
+             BridgeToolWatchdogSystem watchdog = World.GetOrCreateSystemManaged<BridgeToolWatchdogSystem>();
+             Game.Tools.ToolSystem toolSystem = World.GetOrCreateSystemManaged<Game.Tools.ToolSystem>();
++            BridgeToolSystem bridgeTool = World.GetOrCreateSystemManaged<BridgeToolSystem>();
+             return BridgeResponse.Json(new
+             {
+                 activeTool = toolSystem.activeTool?.GetType().Name,
+                 tools = watchdog.Describe(),
+                 watchdogReactivations = watchdog.Reactivations,
+                 lastReactivated = watchdog.LastReactivated,
+-                residue = World.GetOrCreateSystemManaged<BridgeToolSystem>().DescribeResidue(),
++                residue = bridgeTool.DescribeResidue(),
++                hubPreviewCleanupPending = bridgeTool.HubCleanupPending,
++                hubPreviewCleanupNeedsReload = bridgeTool.HubCleanupNeedsReload,
+                 residueNote = "counts of preview entities left in the world. errorMarkers must be 0 while no tool is working: a leftover " +
+                               "Warning marker gets that object demolished by the next apply. temp and definitions may be nonzero when a " +
+                               "game tool is active (the default tool keeps them for the hovered or selected object).",
+diff --git a/CS2MCP.Bridge/RequestHandlers.cs b/CS2MCP.Bridge/RequestHandlers.cs
+index e0fb337..828abba 100644
+--- a/CS2MCP.Bridge/RequestHandlers.cs
++++ b/CS2MCP.Bridge/RequestHandlers.cs
+@@ -60,6 +60,9 @@ namespace CS2MCP
+         private BridgeResponse Route(BridgeRequest request)
+         {
+             bool mutating = HttpBridgeServer.IsMutatingPath(request.Path);
++            if (mutating && World.GetExistingSystemManaged<BridgeToolSystem>() is BridgeToolSystem hubTool
++                && (hubTool.HubPreviewBusy || hubTool.HubCleanupPending))
++                return BridgeResponse.Error(409, "the hub preview owns the native tool until cleanup completes");
+             if (TerraformActive && mutating)
+                 return BridgeResponse.Error(409, "a terrain operation owns the bridge write slot");
+ 
+diff --git a/tests/HubJointPreviewRequestTests.cs b/tests/HubJointPreviewRequestTests.cs
+new file mode 100644
+index 0000000..603351d
+--- /dev/null
++++ b/tests/HubJointPreviewRequestTests.cs
+@@ -0,0 +1,124 @@
++using System;
++using Newtonsoft.Json;
++using Newtonsoft.Json.Linq;
++
++namespace CS2MCP
++{
++    public static class HubJointPreviewRequestTests
++    {
++        private const string Session = "d910a230-a746-448f-b6ef-e22d30ea9002";
++
++        private static JObject Probe(string kind = "airport-road", string prefab = "InternationalAirport01")
++        {
++            return new JObject
++            {
++                ["schemaVersion"] = 1,
++                ["mode"] = "probe",
++                ["kind"] = kind,
++                ["facility"] = new JObject { ["prefab"] = prefab, ["x"] = 5750, ["z"] = -1400, ["rotationDegrees"] = 56 },
++                ["expected"] = new JObject
++                {
++                    ["sessionGuid"] = Session, ["loadGeneration"] = 2,
++                    ["frameIndex"] = 22336568u, ["editsSinceCheckpoint"] = 1,
++                },
++            };
++        }
++
++        private static JObject Segment(string id, int from, int to, string node, string prefab)
++        {
++            var endpoint = new JObject { ["x"] = to, ["z"] = -1350 };
++            if (node != null) endpoint["node"] = node;
++            return new JObject
++            {
++                ["id"] = id, ["prefab"] = prefab,
++                ["start"] = new JObject { ["x"] = from, ["z"] = -1350 },
++                ["end"] = endpoint,
++            };
++        }
++
++        private static JObject Joint(bool water = false)
++        {
++            JObject body = water ? Probe("seaway", "CargoHarbor01") : Probe();
++            string prefab = water ? "Medium Seaway" : "Small Road";
++            body["mode"] = "joint";
++            body["anchor"] = new JObject { ["index"] = 555597, ["version"] = 1 };
++            body["segments"] = new JArray(Segment("FIRST", 5770, 5870, null, prefab), Segment("SECOND", 5870, 5970, "555597:1", prefab));
++            return body;
++        }
++
++        private static HubJointPreviewRequest Accept(JObject body)
++        {
++            if (!HubJointPreviewRequest.TryParse(body.ToString(Formatting.None), out HubJointPreviewRequest input, out string error))
++                throw new Exception("expected valid hub request: " + error);
++            return input;
++        }
++
++        private static void Reject(JObject body, string expected)
++            => Reject(body.ToString(Formatting.None), expected);
++
++        private static void Reject(string body, string expected)
++        {
++            if (HubJointPreviewRequest.TryParse(body, out _, out string error)
++                || error == null || !error.StartsWith(expected, StringComparison.Ordinal))
++                throw new Exception("expected " + expected + "; got " + error);
++        }
++
++        private static void Require(bool observed, string name)
++        {
++            if (!observed) throw new Exception(name);
++        }
++
++        public static int Run()
++        {
++            var airport = Accept(Probe());
++            Require(!airport.Joint && !airport.Waterway && airport.AllowedFacility, "native airport probe");
++            var port = Accept(Probe("seaway", "CargoHarbor01"));
++            Require(!port.Joint && port.Waterway && port.AllowedFacility, "native cargo harbor probe");
++            Require(!Accept(Probe("seaway", "Port")).AllowedFacility, "unsupported or friendly name");
++            Require(!Accept(Probe("airport-road", "CargoHarbor01")).AllowedFacility, "wrong native asset kind");
++            var joint = Accept(Joint());
++            Require(joint.Joint && joint.Anchor.HasValue && joint.Anchor.Value.Equals(new NetworkRef(555597, 1)) && joint.Segments.Count == 2, "road chain");
++            Require(Accept(Joint(true)).Joint, "seaway chain");
++            Require(joint.Expected.Matches(new HubPreviewIdentity(Session, 2, 22336568, 1)), "same native identity");
++            Require(!joint.Expected.Matches(new HubPreviewIdentity(Session, 2, 22336569, 1)), "different frame");
++            Require(!joint.Expected.Matches(new HubPreviewIdentity(Session, 3, 22336568, 1)), "different load");
++            Require(!joint.Expected.Matches(new HubPreviewIdentity(Session, 2, 22336568, 2)), "different edit serial");
++
++            JObject mutant = Joint();
++            mutant["mode"] = "apply";
++            Reject(mutant, "invalid_hub_mode_or_kind");
++            mutant = Probe();
++            mutant["force"] = true;
++            Reject(mutant, "invalid_hub_schema");
++            mutant = Probe();
++            mutant["schemaVersion"] = true;
++            Reject(mutant, "invalid_hub_schema");
++            mutant = Probe();
++            mutant["facility"]["y"] = 3;
++            Reject(mutant, "invalid_hub_facility");
++            mutant = Probe();
++            mutant["expected"]["frameIndex"] = "22336568";
++            Reject(mutant, "invalid_hub_expected_identity");
++            mutant = Probe();
++            mutant["expected"]["sessionGuid"] = Guid.Empty.ToString();
++            Reject(mutant, "invalid_hub_expected_identity");
++            mutant = Joint();
++            mutant["mode"] = "probe";
++            Reject(mutant, "probe_does_not_take_network");
++            mutant = Joint();
++            mutant["anchor"]["version"] = 2;
++            Reject(mutant, "hub_segments_require_one_ordered_chain");
++            mutant = Joint();
++            mutant["segments"][1]["start"]["x"] = 5871;
++            Reject(mutant, "hub_segments_require_one_ordered_chain");
++            mutant = Joint();
++            mutant["segments"][0]["start"]["node"] = "5:1";
++            Reject(mutant, "hub_segments_require_one_ordered_chain");
++            mutant = Joint();
++            mutant["segments"][1]["prefab"] = "Another Road";
++            Reject(mutant, "hub_segments_require_one_ordered_chain");
++            Reject(Probe().ToString(Formatting.None).Insert(1, "\"mode\":\"joint\","), "invalid_hub_json");
++            return 22;
++        }
++    }
++}
+diff --git a/tests/bridge-regressions.ps1 b/tests/bridge-regressions.ps1
+index ac4adce..518d769 100644
+--- a/tests/bridge-regressions.ps1
++++ b/tests/bridge-regressions.ps1
+@@ -44,9 +44,13 @@ Add-Type -CompilerOptions '-nowarn:CS1701' -ReferencedAssemblies $networkReferen
+     (Join-Path $taskRepo 'CS2MCP.Bridge/NetworkRequest.cs'),
+     (Join-Path $PSScriptRoot 'NetworkRequestTests.cs'),
+     (Join-Path $taskRepo 'CS2MCP.Bridge/NetworkTopology.cs'),
+-    (Join-Path $PSScriptRoot 'NetworkTopologyTests.cs')
++    (Join-Path $PSScriptRoot 'NetworkTopologyTests.cs'),
++    (Join-Path $taskRepo 'CS2MCP.Bridge/HubJointPreviewRequest.cs'),
++    (Join-Path $PSScriptRoot 'HubJointPreviewRequestTests.cs')
+ )
+ $networkRequestChecks = [CS2MCP.NetworkRequestTests]::Run()
+ Write-Output "$networkRequestChecks road network request checks passed."
+ $networkChecks = [CS2MCP.NetworkTopologyTests]::Run()
+ Write-Output "$networkChecks road network topology checks passed."
++$hubChecks = [CS2MCP.HubJointPreviewRequestTests]::Run()
++Write-Output "$hubChecks hub joint preview request checks passed."
+diff --git a/tests/hub-temp-ports-regressions.ps1 b/tests/hub-temp-ports-regressions.ps1
+new file mode 100644
+index 0000000..88ac5b8
+--- /dev/null
++++ b/tests/hub-temp-ports-regressions.ps1
+@@ -0,0 +1,195 @@
++param(
++    [Parameter(Mandatory)] [string] $BridgeDll,
++    [Parameter(Mandatory)] [string] $GamePath
++)
++
++$ErrorActionPreference = 'Stop'
++$managed = Join-Path $GamePath 'Cities2_Data/Managed'
++$entities = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Unity.Entities.dll'))
++$math = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Unity.Mathematics.dll'))
++$colossalMath = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Colossal.Mathematics.dll'))
++$game = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Game.dll'))
++$bridge = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $BridgeDll).Path)
++$entityType = $entities.GetType('Unity.Entities.Entity', $true)
++$edgeType = $game.GetType('Game.Net.Edge', $true)
++$carFlagsType = $game.GetType('Game.Net.CarLaneFlags', $true)
++$vectorType = $math.GetType('Unity.Mathematics.float3', $true)
++$quaternionType = $math.GetType('Unity.Mathematics.quaternion', $true)
++$curveType = $colossalMath.GetType('Colossal.Mathematics.Bezier4x3', $true)
++$pathNodeType = $game.GetType('Game.Pathfind.PathNode', $true)
++$dictionaryType = [System.Collections.Generic.Dictionary`2].MakeGenericType($entityType, $edgeType)
++$subject = $bridge.GetType('CS2MCP.HubTempPorts', $true)
++$flags = [Reflection.BindingFlags]'NonPublic, Static'
++$trace = $subject.GetMethod('TryTrace', $flags)
++$direction = $subject.GetMethod('LinkDirection', $flags)
++$endpointDirection = $subject.GetMethod('EndpointDirection', $flags)
++$compose = $subject.GetMethod('TryCompose', $flags)
++$laneTraversalType = $bridge.GetType('CS2MCP.HubTempPorts+LaneTraversal', $true)
++$laneTransferType = $bridge.GetType('CS2MCP.HubTempPorts+LaneTransfer', $true)
++$transferListType = [System.Collections.Generic.List`1].MakeGenericType($laneTransferType)
++$usable = $subject.GetMethod('UsableVehicleLane', $flags)
++$separated = $subject.GetMethod('PlanarSeparated', $flags)
++$pose = $subject.GetMethod('SamePose', $flags)
++$checks = 0
++
++function Assert-Equal($Expected, $Actual, [string] $Case) {
++    if ($Expected -ne $Actual) { throw "$Case expected $Expected, got $Actual" }
++    $script:checks++
++}
++
++function New-EntityRef([int] $Index, [int] $Version = 1) {
++    $entity = [Activator]::CreateInstance($entityType)
++    $entityType.GetField('Index').SetValue($entity, $Index)
++    $entityType.GetField('Version').SetValue($entity, $Version)
++    return $entity
++}
++
++function New-Edge($Start, $End) {
++    $value = [Activator]::CreateInstance($edgeType)
++    $edgeType.GetField('m_Start').SetValue($value, $Start)
++    $edgeType.GetField('m_End').SetValue($value, $End)
++    return $value
++}
++
++function Test-Chain([array] $Endpoints, $Start) {
++    $map = [Activator]::CreateInstance($dictionaryType)
++    for ($i = 0; $i -lt $Endpoints.Length; $i++) {
++        $map.Add((New-EntityRef (100 + $i)), (New-Edge $Endpoints[$i][0] $Endpoints[$i][1]))
++    }
++    $parameters = @($map, $Start, $null, $null)
++    return [pscustomobject]@{
++        Connected = $trace.Invoke($null, $parameters)
++        Route = $parameters[2]
++        Nodes = $parameters[3]
++    }
++}
++
++function New-Vector([single] $X, [single] $Y, [single] $Z) {
++    return [Activator]::CreateInstance($vectorType, @($X, $Y, $Z))
++}
++
++function New-Rotation([single] $X, [single] $Y, [single] $Z, [single] $W) {
++    return [Activator]::CreateInstance($quaternionType, @($X, $Y, $Z, $W))
++}
++
++function New-Curve($A, $B, $C, $D) {
++    return [Activator]::CreateInstance($curveType, @($A, $B, $C, $D))
++}
++
++function New-LaneTraversal($Lane, [bool] $Reverse = $false) {
++    $value = [Activator]::CreateInstance($laneTraversalType)
++    $laneTraversalType.GetField('Lane').SetValue($value, $Lane)
++    $laneTraversalType.GetField('Reverse').SetValue($value, $Reverse)
++    return $value
++}
++
++function New-LaneTransfer($From, $To, $FromEdge, $ToEdge, [int] $Via) {
++    $value = [Activator]::CreateInstance($laneTransferType)
++    $laneTransferType.GetField('From').SetValue($value, $From)
++    $laneTransferType.GetField('To').SetValue($value, $To)
++    $laneTransferType.GetField('FromEdge').SetValue($value, $FromEdge)
++    $laneTransferType.GetField('ToEdge').SetValue($value, $ToEdge)
++    $laneTransferType.GetField('Via').SetValue($value, (New-EntityRef $Via))
++    return $value
++}
++
++function Test-LaneComposition([object[]] $First, [object[]] $Second) {
++    $links = [Array]::CreateInstance($transferListType, 2)
++    $firstList = [Activator]::CreateInstance($transferListType)
++    $secondList = [Activator]::CreateInstance($transferListType)
++    foreach ($transfer in $First) { $firstList.Add($transfer) }
++    foreach ($transfer in $Second) { $secondList.Add($transfer) }
++    $links.SetValue($firstList, 0)
++    $links.SetValue($secondList, 1)
++    $parameters = @($links, $null)
++    return [pscustomobject]@{ Connected = $compose.Invoke($null, $parameters); Path = $parameters[1] }
++}
++
++function New-PathNode($Edge, [uint16] $Lane, [single] $Position) {
++    return [Activator]::CreateInstance($pathNodeType, @($Edge, $Lane, $Position))
++}
++
++$pinned = New-EntityRef 1550995
++$middle = New-EntityRef 1551001
++$port = New-EntityRef 1551002
++$unrelated = New-EntityRef 1551003
++$stale = New-EntityRef 1551001 2
++$nullEntity = New-EntityRef 0 0
++
++$continuous = Test-Chain @(@($middle, $port), @($middle, $pinned)) $pinned
++Assert-Equal $true $continuous.Connected 'versioned split chain in reversed source order'
++Assert-Equal 101 $continuous.Route[0].Index 'first edge starts at pinned node'
++Assert-Equal $port $continuous.Nodes[2] 'third native endpoint reaches port'
++Assert-Equal $false (Test-Chain @(@($pinned, $middle), @($stale, $port)) $pinned).Connected 'recycled middle index'
++Assert-Equal $false (Test-Chain @(@($pinned, $middle), @($middle, $port), @($middle, $unrelated)) $pinned).Connected 'fork is not an access chain'
++Assert-Equal $false (Test-Chain @(@($pinned, $middle), @($middle, $pinned)) $pinned).Connected 'parallel return edges'
++Assert-Equal $false (Test-Chain @(@($pinned, $nullEntity), @($middle, $port)) $pinned).Connected 'null native endpoint'
++Assert-Equal $false (Test-Chain @(@($pinned, $middle), @($port, $unrelated)) $pinned).Connected 'disconnected native endpoints'
++Assert-Equal $false (Test-Chain @() $pinned).Connected 'no access edges'
++Assert-Equal 1 ($direction.Invoke($null, @($pinned.Index, $port.Index, $pinned, $port))) 'directed native junction lane'
++Assert-Equal -1 ($direction.Invoke($null, @($port.Index, $pinned.Index, $pinned, $port))) 'reverse native junction lane'
++Assert-Equal 0 ($direction.Invoke($null, @($unrelated.Index, $port.Index, $pinned, $port))) 'unrelated junction lane'
++Assert-Equal 0 ($direction.Invoke($null, @($stale.Index, $middle.Index, $stale, $middle))) 'same packed lane index cannot identify two versions'
++Assert-Equal $true ($usable.Invoke($null, @([Enum]::Parse($carFlagsType, 'Twoway')))) 'unrestricted bidirectional vehicle lane'
++foreach ($excluded in @('Forbidden', 'Unsafe', 'PublicOnly')) {
++    Assert-Equal $false ($usable.Invoke($null, @([Enum]::Parse($carFlagsType, $excluded)))) "$excluded lane cannot substantiate hub access"
++}
++
++$lane1Start = New-PathNode $middle 1 0
++$lane1End = New-PathNode $middle 1 1
++$lane2End = New-PathNode $middle 2 1
++$lane1Interior = New-PathNode $middle 1 0.5
++$lane1Secondary = [Activator]::CreateInstance($pathNodeType, @($lane1End, $true))
++Assert-Equal 1 ($endpointDirection.Invoke($null, @($lane1End, $lane1Start, $lane1End, $false, $false))) 'exact native arrival token'
++Assert-Equal 0 ($endpointDirection.Invoke($null, @($lane2End, $lane1Start, $lane1End, $false, $true))) 'same road, different physical lane token'
++Assert-Equal 0 ($endpointDirection.Invoke($null, @($lane1Interior, $lane1Start, $lane1End, $false, $true))) 'same lane, nonmatching native curve position'
++Assert-Equal 0 ($endpointDirection.Invoke($null, @($lane1Secondary, $lane1Start, $lane1End, $false, $true))) 'same lane position, different native secondary-node bit'
++Assert-Equal 0 ($endpointDirection.Invoke($null, @($lane1End, $lane1Start, $lane1End, $true, $false))) 'wrong end of a one-way lane'
++Assert-Equal -1 ($endpointDirection.Invoke($null, @($lane1End, $lane1Start, $lane1End, $true, $true))) 'explicit two-way lane allows reverse traversal'
++
++$sourceTraversal = New-LaneTraversal (New-EntityRef 800)
++$throughLane1 = New-LaneTraversal (New-EntityRef 801)
++$throughLane2 = New-LaneTraversal (New-EntityRef 802)
++$staleLane1 = New-LaneTraversal (New-EntityRef 801 2)
++$reverseLane1 = New-LaneTraversal (New-EntityRef 801) $true
++$destTraversal = New-LaneTraversal (New-EntityRef 803)
++$firstLane1 = New-LaneTransfer $sourceTraversal $throughLane1 $pinned $middle 900
++$firstLane2 = New-LaneTransfer $sourceTraversal $throughLane2 $pinned $middle 901
++$lastLane1 = New-LaneTransfer $throughLane1 $destTraversal $middle $port 902
++$lastLane2 = New-LaneTransfer $throughLane2 $destTraversal $middle $port 903
++$lastStale = New-LaneTransfer $staleLane1 $destTraversal $middle $port 904
++$lastReverse = New-LaneTransfer $reverseLane1 $destTraversal $middle $port 905
++$lastOtherEdge = New-LaneTransfer $throughLane1 $destTraversal $unrelated $port 906
++Assert-Equal $true (Test-LaneComposition @($firstLane1) @($lastLane1)).Connected 'same precise directed lane across two junctions'
++Assert-Equal $false (Test-LaneComposition @($firstLane1) @($lastLane2)).Connected 'both junctions have a turn, but lane 1 cannot reach lane 2'
++Assert-Equal $false (Test-LaneComposition @($firstLane1) @($lastStale)).Connected 'recycled middle lane version'
++Assert-Equal $false (Test-LaneComposition @($firstLane1) @($lastReverse)).Connected 'same middle lane cannot reverse mid-edge'
++Assert-Equal $false (Test-LaneComposition @($firstLane1) @($lastOtherEdge)).Connected 'same middle lane claimed by unrelated edge'
++$alternatives = Test-LaneComposition @($firstLane2, $firstLane1) @($lastLane1)
++Assert-Equal $true $alternatives.Connected 'take a connected candidate instead of the first available turn'
++Assert-Equal 900 $alternatives.Path[0].Via.Index 'proof recovers actual connector on coherent route'
++
++$zero = New-Vector 0 0 0
++$identity = New-Rotation 0 0 0 1
++$negIdentity = New-Rotation 0 0 0 -1
++$turned = New-Rotation 0 1 0 0
++Assert-Equal $true ($pose.Invoke($null, @($zero, $identity, $zero, $negIdentity))) 'same quaternion pose with negative sign'
++Assert-Equal $false ($pose.Invoke($null, @((New-Vector 0 0.1 0), $identity, $zero, $identity))) 'same x-z different height'
++Assert-Equal $false ($pose.Invoke($null, @($zero, $identity, $zero, $turned))) 'same point opposite heading'
++Assert-Equal $false ($pose.Invoke($null, @($zero, (New-Rotation 0 0 0 10), $zero, $identity))) 'non-normalized quaternion is unknown'
++
++$track = New-Curve $zero (New-Vector 10 0 0) (New-Vector 20 0 0) (New-Vector 30 0 0)
++$clearRoad = New-Curve (New-Vector 0 0 6) (New-Vector 10 0 6) (New-Vector 20 0 6) (New-Vector 30 0 6)
++$nearRoad = New-Curve (New-Vector 0 0 2) (New-Vector 10 0 2) (New-Vector 20 0 2) (New-Vector 30 0 2)
++$crossing = New-Curve (New-Vector 15 5 -7) (New-Vector 15 5 -3) (New-Vector 15 5 3) (New-Vector 15 5 7)
++$invalid = New-Curve $zero (New-Vector ([single]::NaN) 0 0) (New-Vector 20 0 0) (New-Vector 30 0 0)
++$detour = New-Curve (New-Vector 10 0 8) (New-Vector 10 0 -1) (New-Vector 20 0 -1) (New-Vector 20 0 8)
++Assert-Equal $true ($separated.Invoke($null, @($track, $clearRoad, [single]3, 8))) 'native-width lane envelopes separated'
++Assert-Equal $false ($separated.Invoke($null, @($track, $nearRoad, [single]3, 8))) 'separate centerlines but overlapping lane widths'
++Assert-Equal $false ($separated.Invoke($null, @($track, $crossing, [single]3, 8))) 'planar crossing is unknown even with differing height'
++Assert-Equal $false ($separated.Invoke($null, @($track, $invalid, [single]3, 8))) 'nonfinite native curve is unknown'
++Assert-Equal $false ($separated.Invoke($null, @($track, $clearRoad, [single]::NaN, 8))) 'nonfinite lane width is unknown'
++Assert-Equal $false ($separated.Invoke($null, @($track, $detour, [single]1, 0))) 'overlapping unsplit control hulls remain unknown'
++Assert-Equal $true ($separated.Invoke($null, @($track, $detour, [single]1, 8))) 'subdivision proves disjoint physical envelopes'
++
++Write-Output "$checks hub temporary port identity, native topology, direction, and clearance checks passed."
+diff --git a/tests/hub-waterway-regressions.ps1 b/tests/hub-waterway-regressions.ps1
+new file mode 100644
+index 0000000..762058c
+--- /dev/null
++++ b/tests/hub-waterway-regressions.ps1
+@@ -0,0 +1,136 @@
++param(
++    [Parameter(Mandatory)] [string] $BridgeDll,
++    [Parameter(Mandatory)] [string] $GamePath
++)
++
++$ErrorActionPreference = 'Stop'
++$managed = Join-Path $GamePath 'Cities2_Data/Managed'
++$json = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Newtonsoft.Json.dll'))
++$math = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Unity.Mathematics.dll'))
++$colossalMath = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Colossal.Mathematics.dll'))
++$bridge = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $BridgeDll).Path)
++$rules = $bridge.GetType('CS2MCP.HubWaterway', $true)
++$lineType = $bridge.GetType('CS2MCP.HubWaterway+Line', $true)
++$refType = $bridge.GetType('CS2MCP.NetworkRef', $true)
++$endType = $bridge.GetType('CS2MCP.NetworkEnd', $true)
++$segmentType = $bridge.GetType('CS2MCP.NetworkSegment', $true)
++$float2 = $math.GetType('Unity.Mathematics.float2', $true)
++$triangle2 = $colossalMath.GetType('Colossal.Mathematics.Triangle2', $true)
++$static = [Reflection.BindingFlags]'NonPublic, Static'
++$instance = [Reflection.BindingFlags]'NonPublic, Instance'
++$script:checks = 0
++
++function Assert-Equal($Expected, $Actual, [string] $Case) {
++    if (-not [object]::Equals($Expected, $Actual)) { throw "$Case expected '$Expected', got '$Actual'" }
++    $script:checks++
++}
++
++function New-List($ItemType) {
++    $type = [System.Collections.Generic.List[object]].GetGenericTypeDefinition().MakeGenericType($ItemType)
++    return ,([Activator]::CreateInstance($type))
++}
++
++function New-Point([float]$X, [float]$Z) {
++    return [Activator]::CreateInstance($float2, @($X, $Z))
++}
++
++function New-Ref([int]$Index, [int]$Version) {
++    return [Activator]::CreateInstance($refType, @($Index, $Version))
++}
++
++function New-End([double]$X, [double]$Z, $Node = $null, [double]$Elevation = 0) {
++    $result = [Activator]::CreateInstance($endType)
++    $result.X = $X
++    $result.Z = $Z
++    $result.Node = $Node
++    $result.Elevation = $Elevation
++    return $result
++}
++
++function New-Segment([string]$Id, [string]$Prefab, $Start, $End) {
++    $result = [Activator]::CreateInstance($segmentType)
++    $result.Id = $Id
++    $result.Prefab = $Prefab
++    $result.Start = $Start
++    $result.End = $End
++    return $result
++}
++
++$shape = $rules.GetMethod('ShapeRefusal', $static)
++$tail = New-Ref 1550995 1
++$waterway = 'Medium Seaway'
++$route = New-List $segmentType
++$route.Add((New-Segment 'A' $waterway (New-End 0 0) (New-End 900 0)))
++$route.Add((New-Segment 'B' $waterway (New-End 900 0) (New-End 1200 0 $tail)))
++Assert-Equal $null ($shape.Invoke($null, @($route, $tail))) 'straight contiguous route to an exact versioned tail'
++Assert-Equal 'VERSIONED_MEDIUM_SEAWAY_TAIL_REQUIRED' ($shape.Invoke($null, @($route, (New-Ref 1550995 0)))) 'version required'
++foreach ($wrongPrefab in @('Narrow Boatway', 'Two-Lane Road', 'medium seaway')) {
++    $route[1].Prefab = $wrongPrefab
++    Assert-Equal 'EXACT_MEDIUM_SEAWAY_STRAIGHT_SEGMENTS_REQUIRED' ($shape.Invoke($null, @($route, $tail))) "reject $wrongPrefab"
++}
++$route[1].Prefab = $waterway
++$route[1].End.Node = New-Ref 1550995 2
++Assert-Equal 'MEDIUM_SEAWAY_ONLY_EXPLICIT_TAIL_ATTACHMENT_ALLOWED' ($shape.Invoke($null, @($route, $tail))) 'version mismatch'
++$route[1].End.Node = $tail
++$route[1].End.Elevation = 1.0
++Assert-Equal 'MEDIUM_SEAWAY_ONLY_EXPLICIT_TAIL_ATTACHMENT_ALLOWED' ($shape.Invoke($null, @($route, $tail))) 'elevation above native zero'
++$route[1].End.Elevation = 0.0
++$route[0].Start.Edge = New-Ref 13 1
++Assert-Equal 'MEDIUM_SEAWAY_ONLY_EXPLICIT_TAIL_ATTACHMENT_ALLOWED' ($shape.Invoke($null, @($route, $tail))) 'no automatic or explicit edge splitting'
++$route[0].Start.Edge = $null
++$route[1].Start.X = 899.0
++Assert-Equal 'MEDIUM_SEAWAY_CHAIN_NOT_CONTIGUOUS_OR_REPEATS_POINT' ($shape.Invoke($null, @($route, $tail))) 'nearly adjacent points do not join'
++$route[1].Start.X = 900.0
++$route[1].End.X = 0.0
++Assert-Equal 'MEDIUM_SEAWAY_CHAIN_NOT_CONTIGUOUS_OR_REPEATS_POINT' ($shape.Invoke($null, @($route, $tail))) 'loop repeats a point'
++$route[1].End.X = 1200.0
++$route[1].Controls = [double[][]]@(([double[]]@(901, 0)), ([double[]]@(1000, 0)))
++Assert-Equal 'EXACT_MEDIUM_SEAWAY_STRAIGHT_SEGMENTS_REQUIRED' ($shape.Invoke($null, @($route, $tail))) 'curves require their own continuous proof'
++
++$geometry = $rules.GetMethod('PrefabGeometryMatches', $static)
++Assert-Equal $true ($geometry.Invoke($null, [float[]]@(0, 1000, 0, 0, 210))) 'live contract from observed asset'
++Assert-Equal $false ($geometry.Invoke($null, [float[]]@(0, 1001, 0, 0, 210))) 'native maximum mismatch'
++Assert-Equal $false ($geometry.Invoke($null, [float[]]@(0, 1000, -1, 0, 210))) 'native range mismatch'
++$length = $rules.GetMethod('ValidSegmentLength', $static)
++Assert-Equal $true ($length.Invoke($null, @([double]1000, [float]0, [float]1000))) 'native maximum remains inclusive'
++Assert-Equal $false ($length.Invoke($null, @([double]1000.1, [float]0, [float]1000))) 'overlength segment cannot enter preview'
++Assert-Equal $false ($length.Invoke($null, @([double]0, [float]0, [float]1000))) 'zero-length segment cannot enter preview'
++
++$covered = $rules.GetMethod('Covered', $static)
++$lineCtor = $lineType.GetConstructor($instance, $null, @($float2, $float2), $null)
++$triangles = New-List $triangle2
++
++function Add-Rect($List, [float] $Left, [float] $Right) {
++    $a = New-Point $Left 0
++    $b = New-Point $Right 0
++    $c = New-Point $Right 5
++    $d = New-Point $Left 5
++    $List.Add([Activator]::CreateInstance($triangle2, @($a, $b, $c)))
++    $List.Add([Activator]::CreateInstance($triangle2, @($d, $c, $a)))
++}
++
++Add-Rect $triangles 0 10
++Add-Rect $triangles 10 20
++$line = $lineCtor.Invoke(@((New-Point 1 2), (New-Point 19 2)))
++Assert-Equal $true ($covered.Invoke($null, @($line, $triangles))) 'centreline covered across triangulated owned seams in both windings'
++$triangles = New-List $triangle2
++Add-Rect $triangles 0 9
++Add-Rect $triangles 10 20
++Assert-Equal $false ($covered.Invoke($null, @($line, $triangles))) 'both endpoints owned with an unowned interior gap'
++$triangles = New-List $triangle2
++$triangles.Add([Activator]::CreateInstance($triangle2, @((New-Point 0 0), (New-Point 20 0), (New-Point 20 10))))
++$line = $lineCtor.Invoke(@((New-Point 1 9), (New-Point 19 9)))
++Assert-Equal $false ($covered.Invoke($null, @($line, $triangles))) 'tile bounding box does not establish triangle ownership'
++
++$bounds = $rules.GetMethod('IntersectsBounds', $static)
++$line = $lineCtor.Invoke(@((New-Point 1 2), (New-Point 19 2)))
++Assert-Equal $true ($bounds.Invoke($null, @($line, (New-Point 8 1), (New-Point 9 3)))) 'candidate crossing of course centreline'
++Assert-Equal $false ($bounds.Invoke($null, @($line, (New-Point 8 3), (New-Point 9 4)))) 'nearby network bounds miss course centreline'
++
++$depth = $rules.GetMethod('MinimumDepthInCell', $static)
++Assert-Equal 12.0 ($depth.Invoke($null, [double[]]@(12, 12, 12, 12, 0, 0, 1, 1))) 'flat wet cell'
++Assert-Equal 0.0 ($depth.Invoke($null, [double[]]@(1, -1, -1, 1, 0, 0, 1, 1))) 'positive entry and exit conceal dry interior'
++Assert-Equal 0.0 ($depth.Invoke($null, [double[]]@(1, -1, -1, 1, 1, 1, 0, 0))) 'reverse direction still finds interior minimum'
++Assert-Equal ([double]-2) ($depth.Invoke($null, [double[]]@(-2, 4, 4, 5, 0, 0, 1, 1))) 'dry endpoint'
++
++"Hub waterway offline regressions passed ($script:checks assertions)."

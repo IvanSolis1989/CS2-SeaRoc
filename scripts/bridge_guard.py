@@ -57,6 +57,7 @@ TERRAFORM_CANDIDATE_PATH = "/build/terraform"
 LOCAL_TRAFFIC_REPLACE = "/build/road/replace"
 LOCAL_TRAFFIC_PREVIEW = "/build/preview/road/replace"
 ROAD_UTILITY_EVIDENCE = "/city/road-utility-evidence"
+HUB_JOINT_PREVIEW = "/build/preview/hub-joint"
 
 # Read-only GET routes from the CS2MCP bridge route table (RequestHandlers.cs).
 READ_ONLY_GET_PATHS = frozenset({
@@ -140,6 +141,7 @@ READ_ONLY_GET_PATHS = frozenset({
 # preview (/build/grid, /build/district/reshape ...) would build for real behind such a prefix.
 # Zoning previews are not zoning, so _zones() only looks at the build routes themselves.
 # Transit previews keep the /build/preview/ prefix: an older bridge answers 404 instead of building.
+# HUB_JOINT_PREVIEW is reserved for the separate preview-only runner below.
 PREVIEW_POST_PATHS = frozenset({
     "/build/preview/building-upgrade",
     "/build/preview/demolish",
@@ -560,6 +562,19 @@ def _local_traffic_check(route: str, target: str, scope: dict[str, Any], body: A
     raise BridgeLockError("BRIDGE_LOCAL_TRAFFIC_SCOPE", "POST is outside this local traffic work-order's exact scope")
 
 
+def _hub_joint_check(lock: dict[str, Any], identity: Mapping[str, Any] | None, body: Any) -> None:
+    if work_order_lock.LOCAL_TRAFFIC_FIX in lock:
+        raise BridgeLockError("BRIDGE_LOCAL_TRAFFIC_SCOPE", "hub preview cannot use a local traffic work-order lock")
+    if lock["synthetic"]:
+        raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "hub preview requires a formal work-order lock with synthetic=false")
+    fields = {"save_id", "run_id", "wo_id", "synthetic", "revision"}
+    if (not isinstance(identity, Mapping) or identity.keys() != fields
+            or any(type(identity[key]) is not type(lock[key]) or identity[key] != lock[key] for key in fields)):
+        raise BridgeLockError("BRIDGE_HUB_JOINT_IDENTITY", "hub preview identity must exactly match the active work-order lock")
+    if not isinstance(body, dict):
+        raise BridgeRequestError("BRIDGE_BODY_INVALID", "hub preview requires a JSON object body")
+
+
 def authorize_request(
     method: Any,
     path: Any,
@@ -574,17 +589,30 @@ def authorize_request(
     body: Any = None,
     rollback: bool = False,
     local_traffic_execution: bool = False,
+    hub_joint_preview: bool = False,
+    hub_joint_identity: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Validate and authorize a bridge request without performing network I/O.
 
     ``rollback=True`` is only for scripts/rollback_slots.py; the CLI does not offer it.
     ``local_traffic_execution=True`` is only for the dedicated local traffic runner;
     the CLI does not offer it.
+    ``hub_joint_preview=True`` is only for scripts/hub_joint_preview.py and
+    requires the runner's matching work-order identity.
     """
     endpoint = parse_bridge_url(bridge_url, environ=environ)
     if not isinstance(method, str) or method not in ("GET", "POST"):
         raise BridgeMethodError("BRIDGE_METHOD_DENIED", f"method must be GET or POST, got {method!r}")
     route = _validate_request_target(path)
+    if route == HUB_JOINT_PREVIEW:
+        if method != "POST":
+            raise BridgeMethodError("BRIDGE_METHOD_DENIED", "hub preview requires POST")
+        if path != HUB_JOINT_PREVIEW:
+            raise BridgePathError("BRIDGE_PATH_DENIED", "hub preview does not accept a query string")
+        if hub_joint_preview is not True:
+            raise BridgePathError("BRIDGE_HUB_JOINT_RUNNER_REQUIRED", "use the dedicated hub preview runner")
+    elif hub_joint_preview is not False or hub_joint_identity is not None:
+        raise BridgePathError("BRIDGE_PATH_DENIED", "hub preview authorization is only for the exact hub preview route")
     if route == ROAD_UTILITY_EVIDENCE:
         if method != "GET":
             raise BridgeMethodError("BRIDGE_METHOD_DENIED", "road utility evidence requires GET")
@@ -630,9 +658,11 @@ def authorize_request(
                 "BRIDGE_ROLE_DENIED",
                 f"POST to bridge is allowed only to {WRITER_ROLE} under work-order lock",
             )
-        if route not in MUTATING_POST_PATHS and not terraform_candidate:
+        if route not in MUTATING_POST_PATHS and route != HUB_JOINT_PREVIEW and not terraform_candidate:
             raise BridgePathError("BRIDGE_PATH_DENIED", f"path {route!r} is not in the known mutating POST whitelist")
         lock_summary = validate_work_order_lock(lock_token, lock_path=lock_path)
+        if route == HUB_JOINT_PREVIEW:
+            _hub_joint_check(lock_summary, hub_joint_identity, body)
         scope = lock_summary.get(work_order_lock.LOCAL_TRAFFIC_FIX)
         if scope is not None:
             if is_traffic_replacement and local_traffic_execution is not True:
@@ -736,6 +766,8 @@ def guarded_request(
     return_http_error: bool = False,
     rollback: bool = False,
     local_traffic_execution: bool = False,
+    hub_joint_preview: bool = False,
+    hub_joint_identity: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Authorize and optionally execute a bridge request via the given transport.
 
@@ -759,7 +791,12 @@ def guarded_request(
         body=body,
         rollback=rollback,
         local_traffic_execution=local_traffic_execution,
+        hub_joint_preview=hub_joint_preview,
+        hub_joint_identity=hub_joint_identity,
     )
+    if (transport is None and auth["route"] == HUB_JOINT_PREVIEW
+            and Path(auth["lock"]["lock_path"]).resolve() != DEFAULT_LOCK_PATH.resolve()):
+        raise BridgeLockError("BRIDGE_LOCK_INVALID", "hub preview against the game requires the repository work-order lock")
     if transport is None and auth["route"] in ("/game/save", "/game/load") and auth["lock"]["synthetic"]:
         raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "a synthetic work order must not save or load the real game")
     local_traffic_scope = (auth["lock"] or {}).get(work_order_lock.LOCAL_TRAFFIC_FIX)
@@ -902,6 +939,7 @@ __all__ = [
     "DEFAULT_BRIDGE_URL",
     "DEFAULT_LOCK_PATH",
     "EXPECTED_PORT",
+    "HUB_JOINT_PREVIEW",
     "MUTATING_POST_PATHS",
     "PREVIEW_POST_PATHS",
     "READ_ONLY_GET_PATHS",

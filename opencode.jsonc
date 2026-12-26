@@ -309,6 +309,36 @@
     },
     {
       "action": "shell",
+      "resource": "*python*/hub_joint_preview.py* joint*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\hub_joint_preview.py* joint*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* hub_joint_preview.py* joint*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/hub_joint_preview.py* probe*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\hub_joint_preview.py* probe*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* hub_joint_preview.py* probe*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
       "resource": "*python*/build_campaign.py* run*",
       "effect": "deny"
     },
@@ -760,6 +790,36 @@
         {
           "action": "shell",
           "resource": "*python* local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* probe*",
           "effect": "deny"
         },
         {
@@ -1219,6 +1279,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/build_campaign.py* run*",
           "effect": "deny"
         },
@@ -1673,6 +1763,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/build_campaign.py* run*",
           "effect": "deny"
         },
@@ -2123,6 +2243,36 @@
         {
           "action": "shell",
           "resource": "*python* local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* probe*",
           "effect": "deny"
         },
         {
@@ -2582,6 +2732,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/build_campaign.py* run*",
           "effect": "deny"
         },
@@ -3033,6 +3213,36 @@
         {
           "action": "shell",
           "resource": "*python* local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* probe*",
           "effect": "deny"
         },
         {
@@ -3492,6 +3702,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/build_campaign.py* run*",
           "effect": "deny"
         },
@@ -3943,6 +4183,36 @@
         {
           "action": "shell",
           "resource": "*python* local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* probe*",
           "effect": "deny"
         },
         {
@@ -4402,6 +4672,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/build_campaign.py* run*",
           "effect": "deny"
         },
@@ -4853,6 +5153,36 @@
         {
           "action": "shell",
           "resource": "*python* local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* probe*",
           "effect": "deny"
         },
         {
@@ -5312,6 +5642,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/build_campaign.py* run*",
           "effect": "deny"
         },
@@ -5763,6 +6123,36 @@
         {
           "action": "shell",
           "resource": "*python* local_traffic_run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* joint*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\hub_joint_preview.py* probe*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* hub_joint_preview.py* probe*",
           "effect": "deny"
         },
         {

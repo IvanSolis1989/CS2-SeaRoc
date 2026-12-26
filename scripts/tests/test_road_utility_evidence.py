@@ -45,7 +45,7 @@ def _connected_network(name):
 def native_readback(observation, *, connected=False):
     """Synthetic payload in the locked candidate schema, bound to the provided observable road."""
     scene, road = observation["scene_before"], observation["observed_road"]
-    impact_bridge = observation["bridge_version"] == road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSION
+    impact_bridge = observation["bridge_version"] in road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSIONS
     attachments = {}
     for kind, reason in (("roadPhysicalTaps", "PHYSICAL_TAP_BUFFER_ABSENT"), ("roadBuildings", "ROAD_BUILDING_BUFFER_ABSENT")):
         attachments[kind] = ({"complete": True, "reason": None, "count": 0, "items": []} if impact_bridge
@@ -159,9 +159,11 @@ class RoadUtilityObservationTests(unittest.TestCase):
     def test_cli_accepts_candidate_schema_only_when_native_and_site_versions_match(self):
         earlier = road_utility_evidence.BRIDGE_VERSION
         candidate = road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSION
-        future = "0.9.0-searoc.11"
+        joint = road_utility_evidence.HUB_JOINT_BRIDGE_VERSION
+        unsupported = "0.9.0-searoc.11"
         cases = ((candidate, candidate, 0), (candidate, earlier, 1),
-                 (earlier, candidate, 1), (future, future, 1), (candidate, [], 1))
+                 (earlier, candidate, 1), (joint, joint, 0), (joint, candidate, 1), (candidate, joint, 1),
+                 (unsupported, unsupported, 1), (candidate, [], 1))
         for site_version, raw_version, expected in cases:
             with self.subTest(site_version=site_version, raw_version=raw_version):
                 site = _site()

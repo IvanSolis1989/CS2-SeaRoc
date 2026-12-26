@@ -38,6 +38,7 @@ LIVE = {
     "local_traffic_finalize.py": None,
     "local_traffic_observe.py": None,
     "local_traffic_run.py": None,
+    "hub_joint_preview.py": {"probe", "joint"},
     "build_campaign.py": {"run"},
     "rollback_slots.py": {"save", "restore", "wait", "rebind", "resolve"},
     "bridge_guard.py": {"--execute"},
@@ -46,7 +47,7 @@ LIVE = {
     "city_query.py": {"--live"},
 }
 # 这些入口用 argparse 的位置子命令，参数值同名时不能当子命令。
-POSITIONAL_COMMANDS = {"plan_executor.py", "build_campaign.py", "rollback_slots.py", "junction_review.py"}
+POSITIONAL_COMMANDS = {"plan_executor.py", "build_campaign.py", "rollback_slots.py", "junction_review.py", "hub_joint_preview.py"}
 # 脚本名前面只有这些词，才算真的在运行它；grep、ruff、python -m unittest 后面跟着脚本名的不算。
 LAUNCHER = re.compile(r"\w+=.*|\$[\w:.]+(=.*)?|=|&|!|nice|timeout|time|env|uv|run|nohup|exec|if|then|while|do|else|start|/[A-Za-z]+|"
                       r"py(\.exe)?|(.*[/\\])?(python[\d.]*|bash|sh|zsh|pwsh|powershell|cmd)(\.exe)?|-(?!m$)\S+|\d+[smh]?|")

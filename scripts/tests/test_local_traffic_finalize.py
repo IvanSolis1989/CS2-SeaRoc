@@ -142,8 +142,8 @@ class FinalizeTests(RunFixture):
         result = self.finish(self.post_path, utility_observation_path=path)
         self.assertEqual(result["code"], "LOCAL_TRAFFIC_DONE", result)
 
-    def test_candidate_attachment_postcheck_requires_independent_proof_and_exact_correspondence(self):
-        before = self.use_native_utility(bridge_version=closing.road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSION)
+    def test_joint_bridge_attachment_postcheck_requires_independent_proof_and_exact_correspondence(self):
+        before = self.use_native_utility(bridge_version=closing.road_utility_evidence.HUB_JOINT_BRIDGE_VERSION)
         building, tap, other_tap = entity(901), entity(902), entity(903)
         rebuilt, other_rebuilt = {**tap, "version": 2}, entity(904)
         before["road_utility_observation"]["attachments"].update(attachment_buffers(building, (tap, other_tap)))
@@ -185,6 +185,11 @@ class FinalizeTests(RunFixture):
         incomplete = deepcopy(observation)
         incomplete["road_utility_observation"]["attachments"]["roadPhysicalTaps"]["complete"] = False
         evidence_fixture.write(path, incomplete)
+        self.reject_unchanged("UTILITY_POSTCHECK_READBACK_INVALID", transport=never_call, utility_observation_path=path)
+
+        old_version = deepcopy(observation)
+        old_version["road_utility_observation"]["bridgeVersion"] = closing.road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSION
+        evidence_fixture.write(path, old_version)
         self.reject_unchanged("UTILITY_POSTCHECK_READBACK_INVALID", transport=never_call, utility_observation_path=path)
 
         missing = deepcopy(observation)

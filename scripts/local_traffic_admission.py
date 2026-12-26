@@ -26,6 +26,7 @@ NATIVE_UTILITY_GAME_RELEASE = "1.7.0f1"
 NATIVE_UTILITY_BRIDGE_VERSION = road_utility_evidence.BRIDGE_VERSION
 NATIVE_UTILITY_BRIDGE_VERSIONS = road_utility_evidence.NATIVE_BRIDGE_VERSIONS
 PREVIEW_IMPACT_BRIDGE_VERSION = road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSION
+PREVIEW_IMPACT_BRIDGE_VERSIONS = road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSIONS
 IDENTITY_KEYS = ("save_id", "run_id", "synthetic", "revision")
 STOP_LINES = ("deadlocks", "no_water", "no_power", "sewage_backup")
 NETWORKS = ("electricity", "water", "sewage")
@@ -394,7 +395,7 @@ def validate_preview(value: Any, target: dict, *, native_road: dict | None = Non
     no_creation = (outcome.get("created") == [] and _zero(outcome.get("createdCount"))
                    and outcome.get("createdTruncated") is False)
     modified = outcome.get("modified")
-    impact_required = bridge_version == PREVIEW_IMPACT_BRIDGE_VERSION
+    impact_required = bridge_version in PREVIEW_IMPACT_BRIDGE_VERSIONS
     if impact_required:
         _require(no_creation, code, "原位换型不得预报新增对象，新增清单须完整")
         _require(native_road is not None, code, "修改明细须有同一暂停帧的原生道路证据")
@@ -646,7 +647,7 @@ def _validated(order: Any, tia_receipt: Any, evidence: Any, *, after: bool, prev
         if preview_only:
             return scope, approval
     attachments = (utility_attachment_refs(evidence["observation"]["road_utility_observation"])
-                   if versions["bridge_version"] == PREVIEW_IMPACT_BRIDGE_VERSION else None)
+                   if versions["bridge_version"] in PREVIEW_IMPACT_BRIDGE_VERSIONS else None)
     _continuity(evidence.get("continuity"), target, session, edits, attachments=attachments)
     return scope, approval
 

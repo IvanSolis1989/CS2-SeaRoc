@@ -113,7 +113,7 @@ def _template(scope: dict, pre_evidence: dict) -> dict:
                "proof": {"connections": pre_evidence["continuity"][name]["proof"]["connections"], "detail": ""}}
         for name in admission.NETWORKS
     }}
-    if pre_evidence["bridge_version"] == road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSION:
+    if pre_evidence["bridge_version"] in road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSIONS:
         for name, check in template["checks"].items():
             check["proof"]["attachments"] = [
                 {"kind": row["kind"], "entity": row["entity"], "current_entity": dict(row["entity"]),
@@ -256,7 +256,7 @@ def _validate(inputs: tuple[dict, ...], *, synthetic_ok: bool) -> tuple[dict, di
             admission._require(len(inputs) == 6, "UTILITY_POSTCHECK_READBACK_REQUIRED",
                                "须提交采数专员用 --road-utilities --after 保存的原始观测 JSON")
             native = _prove_bridge(inputs[5], _utility_input(accepted, result, evidence), result)
-            if accepted["bridge_version"] == road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSION:
+            if accepted["bridge_version"] in road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSIONS:
                 _prove_attachments(inputs[4], evidence, native)
         else:
             admission._require(len(inputs) == 5, "UTILITY_POSTCHECK_READBACK_INVALID",

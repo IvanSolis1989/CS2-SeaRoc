@@ -65,7 +65,7 @@ def native_preview_body(observation: dict) -> dict:
                       "capacitySource": ("Game.Prefabs.WaterPipeConnectionData" if is_target else "Game.Net.WaterPipeConnection")},
         }
     body = {**preview_body(), "roadUtilityStructure": structure}
-    if observation["bridge_version"] == local.PREVIEW_IMPACT_BRIDGE_VERSION:
+    if observation["bridge_version"] in local.PREVIEW_IMPACT_BRIDGE_VERSIONS:
         temporary_road, original_road = structure["target"]["road"], structure["originalRoad"]
 
         def lane(owner):
@@ -166,8 +166,8 @@ class LocalTrafficAdmissionTests(unittest.TestCase):
         evidence["preview"]["body"] = native_preview_body(obs)
         return evidence
 
-    def candidate_evidence_with_attachments(self) -> dict:
-        evidence = self.native_evidence(bridge_version=local.PREVIEW_IMPACT_BRIDGE_VERSION)
+    def candidate_evidence_with_attachments(self, *, bridge_version=local.PREVIEW_IMPACT_BRIDGE_VERSION) -> dict:
+        evidence = self.native_evidence(bridge_version=bridge_version)
         inventory = evidence["observation"]["road_utility_observation"]["attachments"]
         groups = {
             "roadBuildings": [{"entity": entity(index), "bound": True} for index in (90, 91)],
@@ -251,6 +251,28 @@ class LocalTrafficAdmissionTests(unittest.TestCase):
                 with self.assertRaisesRegex(local.Denied, detail) as error:
                     local.admit(self.order, self.tia, invalid)
                 self.assertEqual(error.exception.code, "LOCAL_CONTINUITY_UNVERIFIED")
+
+    def test_joint_bridge_admission_requires_native_impact_and_each_attachment(self):
+        version = local.road_utility_evidence.HUB_JOINT_BRIDGE_VERSION
+        evidence = self.candidate_evidence_with_attachments(bridge_version=version)
+        receipt = local.admit(self.order, self.tia, evidence)
+        self.assertEqual(receipt["admission"], "ALLOW")
+        self.assertEqual(receipt["bridge_version"], version)
+        self.assertEqual(local.verify_receipt(receipt, self.order, self.tia, evidence), receipt)
+
+        missing = deepcopy(evidence)
+        missing["continuity"]["water"]["proof"]["attachments"].pop()
+        with self.assertRaises(local.Denied) as error:
+            local.admit(self.order, self.tia, missing)
+        self.assertEqual(error.exception.code, "LOCAL_CONTINUITY_UNVERIFIED")
+
+        missing = deepcopy(evidence)
+        outcome = missing["preview"]["body"]["result"]
+        outcome.pop("roadReplaceImpact")
+        outcome["modified"] = 1
+        with self.assertRaises(local.Denied) as error:
+            local.admit(self.order, self.tia, missing)
+        self.assertEqual(error.exception.code, "LOCAL_PREVIEW_INVALID")
 
     def test_candidate_missing_or_inconsistent_attachment_inventory_blocks_formal_admission(self):
         evidence = self.candidate_evidence_with_attachments()
