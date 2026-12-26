@@ -86,7 +86,7 @@ def check_lines(plan: dict[str, Any], pieces: list[Any], sites: dict[str, Any], 
     """
     import city_plan as cp
     facilities = {f["id"]: f for f in plan.get("facilities") or []}
-    lines = [line for line in plan.get("transit") or [] if line["type"] == NAME]
+    lines = [line for line in plan.get("transit") or [] if line["type"] == NAME and line.get("existing") is None]
     stops = [f for f in facilities.values() if f["place"] == "stop" and f["service"] == NAME]
     if not lines and not stops:
         return
@@ -162,7 +162,7 @@ def check_lines(plan: dict[str, Any], pieces: list[Any], sites: dict[str, Any], 
 
 
 def _items(plan: dict[str, Any]) -> list[dict[str, Any]]:
-    return [u for u in plan.get("upgrades") or [] if NAME in u["upgrades"]]
+    return [u for u in plan.get("upgrades") or [] if NAME in u["upgrades"] and not u.get("remove")]
 
 
 class _Rails:

@@ -155,6 +155,8 @@ class PlanPartsTests(unittest.TestCase):
         for body in ({"set": {"links": [{**first, "prefab": "Medium Road"}]}}, {"remove": {"links": ["L1"]}},
                      {"set": {"links": [{**first, "id": "L8", "from": "N3"}]}}):
             self.assertIn("第 1 期", self.refused(road_network=self.part(**body)))
+        noted = {"set": {"links": [{**first, "changed_to": ["Medium Road"]}]}}  # 登记现场换过的路型不算改
+        self.assertEqual(self.refused(road_network=self.part(**noted)), "")
         later = {"set": {"links": [{**self.plan["links"][1], "prefab": "Medium Road"}]}}
         self.assertEqual(self.refused(road_network=self.part(**later)), "")
         for phase in (1.0, True, "1"):

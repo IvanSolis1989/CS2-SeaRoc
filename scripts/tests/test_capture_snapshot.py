@@ -332,6 +332,15 @@ class CaptureSnapshotTests(unittest.TestCase):
             self.assertEqual(receipt["status"], "CAPTURED_INCOMPLETE")
             self.assertIn("被改动", receipt["problems"][0])
 
+    def test_zoning_cells_are_captured_only_when_asked(self):
+        bridge = FakeBridge(buildings=50, roads=40, stops=10)
+        block = {"zones": ["Office Low"], "cells": [[4, 4, 0, False]]}
+        fetch = lambda path, params: block if path == "/city/zoning/cells" else bridge.fetch(path, params)  # noqa: E731
+        for asked, got in ((False, None), (True, block)):
+            snapshot, _ = cap.capture(save_id="s", run_id="r", revision="1", fetch=fetch, zoning_cells=asked)
+            self.assertEqual(snapshot.get("zoning_cells"), got)
+            self.assertNotIn("zoning_cells", " ".join(schema._check_source(snapshot)[0]))  # 带上这一块不能把体检拦了
+
     def test_city_facts_are_optional(self):
         old, receipt = run(FakeBridge(20, 20, 5))
         self.assertFalse(receipt["city_facts"])

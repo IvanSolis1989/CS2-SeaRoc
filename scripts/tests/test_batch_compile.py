@@ -14,11 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build_campaign  # noqa: E402
 import city_plan  # noqa: E402
 import plan_executor as pe  # noqa: E402
+import plan_rework  # noqa: E402
 import work_order_lock  # noqa: E402
 import zone_release  # noqa: E402
 from test_build_campaign import CampaignCase  # noqa: E402
-from test_city_plan import sample  # noqa: E402
+from test_city_plan import _old_road, rework_plan, sample  # noqa: E402
 from test_plan_executor import ExecutorCase  # noqa: E402
+from test_rework import ReworkCase, SCHOOL, crossing, placed, removal, ring, with_prefabs  # noqa: E402
 
 
 def zone(name: str, phase: int, x: float = 0, kind: str = "Commercial Low", density: str = "low") -> dict:
@@ -344,8 +346,39 @@ class ListTests(BatchCase):
         self.city.nets[1]["prefab"] = "Medium Road"  # 治堵时换过路型
         row = self.rows(1)[1]
         [hit] = [p for p in row["problems"] if p["code"] == "ROAD_TYPE_CHANGED"]
-        self.assertEqual((row["ready"], hit["ids"], hit["who"]), ("不能开工", ["L2#1"], "road-network-agent"))
+        self.assertEqual((row["ready"], hit["ids"], hit["who"]), ("不能开工", ["L2"], "road-network-agent"))
         self.assertIn("Medium Road", hit["what"])
+
+    def test_partial_unregistered_different_type_still_shows_in_the_list(self):
+        plan = self.plan(1)
+        self.write_plan(plan, (1,))
+        self.lay("L1")
+        shot = self.city.snapshot(self.revision)
+        step = next(s for s in pe._plan_steps(plan, 1) if s["op_id"] == "L2#1")
+        a, b = pe._path(step)[::2]
+        end = tuple(start + 0.8 * (finish - start) for start, finish in zip(a, b))
+        graph = shot["road_graph"]
+        graph["roads"].append(_old_road(200, "Medium Road", a, end, (200, 201)))
+        graph["roadsMatched"] += 1
+
+        batch = pe.compile_orders(self.plan_path, None, [1], shot)
+        [row] = pe.rows(batch)
+        [hit] = [p for p in row["problems"] if p["code"] == "ROAD_TYPE_CHANGED"]
+        self.assertEqual((row["ready"], hit["ids"]), ("不能开工", ["L2#1"]))
+        self.assertIn("过半线位", hit["what"])
+
+    def test_declared_road_type_is_accepted_by_both_compiler_and_list(self):
+        plan = self.plan(1)
+        plan["links"][1]["changed_to"] = ["Medium Road"]
+        plan["prefabs"]["Medium Road"] = {"name": "Medium Road", "network": {"width": 24, "maxSlope": 0.2}}
+        self.write_plan(plan, (1,))
+        self.lay("L1", "L2")
+        self.city.nets[1]["prefab"] = "Medium Road"
+
+        batch = self.batch(1)
+        [row] = pe.rows(batch)
+        self.assertEqual(batch.done, [1])
+        self.assertFalse(any(p["code"] == "ROAD_TYPE_CHANGED" for p in row["problems"]), row)
 
     def test_same_code_keeps_each_location_and_suppresses_the_duplicate_warning(self):
         plan = self.hall(self.plan(2), 2)
@@ -371,7 +404,39 @@ class ListTests(BatchCase):
             self.assertIn(f"{problem['ids'][0]} 的正面", problem["what"])
 
 
+class ReplacementListTests(ReworkCase):
+    def test_a_later_removal_lists_its_unbuilt_replacement(self):
+        self.city.buildings.pop()
+        plan = self.plan(
+            removals=[removal("building", SCHOOL, (-500, 300), service="education", phase=2)],
+            facilities=[{"id": "F1", "phase": 1, "service": "education", "place": "free",
+                         "prefab": SCHOOL, "x": -500, "z": 100, "rotation": 0}])
+        self.write_plan(plan, (1, 2))
+        pending = self.city.snapshot(self.revision)
+
+        batch = pe.compile_orders(self.plan_path, None, [1, 2], pending)
+        self.assertEqual(batch.done, [1, 2])
+        first, later = pe.rows(batch)
+        code = "REMOVAL_WAITS_REPLACEMENT"
+        self.assertFalse(any(problem["code"] == code for problem in first["problems"]))
+        [wait] = [problem for problem in later["problems"] if problem["code"] == code]
+        self.assertEqual(wait["ids"], ["RM1", "F1"])
+        self.assertIn("F1 建成并重采后才轮到拆", wait["what"])
+        self.assertIn("第 1 期的替代设施并重采", wait["do"])
+        self.assertEqual(later["ready"], "能开工，有步骤做不成")
+
+        with self.assertRaises(pe.Halt) as halted:
+            pe.compile_order(self.plan_path, None, 2, pending)
+        self.assertIn("REMOVAL_LAST_ONE", {error["code"] for error in halted.exception.reason})
+        self.city.buildings.append(placed(2, SCHOOL, -500, 100))
+        built = pe.compile_orders(self.plan_path, None, [2], self.city.snapshot(self.revision + 1))
+        self.assertEqual(built.done, [2])
+        self.assertFalse(any(problem["code"] == code for problem in pe.rows(built)[0]["problems"]))
+
+
 class ReleaseCompileTests(BatchCase):
+    """按清单放地重编过期的工单：有错的期扣下，不连累同一批的其他期。"""
+
     def test_a_later_facility_error_does_not_hold_back_an_earlier_release_phase(self):
         plan = self.hall(self.plan(3, zones=[zone("Z2", 2), zone("Z3", 3, 200)]), 3)
         self.write_plan(plan, (1, 2, 3))
@@ -409,6 +474,32 @@ class ReleaseCompileTests(BatchCase):
                     self.assertEqual(self.written(), phases[:-1])
                     for name in self.files():
                         (self.dir / "work-orders" / name).unlink()
+
+    def test_a_later_roundabout_error_attributed_to_an_earlier_phase_does_not_block_it(self):
+        shot = crossing()
+        shot["revision"], shot["run_id"] = self.revision, "snap-1"
+        roads = shot["road_graph"]["roads"]
+        roads.append(_old_road(60, "Small Road", (300, 0), (300, 200), (21, 70)))
+        shot["road_graph"]["roadsMatched"] = len(roads)
+        legs = plan_rework.suggest_legs(shot, (0, 0), 40, city_plan)
+        plan = with_prefabs(rework_plan(
+            nodes=[{"id": "A", "x": 300, "z": 0}, {"id": "B", "x": 300, "z": 200}],
+            links=[{"id": "K1", "phase": 1, "net": "road", "prefab": "Small Road", "from": "A", "to": "B"}],
+            roundabouts=[ring(phase=3, legs=legs)],
+            phases=self.plan(4)["phases"]))
+        self.write_plan(plan, (1, 2, 3, 4))
+
+        for later, expected in ((3, "PLAN_INVALID"), (4, "EARLIER_PHASE_INCOMPLETE")):
+            with self.subTest(later=later):
+                phases = [1, 2, later]
+                batch = pe.compile_orders(self.plan_path, None, phases, shot)
+                self.assertEqual([(e["code"], e["phase"], e["ids"]) for e in batch.invalid.reason],
+                                 [("PHASE_NOT_CONNECTED", 1, ["K1"])])
+                failed = zone_release.compile_phases(self.plan_path, None, phases, shot)
+                self.assertEqual({no: code for no, (code, _) in failed.items()}, {later: expected})
+                self.assertEqual(self.written(), [1, 2])
+                for order in (self.dir / "work-orders").glob("*.json"):
+                    order.unlink()
 
 
 class RefreshTests(BatchCase):

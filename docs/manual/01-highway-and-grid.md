@@ -162,8 +162,17 @@
 - 拆除线位上铺新路，或道路、建筑要靠本期新路接通时，把新路写进 `with`（`links` 或 `grids` 编号），只做一半不放开模拟。新路与旧路同名同线位时，要上下错开才分得清：每节至少一端比旧路高或低 8 m 以上；高架在原位重建须换一种预制件。新路压着旧路、须先拆时，提案写明：新路预演不过，旧路已经拆了。
 - 一期只改一处快速路或主干路；同一段只改一次。拆除、换成快速路或步行街的路段上有公交站时，先改线撤站。
 - **批准**：改前或改后是快速路、主干路的，拆除、降级、拓宽、翻向都算 T0，市长点名并看新旧两张对比图。其他道路随总规批准。
+- **治堵单在方案之外换过路型的，要登记进方案**：把现场路型写进那条 link 的 `changed_to`（预制件名列表，只换了半截也写），它的 `/prefabs/info` 放进 `prefabs`；已开工、已建成的 link 也可以补。不登记时校验报 `ROAD_TYPE_CHANGED`，本期工单编不出来。只登记修好以后换过的：本来要在旧路上新建的填进去，新路会一直没建；凭登记认作已建的列在 `CHANGED_TO_ACCEPTED`，逐条核对。单双向变了的和网格的边，照提醒用 `roadworks` 的 `replace` 补登；还没换、打算换的也写 `roadworks`。
+  写法：在路网局分块的 `set.links` 里放那条 link 的完整原文，只多一项 `changed_to`，别的字段一个字都不改（改了就会按改方案拦下）；已开工、已建成的期也能补：
+  ```json
+  {"set": {"links": [{"id": "A2", "phase": 3, "net": "road", "prefab": "Large Road", "from": "N1", "to": "N2",
+                      "class": "arterial", "name": "示例大道", "changed_to": ["Large Road Asymmetric"]}]}}
+  ```
+  新路型的资料由采数员或施工员取：`python scripts/prefab_info.py --names "Large Road Asymmetric" --out logs/plans/<方案>-prefabs.json`，放进方案的 `prefabs`；缺它报 `BAD_FIELD`。只换了半截也这样写，原路型和登记的路型都算建成。登记会改方案指纹，要重新批准，尽量和别的改动并成一版。
 - **升级件写 `upgrades`**：`upgrades` 列件名，`links`（方案新路）或 `segments`（现状路）二选一，`side` 取 `left`、`right`、`both`。现装桥可做草地、行道树、加宽人行道、隔音屏、路边停车、路灯、中央绿化（`grass`、`trees`、`wideSidewalk`、`soundBarrier`、`parking`、`lighting`、`medianGrass`、`medianTrees`），后三件整段生效；电车轨（`tram`）归轨道公交局写，见 02 册 §3.5。 中央绿化只对自带分隔带的 Divided 型有效（§3.4）。
 - 现装桥做不了公交专用道、自行车道、禁行自行车、关闭沿路分区（`busLane`、`bikeLane`、`forbidBicycles`、`zonesOff`）；它是整段覆盖写，一段路的升级写在一条里，原有人工禁转、斑马线会丢。
+
+- **拆升级件**（未实机验证）：同一字段加 `"remove": true`，例 `{"id": "G3", "phase": 2, "upgrades": ["soundBarrier"], "segments": [...], "side": "left", "remove": true}`。要带 `roadUpgradeEdit` 能力的桥，否则停 `BRIDGE_UNSUPPORTED`；回读 `/city/road-upgrades` 里这几件在指定侧都没有了才算完成。拆电车轨前到运输总览核对现有电车线，离线只给警告 `UPGRADE_REMOVES_TRAM`。
 
 ## 4. 曲线保真、Z 轴分层、地下环道与开桥禁区
 

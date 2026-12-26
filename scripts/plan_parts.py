@@ -11,11 +11,12 @@
    "tia": [{"facilities": [设施编号…], "result": "NOT_APPLICABLE" 或 "APPLICABLE", "basis": 为什么}…],
           本局的车站、码头、机场、货运站、大学、大医院要不要做 TIA（见 docs/tia-admission.md）。只交认定、不改方案也行
    "notes": 给审核员看的说明}
-集合是 nodes、links、grids、facilities、transit、zones、districts、reserves、extractions、resource_use、junctions、widens、roadworks、upgrades、dezones、
+集合是 nodes、links、grids、facilities、transit、zones、districts、reserves、extractions、resource_use、junctions、widens、roadworks、upgrades、dezones、relocations、roundabouts、
 settings、removals、tiles、category_use（必查清单里不做的类别及理由，归属见 plan_completeness.py）。哪个条目归
 哪个局见下面的归属表。junctions 是路口控制（红绿灯、停车让行、禁转、斑马线），widens 是进口道加宽；逐车道手工连线做不到。
-roadworks 是现状道路的改建、翻向和拆除，upgrades 是隔音屏、行道树这类道路升级件，dezones 是退区。
+roadworks 是现状道路的改建、翻向和拆除，upgrades 是隔音屏、行道树这类道路升级件，dezones 是退区，relocations 是设施搬迁，roundabouts 是环岛；拆设施、站牌、树、管线写 removals。
 已开工分期里的条目，以及工单里发出过步骤的条目，分块不能改、删；批过的分期里、快照已经对得上现状路或建筑的条目同样不能改、删。
+唯一例外：link 只补写或改 changed_to（登记现场在方案之外换过的路型），什么时候都可以。
 
 zone_fill 把 rect 里能长房子的地划成 8 m 网格对齐的分区框，编号 <id>-1、<id>-2……
 
@@ -55,6 +56,7 @@ import agent_runs  # noqa: E402
 import city_plan as cp  # noqa: E402
 import consultation  # noqa: E402
 import plan_completeness  # noqa: E402
+import plan_rework  # noqa: E402
 from _common import CELL_M, dump_json, load_json, point_in_polygon  # noqa: E402
 from find_buildable_zone import _map_tiles, _slope_grid  # noqa: E402
 
@@ -68,7 +70,7 @@ TOURISM, SAFETY, AVIATION = "tourism-leisure-agent", "public-safety-agent", "avi
 
 # 每个局能编什么，brief 里照抄给它。
 AGENTS = {
-    ROAD: "net=road 的 links、grids、place=interchange 的设施、kind=corridor 的 reserves、进口道加宽（widens）、现状道路改建与拆除（roadworks）、道路升级件（upgrades，含 tram 的归轨道公交局）",
+    ROAD: "net=road 的 links、grids、place=interchange 的设施、kind=corridor 的 reserves、进口道加宽（widens）、现状道路改建与拆除（roadworks）、环岛（roundabouts）、道路升级件（upgrades，含 tram 的归轨道公交局）",
     TRAFFIC: "道路养护设施、路口控制（junctions）；要加宽进口道写 notes 交路网局",
     TRANSIT: "transit 里的公交和客运轨道线（含车型、车辆数、时段、票价）、net=track 的 links、给道路加电车轨（upgrades 里含 tram 的）、公交轨道出租的站点和场站、删线（removals）",
     PARKING: "net=path 的 links、停车设施",
@@ -84,10 +86,12 @@ AGENTS = {
     SAFETY: "消防、警务、避难和应急设施",
     AVIATION: "机场、港口、轮渡，以及 transit 里的航空和水运线（airplane、ship、ferry）",
 }
+MOVERS = (TRANSIT, PARKING, FREIGHT, UTILITY, PUBLIC, INDUSTRY, TOURISM, SAFETY, AVIATION, TRAFFIC)  # 有设施的局
+MOVE_NOTE = "；这些设施、管线的拆除（removals）和搬迁（relocations），写法见 08 册 §3.5"
 NET_OWNERS = {"road": ROAD, "track": TRANSIT, "path": PARKING, "power": UTILITY, "pipe": UTILITY}
 TYPE_NETS = {"RoadPrefab": "road", "TrackPrefab": "track"}  # /prefabs/info 的 type 定得了 net，归属认 net，两者须一致
 WHOLE_OWNERS = {"grids": ROAD, "transit": TRANSIT, "districts": URBAN, "extractions": INDUSTRY, "resource_use": INDUSTRY,
-                "junctions": TRAFFIC, "widens": ROAD, "tiles": LANDUSE, "roadworks": ROAD, "upgrades": ROAD, "dezones": LANDUSE}
+                "junctions": TRAFFIC, "widens": ROAD, "tiles": LANDUSE, "roadworks": ROAD, "upgrades": ROAD, "dezones": LANDUSE, "roundabouts": ROAD}
 RESERVE_OWNERS = {"corridor": ROAD, "waterfront": ECO, "green": ECO}  # 其余归 URBAN
 ZONE_OWNERS = ((r"industr", INDUSTRY), (r"residential|housing|mixed|commercial|office", LANDUSE))
 # 设施：先按 service 或预制件名里的字样认（同一个 service 下的机场、货运、停车另有归属），认不出再按 service 全词认。
@@ -103,9 +107,15 @@ SERVICE_OWNERS = (
     (r"tourism|attraction|landmark", TOURISM),
 )
 
+HOST_OWNERS = tuple((re.compile(pattern, re.I), agent) for pattern, agent in (
+    (r"police|prison|fire|shelter|disaster|emergency|warning", SAFETY),
+    (r"power|wind|solar|water|sewage|garbage|landfill|incinerat|recycl|transformer|battery|telecom|radio|server|post", UTILITY),
+    (r"road ?maintenance", TRAFFIC), (r"depot|station|tram|subway|bus|train|taxi|transport", TRANSIT),
+    (r"industr|farm|forest|oil|mine|quarry", INDUSTRY)))  # 认不出的归公共服务（学校、医院、公园、殡葬）
+
 COLLECTIONS = ("nodes", "links", "grids", "facilities", "transit", "zones", "districts", "reserves", "extractions",
                "resource_use", "category_use", "junctions", "widens", "settings", "removals", "tiles", "roadworks", "upgrades",
-               "dezones")
+               "dezones", "building_upgrades", "building_settings", "relocations", "roundabouts")
 PART_KEYS = {"agent", "base_sha256", "set", "remove", "zone_fill", "mayor", "tia", "notes"}
 MASTER_KEYS = {"schema_version", "proposal_id", "save_id", "run_id", "synthetic", "revision", "title", "note",
                "base_snapshot_sha256", "phases", "prefabs", "target"}
@@ -128,13 +138,26 @@ def owner(kind: str, item: dict[str, Any]) -> str | None:
         return NET_OWNERS.get(str(item.get("net")))
     if kind == "settings":
         return URBAN if item.get("kind") == "policy" else ECONOMY
-    if kind == "removals":
-        return {"line": TRANSIT, "district": URBAN}.get(str(item.get("kind")))
+    if kind == "removals" and item.get("kind") != "building":
+        return NET_OWNERS.get(str(item.get("net"))) if item.get("kind") == "net" else \
+            {"line": TRANSIT, "stop": TRANSIT, "district": URBAN, "tree": URBAN}.get(str(item.get("kind")))
+    if kind == "removals":  # 自长建筑归用地局，设施归它的对口局
+        if plan_rework.looks_grown(str(item.get("name"))):
+            return LANDUSE
+        item = {**item, "prefab": item.get("name")}
+    if kind == "relocations":
+        moved = item.get("to") if isinstance(item.get("to"), dict) else {}
+        old = item.get("from") if isinstance(item.get("from"), dict) else {}
+        item = {"service": item.get("service"), "prefab": moved.get("prefab") or old.get("prefab")}
     if kind == "reserves":
         return RESERVE_OWNERS.get(str(item.get("kind")), URBAN)
     if kind == "zones":
         name = str(item.get("zone")).lower()
         return next((agent for pattern, agent in ZONE_OWNERS if re.search(pattern, name)), None)
+    if kind in ("building_upgrades", "building_settings"):  # 按主体预制件名归局
+        ref = item.get("host") or item.get("target")
+        prefab = str(ref.get("prefab")) if isinstance(ref, dict) else ""
+        return next((agent for pattern, agent in (*NAMED_OWNERS, *HOST_OWNERS) if pattern.search(prefab)), PUBLIC)
     if item.get("place") == "interchange":
         return ROAD
     service, prefab = str(item.get("service")), str(item.get("prefab"))
@@ -274,19 +297,23 @@ def combine(plan: dict[str, Any], parts: dict[str, dict[str, Any]], plan_path: s
             refused.add([agent], item_id, f"这个编号已被 {was[0]} 占用：换一个编号")
             continue
         things = [thing for thing in (was and was[1], entry) if thing]
-        if was is not None and item_id in standing:
+        # 只登记现场换过的路型：不改要建什么，已建、已开工、已发出的 link 也可以写。
+        noted = kind == "links" and was is not None and entry and {**was[1], "changed_to": None} == {**entry, "changed_to": None}
+        if was is not None and item_id in standing and not noted:
             refused.add([agent], item_id, "在快照里已经建成（批过的分期、现状路或建筑对得上），按已建冻结，不许改、删：从本局分块里去掉，要动它写进 notes 交主控")
             continue
         if kind != "nodes":
             owners = {owner(kind, thing): thing for thing in things}  # 改前改后各归谁
             for who, thing in owners.items():
                 if who is None:
-                    keys = {"facilities": ("service", "prefab"), "zones": ("zone",), "links": ("net",), "removals": ("kind",)}.get(kind, ())
+                    keys = {"facilities": ("service", "prefab"), "zones": ("zone",), "links": ("net",), "removals": ("kind", "service"), "relocations": ("service",)}.get(kind, ())
                     refused.add([agent], item_id, f"无法归类（{'，'.join(f'{k}={thing.get(k)}' for k in keys)}）：在 plan_parts.py 的归属表里加一行")
                 elif who != agent:
                     refused.add([agent], item_id, f"归 {who}：从本局分块里删掉，意见写进 notes")
             busy = sorted(started & {thing.get("phase") for thing in things})
-            if busy and not (was is not None and item_id in unbuilt and len({thing.get("phase") for thing in things}) == 1):
+            if noted:
+                pass
+            elif busy and not (was is not None and item_id in unbuilt and len({thing.get("phase") for thing in things}) == 1):
                 refused.add([agent], item_id, f"在已开工的第 {'、'.join(map(str, busy))} 期，除了没建成的条目，不许改、删、新增：放到没开工的分期另编一条")
             elif was is not None and item_id in sent:
                 refused.add([agent], item_id, "的施工步骤已经在工单里发出过，不许改、删：从本局分块里去掉，要动它写进 notes 交主控")
@@ -442,7 +469,7 @@ def _check_tia(agent: str, part: dict[str, Any], merged: dict[str, Any], refused
     if not isinstance(items, list):
         refused.add([agent], "tia", "须是数组")
         return
-    facilities, asked = {f["id"]: f for f in merged.get("facilities") or []}, set(consultation.tia_facilities(merged))
+    facilities, asked = consultation.tia_items(merged), set(consultation.tia_facilities(merged))
     asked |= {row.get("facility") for row in consultation.tia_rows(merged, plan_path)}  # 登记过的，改成别的设施后也要能改认定
     seen: set[str] = set()
     for n, item in enumerate(items, 1):
@@ -455,7 +482,7 @@ def _check_tia(agent: str, part: dict[str, Any], merged: dict[str, Any], refused
             if item_id not in asked:
                 refused.add([agent], label, f"的 {item_id} {'不在这里认定' if item_id in facilities else '方案里没有'}：只收车站、码头、机场、货运站、大学、大医院，"
                                             "高密分区、商业加密和地标照旧走 TIA")
-            elif (who := owner("facilities", facilities[item_id])) != agent:
+            elif (who := consultation.tia_owner(facilities[item_id])) != agent:
                 refused.add([agent], label, f"的 {item_id} 归 {who or '（归属表认不出）'} 认定，写在这里不算：从本局分块里删掉")
             elif item_id in seen:
                 refused.add([agent], label, f"的 {item_id} 在分块里认定了两次：只留一处")
@@ -912,7 +939,7 @@ def brief(plan: dict[str, Any], agent: str, plan_path: str | Path, snapshot: dic
         spread = Counter(item.get("phase") for item in owned if item.get("phase") is not None)
         items[kind] = {"count": len(owned), "phases": {str(no): spread[no] for no in sorted(spread)}}
         mine |= {str(item[key]) for item in owned for key in ("prefab", "minor", "major", "variant") if item.get(key)}
-    out = {"agent": agent, "proposal_id": plan.get("proposal_id"), "base_sha256": cp.plan_sha256(plan), "scope": AGENTS[agent],
+    out = {"agent": agent, "proposal_id": plan.get("proposal_id"), "base_sha256": cp.plan_sha256(plan), "scope": AGENTS[agent] + (MOVE_NOTE if agent in MOVERS else ""),
            "started_phases": [p["no"] for p in plan["phases"] if consultation.started(plan, p["no"], plan_path)],
            "items": items, "prefabs": {"mine": sorted(mine), "other": sorted(set(plan.get("prefabs") or {}) - mine)},
            "problems": [], **_categories(plan, snapshot or {}, agent)}

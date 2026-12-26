@@ -71,8 +71,23 @@ def _issue_key(issue: dict[str, Any]) -> tuple[str, frozenset[str]]:
     return issue["code"], frozenset(map(str, issue["ids"]))
 
 
-def _changed_roads(pieces: list[Any], built: set[str], existing: list[dict[str, Any]], terrain: Any, phases: set[int]) -> dict[int, dict[str, str]]:
+def _changed_roads(plan: dict[str, Any], approval: Any, base: tuple[Any, ...], phases: set[int]) -> dict[int, dict[str, str]]:
     """分期 → {方案路段: 现场现在的路型}：方案要修的位置上已经是另一种路，照旧工单会在上面重铺。过半取样点对上才算。"""
+    pieces, existing, terrain, twins = base
+    registered = {link["id"]: {str(name).casefold() for name in link.get("changed_to") or []}
+                  for link in plan.get("links") or []}
+    built = {piece.op_id for k, piece in twins.items() if str(existing[k].get("prefab")).casefold() in
+             {piece.prefab.casefold(), *registered.get(piece.source, ())}}
+    replaced: dict[int, int] = {}
+    for work in plan.get("roadworks") or []:
+        phase = work["phase"]
+        if work["action"] != "replace" or work.get("net", "road") != "road" or city_plan.check_approval(plan, approval, phase):
+            continue
+        for segment in work["segments"]:
+            state, changed, _ = city_plan.roadwork_state(city_plan.roadwork_expect(work, segment), existing)
+            if state == "built":
+                for road, _ in changed:
+                    replaced[id(road)] = max(phase, replaced.get(id(road), 0))
     index = city_plan._Nearby()
     points = [city_plan._road_points(road) for road in existing]
     for k, line in enumerate(points):
@@ -81,7 +96,7 @@ def _changed_roads(pieces: list[Any], built: set[str], existing: list[dict[str, 
     for piece in pieces:
         if piece.net != "road" or piece.phase not in phases or piece.op_id in built:
             continue
-        line, names, spots = piece.points, {name.casefold() for name in piece.prefabs}, 0
+        line, names, spots = piece.points, {piece.prefab.casefold(), *registered.get(piece.source, ())}, 0
         seen: Counter[str] = Counter()
         for p, f in city_plan._samples(line, city_plan.SNAP_M):
             if min(city_plan.dist(p, line[0]), city_plan.dist(p, line[-1])) < city_plan.SNAP_M:  # 两端会碰到相接的路
@@ -92,7 +107,8 @@ def _changed_roads(pieces: list[Any], built: set[str], existing: list[dict[str, 
                 v, y = city_plan._heading(points[k], at), city_plan._road_height(existing[k], at)
                 if (gap <= city_plan.BUILT_OFFSET_M and abs(u[0] * v[0] + u[1] * v[1]) >= city_plan.PARALLEL_COS
                         and (deck is None or y is None or abs(y - deck) < city_plan.LEVEL_GAP_M + city_plan._relief(terrain, p))):
-                    seen[str(existing[k].get("prefab"))] += 1
+                    if replaced.get(id(existing[k]), 0) < piece.phase:
+                        seen[str(existing[k].get("prefab"))] += 1
                     break
         if seen and (top := seen.most_common(1)[0])[0].casefold() not in names and 2 * top[1] > spots:
             out[piece.phase][piece.op_id] = top[0]
@@ -102,14 +118,13 @@ def _changed_roads(pieces: list[Any], built: set[str], existing: list[dict[str, 
 def build(plan: dict[str, Any], plan_file: Path, approval: Any, snapshot: dict[str, Any], phases: list[int], laid: tuple[Any, ...],
           base: tuple[Any, ...], steps: dict[int, list[dict[str, Any]]], orders: dict[int, dict[str, Any]],
           halts: dict[int | None, Any], review: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """每期一行：{phase, ready, problems[]}。base 是 city_plan.joint_base，halts 是编不成的原因（键 None 是整批没过）。"""
+    """每期一行：{phase, ready, problems[]}。halts 是编不成的原因（键 None 是整批没过）。"""
     import plan_parts  # 放在这里：归属表在那里，plan_parts 也要用本模块依赖的模块
     known, shown = [no for no in phases if no in steps], _shown(plan_file)
     pieces, _, _, sites = laid
     items = {item["id"]: (name, item) for name in city_plan.PHASED for item in plan.get(name) or []}
     items.update({grid["id"]: ("grids", grid) for grid in plan.get("grids") or []})
     facilities = {f["id"]: f for f in plan.get("facilities") or []}
-    twins, existing = base[3], base[1]
     there = set(city_plan._standing(plan, sites, snapshot)[0])
     there |= {s["source"] for order in orders.values() for s in order["steps"] if s["state"] == "ok" and s["expect"]["kind"] in ("building", "transit_stop")}
     finished = {no: {s["op_id"] for s in orders[no]["steps"] if s["state"] == "ok"} if no in orders else set() for no in known}
@@ -135,7 +150,7 @@ def build(plan: dict[str, Any], plan_file: Path, approval: Any, snapshot: dict[s
                 held = consultation.active_holds(plan, plan_file, no, approval or {})
         except (OSError, ValueError) as exc:  # 施工时停在 HOLD_UNREADABLE
             unread[no] = str(exc)
-    relaid = _changed_roads(base[0], {p.op_id for p in twins.values()}, existing, base[2], set(known))
+    relaid = _changed_roads(plan, approval, base, set(known))
     invalid = halts.get(None)
     errors = [e for e in (invalid.reason if invalid is not None and isinstance(invalid.reason, list) else [])]
 
@@ -148,10 +163,12 @@ def build(plan: dict[str, Any], plan_file: Path, approval: Any, snapshot: dict[s
         if halt is None and (refused := city_plan.check_approval(plan, approval, no)):
             code, reason = refused.split(": ", 1)
             halt = type("Refused", (), {"code": code, "reason": reason})
-        if halt is not None:
+        mine = [e for e in errors if e["phase"] == no]
+        if halt is not None and isinstance(halt.reason, list):  # 只属于这一期的方案错误，逐条列
+            mine += halt.reason
+        elif halt is not None:
             who, do, command = WAYS.get(halt.code, OTHER_WAY)
             found.append(_problem(halt.code, [], _short(halt.reason), who, do, command.format(plan=shown, no=no)))
-        mine = [e for e in errors if e["phase"] == no]
         listed: set[tuple[str, frozenset[str]]] = set()
         for e in mine:
             key = _issue_key(e)
@@ -200,10 +217,14 @@ def build(plan: dict[str, Any], plan_file: Path, approval: Any, snapshot: dict[s
         for why, ids in _grouped({item: held[item] for item in sorted(sources & held.keys())}):
             found.append(_problem("MAYOR_HOLD", ids, f"扣着等市长：{why}", "市长", "市长答复写进会诊记录后续跑，其余步骤照做",
                                   f"python scripts/consultation.py pending --plan {shown}"))
-        if swapped := {op: name for op, name in relaid.get(no, {}).items() if op not in finished.get(no, ())}:
-            found.append(_problem("ROAD_TYPE_CHANGED", swapped, f"现场这几段已经是别的路型（{'、'.join(dict.fromkeys(swapped.values()))}），照旧方案会在原路上重铺",
-                                  owner(next(iter(swapped))), "把方案改成现场的路型，重新报批再编；没改之前这一期不要开工"))
-        stuck = stuck or bool(swapped)
+        sure = {str(item) for error in mine if error["code"] == "ROAD_TYPE_CHANGED" for item in error["ids"]}
+        swapped = {op: name for op, name in relaid.get(no, {}).items()
+                   if op not in finished.get(no, ()) and op.split("#", 1)[0].split("/", 1)[0] not in sure}
+        if swapped:
+            found.append(_problem("ROAD_TYPE_CHANGED", swapped,
+                                  f"现场这些方案路段过半线位是别的路型（{'、'.join(dict.fromkeys(swapped.values()))}），开工前须核实重合段",
+                                  owner(next(iter(swapped))), "确认换型后补登记并重新报批；确需另建的先核对是否压着旧路"))
+            stuck = True
         for row in review:
             code, ids = row["code"], row["ids"]
             if row["phase"] != no or row["level"] != "warning" or code.startswith("TIA_") or (ids and set(ids) <= there):
@@ -212,6 +233,12 @@ def build(plan: dict[str, Any], plan_file: Path, approval: Any, snapshot: dict[s
             if key in listed:
                 continue
             listed.add(key)
+            if code == "REMOVAL_WAITS_REPLACEMENT":
+                earlier = sorted({facilities[ref]["phase"] for ref in ids[1:]})
+                when = "、".join(f"第 {phase} 期" for phase in earlier)
+                found.append(_problem(code, ids, _short(row["text"]), DIRECTOR,
+                                      f"先建成{when}的替代设施并重采，施工时核实后再拆"))
+                continue
             who, do = next(((who, do) for ends, who, do in WARNED if code.endswith(ends)), (
                 owner(ids[0]) if ids else DIRECTOR, "改方案重新报批；不改就开工的，这几步会停下，或建成不能用"))
             found.append(_problem(code, ids, _short(f"{row['why']}。{row['text']}"), who, do))

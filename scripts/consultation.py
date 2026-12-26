@@ -59,6 +59,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 import agent_runs
+import plan_buildings
+import plan_rework
 from _common import dump_json, identity_of, load_json
 from gap_fill import PREFABS
 
@@ -88,7 +90,8 @@ HANDLING = ("已列", "已告知", "已上报", "已请示", "已报", "已答�
 PLACEHOLDERS = ("todo", "tbd", "无", "略", "暂无", "none", "null")
 HOLD_KINDS = {"links": "道路", "grids": "路网", "facilities": "设施", "transit": "线路", "zones": "分区", "districts": "行政区",
               "extractions": "开采区", "widens": "进口加宽", "junctions": "路口", "settings": "设置", "removals": "删除项",
-              "tiles": "买地", "roadworks": "道路改建", "upgrades": "道路升级", "dezones": "退区"}
+              "tiles": "买地", "roadworks": "道路改建", "upgrades": "道路升级", "dezones": "退区", "relocations": "搬迁",
+              "roundabouts": "环岛", "building_upgrades": "设施加建件", "building_settings": "设施开关"}
 BUREAUS = {f"{key}-agent": name for key, name in (
     ("road-network", "路网局"), ("transit-rail", "轨交公交局"), ("active-parking", "慢行停车局"), ("freight-logistics", "货运局"),
     ("landuse-housing", "用地住房局"), ("economy-fiscal", "经济财政局"), ("utilities-grid", "市政局"), ("public-services", "公服局"),
@@ -97,10 +100,12 @@ BUREAUS = {f"{key}-agent": name for key, name in (
 
 
 def _items(plan: dict[str, Any], phases: set[int]) -> dict[str, list[dict[str, Any]]]:
+    plan = plan_rework.raw(plan)  # 指纹和归属按方案原文算
     items = {key: [item for item in plan.get(key) or [] if item.get("phase") in phases]
              for key in ("links", "grids", "facilities", "transit", "zones", "districts")}
     # 下面几类只在有的时候才进：phase_digest 取这份内容，多一个空键会让批过的老分期被当成新的。
-    for key in ("extractions", "widens", "junctions", "settings", "removals", "tiles", "roadworks", "upgrades", "dezones"):
+    for key in ("extractions", "widens", "junctions", "settings", "removals", "tiles", "roadworks", "upgrades", "dezones",
+                "relocations", "roundabouts", "building_upgrades", "building_settings"):
         if found := [item for item in plan.get(key) or [] if item.get("phase") in phases]:
             items[key] = found
     return items
@@ -124,6 +129,7 @@ def _road_km(plan: dict[str, Any], items: dict[str, list[dict[str, Any]]]) -> fl
 def phase_digest(plan: dict[str, Any], no: int) -> str:
     """一期内容的指纹，连同它用到的节点坐标；别的期改了不影响它。"""
     # 条目和节点按编号排：方案里的先后顺序不是内容。
+    plan = plan_rework.raw(plan)
     items = {key: sorted(group, key=lambda item: str(item.get("id"))) for key, group in _items(plan, {no}).items()}
     used = {link.get(end) for link in items["links"] for end in ("from", "to")}
     nodes = sorted((node for node in plan.get("nodes") or [] if node["id"] in used), key=lambda node: str(node["id"]))
@@ -158,16 +164,67 @@ def _is_station(facility: dict[str, Any], stops: set[str], depots: set[str]) -> 
         STATION.search(service) or re.fullmatch(rf"({RIDE}|transit)(_\w+)?", service, re.I))
 
 
+def _with_moves(plan: dict[str, Any]) -> dict[str, Any]:
+    """搬迁的新址也是要建的设施，编号同搬迁条目。格式不过的方案原样返回，由校验去报。"""
+    if not plan.get("relocations") or "_expanded" in plan:
+        return plan
+    from city_plan import _format_errors  # 放在这里：city_plan 也要用本模块
+    return plan if _format_errors(plan) else plan_rework.expanded(plan)
+
+
+def tia_items(plan: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """认定的对象 {编号: 按设施写法的一条}：设施，加上装到设施上的加建件（扩建）。
+
+    加建件按主体认：主体是本方案的设施就沿用它的类别和位置，是现有建筑就按主体预制件名认。搬迁的新址也算设施。
+    """
+    plan = _with_moves(plan)
+    facilities = plan.get("facilities") or []
+    items = {f["id"]: f for f in facilities}
+    roads: dict[str, Any] | None = None
+
+    def stands_at(facility: dict[str, Any], at: Any) -> bool:
+        nonlocal roads
+        from city_plan import _site  # 放在这里：city_plan 也要用本模块
+        roads = tia_roads(plan) if roads is None else roads
+        try:
+            spot = _site(plan, facility, roads).at
+        except (KeyError, TypeError, ValueError):  # 这条设施写错了，由方案校验报；扩建按主体预制件名认
+            return False
+        return math.dist(spot, at) <= plan_buildings.HOST_MATCH_M
+
+    for up in plan.get("building_upgrades") or []:
+        if plan_buildings.action(up) != "add":
+            continue
+        prefab, at = up["host"]["prefab"], up["host"]["at"]
+        planned = next((f for f in facilities if f["phase"] <= up["phase"]
+                        and str(f.get("prefab")).casefold() == prefab.casefold() and stands_at(f, at)), None)
+        items[up["id"]] = {**(planned or {"prefab": prefab, "place": "upgrade", "x": at[0], "z": at[1]}),
+                           "id": up["id"], "phase": up["phase"], "host": planned and planned["id"],
+                           "upgrade": up["upgrade"], "offset": up.get("offset"), "turn": up.get("rotation")}
+    return items
+
+
+def tia_owner(item: dict[str, Any]) -> str | None:
+    """认定归哪个局。"""
+    import plan_parts  # 放在这里：归属表在那里，plan_parts 也要用本模块
+    if item.get("upgrade"):
+        return plan_parts.owner("building_upgrades", {"host": {"prefab": item["prefab"]}})
+    return plan_parts.owner("facilities", item)
+
+
 def tia_facilities(plan: dict[str, Any], phase: int | None = None) -> list[str]:
-    """要不要做 TIA 须由对口规划局认定的设施：车站、码头、机场、货运站、大学、大医院。给了 phase 只看那一期。"""
+    """要不要做 TIA 须由对口规划局认定的设施和扩建：车站、码头、机场、货运站、大学、大医院。给了 phase 只看那一期。"""
+    plan = _with_moves(plan)
     lines = plan.get("transit") or []
     stops, depots = {ref for line in lines for ref in line["stops"]}, {line["depot"] for line in lines if line.get("depot")}
     large = []
-    for f in plan.get("facilities") or []:
+    for item_id, f in tia_items(plan).items():
+        host = f.get("host")  # 扩建本方案的车站时，停站表里写的是车站的编号
         duty = (plan.get("prefabs") or {}).get(f.get("prefab"), {}).get("service") or {}
-        if phase in (None, f["phase"]) and (_is_station(f, stops, depots) or CAMPUS.search(str(f.get("prefab"))) or (duty.get("educationLevel") or 0) >= 3
+        if phase in (None, f["phase"]) and (_is_station({**f, "id": host or item_id}, stops, depots)
+                                            or CAMPUS.search(str(f.get("prefab"))) or (duty.get("educationLevel") or 0) >= 3
                                             or duty.get("patientCapacity") and f["prefab"] not in PREFABS["clinic"]):
-            large.append(f["id"])
+            large.append(item_id)
     return large
 
 
@@ -178,16 +235,20 @@ def tia_rows(plan: dict[str, Any], plan_path: str | Path) -> list[dict[str, Any]
 
 def tia_due(plan: dict[str, Any], plan_path: str | Path, phases: Iterable[int]) -> list[str]:
     """这几期里没有有效认定就不能建的设施：按类别认出来的，加上登记里提到过的（认不出类别的也不漏）。"""
+    plan = _with_moves(plan)
     wanted, noted = {*tia_facilities(plan)}, {row.get("facility") for row in tia_rows(plan, plan_path)}
     phases = set(phases)
-    return [f["id"] for f in plan.get("facilities") or [] if f["phase"] in phases and (f["id"] in wanted or f["id"] in noted)]
+    return [item for item, f in tia_items(plan).items() if f["phase"] in phases and (item in wanted or item in noted)]
 
 
 def facility_digest(plan: dict[str, Any], facility: dict[str, Any], roads: dict[str, Any] | None = None) -> str:
     """认定所依据的设施内容：预制件、位置、朝向、挂的路（换路型或挪了线都算变）。只挪期次不算变。roads 是 tia_roads 的结果。"""
     keys = ("service", "prefab", "place", "x", "z", "rotation", "link", "side", "t")
     road = (tia_roads(plan) if roads is None else roads).get(facility.get("link"))
-    text = json.dumps([[facility.get(key) for key in keys], road and road[1:3]], ensure_ascii=False, separators=(",", ":"))
+    content = [[facility.get(key) for key in keys], road and road[1:3]]
+    if facility.get("upgrade"):  # 只有扩建多这一项，设施原有的指纹不变
+        content.append([facility["upgrade"], facility.get("offset"), facility.get("turn")])
+    text = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
@@ -211,9 +272,9 @@ def tia_rulings(plan: dict[str, Any], plan_path: str | Path, ids: list[str],
     waiting: dict[str, str] = {}
     if not ids:
         return cleared, waiting
-    import plan_parts  # 放在这里：归属表在那里，plan_parts 也要用本模块
+    plan = _with_moves(plan)
     rows = tia_rows(plan, plan_path)
-    facilities, roads = {f["id"]: f for f in plan.get("facilities") or []}, tia_roads(plan)
+    facilities, roads = tia_items(plan), tia_roads(plan)
     runs: dict[str, tuple[str, agent_runs.Calls] | None] = {}
 
     def judge(item: str, who: str | None) -> str:
@@ -249,7 +310,7 @@ def tia_rulings(plan: dict[str, Any], plan_path: str | Path, ids: list[str],
         return ""
 
     for item in ids:
-        if why := judge(item, plan_parts.owner("facilities", facilities[item])):
+        if why := judge(item, tia_owner(facilities[item])):
             waiting[item] = why
     return cleared, waiting
 
@@ -308,7 +369,8 @@ def fresh_phases(plan: dict[str, Any], phases: list[int], plan_path: str | Path,
         owed = {int(no) for no, digest in small.items()
                 if digest == phase_digest(plan, int(no)) and not started(plan, int(no), plan_path)} - fresh
         # 地铁以前不算轨道，批过的地铁期可能挂在这里：只因它才算大规模的，不重新追溯。
-        metro = {no for no in owed if any(line.get("type") == "metro" for line in _items(plan, {no})["transit"])}
+        metro = {no for no in owed if any(line.get("type") == "metro" and line.get("existing") is None
+                                          for line in _items(plan, {no})["transit"])}
         total = _items(plan, fresh | owed)
         if (not needs(plan, fresh | (owed - metro))[0]
                 and _zone_ha(total["zones"]) < MAJOR_ZONE_HA and _road_km(plan, total) < MAJOR_ROAD_KM):
@@ -329,7 +391,10 @@ def approved_base(base: dict[str, Any], plan_path: str | Path, plan: dict[str, A
 def needs(plan: dict[str, Any], phases: set[int]) -> tuple[list[str], dict[str, str]]:
     """（为什么算大规模，要请的局 → 理由）。前一项为空就不强制会诊。"""
     items = _items(plan, phases)
-    zones, facilities, links = items["zones"], items["facilities"], items["links"]
+    moves, tearing = items.get("relocations", []), [r for r in items.get("removals", []) if r.get("kind") not in ("line", "district")]
+    items = {**items, "transit": [line for line in items["transit"] if line.get("existing") is None]}  # 改已有线路不算新建
+    zones, links = items["zones"], items["links"]
+    facilities = [*items["facilities"], *({**m["to"], "service": m["service"], "prefab": m["to"].get("prefab") or m["from"]["prefab"]} for m in moves)]
     names = [str(zone.get("zone")) for zone in zones]
     kinds = {str(f.get("service")) for f in facilities} | {str(line.get("type")) for line in items["transit"]}
     prefabs = [str(f.get("prefab")) for f in facilities]
@@ -339,7 +404,8 @@ def needs(plan: dict[str, Any], phases: set[int]) -> tuple[list[str], dict[str, 
     rail = any(map(RAIL.match, kinds)) or any(RAIL.match(str(link.get("net"))) or link.get("net") == "track" for link in links)
     # 删轨道骨干和新建一样算大规模。
     rail = rail or any(r.get("kind") == "line" and r.get("type") in RAIL_LINES for r in items.get("removals", []))
-    works, upgrades = items.get("roadworks", []), items.get("upgrades", [])
+    works, upgrades = [*items.get("roadworks", []), *items.get("roundabouts", [])], items.get("upgrades", [])
+    torn_down = {str(r.get("service")) for r in tearing}
     laid = [u for u in upgrades if "tram" in (u.get("upgrades") or [])]  # 给道路加电车轨归轨道公交局
     rail = rail or bool(laid)
     rail = rail or any(w.get("net") == "track" for w in works)
@@ -364,9 +430,10 @@ def needs(plan: dict[str, Any], phases: set[int]) -> tuple[list[str], dict[str, 
     major = [text for flag, text in (
         (ha >= MAJOR_ZONE_HA, f"新划区 {ha:.0f} ha"), (km >= MAJOR_ROAD_KM, f"新路 {km:.1f} km"),
         (fast, "含快速路、匝道或立交"), (rail, "含轨道"), (dense, "含高密分区"), (port, "含机场、港口或轮渡"), (dug, "含资源开采区"),
-        (bool(works), "含现状道路改建或拆除")) if flag]
+        (bool(works), "含现状道路改建或拆除"), (bool(moves or plan_rework.named_items({"removals": tearing})), "含拆现有设施或搬迁")) if flag]
     roads = bool(items["grids"]) or any(link.get("net") == "road" for link in links)
-    utilities = kinds & {"electricity", "water", "sewage", "garbage", "telecom"}
+    kinds |= torn_down | {str(r.get("net")) for r in tearing if r.get("net") in ("pipe", "power")}  # 拆的也要对口局看
+    utilities = kinds & {"electricity", "water", "sewage", "garbage", "telecom", "pipe", "power"}
     # 只请查得出具体问题的：没编过这一期内容的局才要交意见（见 authored），理由就是要它查什么。
     wanted = {agent: why for agent, flag, why in (
         ("road-network-agent", roads or bool(works) or len(upgrades) > len(laid),

@@ -85,6 +85,8 @@
 - **高教与就业联动**：学院/大学与办公/高科技等高学历岗位同步评估；大学/学院利用率低先查学费/交通/入学链路与岗位匹配；教育投入周期较长，纳入分期规划提前量，不把“先建办公后补学校”当默认路径。[机制: cities2-kb:Education; 工具: audit_city_systems.py]
 - **数据与证据**：教育容量/在读为 blind，手填字段仅 `MANUAL_SUPPLIED_UNVERIFIED` 诊断；正式提案前由人类查教育面板回传各学段容量/在读与游戏日期，主控按 `save_id/run_id/synthetic/revision` 绑定后判饱和度；未核验时保持 `UNOBSERVABLE_MANUAL_CHECK`，不得以其他指标绿灯替代。[人工接管]
 
+- **扩容、停用写进总规**（未实机验证）：给现有学校、医院、墓地等装附属建筑写 `building_upgrades[]`，例：`{"id": "U1", "phase": 2, "host": {"prefab": "ElementarySchool01", "at": [320, 640]}, "upgrade": "ElementarySchool01 Extension Wing"}`。`host` 是主体的预制件名和坐标（16 m 内认，方案同期或更早要建的主体也行）。车站、码头、机场、大学、大医院装加建件是扩建，先由对口局做 TIA 认定（`docs/tia-admission.md`）。每座只能装一个的要搬位置，同一方案写一条 `remove` 和一条装新：旧的没拆成，新的记 `DEPENDENCY_PENDING`；现场那件不在批准的 `offset` 处时停 `UPGRADE_ELSEWHERE`，不记完成。能装在哪座主体上查 `scripts/building_upgrades.json`：`kind: extension` 位置固定，不写位置；`kind: lot` 要另外占地，另写 `offset`（主体本地坐标 [右, 前]，米）和可选的 `rotation`（相对主体朝向）；`kind: net` 桥装不了。拆加建件加 `"action": "remove"`（同名装了几件用 `offset` 指明；写了 `offset` 就按位置认，对不上不拆），是拆现有设施，批准时 `approve --t0 U1`。停用附属建筑或整座设施写 `building_settings[]`：`{"id": "S1", "phase": 2, "target": {"prefab": "ElementarySchool01", "at": [320, 640]}, "upgrade": "ElementarySchool01 Playground", "out_of_service": true}`。同一字段还收 `emptying`（清空墓地、填埋场）、`parking_fee`（停车费，0 为关）、`service_districts`（行政区现名或方案里新区的编号，`[]` 为全城）、`historical`（只用于自长建筑）；写了 `upgrade` 时只能写 `out_of_service`。`target` 的坐标照抄快照：现有建筑 1 m 内才认（联排楼只隔 8 m），本方案新放的设施按 16 m 认。前置：桥有 `buildingUpgrades`、`buildingPolicies`、`serviceDistricts` 能力；离线查不出的解锁和现场能装清单，以施工时 `/buildings/upgrades` 为准。停工码见 `docs/agents/builder-ops.md`。
+
 ### 3.2 医疗与殡葬规则
 
 - **医疗覆盖双层**：生活圈 `RULES_M` clinic 300 m=37.5 格、hospital 1000 m=125 格；市政/应急宽覆盖 `SCHOOL_RADIUS` healthcare 1500 m=187.5 格；两层半径并行不互替（前者管步行生活圈，后者管应急宽覆盖初筛）。诊所放在住区相对中心、交通便利且安静处，远离污染源、易燃易爆场所和高压线（建标 163-2013 第15条，标准参考）；医院靠近主次干路便于救护车到达（项目口径，百科要求居中、贴近居民、道路易达）；缓冲按 09 工具 T4 与受体检查。[工具: check_service_coverage.py / audit_city_systems.py][机制: cities2-kb:Medical Clinics & Hospitals]
@@ -114,6 +116,27 @@
 
 - **观测**：`labor_market`（失业、无家可归、分学历岗位、年龄结构 children/teens/adults/seniors）与 `statistics_crime_rate` 为 source_direct；`BirthRate`/`DeathRate` 是统计接口的当前值和序列候选。实际计数及周期须人工查人口面板，记录出生、死亡、迁入迁出与游戏年龄结构。[工具: source_contract.py]
 - **生命周期响应**：游戏老年组占比 >18% 或同周期死亡人数 >出生人数×1.2 时同步审查医疗容量、公园/休闲可达性、殡葬容量与可负担住房/福利（05/06/09/13 联动）；分期开发平滑年龄队列，避免一次性高密扩区或集中老龄死亡潮。设施布局由 02/03 按实际接驳、站点和步行网络复核。[机制: cities2-kb:Traffic; 03 分册][工具: audit_city_systems.py]
+
+### 3.5 拆设施与搬迁（总规 `removals`、`relocations`；各局的设施都按这里写）
+
+- **搬迁写 `relocations[]`，不要拆一条、建一条分开写**（未实机验证）：
+  `{"id": "MV1", "phase": 12, "service": "education", "from": {"prefab": "ElementarySchool01", "at": [1200, -340]}, "to": {"place": "roadside", "link": "L7", "side": "left", "t": 0.5}}`。
+  `from` 照抄快照 `buildings` 的预制件名和位置。`to` 同 `facilities` 的写法（`roadside`、`free`、`shoreline`），换款时加 `prefab`，新预制件的 `/prefabs/info` 放进 `prefabs`。
+- 程序的次序：建新的 → 推进 2 游戏小时 → 验收新的接上了路、水、电，出力不为 0 → 拆旧的 → 再推进核对没有断水、断电、断线。新的没验收通过，旧的一直留着（`RELOCATION_NOT_READY`）。
+- **全城只能放一座的只能先拆后建**（`placement.flags` 含 `Unique`：标志性建筑、市政厅、技术大学、核电站等）：中间会停用。登记时另用 `--gap MV1` 单独点名。拆之前先预演新址，除“已有一座”以外还有别的问题就不拆（`RELOCATION_NEW_BLOCKED`）。拆了以后新的没建成，游戏一直停着，回执写 `relocation_open`；处理掉原因再跑一次接着建，建不成就回到基准档。回执 `relocations` 写停用了几个游戏小时。
+- **旧址上的东西**：
+  - 服务哪些行政区：程序照搬到新址。桥读取失败就停在 `RELOCATION_UNREADABLE`，旧的不拆；旧桥没有这个接口时只列进 `not_carried`。
+  - 线路站点：先删旧线（`removals` 写 `kind: line`），同期在 `transit` 里用本条编号当站点重建。旧址还有线路停靠就不拆（`REMOVAL_IN_USE`）。
+  - 加建件：不会自动过去。先在新址装上；不要的、以后重装的写进 `leave`（预制件名列表），否则停在 `RELOCATION_NOT_CARRIED` 并列出缺哪几件。先拆后建的要全写进 `leave`；同期给新址写的加建件，程序排在新址建成之后装。桥读不到加建件时停在 `RELOCATION_UNREADABLE`，到游戏里看过、确认都不要，写 `"leave": ["*"]`。
+  - 旧址上要修路、把旁边的路换宽：排到搬迁之后的分期。同期或更早的，校验报 `DEPENDS_ON_LATER_PHASE`；施工预演列出会带倒还没拆的旧址，停在 `RELOCATION_PENDING`，什么都不发。连续施工一次做几期时，程序自己等旧址拆完再修。
+  - 更早的分期可以照常给旧址装加建件、改开关；旧址拆掉或搬走后这几条算已完结，不会报缺，也不重发。加建件不能压在更晚分期才拆的设施上。
+  - 停用、停车收费等开关：不带，列在回执 `not_carried`，建好后照着重设。
+- **只拆不搬写 `removals[]`**：`{"id": "RM1", "phase": 12, "kind": "building", "service": "education", "name": "ElementarySchool01", "at": [1200, -340]}`；站牌 `kind: stop` 加 `type`；树 `kind: tree`。独立站牌也须先获点名批准。有线路停靠或附属于其他设施时先处理依赖。桥不支持拆站牌时，按 `BRIDGE_UNSUPPORTED` 移交，不能记作已拆。
+  - 现场找不到就停在 `REMOVAL_TARGET_NOT_FOUND`，不会当作拆完了；2 m 内有几棵同名的树又对不准是哪一棵，停在 `REMOVAL_AMBIGUOUS`，`at` 照抄那一棵的位置。
+  - 同一座只写一条，`removals` 和 `relocations` 不能都写它（`REMOVAL_DUPLICATE`）。拆掉以后同期或以后不要在原处 8 m 内再建同名的（`REMOVAL_REBUILT`）：想转个朝向就挪开位置或换一款。施工时也报这个码，是确认拆掉以后原处又有了同名的，程序不再拆：要留着就去掉这一条，确要再拆换一个新编号重新报批。
+- **批准**：拆设施、拆独立站牌和搬迁在登记时用 `--t0` 逐条点名，不用对比图；缺了停在 `DEMOLISH_NOT_NAMED`。自长建筑（名字以 `_5x6` 这类地块尺寸结尾）不用点名。地图自带的遗迹、奇石一律不拆不搬（`DEMOLISH_PROTECTED`）；地标和标志性建筑桥读不出是不是自带的，确是自己建的写 `player_built: 依据`。
+- **不许拆到全城断供**：水、电、排污、垃圾能力拆后不够用，或是全城最后一座医院、学校（分学段）、消防、警务、殡葬设施、最后一座同类车辆段的（加建的车库不算一座），停在 `REMOVAL_LAST_ONE`。先在更早的分期建好替代，或改写成搬迁。停用市政设施、停用或拆除在用加建件前，也要核对剩余供给。普通垃圾处理按额定能力和当前效率折算，工业垃圾专用设施不计入。若无法单独核实加建件减容后的剩余能力，只有其余设施能独立覆盖当前需求时才能继续。不足以判定时停在 `REMOVAL_UNREADABLE`。拆之前先记下缺水、缺电、倒灌的楼数，拆完比它多才算拆坏了，停在 `STOP_LINE` 或 `REMOVAL_BROKE`，游戏保持暂停。
+
 
 ## 4. 15 分钟覆盖与公园休闲容量
 

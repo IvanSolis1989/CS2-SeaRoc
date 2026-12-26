@@ -11,6 +11,7 @@
 - 桥接不可达或没有载入城市时不写任何文件。
 
 用法：python scripts/capture_snapshot.py --save-id <存档ID> --run-id <轮次ID> --revision <正整数> [--brief --lock-token T]
+      [--zoning-cells]
 """
 from __future__ import annotations
 
@@ -404,7 +405,7 @@ def layout(fetch: Callable[..., dict[str, Any]] = guarded_fetch) -> dict[str, An
 
 
 def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., dict[str, Any]] = guarded_fetch,
-            release: Callable[[], None] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+            release: Callable[[], None] | None = None, zoning_cells: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     """返回 (快照, 回执)。桥接不可用时抛 BridgeUnavailable。release 在最后一次读取之后调用。"""
     started = time.monotonic()
     collector = Collector(fetch)
@@ -439,6 +440,8 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
         problems.append("公交线路端点单次最多返回 200 条，只能按类型拆分，仍取不全；重采无效，需人工核对或合并线路")
     for name, (path, params) in OPTIONAL_SIMPLE.items():
         take(name, lambda path=path, params=params: collector.get(path, **params), required=False)
+    if zoning_cells:  # 逐格区划很大，只有 compare_map.py 画划区对比时要
+        take(sc.ZONING_CELLS_BLOCK, lambda: collector.get("/city/zoning/cells"), required=False)
     take("resource_maps", lambda: {kind: collector.get("/city/resources", resource=kind, resolution=128)
                                    for kind in RESOURCE_MAP_TYPES}, required=False)
 
@@ -549,6 +552,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", "-o", default=str(DEFAULT_OUT), help="快照输出路径")
     ap.add_argument("--brief", action="store_true", help="短暂停：自己停下游戏，读完马上恢复（须同时给 --lock-token）")
     ap.add_argument("--lock-token", help="--brief 用的 builder-ops 工单锁 token")
+    ap.add_argument("--zoning-cells", action="store_true", help="另存逐格区划（画划区对比图时用，快照会大很多）")
     args = ap.parse_args(argv)
     if args.brief != (args.lock_token is not None):
         ap.error("--brief 与 --lock-token 必须一起给")
@@ -562,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if short:
                 short.pause()
-            snapshot, receipt = capture(save_id=save_id, run_id=run_id, revision=revision,
+            snapshot, receipt = capture(save_id=save_id, run_id=run_id, revision=revision, zoning_cells=args.zoning_cells,
                                         **({"fetch": short.fetch, "release": short.resume} if short else {}))
         finally:
             if short:

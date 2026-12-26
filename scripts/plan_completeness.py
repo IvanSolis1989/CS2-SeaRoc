@@ -111,7 +111,7 @@ def _present(plan: dict[str, Any], snapshot: dict[str, Any]) -> set[str]:
         found.add("prison")
     roads = facts.get("roadTypes") or {}
     if (any(link.get("net") == "path" for link in plan.get("links") or [])
-            or any("bikeLane" in (u.get("upgrades") or []) for u in plan.get("upgrades") or [])
+            or any("bikeLane" in (u.get("upgrades") or []) and not u.get("remove") for u in plan.get("upgrades") or [])
             or roads.get("pathLengthMeters")
             or any(t.get("hasBikeLane") and t.get("lengthMeters") for t in roads.get("types") or [])):
         found.add("slow_network")

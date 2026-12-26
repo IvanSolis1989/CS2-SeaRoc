@@ -7,6 +7,7 @@
      没建成且现场没变的步骤记下跳过；说不清时停工。
      车站、码头、机场、货运站、大学、大医院：对口局登记过“不用做 TIA”的直接建，其余推迟（登记见 docs/tia-admission.md）。
      车站或车辆段没建成时，接到它的那一段轨道和要走这段的线路一起推迟；站建成后用同一条命令接着铺。
+     后面分期压着搬迁旧址的路和换宽，等旧址拆完、走到那一期再做。
   2. 结算：核对拆改、快速路成组、接合，走 2 游戏小时，revision 加一，重新采集体检。
   3. 划区：逐期采集体检、过检查点、补一次跳过项，再按批放地。放量条件不满足就快进等待。
 
@@ -30,7 +31,7 @@ demolished.json（拆除清单）。
   build_campaign.py run --plan P --approval A --phases 28-50 [--gap-fill-approval G] [--without-preview "依据"]
 按一张清单跨分期放分区（逻辑在 zone_release.py，说明见 05 册 §3.6）
   build_campaign.py check  --plan P --approval A --zones 清单 [--batch 编号] [--snapshot 快照]
-  build_campaign.py run    --plan P --approval A --zones 清单 [--batch 编号] [--until 07:00] [--max-ha 300]
+  build_campaign.py run    --plan P --approval A --zones 清单 [--batch 编号] [--until 07:00] [--max-ha 300] [--stop-on-deadlock]
   build_campaign.py status --plan P --approval A --zones 清单
 """
 from __future__ import annotations
@@ -56,9 +57,12 @@ import city_growth_check  # noqa: E402
 import city_plan  # noqa: E402
 import consultation  # noqa: E402
 import plan_clearance  # noqa: E402
+import plan_buildings  # noqa: E402
 import plan_executor as pe  # noqa: E402
 import plan_review  # noqa: E402
+import plan_rework  # noqa: E402
 import record_metrics  # noqa: E402
+import rework_run  # noqa: E402
 import rollback_slots  # noqa: E402
 import run_audit  # noqa: E402
 import jam_tolerance  # noqa: E402
@@ -121,7 +125,8 @@ ZONING = ("zone", "extractor", "extractor_area")
 
 
 def _skeleton(step: dict[str, Any]) -> bool:
-    return _kind(step) not in (*ZONING, "sim", "checkpoint", "setting")  # 设置放每期末尾，随本期推进步骤一起跑
+    # 设置放每期末尾，随本期推进步骤一起跑；late 是搬迁里要等走过模拟才能做的几步，也在那时做。
+    return _kind(step) not in (*ZONING, "sim", "checkpoint", "setting", *plan_buildings.SETTING_KINDS) and not step.get("late")
 
 
 def _area_ha(step: dict[str, Any]) -> float:
@@ -364,6 +369,8 @@ class Campaign:
         if not self.phases or self.phases != list(range(self.phases[0], self.phases[-1] + 1)):
             raise pe.Halt("BAD_INPUT", "--phases 须是连续的分期")
         self.plan = city_plan.load_plan(self.plan_path)
+        if not city_plan._format_errors(self.plan):
+            self.plan = plan_rework.expanded(self.plan)
         self.proposal = self.plan["proposal_id"]
         self.campaign_id = f"campaign-{self.proposal}"
         self.orders = self.plan_path.parent.parent / "work-orders"
@@ -382,6 +389,7 @@ class Campaign:
         self.review: dict[str, str] = {}  # 还不能放行的车站、码头、机场、货运站、大学、大医院 → 原因
         self.snapshot: dict[str, Any] = {}  # 开工或续办时的快照，认本次以前就建好的设施和轨道
         self._standing: tuple[set[str] | None, set[str] | None] | None = None
+        self._moves: dict[str, str] | None = None  # 要等搬迁拆掉旧址才能做的路和改建 → 哪一处搬迁
         self._rails: tuple[dict[str, str], dict[str, int], dict[str, set[str]], dict[str, set[str]]] | None = None
 
     # ------------------------------------------------------------ 状态、锁、进度
@@ -597,7 +605,8 @@ class Campaign:
         if tracks:
             phases = {op: self.rails()[1][op] for op in items}
         else:
-            phases = {f["id"]: f["phase"] for f in self.plan.get("facilities", []) if f["id"] in items}
+            phases = {f["id"]: f["phase"] for f in [*self.plan.get("facilities", []), *self.plan.get("building_upgrades", [])]
+                      if f["id"] in items}  # 按登记推迟的还有扩建（加建件）
         seen = self.standing()[tracks]
         earlier = {key.split(":", 1)[1] for key in self.state.get("built", [])}
         built: set[str] = set()
@@ -647,6 +656,8 @@ class Campaign:
         """这次不做、交给人的步骤。"""
         if why := self.review.get(step["source"]):
             return f"车站、码头、机场、货运站、大学或大医院，{why}。登记“不适用”后用同一条命令接着做；要做 TIA 的取得回执后用 plan_executor.py 单独建"
+        if move := self.waits_move(step):
+            return f"压着 {move} 要搬的旧址，等它搬完、旧的拆掉再做；没搬成的先处理，再用同一条命令接着做"
         if (_kind(step) == "net" and step["work"] == "track" and step["op_id"] in self.rails()[1]  # 旧工单里现方案已没有的不归这条管
                 and self.unbuilt([step["op_id"]], tracks=True)):  # 铺好的不管
             if absent := self.unbuilt(self.rail_runs(step["op_id"])[0][1]):
@@ -665,6 +676,16 @@ class Campaign:
                     if len(ends & refs) > 1 and (absent := self.unbuilt(ends)):
                         return f"要走的轨道还没铺，在等 {self.named(absent)} 建成"
         return None
+
+    def waits_move(self, step: dict[str, Any]) -> str | None:
+        """这一步压着哪一处还没拆的搬迁旧址。旧址拆没拆看工单，本次以前拆的看快照。"""
+        if self._moves is None:
+            moves = self.plan.get("relocations") and plan_rework.after_moves(self.plan, self.snapshot, pe._layout(self.plan)[0], city_plan)
+            self._moves = moves or {}
+        move = self._moves.get(step["op_id"]) or self._moves.get(step["source"])
+        if move and any(key.endswith(f":{move}#old") for key in self.built()):
+            return None
+        return move
 
     def wanted(self, base: Callable[[dict[str, Any]], bool]) -> Callable[[dict[str, Any]], bool]:
         def judge(step: dict[str, Any]) -> bool:
@@ -699,8 +720,8 @@ class Campaign:
         result = self.unheld(partial(
             pe.run, self.order_path(order["phase"]), self.bridge.token, slot, max_ops=NO_LIMIT, max_seconds=NO_LIMIT,
             gap_fill_approval=self.gap_approval, without_preview=self.without_preview, keep_going=True, wanted=self.wanted(base), sim_params=SIM_PARAMS,
-            bottlenecks_max=self.bottleneck_cap(order), settle=False, housing_night=night_basis(load_json(str(self.approval_path))),
-            transport=self.transport))
+            bottlenecks_max=self.bottleneck_cap(order), settle=False,
+            housing_night=night_basis(load_json(str(self.approval_path))), transport=self.transport))
         if made := result.get("interventions"):  # 下次采集时一起登记冷却期
             self.state.setdefault("interventions_from", self.frame)  # 此后时序里的同名记录算已登记
             self.state.setdefault("interventions", []).extend(made)
@@ -710,7 +731,7 @@ class Campaign:
             return result
         # 骨架期间拆改还没接回可以先往下建，结算前必须还清；关键设施没重放立刻停。
         if result["code"] == "RESTORE_PENDING" and self.state["stage"] == "skeleton" and not any(
-                gap.get("kind") == "critical" for gap in result["reason"]["missing"]):
+                gap.get("kind") in ("critical", "swap") for gap in result["reason"]["missing"]):
             self.sync()
             return result
         raise pe.Halt(result["code"], result["reason"])
@@ -862,7 +883,8 @@ class Campaign:
         for phase in self.phases:
             order = self.compile(phase, snapshot, revision)
             judge = self.wanted(_skeleton)
-            if not any(s["state"] != "ok" and "blocked" not in s["result"] and judge(s) for s in order["steps"]):
+            if not any(s["state"] != "ok" and "blocked" not in s["result"] and judge(s) for s in order["steps"]) \
+                    and not rework_run.half_open(order):
                 continue
             self.progress(f"第 {phase} 期：建道路和设施")
             with self.locked(order) as token:
@@ -919,10 +941,12 @@ class Campaign:
         findings: dict[str, str] = {}
         islands: list[str] = []
         seen_all: list[dict[str, Any]] = []
+
+        def part(step: dict[str, Any]) -> bool:
+            return _kind(step) not in (*ZONING, *pe.CHANGE_KINDS) and not step.get("late")
+
         for order in orders:
-            steps = [s for s in order["steps"] if _kind(s) not in (*ZONING, *pe.CHANGE_KINDS)]  # 只看路和设施
-            seen = pe.verify({**order, "steps": steps}, role=bridge_guard.WRITER_ROLE, lock_token=self.bridge.token,
-                             transport=self.transport)
+            seen = pe.verify(order, role=bridge_guard.WRITER_ROLE, lock_token=self.bridge.token, transport=self.transport, include=part)
             seen_all.append(seen)
             islands += seen["islands"]
             findings.update({op: "这段路没有接到本期以外的路网" for op in seen["islands"]})
@@ -1189,6 +1213,9 @@ class Campaign:
         if not left:
             return
         with self.locked(order) as token:
+            if rework_run.half_open(order):  # 上次停在旧的已拆、新的没建成：体检和推进之前先建完
+                self.run_steps(order, self.baseline(token, order), lambda s: False)
+                order = load_json(str(self.order_path(phase)))
             if any(_kind(s) in (*ZONING, "sim", "checkpoint") for s in left):
                 self.wait_healthy(order, revision, summary)
             slot = self.baseline(token, order)
@@ -1424,7 +1451,7 @@ class Campaign:
             if renew is not None:
                 settle = bool(pending and pending["settle"])
                 snapshot, summary = self.recapture(renew, settle=settle)
-                self.snapshot = snapshot
+                self.snapshot, self._moves = snapshot, None
                 revision = self.state["revision"] = renew
                 self.check_mode(summary)
                 if settle:
@@ -1544,7 +1571,7 @@ class Campaign:
             return {}
         failures = self.failures()
         demolished = {pe._record_key(r): {k: r[k] for k in ("op", "kind", "prefab", "at")}
-                      for order in self.built_orders() for r in [*order.get("restore", []), *order.get("removed", [])]}
+                      for order in self.built_orders() for r in [*order.get("restore", []), *order.get("removed", [])] if r["kind"] != "swap"}
         torn = [r for order in self.built_orders() for r in order.get("removed", []) if r["kind"] == "growable"]
         later, uncounted = pe.zoned_over((step for order in self.built_orders() for step in order["steps"]), torn)
         kinds = Counter(r["kind"] for r in demolished.values()) + Counter(growable=len(later))
@@ -1557,7 +1584,9 @@ class Campaign:
             for step in order["steps"]:
                 if (step["result"].get("blocked") or {}).get("code") == pe.MAYOR_HOLD:
                     waiting.setdefault(step["result"]["blocked"]["reason"], []).append(step["op_id"])
-        return {"built": len(self.built()), "steps": self.total,
+        moved = [row for order in self.built_orders() for row in rework_run.summary(order)]
+        opened = {k: v for order in self.built_orders() for k, v in rework_run.open_note(order).items()}
+        return {"built": len(self.built()), "steps": self.total, **({"relocations": moved} if moved else {}), **opened,
                 **({"mayor_hold": waiting} if waiting else {}),
                 "tia_cleared": sorted(self.cleared),
                 "tia_waiting": {item: why for item, why in self.review.items() if item in self.unbuilt(self.review)},
@@ -1609,6 +1638,11 @@ def receipt(result: dict[str, Any]) -> list[str]:
     if "built" in result:
         lines += [f"建成：{result['built']}/{result['steps']}，阶段 {result['stage']}，revision {result['revision']}",
                   f"跳过或延后：{result['skipped'] or '无'}", f"清单：{result['failures']}"]
+        if opened := result.get("relocation_open"):
+            lines.append(f"旧的已拆、新的没建成：{'、'.join(opened['ids'])}。{opened['message']}")
+        if moved := result.get("relocations"):
+            text = "；".join(f"{m['id']} {m['text']}" + (f"（没带过去：{'、'.join(m['not_carried'])}）" if m.get("not_carried") else "") for m in moved)
+            lines.append(f"搬迁：{text if len(text) <= 400 else text[:399] + '…'}")
         if waiting := result.get("mayor_hold"):
             text = "；".join(f"{why}（{'、'.join(ops[:4])}{f' 等 {len(ops)} 步' if len(ops) > 4 else ''}）" for why, ops in waiting.items())
             lines.append(f"扣着等市长：{text if len(text) <= 300 else text[:299] + '…'}。全部见 consultation.py pending")
@@ -1678,6 +1712,7 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--batch", default=None, help="只做清单里这一批")
     r.add_argument("--until", default=None, help="到这个游戏钟点就不再开新的一批，如 07:00")
     r.add_argument("--max-ha", type=float, default=None, help="这次最多放多少公顷")
+    r.add_argument("--stop-on-deadlock", action="store_true", help="按清单放地时读到死锁立即保持暂停，不推进复查")
     c.add_argument("--snapshot", default=None, help="只看这份快照，不联机")
     e.add_argument("--approval", default=None, help="按这个批准文件的 zoning_release 估时")
     e.add_argument("--snapshot", default=None, help="给出快照时，顺带核前面各期的路是不是都建了；没建完的编不了单")
@@ -1690,8 +1725,8 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "zones", None):
         import zone_release  # noqa: PLC0415  它反过来用本文件的 Campaign
         return zone_release.command(args)
-    if args.command == "run" and (args.batch or args.until or args.max_ha):
-        parser.error("--batch、--until、--max-ha 只和 --zones 一起用")
+    if args.command == "run" and (args.batch or args.until or args.max_ha is not None or args.stop_on_deadlock):
+        parser.error("--batch、--until、--max-ha、--stop-on-deadlock 只和 --zones 一起用")
     try:
         if args.command == "estimate":
             rules = release_rules(load_json(args.approval).get("zoning_release") if args.approval else None)

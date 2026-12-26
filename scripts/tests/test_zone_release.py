@@ -278,9 +278,12 @@ class ZoneCase(ExecutorCase):
     def zoned(self) -> list[tuple]:
         return [ZoneCity.corner(q) for path, q in self.city.formal() if path == "/build/zone"]
 
-    def states(self) -> dict[str, str]:
+    def frame_rows(self) -> dict[str, dict]:
         rows = json.loads((self.dir / "campaign" / "plan-a" / "zones" / "list-1" / "frames.json").read_text(encoding="utf-8"))
-        return {r["op"]: r["state"] for r in rows}
+        return {r["op"]: r for r in rows}
+
+    def states(self) -> dict[str, str]:
+        return {op: row["state"] for op, row in self.frame_rows().items()}
 
 
 class WholeRunTests(ZoneCase):
@@ -351,6 +354,10 @@ class WholeRunTests(ZoneCase):
         self.assertIn("NOTHING_GENERATED", done["reason"])
         previews = [ZoneCity.corner(q) for path, q in self.city.posts if path == "/build/preview/zone"]
         self.assertNotIn((80, 0), previews)  # 读一遍格子就知道的不去问桥
+        self.assertEqual((done["sends"], done["retries"]), (8, 0))
+        rows = self.frame_rows()
+        for op in ("A002", "A004"):
+            self.assertEqual((rows[op]["outcome"], rows[op]["sends"]), ("拦截", 0))
 
     def test_a_frame_the_bridge_confirms_but_does_not_zone_is_sent_twice_then_listed(self):
         self.build_city(frames=6)
@@ -361,9 +368,50 @@ class WholeRunTests(ZoneCase):
         self.assertEqual(self.zoned().count((80, 0)), 2)
         self.assertEqual({op: s for op, s in self.states().items() if s != "已划"}, {"A002": "挡住"})
         self.assertIn("READBACK_MISMATCH", done["reason"])
+        self.assertEqual((done["sends"], done["retries"]), (8, 2))
+        rows = self.frame_rows()
+        self.assertEqual((rows["A001"]["outcome"], rows["A001"]["sends"], rows["A001"]["retries"]), ("本次划上", 2, 1))
+        self.assertEqual((rows["A002"]["outcome"], rows["A002"]["sends"], rows["A002"]["retries"]), ("回读仍缺", 2, 1))
         sent = len(self.zoned())
-        self.release()
+        again = self.release()
         self.assertEqual(len(self.zoned()), sent)
+        self.assertEqual((again["sends"], again["retries"]), (0, 0))
+
+    def test_report_counts_existing_frames_retries_and_unrounded_area(self):
+        selected = self.frames_of(16)
+        zones = [{"id": op, "phase": 1, "zone": "Residential Low", "density": "low", "rect": [8 * i, 16, 8 * (i + 1), 24]}
+                 for i, op in enumerate(self.frames_of(18))]
+        phases = sample()["phases"]
+        phases[0].update(growth_window_hours=17.75, population_add_max=1500)
+        self.build_city(zones=zones, phases=phases)
+        self.edit_order(lambda order: pe._keep_city_growth(order, {"population_with_move_in": self.city.population}, start=True))
+        self.zone_list(selected)
+        present = "A001"
+        if "Residential Low" not in self.city.zone_names:
+            self.city.zone_names.append("Residential Low")
+        cells = [c for c in self.city.cells if 8 <= c[0] < 16 and 16 <= c[1] < 24]
+        self.assertEqual(len(cells), 1)
+        cells[0][2] = self.city.zone_names.index("Residential Low")
+        self.city.deaf = {(0, 16): 1}
+
+        result = self.release()
+        self.assertEqual((result["code"], result["sends"], result["retries"]), ("LIST_DONE", 16, 1), result)
+        self.assertEqual(len(self.zoned()), 16)
+        rows = self.frame_rows()
+        self.assertEqual(list(rows), selected)
+        self.assertEqual((rows[present]["outcome"], rows[present]["sends"], rows[present]["order_attempts"]), ("已在场未发", 0, 0))
+        self.assertEqual((rows["A000"]["outcome"], rows["A000"]["sends"], rows["A000"]["retries"]), ("本次划上", 2, 1))
+        self.assertIn("已划 0.1 ha，实际发送 16 次（重试 1 次）", self.job().status()[0])
+        self.assertIn("这次划上 15 框 0.1 ha", "\n".join(self.last.receipt(result)))
+        updated = {s["op_id"]: s for s in self.order(1)["steps"]}
+        for op in self.frames_of(2, 16):
+            self.assertEqual((updated[op]["state"], updated[op]["attempts"], updated[op]["result"]), ("pending", 0, {}))
+        growth, = (step for step in updated.values() if step["expect"]["kind"] == "sim")
+        self.assertEqual((growth["state"], growth["attempts"], growth["result"]), ("pending", 0, {}))
+        posts_before = len(self.city.posts)
+        repeated = self.release()
+        self.assertEqual((repeated["code"], repeated["sends"], repeated["retries"]), ("LIST_DONE", 0, 0))
+        self.assertFalse([path for path, _ in self.city.posts[posts_before:] if path.startswith("/build/") or path == "/sim/run"])
 
     def test_batches_over_the_approved_size_are_split(self):
         self.build_city(frames=10, release={"batch_ha": 1, "housing_ha": 1})
@@ -576,6 +624,14 @@ class ResumeTests(ZoneCase):
         self.assertIn("才对清的 8 框", "\n".join(self.last.receipt(done)))
         self.release()
         self.assertEqual(len((self.dir / "city-log.md").read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_status_after_hard_interrupt_leaves_send_count_unknown(self):
+        self.build_city(frames=4)
+        self.zone_list(self.frames_of(4))
+        self.killed_after(2)
+        self.assertIn("实际发送次数未知", self.job().status()[0])
+        self.assertEqual(self.release()["code"], "LIST_DONE")
+        self.assertEqual(len(self.zoned()), 4)
 
     def test_log_line_written_just_before_a_kill_is_not_written_again(self):
         self.build_city(frames=4)

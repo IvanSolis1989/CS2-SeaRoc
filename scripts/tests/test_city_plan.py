@@ -91,6 +91,21 @@ class ValidateTests(unittest.TestCase):
         data["outside_connections"]["items"][0]["types"] = ["Train"]
         self.assertIn("PHASE_NOT_CONNECTED", codes(self.check(sample(), data)))
 
+    def test_road_id_with_at_still_must_reach_outside_connection(self):
+        plan = sample()
+        road = {**by_id(plan["links"], "L1"), "id": "L@1"}
+        plan.update(links=[road], grids=[], facilities=[], transit=[], districts=[], zones=[], reserves=[])
+        by_id(plan["nodes"], "N1")["x"] = -500
+        self.assertEqual(self.entry(plan, "PHASE_NOT_CONNECTED")["ids"], ["L@1"])
+
+    def test_plan_cannot_mark_itself_expanded(self):
+        plan = {**sample(), "_expanded": False}
+        self.assertIn("_expanded", self.entry(plan, "BAD_FIELD")["message"])
+
+    def test_roundabout_missing_radius_reports_bad_field(self):
+        plan = {**sample(), "roundabouts": [{"id": "Ring", "phase": 1, "at": [0, 0], "prefab": "Small Road Oneway"}]}
+        self.assertIn("Ring.radius", self.entry(plan, "BAD_FIELD")["message"])
+
     def test_element_cannot_depend_on_later_phase(self):
         plan = sample()
         by_id(plan["facilities"], "F5")["phase"] = 1  # 所依的 L5 在 2 期
@@ -1031,6 +1046,114 @@ class GeometryTests(unittest.TestCase):
         plan["links"].append({**plan["links"][-1], "id": "M", "from": "A-from", "to": "C-to"})
         self.assertEqual(self.found(plan, built).get("EXPRESSWAY_AT_GRADE"), "errors")
 
+    def swapped(self, *extra: tuple) -> tuple[dict, dict]:
+        """现有高速两侧各接一条单车道匝道（A 汇入、B 驶离），建成后治堵单把 A 换成两车道。"""
+        plan = self.plan((self.RAMP, (-1800, -30), (-1500, 0)), (self.RAMP, (-1500, 0), (-1200, 30)), *extra)
+        plan["prefabs"][self.CARRIAGEWAY]["network"]["layers"] = "Road"
+        data = self.after({**plan, "links": [link for link in plan["links"] if link["id"] != "C"]}, 1)
+        next(r for r in data["road_graph"]["roads"] if r["start"]["x"] == -1800)["prefab"] = self.CARRIAGEWAY
+        return plan, data
+
+    def test_swapped_road_is_named_instead_of_crossing_itself(self):
+        plan, data = self.swapped()
+        result = city_plan.validate(plan, data)
+        note = by_id([{**e, "id": e["code"]} for e in result["warnings"]], "ROAD_TYPE_CHANGED")
+        self.assertEqual((note["ids"], note["phase"], note["changed"][0]["prefab"], note["changed"][0]["from"]),
+                         (["A"], 1, self.CARRIAGEWAY, [-1800, -30]))
+        self.assertIn("changed_to", note["message"])
+        self.assertIn("ROAD_TYPE_CHANGED", str(result["review_first"]))
+        self.assertNotIn("EXPRESSWAY_AT_GRADE", self.found(plan, data))
+        by_id(plan["links"], "A")["changed_to"] = [self.CARRIAGEWAY]
+        result = city_plan.validate(plan, data)
+        self.assertFalse({"ROAD_TYPE_CHANGED", "CHANGED_TO_NOT_FOUND"} & codes(result, "warnings"))
+        note = by_id([{**e, "id": e["code"]} for e in result["warnings"]], "CHANGED_TO_ACCEPTED")
+        self.assertEqual((note["ids"], note["changed"][0]["planned"], note["changed"][0]["prefab"]), (["A"], self.RAMP, self.CARRIAGEWAY))
+        self.assertIn("CHANGED_TO_ACCEPTED", str(result["review_first"]))
+        self.assertNotIn("EXPRESSWAY_AT_GRADE", self.found(plan, data))
+        self.assertIn("A", city_plan.built_items(plan, data))
+        # 别的路真的平着接进快速路，照样报。
+        crossing = self.swapped(("Large Road", (-1500, -200), (-1500, 200), {"class": "arterial"}))
+        self.assertEqual(self.found(*crossing).get("EXPRESSWAY_AT_GRADE"), "errors")
+
+    def test_half_swapped_road_is_built_only_on_its_own_line(self):
+        def lay(*spans: tuple) -> dict:
+            data = copy.deepcopy(FLAT)
+            for n, (prefab, (x0, y0, z0), (x1, y1, z1)) in enumerate(spans):
+                data["road_graph"]["roads"].append(
+                    {"road": {"index": 60 + n, "version": 1}, "prefab": prefab, "startNode": 60 + n, "endNode": 61 + n, "length": 1,
+                     "start": {"x": x0, "y": y0, "z": z0}, "end": {"x": x1, "y": y1, "z": z1}})
+            return data
+        big, asym, small = "Large Road", "Large Road Asymmetric", "Medium Road"
+        two, one = (big, (300, 700), (700, 700)), (self.CARRIAGEWAY, (300, 700), (700, 700))
+        halves = lambda *names: [(name, (300 + 100 * n, 100, 700), (400 + 100 * n, 100, 700)) for n, name in enumerate(names)]
+        for label, line, changed, spans, expected in (
+                ("半截换的", two, [asym], halves(big, big, asym, big), None),
+                ("换型的几段并成一段、伸出线外", two, None, [(big, (300, 100, 700), (600, 100, 700)), (asym, (600, 100, 700), (900, 100, 700))], "ROAD_TYPE_CHANGED"),
+                ("几段换成不同的", two, [asym, small], halves(big, asym, small, big), None),
+                ("只登记了一种", two, [asym], halves(big, asym, small, big), "ROAD_TYPE_CHANGED"),
+                ("没登记", two, None, halves(big, big, asym, big), "ROAD_TYPE_CHANGED"),
+                ("没建过", two, [asym], [], "CHANGED_TO_NOT_FOUND"),
+                ("只有半截有路", two, [asym], halves(big, asym), "CHANGED_TO_NOT_FOUND"),
+                ("在上面一层", two, [asym], [(asym, (300, 110, 700), (700, 110, 700))], "CHANGED_TO_NOT_FOUND"),
+                ("单行路方向相反", one, [self.RAMP], [(self.RAMP, (700, 100, 700), (300, 100, 700))], "CHANGED_TO_NOT_FOUND"),
+                ("双向换成反向单行", two, None, [("Large Road Oneway", (700, 100, 700), (300, 100, 700))], "ROAD_TYPE_CHANGED"),
+                ("单行路方向一致", one, [self.RAMP], [(self.RAMP, (300, 100, 700), (700, 100, 700))], None)):
+            with self.subTest(label):
+                plan = self.plan((*line, {"changed_to": changed} if changed else {}))
+                plan["prefabs"][asym] = plan["prefabs"][big]
+                result, pieces = city_plan.validate(plan, lay(*spans)), city_plan._expand(plan)
+                self.assertNotIn("BAD_FIELD", codes(result), result["errors"])
+                self.assertEqual({"ROAD_TYPE_CHANGED", "CHANGED_TO_NOT_FOUND"} & codes(result, "warnings"), {expected} - {None})
+                self.assertEqual("A" in city_plan.built_items(plan, lay(*spans)), expected is None)
+                self.assertEqual(bool(city_plan.unregistered_changes(plan, pieces, lay(*spans), 1)), expected == "ROAD_TYPE_CHANGED")
+                step = next(s for s in city_plan.phase_steps(plan, 1) if s["source"] == "A")
+                self.assertEqual((step["params"]["prefab"], step["expect"].get("alt")), (line[0], changed))
+        beside = lay((small, (700, 100, 700), (900, 100, 700)), (small, (500, 100, 500), (500, 100, 900)))  # 接在端头外的、横穿的
+        self.assertNotIn("ROAD_TYPE_CHANGED", codes(city_plan.validate(self.plan(two), beside), "warnings"))
+        # 由 roadworks 换型的已经登记过，换之前换之后都不提醒。
+        plan = self.plan(two)
+        plan["prefabs"][asym] = plan["prefabs"][big]
+        plan["roadworks"] = [{"id": "RW", "phase": 2, "action": "replace", "prefab": asym,
+                              "segments": [{"prefab": big, "from": [300, 700], "to": [700, 700]}]}]
+        for prefab in (big, asym):
+            data = lay((prefab, (300, 100, 700), (700, 100, 700)))
+            self.assertNotIn("ROAD_TYPE_CHANGED", codes(city_plan.validate(plan, data), "warnings"))
+            self.assertEqual(city_plan.unregistered_changes(plan, city_plan._expand(plan), data, 1), [])
+
+    def test_street_under_a_planned_expressway_is_not_a_swap(self):
+        street = lambda prefab, *cross: self.after(self.plan((prefab, (300, 700), (700, 700)), *cross), 1)
+        cross = "Medium Road", (500, 500), (500, 900)
+        for express, old in ((self.EXPRESS, "Small Road"), (self.CARRIAGEWAY, "Large Road Oneway")):
+            with self.subTest(express):
+                plan, data = self.plan((express, (300, 700), (700, 700))), street(old, cross)
+                result = city_plan.validate(plan, data)
+                self.assertIn("EXPRESSWAY_AT_GRADE", codes(result))
+                self.assertEqual(by_id([{**e, "id": e["code"]} for e in result["warnings"]], "ROAD_TYPE_CHANGED")["changed"][0]["why"], "expressway")
+                self.assertTrue(city_plan.unregistered_changes(plan, city_plan._expand(plan), data, 1))
+                by_id(plan["links"], "A")["changed_to"] = [old]
+                plan["prefabs"].setdefault(old, {"network": {"width": 16, "maxSlope": 0.2}})
+                self.assertIn("一个是快速路", str(city_plan.validate(plan, data)["errors"]))
+
+    def test_swap_within_terrain_error_is_only_a_maybe(self):
+        plan = self.plan(("Large Road", (300, 700), (700, 700)))
+        data = self.after(self.plan(("Medium Road", (300, 700), (700, 700))), 1)
+        data["terrain"] = snapshot(height=lambda x, z: 100 + 0.1 * x)["terrain"]
+        road = next(r for r in data["road_graph"]["roads"] if r["start"]["z"] == 700)
+        road["start"]["y"], road["end"]["y"] = 136, 176  # 比地面高 6 m
+        result = city_plan.validate(plan, data)
+        self.assertEqual({c for c in codes(result, "warnings") if c.startswith("ROAD_TYPE")}, {"ROAD_TYPE_MAYBE_CHANGED"})
+        self.assertIn("可能", str(result["review_first"]))
+        self.assertEqual(city_plan.unregistered_changes(plan, city_plan._expand(plan), data, 1), [])
+
+    def test_changed_to_must_be_the_same_kind_of_road(self):
+        for changed, text in ((["No Such Road"], "不在 prefabs 里"), ([self.TRAIN], "不是道路"), ([self.CARRIAGEWAY], "一个单行、一个双向"),
+                              ("Medium Road", "取值无效"), (["Medium Road"], None)):
+            with self.subTest(changed=changed):
+                plan = self.plan(("Large Road", (300, 700), (700, 700), {"changed_to": changed}))
+                plan["prefabs"][self.TRAIN]["network"]["layers"] = "TrainTrack"
+                messages = [e["message"] for e in city_plan.validate(plan, FLAT)["errors"] if e["code"] == "BAD_FIELD"]
+                self.assertEqual([text in m for m in messages], [True] if text else [])
+
     def test_height_read_within_terrain_error_may_still_be_at_grade(self):
         def slope(data: dict) -> dict:  # 相交处附近地形起伏 4 m，误差 2 m
             data["terrain"] = snapshot(height=lambda x, z: 100 + (4 if x < -350 else 0))["terrain"]
@@ -1918,6 +2041,9 @@ class FrozenPhaseTests(unittest.TestCase):
         later = copy.deepcopy(base)
         by_id(later["zones"], "Z2")["rect"][2] += 8  # 只改未开工的 2 期
         self.assertEqual(city_plan.frozen_differences(base, later, [1]), [])
+        by_id(later["links"], "L1")["changed_to"] = ["Medium Road"]  # 登记现场换过的路型，不改要建什么
+        self.assertEqual(city_plan.frozen_differences(base, later, [1]), [])
+        self.assertEqual([(d["id"], d["was"], d["now"]) for d in city_plan.changed_to_differences(base, later, [1])], [("L1", [], ["Medium Road"])])
         moved = copy.deepcopy(later)
         by_id(moved["nodes"], "N2")["x"] += 8  # L1 的端点
         by_id(moved["facilities"], "F4")["phase"] = 2
@@ -2215,6 +2341,8 @@ class RoadworkTests(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["count"], 2)
         self.assertIn("2 座", found[0]["message"])
+        self.assertEqual({(b["prefab"], *b["at"]) for b in found[0]["buildings"]}, {("Clinic01", -520, 218), ("Park01", -480, 182)})
+        self.assertIn("Clinic01(-520, 218)", found[0]["message"])  # 光报总数没法处理，要写出是哪座、在哪
         self.assertEqual(result["stats"]["phases"][0]["growables_demolished"], 1)  # 自长建筑只计数
 
     def test_new_road_on_a_segment_demolished_later(self) -> None:

@@ -169,8 +169,9 @@
 总规里要定车型、车辆、时段或票价时，在 `transit[]` 条目上另写：`vehicle`（已解锁的车型预制件名）、`carriage`（车厢，须同时写 `vehicle`）、`vehicle_adjustment`、`schedule`（`day`、`night`、`day_night`）、`fare`（整数，0 为免费）。
 
 - 现装桥不能按辆数设车辆，只能写车辆数滑块的原始值 `vehicle_adjustment`；写 `vehicles` 会报错。滑块值对应几辆、昼夜时段能否认出，未实机验证。
-- 改现有线路的设置：写同名条目，站点与现场一致，否则停 `LINE_AMBIGUOUS`。
-- 改线或撤线写 `removals[]`：`kind: line`、`type`、`name`；改线是删旧线加同期建新线。删有轨、地铁、火车线按轨道大规模变更走会诊。
+- 改已有线路只改设置、不重画线（未实机验证）：`{"id": "T9", "phase": 2, "type": "bus", "existing": "公交 3 路", "stops": [], "fare": 5, "schedule": "day", "vehicle_adjustment": 20, "vehicle": "Bus01", "suspended": false}`。`existing` 是现场线名，`stops` 必须写 `[]`，不写 `name`、`depot`；货运线另写 `cargo: true`；`suspended: true` 是停运（`Route Out of Service` 政策，预制件名未实机核对）。要改的项至少写一个，没写的不动。现场同名同类型不是恰好一条就停（`LINE_NOT_FOUND`、`LINE_AMBIGUOUS`，先在游戏里改名）；发出后逐项回读线路政策和车型，改票价、车辆照常查冷却期。
+- 本方案自己建的线：设置写在建线条目上；后期再改就另写 `existing` 条目。
+- 改线或撤线写 `removals[]`：`kind: line`、`type`、`name`；改线是删旧线加同期建新线。删有轨、地铁、火车线按轨道大规模变更走会诊。拆站场、车辆段写 `kind: building`，搬迁写 `relocations[]`，先删停靠它的线，见 08 册 §3.5。
 
 ### 4.2 票价、预算与双轨财政纪律（与 06 联动）
 

@@ -26,6 +26,7 @@ import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Iterator, NamedTuple
@@ -169,10 +170,12 @@ class _ListSite(pe._Site):
 class _ListRun(pe._Run):
     """一期工单在这一批里的部分。桥回成功的先记着，整批发完只读一次分区格对账；没回音的当场读格子核对。"""
 
-    def __init__(self, path: Path, order: dict[str, Any], bridge: pe._Bridge, ready: pe._Ready, **options: Any) -> None:
+    def __init__(self, path: Path, order: dict[str, Any], bridge: pe._Bridge, ready: pe._Ready,
+                 *, dispatches: dict[str, dict[str, int]], **options: Any) -> None:
         super().__init__(path, order, bridge, ready, max_ops=bc.NO_LIMIT, max_seconds=bc.NO_LIMIT, without_preview=None, receipt=None,
                          gap_approval=None, no_batch=True, keep_going=True, settle=False, **options)
         self.site: _ListSite = _ListSite(bridge, order, ready.plan)
+        self.dispatches = dispatches
         self.sending, self.quiet = False, False
 
     def save(self) -> None:
@@ -180,11 +183,19 @@ class _ListRun(pe._Run):
             super().save()
 
     def send(self, step: dict[str, Any], params: dict[str, Any]) -> bool:
+        response_before = step["result"].get("response")
+        attempted_before = step["attempts"] > 0
         self.sending = True
         try:
             return super().send(step, params)
         finally:
             self.sending = False
+            # 新响应来自正式发送，包括桥拒绝和传输异常。守卫拒绝时没有新响应。
+            response = step["result"].get("response")
+            if response is not None and response is not response_before:
+                count = self.dispatches.setdefault(step["op_id"], {"sends": 0, "retries": 0})
+                count["retries"] += bool(count["sends"] or attempted_before)
+                count["sends"] += 1
 
     def settle(self, step: dict[str, Any], confirmed: bool) -> bool:
         if self.sending and confirmed:
@@ -251,7 +262,16 @@ def compile_phases(plan_path: Path, approval_path: Path, phases: list[int], snap
 
 
 def _ha(steps: Any) -> float:
-    return round(sum(map(bc._area_ha, steps)), 1)
+    """汇总展示保留一位小数，只有会显示为零的非零面积才用原值。"""
+    area = sum(map(_budget_area, steps))
+    rounded = round(area, 1)
+    return float(area if rounded == 0 else rounded)
+
+
+def _budget_area(step: dict[str, Any]) -> Decimal:
+    """编单坐标已保留至毫米，按十进制比较 --max-ha 的额度。"""
+    x0, z0, x1, z1 = (Decimal(str(value)) for value in step["expect"]["rect"])
+    return abs((x1 - x0) * (z1 - z0)) / 10_000
 
 
 KINDS = (("住宅", "residential"), ("商业", "commercial"), ("工业", "industrial"), ("办公", "office"))
@@ -274,18 +294,26 @@ class ZoneRelease(bc.Campaign):
     pins = False  # 划区可以重划，不占固定的回滚槽
 
     def __init__(self, plan_path: str | Path, approval_path: str | Path, zones_path: str | Path, *, batch: str | None = None,
-                 until: str | None = None, max_ha: float | None = None, transport: Callable[..., Any] | None = None) -> None:
+                 until: str | None = None, max_ha: float | None = None, stop_on_deadlock: bool = False,
+                 transport: Callable[..., Any] | None = None) -> None:
         super().__init__(plan_path, approval_path, [1], transport=transport)
         self.zones_path = Path(zones_path).resolve()
         self.campaign_home, self.shared = self.home, self.home / "zones"
         self.home = self.shared / self.zones_path.stem
         self.campaign_id = f"zones-{self.proposal}"
-        self.only, self.max_ha = batch, max_ha
+        self.only = batch
+        self.max_ha = Decimal(str(max_ha)) if max_ha is not None else None
+        if self.max_ha is not None and not self.max_ha.is_finite():
+            raise pe.Halt("BAD_INPUT", "--max-ha 须是有限的数字")
+        self.stop_on_deadlock = stop_on_deadlock
+        self.first_stop: dict[str, Any] | None = None
         if until is not None and not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", until):
             raise pe.Halt("BAD_INPUT", "--until 写成 07:00 这样的游戏钟点")
         self.until, self.until_frame, self.until_kept = until and until.zfill(5), None, False
         self.again = (f'python scripts/build_campaign.py run --plan "{plan_path}" --approval "{approval_path}" --zones "{zones_path}"'
-                      + (f" --batch {batch}" if batch else "") + (f" --until {until}" if until else "") + (f" --max-ha {max_ha:g}" if max_ha else ""))
+                      + (f" --batch {batch}" if batch else "") + (f" --until {until}" if until else "")
+                      + (f" --max-ha {self.max_ha:f}" if self.max_ha is not None else "")
+                      + (" --stop-on-deadlock" if stop_on_deadlock else ""))
         self.sha = city_plan.plan_sha256(self.plan)
         self.audit_path = work_order_lock.DEFAULT_AUDIT_SUMMARY
         self.phase_no: dict[str, int] = {}      # 框 → 期
@@ -303,7 +331,7 @@ class ZoneRelease(bc.Campaign):
         self.rechecks: dict[str, Any] = {}
         self.seen: dict[str, Any] = {}
         self.sheet: Grid | None = None
-        self.sent_ha, self.sent_ops, self.log = 0.0, [], []
+        self.sent_ha, self.sent_ops, self.log = Decimal(0), [], []
         self.reading0: dict[str, Any] | None = None
         self.told = 0.0
         self.jobs: dict[int, _ListRun] = {}
@@ -324,7 +352,6 @@ class ZoneRelease(bc.Campaign):
         self.listed: dict[str, dict[str, list[float]]] = {}  # 批 → 框 → 矩形，整张清单
         self.own: dict[str, list[tuple[int, list[float]]]] = defaultdict(list)  # 批 → 这次运行自己放的工业（发出的帧, 矩形）
         self.unseated = 0                # 这次放住宅时没核小学学位的框数
-        self.late_ops: list[str] = []  # 上次中断前划上、这次才对清的框
         self.read_list()
 
     # -------------------------------------------------- 清单
@@ -541,10 +568,17 @@ class ZoneRelease(bc.Campaign):
                 except (OSError, ValueError) as exc:
                     stop = {"code": "BAD_INPUT", "reason": str(exc)}
                 if self.state:
+                    if self.first_stop is not None:
+                        if stop["reason"] is not self.first_stop:
+                            self.first_stop["settlement_error"] = stop
+                        stop = {"code": "STOP_LINE", "reason": self.first_stop}
                     if stop["code"] in ("UNTIL_REACHED", "MAX_HA_REACHED", "LIST_DONE"):  # 正常结束，下次重新算截止时刻
                         self.state.pop("until", None)
                     simulation = self.finish(stop["code"])
+                    if self.first_stop is not None:
+                        stop.update(simulation=simulation, work_order_lock=self.lock_after_stop())
                     self.state["stop"] = {**stop, "at": now_iso()}
+                    self.state["dispatches_complete"] = True
                     self.write_frames()
                     self.save_state()
         except pe.Halt as halt:
@@ -553,7 +587,9 @@ class ZoneRelease(bc.Campaign):
             stop = {"code": halt.code, "reason": "另一个 build_campaign.py 正在跑这个方案"}
         except (OSError, ValueError, work_order_lock.LockError) as exc:
             stop = {"code": "BAD_INPUT", "reason": str(exc)}
-        result = {"ok": stop["code"] in ("LIST_DONE", "UNTIL_REACHED", "MAX_HA_REACHED"), **stop, "simulation": simulation}
+        dispatches = self.state.get("dispatches", {}).values()
+        result = {"ok": stop["code"] in ("LIST_DONE", "UNTIL_REACHED", "MAX_HA_REACHED"), **stop, "simulation": simulation,
+                  "sends": sum(d["sends"] for d in dispatches), "retries": sum(d["retries"] for d in dispatches)}
         if self.state and self.home.is_dir():
             (self.home / "progress.txt").write_text("\n".join([now_iso(), *self.receipt(result)]) + "\n", encoding="utf-8")
         return result
@@ -573,6 +609,9 @@ class ZoneRelease(bc.Campaign):
         for key, empty in (("layouts", {}), ("streaks", {}), ("timing", []), ("zoning_land", None), ("rounds", []), ("last_ok", [])):
             self.state.setdefault(key, empty)
         self.state["skips"] = {}  # 上次划不出格的这次再看一遍
+        self.state["dispatches"] = {}
+        self.state["dispatches_complete"] = False
+        self.state["reconciled"] = []  # 上次中断前划上、这次才对清的框
         if self.until is None or (old.get("stop") or {}).get("code") == "MAX_HA_REACHED":
             self.state.pop("until", None)
         self.reclaim_lock()
@@ -580,6 +619,7 @@ class ZoneRelease(bc.Campaign):
 
     def work(self, snapshot: dict[str, Any]) -> dict[str, Any]:
         self.revision, self.raw_frame = self.begin(snapshot), snapshot["state"]["simulation"]["frameIndex"]
+        self.save_state()  # 开始新一轮，若硬中断，status 不能把缺失的发送记录当成零
         self.growth_floor = self.floor()
         summary = load_json(str(self.audit_path)) if self.audit_path.is_file() else {}
         self.mode = summary.get("mode") if (summary.get("save_id"), summary.get("synthetic")) == (self.who["save_id"], self.who["synthetic"]) else None
@@ -608,8 +648,8 @@ class ZoneRelease(bc.Campaign):
                 raise self.need_people(now)
         for no, steps in left:
             while steps:
-                if self.max_ha is not None and self.sent_ha + bc._area_ha(steps[0]) > self.max_ha:
-                    return {"code": "MAX_HA_REACHED", "reason": f"这次放了 {self.sent_ha:g} ha，--max-ha 是 {self.max_ha:g}，再放一框就超"}
+                if self.max_ha is not None and self.sent_ha + _budget_area(steps[0]) > self.max_ha:
+                    return {"code": "MAX_HA_REACHED", "reason": f"这次放了 {self.sent_ha.normalize():f} ha，--max-ha 是 {self.max_ha:f}，再放一框就超"}
                 if self.past_until():
                     self.finish_watch()  # 上次中断前放的那批还没看完停手线的，停之前补看
                     return {"code": "UNTIL_REACHED", "reason": f"游戏时间 {self.seen.get('game_time')}，--until {self.until}"
@@ -638,7 +678,7 @@ class ZoneRelease(bc.Campaign):
             del self.state["round"]  # 一框都没划上，没有要记、要看的
         else:
             last["frame"] = max([last["frame"], *(s["result"].get("sent_frame", 0) for s in done)])
-            self.late_ops = self.state["last_ok"] = [s["op_id"] for s in done]
+            self.state["reconciled"] = self.state["last_ok"] = [s["op_id"] for s in done]
             self.log_round(last, done, "（上次中断前划上，续跑时补记）")
         self.save_state()
 
@@ -726,7 +766,7 @@ class ZoneRelease(bc.Campaign):
             return
         self.told = time.monotonic()
         self.home.mkdir(parents=True, exist_ok=True)
-        text = f"{what} | 这次已划 {len(self.sent_ops)} 框 {self.sent_ha:g} ha"
+        text = f"{what} | 这次已划 {len(self.sent_ops)} 框 {self.sent_ha.normalize():f} ha"
         (self.home / "progress.txt").write_text(f"{now_iso()}\n{text}\n", encoding="utf-8")
         print(text, file=sys.stderr, flush=True)
 
@@ -748,15 +788,42 @@ class ZoneRelease(bc.Campaign):
         tolerated = [jam_tolerance.cap(t, seen["population_with_move_in"]) if t else None for t in given]
         return min(base), None if None in tolerated else min(tolerated)
 
-    def read_city(self) -> dict[str, Any]:
+    def read_city(self, source: str = "运行中现场读数") -> dict[str, Any]:
         """读一次数，存下来写回执。放量条件由 stop_lines 喂。"""
         self.frame = pe._game_state(self.bridge, self.who)["simulation"]["frameIndex"]
         self.witness(self.frame)
         self.seen = {**pe._city_readings(self.bridge), "frame": self.frame}
         self.reading0 = self.reading0 or self.seen
+        self.immediate_stop(self.seen, source)
         self.jobless()  # 失业率超线持续多久要连着读
         self.past_until()
         return self.seen
+
+    def immediate_stop(self, seen: dict[str, Any], source: str) -> None:
+        """显式开启时，在第一次确认死锁或生命线超限的读数上停住。"""
+        if not self.stop_on_deadlock:
+            return
+        if self.first_stop is None:
+            found = []
+            count = seen.get("deadlocks")
+            if type(count) is int and count > 0:
+                found.append(f"死锁 {count}，停手线 0" + pe._deadlock_text(seen))
+            phases = self.members or sorted(set(self.phase_no.values()))
+            lines = [self.lines(phase) for phase in phases] or [pe.GROWTH_STOP_LINES]
+            for key, label in (("no_water", "缺水建筑"), ("sewage_backup", "污水倒灌建筑"), ("no_power", "缺电建筑")):
+                limit = min(line[f"{key}_max"] for line in lines)
+                value = seen.get(key)
+                if type(value) is int and value > limit:
+                    found.append(f"{label} {value}，停手线 {limit}")
+            if not found:
+                return
+            self.first_stop = {"reasons": found, "source": source,
+                               "last": {**self.brief(seen), "frame": seen["frame"], "at": seen.get("at")}}
+            try:
+                self.pause_for_immediate_stop()
+            except (pe.Halt, sim_hold.HoldError, bridge_guard.BridgeGuardError) as exc:
+                self.first_stop["pause_error"] = str(exc)
+        raise pe.Halt("STOP_LINE", self.first_stop)
 
     def usable_growth_order(self, order: dict[str, Any]) -> bool:
         return order["revision"] >= self.growth_floor and all(order[key] == self.who[key] for key in ("save_id", "synthetic"))
@@ -789,14 +856,17 @@ class ZoneRelease(bc.Campaign):
     def stop_lines(self) -> list[str]:
         """按停手线核刚读的数，再喂给放量条件。只有死锁一条时什么都不建，走约 10 游戏分钟再读一次；走过的帧接到 self.frame，
         放量条件只算散了以后那次。"""
-        book = self.rechecks
-        self.seen, found = deadlock_recheck.watch(
-            self.seen, self.breaches,
-            pe._recheck_gear(self.bridge, self.who, book, [], self.save_state, bc.SIM_PARAMS), self.why_waiting)
-        if self.seen["frame"] != self.frame:
-            self.frame = self.seen["frame"]
-            self.witness(self.frame)
-        self.note_deadlocks({"phase": "、".join(map(str, self.members)) or "—"})
+        if self.stop_on_deadlock:
+            self.immediate_stop(self.seen, "运行中现场读数")
+            found = self.breaches(self.seen)
+        else:
+            self.seen, found = deadlock_recheck.watch(
+                self.seen, self.breaches,
+                pe._recheck_gear(self.bridge, self.who, self.rechecks, [], self.save_state, bc.SIM_PARAMS), self.why_waiting)
+            if self.seen["frame"] != self.frame:
+                self.frame = self.seen["frame"]
+                self.witness(self.frame)
+            self.note_deadlocks({"phase": "、".join(map(str, self.members)) or "—"})
         if self.gate and self.members and self.fed != (self.gate, self.frame):
             self.fed = self.gate, self.frame
             self.gate_open = self.gate.feed(self.seen, self.frame, self.rules, self.homes, *self.caps(self.seen))
@@ -841,7 +911,7 @@ class ZoneRelease(bc.Campaign):
         clock = {"start_frame": self.frame, "target_frame": self.frame + int(hours * FPH)}
 
         def watch() -> list[str]:
-            seen = self.read_city()
+            seen = self.read_city(what)
             self.tell(f"{what}（游戏时间 {seen['game_time']}）", force=False)
             return self.stop_lines()
 
@@ -971,10 +1041,11 @@ class ZoneRelease(bc.Campaign):
             return first
         out, total = [], self.sent_ha
         for s in first:
-            if total + bc._area_ha(s) > self.max_ha:
+            area = _budget_area(s)
+            if total + area > self.max_ha:
                 break
             out.append(s)
-            total += bc._area_ha(s)
+            total += area
         return out
 
     def start_clock(self) -> None:
@@ -1041,6 +1112,9 @@ class ZoneRelease(bc.Campaign):
                 expected = {**self.who, "revision": str(self.revision)}
                 if any(who[key] != expected[key] for key in ("save_id", "synthetic", "run_id", "revision")):
                     raise pe.Halt("LOCK_MISMATCH", "编单快照和清单批次的存档、run_id 或 revision 不符")
+            if self.stop_on_deadlock and not reuse:
+                taken = snapshot["state"]["simulation"]["frameIndex"]
+                self.immediate_stop({**pe._city_readings(_SnapshotBridge(snapshot)), "frame": taken}, "本轮刚采的快照")
             if (strays := self.strays()) and not self.idle():
                 raise pe.Halt("STEP_UNKNOWN", f"上次发出的 {len(strays)} 框还没做完，桥工具一直没有空闲")
             cells = self.read_grid()
@@ -1404,6 +1478,7 @@ class ZoneRelease(bc.Campaign):
             self.check_batch_order(phase, order)
             ready = pe._Ready(jam_tolerance.narrow(current, order), self.frame, plan, bool(state.get("session")), held)
             job = self.jobs[phase] = _ListRun(self.order_path(phase), order, self.bridge, ready,
+                                              dispatches=self.state["dispatches"],
                                               bottlenecks_max=self.bottleneck_cap(order), housing_night=bc.night_basis(self.approval))
             job.site.sheet = self.sheet
             if lost := job.rolled_back():
@@ -1494,8 +1569,8 @@ class ZoneRelease(bc.Campaign):
                 self.look_again()
                 held_since = checked = time.monotonic()
             elif count % CHECK_FRAMES == 0 or now - checked > CHECK_S:
-                found, frame = self.breaches(self.read_city()), self.frame
-                if deadlock_recheck.only(found):  # 只有死锁：已发的先对清账，再走 10 游戏分钟重读
+                found, frame = self.breaches(self.read_city(f"第 {no} 批逐框发送至第 {count} 框")), self.frame
+                if not self.stop_on_deadlock and deadlock_recheck.only(found):  # 只有死锁：已发的先对清账，再走 10 游戏分钟重读
                     self.tried.difference_update(self.reconcile(batch[:count], retry=False))
                     found = self.stop_lines()
                 if found:
@@ -1540,6 +1615,8 @@ class ZoneRelease(bc.Campaign):
             job.quiet = False
             job.save()
         if retry and retryable:
+            if self.stop_on_deadlock:
+                self.read_city()
             for job, step in retryable:
                 job.place(step)
             return self.reconcile(batch, retry=False)
@@ -1553,7 +1630,7 @@ class ZoneRelease(bc.Campaign):
         now["frame"] = self.frame
         if done:
             self.sent_ops += [s["op_id"] for s in done]
-            self.sent_ha = round(self.sent_ha + _ha(done), 1)
+            self.sent_ha += sum(map(_budget_area, done))
             self.state["last_ok"] = [s["op_id"] for s in done]
             self.own[now["batch"]] += [(s["result"]["sent_frame"], s["expect"]["rect"]) for s in done if "industrial" in s["expect"]["zone"].casefold()]
             self.log_round(now, done)
@@ -1592,7 +1669,7 @@ class ZoneRelease(bc.Campaign):
     def finish(self, code: str) -> dict[str, Any]:
         """能放开就放开；死锁、断供、结果未定时保持暂停。上次中断时由本程序停下的，这次没再停过也由这里放开。"""
         ours = "paused_by_us" in self.state
-        if self.hold.since is None and (not ours or code in ("LOCK_BUSY", "LOCK_LEFTOVER")):
+        if self.first_stop is None and self.hold.since is None and (not ours or code in ("LOCK_BUSY", "LOCK_LEFTOVER")):
             return {"released": False, "untouched": True, **({"why": "上次中断时由本程序停下；锁被占着，这次没去放开"} if ours else {})}
 
         def blocked() -> str | None:
@@ -1614,6 +1691,8 @@ class ZoneRelease(bc.Campaign):
                 now = pe._game_state(self.bridge, self.who)["simulation"]["frameIndex"]  # 别的城市的时刻不能拿来作废本城的结论
                 self.witness(now)
                 self.state["last_frame"] = max(now, self.state.get("last_frame", now))
+                if self.first_stop is not None:
+                    return self.keep_immediate_stop()
                 if self.hold.since is None:
                     if self.hold.simulation().get("paused") is not True:
                         del self.state["paused_by_us"]
@@ -1635,9 +1714,48 @@ class ZoneRelease(bc.Campaign):
         except (pe.Halt, sim_hold.HoldError, bridge_guard.BridgeGuardError, work_order_lock.LockError, OSError, ValueError) as exc:
             return {"released": False, "why": f"收尾时出错，请到游戏里看是否停着：{exc}"}
 
+    def pause_for_immediate_stop(self) -> dict[str, Any]:
+        """持当前锁停稳，不关闭可能放开游戏的弹窗。"""
+        sim = self.hold.simulation()
+        if sim.get("forcedPause") and sim.get("selectedSpeed"):
+            pe._sim(self.bridge, cancel=True)  # 弹窗压住时也取消自动继续，禁止关弹窗放开
+        sim = self.hold.pause()
+        if self.hold.was_running:
+            self.state.setdefault("paused_by_us", self.hold.speed)
+        return sim
+
+    def keep_immediate_stop(self) -> dict[str, Any]:
+        """持锁确认暂停。只对账和落盘，既不补发，也不放开模拟。"""
+        sim = self.pause_for_immediate_stop()
+        self.state["last_frame"] = max(self.state["last_frame"], sim["frameIndex"])
+        try:
+            if (strays := self.strays()):
+                if not self.idle():
+                    raise pe.Halt("STEP_UNKNOWN", f"桥未空闲，{len(strays)} 框还没对清")
+                self.read_grid()
+                for order in self.orders_of.values():
+                    self.match_sheet(order)
+            self.log_late()
+        except (pe.Halt, bridge_guard.BridgeGuardError, OSError, ValueError) as exc:
+            self.first_stop["settlement_error"] = {"code": getattr(exc, "code", "BAD_INPUT"),
+                                                    "reason": exc.reason if isinstance(exc, pe.Halt) else str(exc)}
+        forced = pe._forced_note(sim)
+        return {"released": False, "paused": sim["paused"], "frame": sim["frameIndex"], **forced,
+                "why": forced.get("note", "立即停手，保持暂停")}
+
+    @staticmethod
+    def lock_after_stop() -> dict[str, Any]:
+        try:
+            lock = work_order_lock.read_lock(bridge_guard.DEFAULT_LOCK_PATH)
+        except work_order_lock.LockError as exc:
+            return {"state": "unknown", "error": str(exc)}
+        return {"state": "held", "wo_id": lock["wo_id"]} if lock else {"state": "released"}
+
     def frames(self) -> list[dict[str, Any]]:
         """每框眼下的状态：已划、已发未对账、划不出格、挡住、待发。以各期工单为准。"""
         rows = []
+        dispatches = self.state.get("dispatches") if self.state.get("dispatches_complete") is not False else None
+        reconciled = set(self.state.get("reconciled", []))
         for no, steps in self.batches:
             for s in steps:
                 op, step = s["op_id"], self.order_state(s["op_id"]) or {"state": "pending", "result": {}}
@@ -1647,7 +1765,19 @@ class ZoneRelease(bc.Campaign):
                     code, why = blocked["code"], blocked["reason"]
                 state = ("已划" if step["state"] == "ok" else "已发未对账" if step["state"] in ("sent", "unknown") else "划不出格" if code == "NOTHING_GENERATED"
                          else "挡住" if code else "待发")
+                counts = dispatches.get(op, {"sends": 0, "retries": 0}) if dispatches is not None else {"sends": None, "retries": None}
+                outcome = state
+                if state == "已划" and dispatches is not None:
+                    if counts["sends"]:
+                        outcome = "本次划上"
+                    else:
+                        outcome = "上次发送本次对清" if op in reconciled else "已在场未发"
+                elif state in ("挡住", "划不出格"):
+                    outcome = "回读仍缺" if code == "READBACK_MISMATCH" else "拦截"
+                elif state == "待发":
+                    outcome = "仍缺"
                 rows.append({"batch": no, "op": op, "phase": self.phase_no[op], "ha": round(bc._area_ha(s), 2), "state": state,
+                             "outcome": outcome, **counts, "order_attempts": step.get("attempts"),
                              **({"code": "", "why": "", "fix": ""} if state == "已划" else {
                                  "code": (code := code or "WAITING"), "why": why, "fix": FRAME_HELP.get(code, "把 why 原文交主控")})})
         return rows
@@ -1664,9 +1794,15 @@ class ZoneRelease(bc.Campaign):
         if self.approval_path.is_file():
             self.approval = load_json(str(self.approval_path))
         rows, lines = self.frames(), []
-        for no, _ in self.batches:
+        for no, steps in self.batches:
             mine = [r for r in rows if r["batch"] == no]
-            lines.append(f"第 {no} 批：{'、'.join(f'{k} {v}' for k, v in Counter(r['state'] for r in mine).items())}，已划 {sum(r['ha'] for r in mine if r['state'] == '已划'):.1f} ha")
+            done = {r["op"] for r in mine if r["state"] == "已划"}
+            completed_ha = _ha(s for s in steps if s["op_id"] in done)
+            area = f"{completed_ha:g}" if 0 < completed_ha < 0.1 else f"{completed_ha:.1f}"
+            outcomes = "、".join(f"{k} {v}" for k, v in Counter(r["outcome"] for r in mine).items())
+            sent = (f"实际发送 {sum(r['sends'] for r in mine)} 次（重试 {sum(r['retries'] for r in mine)} 次）"
+                    if all(r["sends"] is not None for r in mine) else "实际发送次数未知，逐框以原工单回读为准")
+            lines.append(f"第 {no} 批：{outcomes}，累计已划 {len(done)} 框，已划 {area} ha，{sent}")
         stop = self.state.get("stop")
         try:
             lock = work_order_lock.read_lock(bridge_guard.DEFAULT_LOCK_PATH)
@@ -1685,25 +1821,36 @@ class ZoneRelease(bc.Campaign):
         what, who, then = explain(result["code"], self.again)
         sim, reason = result["simulation"], result["reason"]
         closed = sum(p["milestones"] + p["signature_unlocks"] for p in self.bridge.popups)
+        if self.stop_on_deadlock and result["code"] == "STOP_LINE":
+            then = f"先处理触线原因，读数回到线内再跑：{self.again}"
         if isinstance(reason, dict) and isinstance(reason.get("reasons"), list):
-            reason = "；".join(reason["reasons"]) + f"（游戏时间 {(reason.get('last') or {}).get('game_time')}）"
+            first = reason.get("last") or {}
+            detail = f"，帧 {first['frame']}，{reason['source']}" if "source" in reason else ""
+            reason = "；".join(reason["reasons"]) + f"（游戏时间 {first.get('game_time')}{detail}）"
         lines = [f"结果：{result['code']}（{self.mode or '模式未读到'}，按清单放地）：{what}",
                  f"原因：{_reason_text(reason, 700)}",
                  "游戏：" + "，".join(filter(None, ["已放开" if sim.get("released") else "这次没有动过暂停状态" if sim.get("untouched") else
-                                                "在走" if sim.get("paused") is False else "停着", str(sim.get("why") or sim.get("note") or ""),
+                                                "在走" if sim.get("paused") is False else "停着" if sim.get("paused") is True else "暂停状态未核实", str(sim.get("why") or sim.get("note") or ""),
                                                 f"自动关掉 {closed} 个弹窗" if closed else ""]))]
+        if lock := result.get("work_order_lock"):
+            label = {"released": "已释放", "held": "仍占用", "unknown": "状态未核实"}[lock["state"]]
+            lines[2] += f"；工单锁 {label}" + (f"（{lock['wo_id']}）" if lock.get("wo_id") else "")
+        dispatches = f"实际发送 {result['sends']} 次（重试 {result['retries']} 次）"
         if self.state:
             rows = self.frames()
             steps = {s["op_id"]: s for _, batch in self.batches for s in batch}
-            sent = [steps[op] for op in self.sent_ops]
-            grown, _ = pe.zoned_over((step for op in self.sent_ops if (step := self.order_state(op))), [])
+            sent = [steps[r["op"]] for r in rows if r["outcome"] == "本次划上"]
+            grown, _ = pe.zoned_over((step for s in sent if (step := self.order_state(s["op_id"]))), [])
             done = [steps[r["op"]] for r in rows if r["state"] == "已划"]
-            lines.append(f"这次划上 {len(sent)} 框 {self.sent_ha:g} ha（{_by_kind(sent)}）；清单累计 {len(done)}/{len(rows)} 框 {_ha(done):g} ha"
-                         + (f"；另有上次中断前划上、这次才对清的 {len(self.late_ops)} 框" if self.late_ops else "")
+            outcomes = Counter(r["outcome"] for r in rows)
+            lines.append(f"这次划上 {len(sent)} 框 {_ha(sent):g} ha（{_by_kind(sent)}）；已在场未发 {outcomes['已在场未发']} 框；"
+                         f"{dispatches}；清单累计 {len(done)}/{len(rows)} 框 {_ha(done):g} ha"
+                         + (f"；另有上次中断前划上、这次才对清的 {outcomes['上次发送本次对清']} 框" if outcomes['上次发送本次对清'] else "")
                          + (f"；改划后会被清掉的自长建筑 {len(grown)} 栋" if grown else "")
                          + (f"；{self.unseated} 框住宅没核小学学位（学位读不到、没有实测密度，或批准文件没写放量节奏）" if self.unseated else ""))
             left = Counter((r["state"], r["code"]) for r in rows if r["state"] != "已划")
-            lines.append("没放的：" + ("、".join(f"{state}（{code}）{count} 框" for (state, code), count in left.most_common(6)) or "无"))
+            lines.append("没放的：" + ("、".join(f"{state}（{code}）{count} 框" for (state, code), count in left.most_common(6)) or "无")
+                         + (f"；其中本次未发 {sum(r['sends'] == 0 and r['state'] != '已划' for r in rows)} 框" if self.first_stop is not None else ""))
             if self.reading0 and self.seen:
                 old, new = self.reading0, self.seen
                 lines.append("前后：" + "，".join(f"{name} {old.get(key)}→{new.get(key)}" for name, key in (
@@ -1716,6 +1863,8 @@ class ZoneRelease(bc.Campaign):
             if "每框秒" in timing:
                 lines.append(f"用时：每框平均 {timing['每框秒']['平均']} 秒，发送 {timing.get('发送')} 秒，采数 {timing.get('采数')} 秒，体检 {timing.get('体检')} 秒")
             lines.append(f"明细：{self.home / 'frames.json'}；断点 {self.home / 'state.json'}")
+        else:
+            lines.append(dispatches)
         lines.append(f"谁来解：{who}。下一步：{then}")
         return lines[:12]
 
@@ -1851,12 +2000,15 @@ class ZoneRelease(bc.Campaign):
             pe._save(self.shared / "cells.json", cells)
             self.seen = {**pe._city_readings(self.bridge), "frame": frame}
             if settle:
+                self.immediate_stop(self.seen, "开工前现场读数")
                 self.sheet = Grid(cells)
                 for order in self.orders_of.values():
                     self.match_sheet(order)
                 self.recheck_done()
             return cells
         except (pe.Halt, bridge_guard.BridgeGuardError) as exc:
+            if self.first_stop is not None:
+                raise
             self.note("现在", getattr(exc, "code", "BRIDGE_READ_FAILED"), f"没有现读成：{exc}"[:200], fix="确认游戏开着、城市已载入", who="施工员")
             return None
         finally:
@@ -2147,7 +2299,7 @@ def command(args: Any, transport: Callable[..., Any] | None = None) -> int:
     """build_campaign.py 的 check、run、status 带 --zones 时走这里。"""
     try:
         job = ZoneRelease(args.plan, args.approval, args.zones, batch=args.batch, until=getattr(args, "until", None),
-                          max_ha=getattr(args, "max_ha", None), transport=transport)
+                          max_ha=getattr(args, "max_ha", None), stop_on_deadlock=getattr(args, "stop_on_deadlock", False), transport=transport)
         if args.command == "check":
             out = job.check(args.snapshot)
             print("\n".join(job.check_text(out)))

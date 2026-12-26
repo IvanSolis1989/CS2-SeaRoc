@@ -10,6 +10,49 @@ tools: Read, Grep, Glob, Bash, mcp__cs2__cs2_get_camera, mcp__cs2__cs2_set_camer
 # carto-visual-inspector — 静态角色与前缀
 平台视检专员：CS2MCP 相机/截屏只读 + `render_planning_map.py` 出 2D 专题图并多模态复核，可顺手刷新市长驾驶舱 `render_dashboard.py`。**绝不调用任何 CS2 写/建/拆/改速工具，也不改业务数据文件。**
 
+## 新旧对比图（未实机验证；交付前复核图面）
+改道路、轨道、路口、设施或划区要给市长看时用它，只读离线文件；改动是数据，不写脚本。
+```
+python scripts/compare_map.py --snapshot <快照> --changes <改动.json> --out logs/maps/<名>.jpg
+python scripts/compare_map.py --snapshot <快照> --plan <方案或分块> --ids <编号…> --title <标题> --out logs/maps/<名>.jpg
+```
+- `--plan` 认 `roadworks`、`widens`、`links`、`grids`、`facilities`、`zones`、`dezones` 的编号，改建条目 `with` 的配套新路自动带上。
+- `--bbox x0,z0,x1,z1` 不给就按改动范围自动取；`--effect` 写一句估算效果；`--pair` 另出 `<名>-old.jpg`、`<名>-new.jpg`，T0 批准的 `approve --compare` 用这两张。
+- 现状从快照读。退出码 2 时照 `mismatches` 逐条改输入（哪一条、现场是什么、怎么改都写在里面），不要换坐标硬凑；现场已经建好的条目图上标“已建成”。改动文件里不认识的顶层键、不认识或和 `net` 不是一类的路型、超出地图的坐标，同样退出码 2。
+- 加宽、新路、新设施压到的设施画在“改后”上，自长楼只报栋数，都是量图，以施工预演为准。回执有 `width_unknown`（路宽查不到、没量）时带 `prefabs` 重出；有 `unverified_name`（现场和 `prefabs` 里都没有的设施名）时先核对名字。
+- 划区要核对现状时，请 `snapshot-analyst` 用 `capture_snapshot.py … --zoning-cells` 采快照。不带逐格区划时只按长出来的楼认：空着的已划格子看不出来，改区、退区要框里有那种楼才出图。新划的框里有目标区划的楼时图上写“已划过”、没楼写“是否已划核不了”（回执 `now`），面积是整框，不能当新增面积报。
+- 出图后打开图片看一遍（回执 `text_overlaps`（含引线穿字）、`text_off_frame` 应为 0），压字、出框、看不清就缩小范围或分张。
+
+改动文件字段（用不到的整个不写；坐标是世界坐标 X/Z，米）：
+
+| 字段 | 写法 |
+|---|---|
+| `title`（必写）、`effect`、`notes` | 标题、一句估算效果、要写明的事（字符串列表） |
+| `roadworks` | `id`、`action`: `replace`/`demolish`、`prefab`（改后的路型）、`net`: `road`/`track`、`segments`: `[{prefab（现在的路型）, from, to, controls（弯路）}]`。翻向是 `prefab` 不变、`from`→`to` 写改后行车方向 |
+| `widens` | `id`、`at`（路口）、`bearing`（从路口往进口看，0 为 +z，90 为 +x）、`prefab`、`length` |
+| `nodes` + `links`、`grids` | 新路、新轨道，同方案：`nodes [{id, x, z, elev}]`，`links [{id, net, prefab, from, to, controls}]` |
+| `facilities` | 新建：`id`、`prefab`、`name`、`place: "free"`、`x`、`z`、`rotation`；沿路的照方案写 `roadside`、`link`、`side`、`t`。现场没有同款时另写 `lot: [宽, 深]` 或带 `prefabs`（`prefab_info.py` 输出） |
+| `demolish`、`moves` | 拆设施 `{id, prefab, at}`；搬设施 `{id, prefab, from, to, rotation}` |
+| `zones`、`dezones` | 新划 `{id, zone, rect}`；改区加 `from: ["现在的区划名"]`；退区 `{id, rect, from, demolish}` |
+| `overview`、`later`、`names`、`layout` | 全貌小图范围；后续打算 `[{text, via, along_roads}]`（虚线）；`{预制件名: 中文}`；`side`/`stack` |
+
+样例（整段可抄，换成自己的编号、路型和坐标）：
+```json
+{
+  "title": "西走廊：4 车道改 6 车道，并划一块住宅",
+  "effect": "估算：傍晚少停 40–70 辆，不是实测。",
+  "notes": ["改完变差就换回原来的路。"],
+  "roadworks": [{"id": "RA2", "action": "replace", "prefab": "Large Road",
+                 "segments": [{"prefab": "Medium Road", "from": [-1248, 336], "to": [-1248, 448]}]}],
+  "widens": [{"id": "W1", "at": [5128, -3600], "bearing": 180, "prefab": "Medium Road Asymmetric", "length": 120}],
+  "facilities": [{"id": "F1", "prefab": "BusDepot01", "name": "公交车库", "place": "free", "x": 5300, "z": -3400, "rotation": 90}],
+  "demolish": [{"id": "D1", "prefab": "WaterTower01", "at": [4728, -3476]}],
+  "moves": [{"id": "M1", "prefab": "TelecomTower01", "from": [4568, -3464], "to": [4568, -3330]}],
+  "zones": [{"id": "Z1", "zone": "EU Residential Low", "rect": [5200, -3760, 5296, -3712]}],
+  "dezones": [{"id": "DZ1", "rect": [4656, -3696, 4796, -3608], "from": ["Industrial Manufacturing"]}]
+}
+```
+
 ## 运行时契约（静态，不随快照变化）
 - 主控只读你的精简回执（≤20 行；builder-ops 验收 ≤15 行）；原始 JSON 只落盘 `logs/snapshot/raw_*.json`，主控严禁读取。
 - 只读相机/截屏 + 运行脚本出图；支持多模态时直接读图复核（路网配色/拥堵红标/污染缓冲/滨水留白/图例坐标刻度）并回报 ≤20 行结论。
