@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import os
@@ -233,7 +234,7 @@ class FakeCity:
         if path in ("/districts/detail", "/district/policies"):
             return next(d for d in self.districts if str(d["entity"]["index"]) == q["index"])
         if path == "/city/zoning/cells":
-            return {"zones": self.zone_names, "cells": self.cells}
+            return {"zones": self.zone_names, "count": len(self.cells), "cells": self.cells}
         if path == "/build/specialized-area/list":
             return {"placeholders": self.placeholders, "existingAreas": self.areas}
         raise AssertionError(path)
@@ -1819,8 +1820,19 @@ class BatchTests(NewBridgeCase):
                 self.assertEqual(self.order()["steps"][5]["result"]["batch"]["size"], 26)
             else:
                 self.assertEqual((self.batches(), self.singles()), ([], 29))
-            results.append((self.states(), self.verify(), [(n["prefab"], n["start"], n["end"], n["curve"]) for n in self.city.nets]))
-            self.assertEqual(self.verify()["unjoined"], {})
+            order = self.order()
+            actual = self.verify()
+            evidence = actual.pop("verification")
+            identity, grid = evidence["work_order"], evidence["zoning_grid"]
+            for key in ("wo_id", "save_id", "run_id", "synthetic", "revision", "snapshot_sha256"):
+                self.assertEqual(identity[key], order[key])
+            encoded = json.dumps(order, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            self.assertEqual(identity["sha256"], hashlib.sha256(encoded).hexdigest())
+            self.assertEqual((grid["status"], grid["reads"], grid["state_reads"]), ("verified", 1, 3))
+            self.assertEqual(grid["before"], grid["after"])
+            self.assertEqual(grid["after"], grid["final"])
+            results.append((self.states(), actual, [(n["prefab"], n["start"], n["end"], n["curve"]) for n in self.city.nets]))
+            self.assertEqual(actual["unjoined"], {})
             self.next_revision()
             self.assertEqual(self.run_order(no_batch=no_batch)["code"], "PHASE_DONE")  # 重编后修过的路不再发
             self.assertEqual(self.singles() + sum(map(len, self.batches())), 29)
@@ -3341,10 +3353,20 @@ class FunctionTests(ExecutorCase):
             with self.subTest(prefab=prefab, item=item):
                 self.assertEqual(pe._no_output(prefab, "electricity", item, {}) is not None, broken)
 
-    def test_recompiling_keeps_the_frame_the_facility_was_sent_at(self):
+    def test_recompiling_keeps_the_facility_send_frame_and_timestamp(self):
         self.city.facts = self.full_facts()
         self.city.facts["water"]["pumps"]["items"][0]["lastProduction"] = 0
+
+        def facility_sends():
+            return {s["op_id"]: (s["result"].get("sent_frame"), s["result"].get("sent_at"))
+                    for s in self.order()["steps"] if s["expect"]["kind"] == "building"}
+
+        before = facility_sends()
+        self.assertTrue(any(frame is not None and stamp for frame, stamp in before.values()))
+        self.assertIn((None, None), before.values())
+        frame = self.city.frame
         self.next_revision()
+        self.assertEqual((self.city.frame, facility_sends()), (frame, before))
         found = self.verify()  # 帧号没动：重编后仍算刚建完，不能判出力为 0
         self.assertEqual((found["function"], found["not_working"]), ("unjudged", []))
 

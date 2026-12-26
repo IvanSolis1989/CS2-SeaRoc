@@ -136,6 +136,7 @@ import source_contract as sc  # noqa: E402
 import work_order_lock  # noqa: E402
 from _common import dist, dump_json, identity_of, load_json, now_iso  # noqa: E402
 from gap_fill import LIFELINES  # noqa: E402
+from zoning_grid import Grid  # noqa: E402
 
 MAX_ATTEMPTS = 2
 TIMEOUT_S = 15.0  # 桥自己最多等主线程 10 秒，留余量好收到它的 503
@@ -252,7 +253,7 @@ FAULT_ICONS = re.compile(r"Not Connected$|^No (Road|Car|Pedestrian|Train|Track) 
 BASELINE_SLOT = re.compile(r"pre_wo_slot_[1-5]")
 LIFELINE_WORK = {"road", "path", "power", "pipe", *city_plan.UTILITY_SERVICES}
 PLACE_ROUTES = ("/build/place", "/build/place/shoreline", "/transit/stops/place")
-HINTS = ("ends", "placed_at", "sent_frame", "sent_revision", "zone_anyway", "before", "removed", "done", "zoned_over", "installed_before", "aim", "carry", "gone")  # 桥吸附后的实际位置、发出时的帧号和 revision、破例依据、改前值、删掉对象和改划时框里建筑的信息，重编时要带过来
+HINTS = ("ends", "placed_at", "sent_frame", "sent_at", "sent_revision", "zone_anyway", "before", "removed", "done", "zoned_over", "installed_before", "aim", "carry", "gone")  # 桥吸附后的实际位置、发出时的帧号、时刻和 revision、破例依据、改前值、删掉对象和改划时框里建筑的信息，重编时要带过来
 # 买地、删除、改现有行政区和建成后设置：不修东西，发送前读现值，回读相等才算完成。
 CHANGE_KINDS = ("tiles", "line_removed", "district_removed", "district_shape", "district_renamed", "line_setting", "setting",
                 *plan_buildings.DRY_KINDS)
@@ -2455,6 +2456,7 @@ class _Site:
         self.dezoned: list[list[float]] | None = None  # 更晚分期退过区的框，用到时才读
         self.cells: dict[str, Any] = {"zones": [], "cells": []}  # 最近一次读到的分区格
         self.grid: dict[str, Any] | None = None  # 按清单放地时整批只读一次的分区格，有它就不逐框现读
+        self.verify_grid: Grid | None = None  # 仅 verify 这次调用内共享，施工回读仍走现场
 
     def find(self, step: dict[str, Any]) -> str | None:
         if later := self.covering(step):
@@ -3109,9 +3111,14 @@ class _Site:
             return "deviated" if found else None
         return "built" if _same_corners([tuple(n) for n in found[0]["nodes"]], expect["polygon"]) else "missing"
 
+    def _zoning_cells(self, rect: Any) -> dict[str, Any]:
+        if self.verify_grid is not None:
+            return self.verify_grid.around(rect)
+        return self.bridge.read("/city/zoning/cells")
+
     def _zone(self, _: dict[str, Any], expect: dict[str, Any]) -> str:
         """只看整格落在矩形内的格子。已长出建筑的格子不会被重新划区，不算偏差。"""
-        data = self.cells = self.grid or self.bridge.read("/city/zoning/cells")
+        data = self.cells = self.grid or self._zoning_cells(expect["rect"])
         wanted = expect["zone"].casefold()  # 桥按不分大小写找区划，回来的是游戏里的写法
         inside = [(x, z, (data["zones"][zone] or "").casefold() if zone >= 0 else None, occupied)
                   for x, z, zone, occupied in data["cells"] if _inside(x, z, expect["rect"], 4)]
@@ -3131,7 +3138,7 @@ class _Site:
         plan = city_plan.load_plan(self.order["plan"])
         since = next((d["phase"] for d in plan.get("dezones", []) if d["id"] == step["source"]), math.inf)
         again = [(city_plan._rect(z["rect"]), z["zone"].casefold()) for z in plan.get("zones", []) if z["phase"] >= since]
-        data = self.bridge.read("/city/zoning/cells")
+        data = self._zoning_cells(expect["rect"])
         left = [zone >= 0 and not any(_inside(x, z, rect) and str(data["zones"][zone]).casefold() == name for rect, name in again)
                 for x, z, zone, _ in data["cells"] if _inside(x, z, expect["rect"], 4)]
         if not any(left):
@@ -5409,8 +5416,100 @@ def status(order: dict[str, Any]) -> dict[str, Any]:
             "next": following and {key: following[key] for key in ("seq", "op_id", "route", "state", "attempts")}}
 
 
+VERIFY_ZONE_KINDS = ("zone", "dezone")
+
+
+class _VerifyGrid:
+    """一次 verify 的分区读数、进度和前后现场证据。"""
+
+    def __init__(self, site: _Site, total: int, progress: Callable[[int, int], None] | None) -> None:
+        self.site, self.progress = site, progress
+        self.started = time.monotonic()
+        order = site.order
+        self.identity = {key: order.get(key) for key in ("wo_id", "save_id", "run_id", "synthetic", "revision", "snapshot_sha256")}
+        # 有些逐项回读会记实际坐标，摘要应当标识核对前交进来的那份工单。
+        canonical = json.dumps(order, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        self.identity["sha256"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        self.stats: dict[str, Any] = {"status": "unverifiable", "before": None, "after": None, "final": None,
+                                      "reads": 0, "state_reads": 0, "cells": None, "checked": 0, "total": total, "read_seconds": 0.0}
+
+    def _state(self, when: str) -> dict[str, Any]:
+        self.stats["state_reads"] += 1
+        state = self.site.bridge.read("/state")
+        sim = state.get("simulation")
+        sim = sim if isinstance(sim, dict) else {}
+        session = state.get("session")
+        facts = session if isinstance(session, dict) else {}
+        point = self.stats[when] = {"city_name": state.get("cityName"), "city_loaded": state.get("cityLoaded"),
+                                    "is_loading": state.get("isLoading"), "frame": sim.get("frameIndex"), "paused": sim.get("paused"),
+                                    "session_present": session is not None, "session_guid": facts.get("sessionGuid"),
+                                    "load_generation": facts.get("loadGeneration"), "instigator_guid": facts.get("instigatorGuid"),
+                                    "loaded_frame": facts.get("loadedFrameIndex"), "edits_since_checkpoint": facts.get("editsSinceCheckpoint")}
+        return point
+
+    def _same_state(self, when: str) -> None:
+        point = self._state(when)
+        changed = [name for name, before in self.stats["before"].items() if type(point[name]) is not type(before) or point[name] != before]
+        if changed:
+            raise Halt("VERIFY_STATE_CHANGED", {"message": "核对期间现场发生变化，请重新暂停并核对", "changed": changed, "when": when})
+
+    def capture(self) -> None:
+        if self.progress is not None:
+            self.progress(0, self.stats["total"])
+        before = self._state("before")
+        if before["city_loaded"] is not True or before["is_loading"] is not False:
+            raise Halt("CITY_NOT_READY", "请等游戏完整读档后重跑核对")
+        city = before["city_name"]
+        if not _text(city) or self.site.order.get("city_name") not in (None, city):
+            raise Halt("CITY_MISMATCH", {"work_order_city": self.site.order.get("city_name"), "found": city})
+        if before["paused"] is not True or type(before["frame"]) is not int or before["frame"] < 0:
+            raise Halt("VERIFY_PAUSED_FRAME_REQUIRED", "请暂停游戏，并在核对期间保持暂停")
+        if before["session_present"]:
+            guid = before["session_guid"]
+            generation = before["load_generation"]
+            if not _text(guid) or not guid.strip("0- ") or type(generation) is not int or generation < 0:
+                raise Halt("VERIFY_SESSION_UNAVAILABLE", "桥没有返回可核对的存档会话和加载代次")
+            try:
+                book = work_order_lock.read_ledger(work_order_lock.ledger_path(bridge_guard.DEFAULT_LOCK_PATH))
+            except work_order_lock.LockError as exc:
+                raise Halt("BASELINE_NOT_REGISTERED", str(exc)) from exc
+            key = work_order_lock.city_key(self.site.order["save_id"], self.site.order["synthetic"])
+            bound = ((book or {}).get("cities") or {}).get(key)
+            if bound and bound.get("session_guid") != guid:
+                raise Halt("CITY_MISMATCH", {"save_id": self.site.order["save_id"], "expected_session_guid": bound.get("session_guid")})
+        self.stats["reads"] += 1
+        read_started = time.monotonic()
+        try:
+            cells = self.site.bridge.read("/city/zoning/cells")
+        finally:
+            self.stats["read_seconds"] = round(time.monotonic() - read_started, 3)
+        if isinstance(cells.get("cells"), list):
+            self.stats["cells"] = len(cells["cells"])
+        self._same_state("after")
+        try:
+            self.site.verify_grid = Grid(cells, validate=True)
+        except ValueError as exc:
+            raise Halt("VERIFY_GRID_UNAVAILABLE", str(exc)) from exc
+
+    def counted(self, step: dict[str, Any]) -> None:
+        if step["expect"]["kind"] in VERIFY_ZONE_KINDS:
+            self.stats["checked"] += 1
+            count, total = self.stats["checked"], self.stats["total"]
+            if self.progress is not None and (count == total or count % 50 == 0):
+                self.progress(count, total)
+
+    def finish(self) -> None:
+        self._same_state("final")
+        self.stats["status"] = "verified" if self.stats["before"]["session_present"] else "legacy_city_name_and_frame"
+
+    def evidence(self) -> dict[str, Any]:
+        self.stats["elapsed_seconds"] = round(time.monotonic() - self.started, 3)
+        return {"work_order": self.identity, "checked_at": datetime.now().astimezone().isoformat(timespec="microseconds"), "zoning_grid": self.stats}
+
+
 def verify(order: dict[str, Any], *, role: str, lock_token: str | None = None, baseline: dict[str, Any] | None = None,
-           transport: Callable[..., Any] | None = None, include: Callable[[dict[str, Any]], bool] | None = None) -> dict[str, Any]:
+           transport: Callable[..., Any] | None = None, include: Callable[[dict[str, Any]], bool] | None = None,
+           progress: Callable[[int, int], None] | None = None) -> dict[str, Any]:
     """逐项比对现场与工单，只读，不改工单。给了施工前快照才判断多出来的路。
     include 仅筛选验收项，现场回读仍可用完整工单判断搬迁后的旧址。
 
@@ -5420,22 +5519,51 @@ def verify(order: dict[str, Any], *, role: str, lock_token: str | None = None, b
 
     not_working 是建成了却挂接不上路、水、电、污，或应出力而出力为 0 的设施，不空也不算完成。function_unjudged 是还判断不了的
     （建成后模拟没走满 1 游戏小时，或读不到）；function 为 unjudged 时 complete 只说明建到了，不说明能用。
+
+    有划区/退区就保持同一暂停帧。旧桥只能核对城市名和帧，不能证明加载代次。
     """
     site = _Site(_Bridge(role, lock_token, transport), order)
     if include is not None:
         order = {**order, "steps": [step for step in order["steps"] if include(step)]}
+    steps = [step for step in order["steps"] if step["route"] not in (None, "/sim/run")]
+    total = sum(step["expect"]["kind"] in VERIFY_ZONE_KINDS for step in (*steps, *order["orphaned"]))
+    if not total:
+        return _verify_site(site, order, steps, baseline)
+    grid = _VerifyGrid(site, total, progress)
+    try:
+        grid.capture()
+        out = _verify_site(site, order, steps, baseline, grid)
+        grid.finish()
+    except (Halt, bridge_guard.BridgeGuardError) as exc:
+        out = {"wo_id": order["wo_id"], "complete": False, "code": exc.code, "reason": getattr(exc, "reason", str(exc)),
+               "built": [], "missing": [], "deviated": [], "unverifiable": [step["op_id"] for step in steps],
+               "recorded_ok_but_missing": [], "orphaned": [step["op_id"] for step in order["orphaned"]],
+               "unjoined": {}, "unmet": [], "crossed": [], "islands": [], "unchecked": [], "extra": None,
+               "function": "unjudged", "not_working": [], "function_unjudged": []}
+    return {**out, "verification": grid.evidence()}
+
+
+def _verify_site(site: _Site, order: dict[str, Any], steps: list[dict[str, Any]], baseline: dict[str, Any] | None,
+                 grid: _VerifyGrid | None = None) -> dict[str, Any]:
     found: dict[str, list[str]] = {"built": [], "missing": [], "deviated": [], "unverifiable": []}
     lost = []
-    for step in order["steps"]:
-        if step["route"] in (None, "/sim/run"):
-            continue
+    for step in steps:
         verdict = site.find(step) or "unverifiable"
+        if verdict == "partial":  # 退区只退了一部分，验收结果记为偏差
+            verdict = "deviated"
         found[verdict].append(step["op_id"])
         if verdict == "missing" and step["state"] == "ok":
             lost.append(step["op_id"])
+        if grid is not None:
+            grid.counted(step)
     unjoined = {op: ends for op, ends in site.loose.items() if ends}
     joints = _wrong_joints(order, set(found["built"]), site.seen, site.nodes, site.blind, site.reworked())
-    left = [step["op_id"] for step in order["orphaned"] if site.find(step) in ("built", None)]
+    left = []
+    for step in order["orphaned"]:
+        if site.find(step) in ("built", None):
+            left.append(step["op_id"])
+        if grid is not None:
+            grid.counted(step)
     working = _functions(site, order, set(found["built"]))
     out = {"wo_id": order["wo_id"],
            "complete": not (found["missing"] or found["deviated"] or found["unverifiable"] or unjoined or any(joints.values()) or left
@@ -5683,7 +5811,7 @@ def main(argv: list[str] | None = None) -> int:
     o.add_argument("--max-seconds", type=float, default=90.0)
     o.add_argument("--population-add-max", type=int, default=None, help="人口增量上限，只能比方案的更严")
     o.add_argument("--brief", action="store_true", help="短暂停：自己停下游戏，看完放开")
-    v = sub.add_parser("verify", help="按坐标核对现场，只读")
+    v = sub.add_parser("verify", help="按坐标核对现场，只读；核对划区时须保持暂停")
     v.add_argument("--role", choices=("builder-ops", "snapshot-analyst"), default="builder-ops")
     v.add_argument("--lock-token", default=None, help="builder-ops 必填")
     v.add_argument("--snapshot", default=None, help="施工前的快照，用来找多出来的路")
@@ -5719,7 +5847,8 @@ def main(argv: list[str] | None = None) -> int:
                              max_seconds=args.max_seconds, population_add_max=args.population_add_max, brief=args.brief)
         elif args.command == "verify":
             result = verify(load_json(args.wo), role=args.role, lock_token=args.lock_token,
-                            baseline=load_json(args.snapshot) if args.snapshot else None)
+                            baseline=load_json(args.snapshot) if args.snapshot else None,
+                            progress=lambda checked, total: print(f"分区核对 {checked}/{total} 框", file=sys.stderr, flush=True))
         else:
             result = status(load_json(args.wo))
     except (Halt, bridge_guard.BridgeGuardError) as exc:

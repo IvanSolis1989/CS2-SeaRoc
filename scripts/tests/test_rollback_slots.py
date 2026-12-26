@@ -1041,7 +1041,9 @@ class InterruptionTests(RollbackCase):
         broken += [({**good, "cities": {f"{SAVE_ID}|false": without(city, field)}}, 2) for field in city if field != "revision_floor"]
         broken += [({**good, "cities": {}}, 2), ({**good, "slots": {S1: {**record, "backup": "."}}}, 2),
                    ({**good, "slots": {S1: {**record, "backup": f"{S1}/../.."}}}, 2)]
-        broken += [({**stuck, "pending": without(stuck["pending"], field)}, 3) for field in stuck["pending"] if field not in ("kind", "slot")]
+        # source_loaded 是报告证据。旧版 pending 没有这个字段，仍须能 wait。
+        broken += [({**stuck, "pending": without(stuck["pending"], field)}, 3) for field in stuck["pending"]
+                   if field not in ("kind", "slot", "source_loaded")]
         broken += [({**stuck, "pending": {**stuck["pending"], "stage": "files"}}, 3), ({**stuck, "slots": without(stuck["slots"], S1)}, 3)]
         sent = len(self.game.posts)
         for ledger, code in broken:

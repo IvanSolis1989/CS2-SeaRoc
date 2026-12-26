@@ -46,13 +46,13 @@ import rollback_slots
 import sim_hold
 import work_order_lock
 from _common import dump_json, identity_of, load_json, now_iso
+from zoning_grid import Grid
 
 FPH = pe.FRAMES_PER_HOUR
 CHECK_FRAMES, CHECK_S = 50, 30.0  # 发送中每这么多框或每这么多秒读一次停手线
 HOLD_MAX_S, BREATH_H = 120.0, 0.5  # 一批连续停住的上限，到时对完账放开走一会儿
 AUDIT_FRESH_H = 2.1  # 体检比现场旧过这么久，放地前重采重检
 PROGRESS_S = 30.0
-BIN_M = 64.0
 
 RELEASABLE = bc.RELEASABLE | {"LIST_DONE", "LIST_PARTIAL", "UNTIL_REACHED", "MAX_HA_REACHED", "NOTHING_TO_SEND", "LAYOUT_CHANGED"}
 
@@ -134,24 +134,6 @@ def explain(code: str, again: str) -> tuple[str, str, str]:
 
 
 # ------------------------------------------------------------------ 分区格
-
-class Grid:
-    """全城分区格按 64 m 一块分好，逐框只看附近的格子。"""
-
-    def __init__(self, data: dict[str, Any]) -> None:
-        self.data, self.names = data, data["zones"]
-        self.bins: dict[tuple[int, int], list[Any]] = defaultdict(list)
-        for cell in data["cells"]:
-            self.bins[int(cell[0] // BIN_M), int(cell[1] // BIN_M)].append(cell)
-
-    def around(self, rect: Any) -> dict[str, Any]:
-        x0, z0, x1, z1 = rect
-        return {"zones": self.names, "cells": [cell for i in range(int(x0 // BIN_M), int(x1 // BIN_M) + 1)
-                                               for j in range(int(z0 // BIN_M), int(z1 // BIN_M) + 1) for cell in self.bins.get((i, j), ())]}
-
-    def inside(self, rect: Any) -> list[Any]:
-        return [cell for cell in self.around(rect)["cells"] if pe._inside(cell[0], cell[1], rect)]
-
 
 class _ListSite(pe._Site):
     """逐框核对用整批只读一次的分区格。"""

@@ -257,6 +257,7 @@ permissions:
 - `build_scope=LIFELINES_FIRST` 表示零居民、还没配齐水电污的新图：`bootstrap_requirements` 列出缺项，回执须原样带上。full 摘要按默认路径写入 `logs/snapshot/audit_summary.json`；划区要求该摘要与工单锁的存档、revision 一致，且 `build_allowed=true`、`build_scope=NORMAL`，否则施工钩子和桥守卫拒绝。`NOT_APPLICABLE` 表示该指标在当前城市没有对象可查。摘要的 `water_damage` 不为空，说明有建筑被水淹：`受损` 的水不退就会毁掉，`已毁` 的已经停用、要拆掉另选地方。回执第一段就写明是哪几座、在哪里、什么状态，按紧急项报（07 册“取水口、排污口防淹”）。
 - `gap_fill_allowed`、`gap_fill`、`gap_fill_deferred`、`gap_fill_not_fillable`、`gap_fill_blockers`、`gap_fill_finance_check` 说明哪些严重缺口能靠补建解决、哪些暂缓、哪些补不了；`traffic_fix_allowed`、`traffic_fix` 说明哪些红灯要靠修路改路消除、在哪几处。回执须带上。它们不是批准，也不改变 `build_allowed`。
 - 总规输入：快照的可选块 `map_tiles`（地块归属）、`resource_maps`（沃土、石油、渔场、森林）和 `outside_connections`（公路、铁路等外部连接，仅候选桥）。旧桥缺少时记在回执 `notes`。施工后用 `python scripts/plan_executor.py verify --role snapshot-analyst --wo <工单> --snapshot <施工前快照>` 只读核对。
+- **读档后逐框核对**（未实机验证）。在游戏已暂停、无人建拆时，用 `python scripts/plan_executor.py verify --role snapshot-analyst --wo <原工单>`。将标准输出保存为单独的 UTF-8 JSON 回执，进度从标准错误输出查看。整批按同一暂停帧读格，核对期间不要恢复或读档。身份或帧发生变化时保留原因和前后证据，重新核对。只有城市名和帧号的旧桥不能证明是同一次读档。把 `recorded_ok_but_missing`、仍需核对的步骤和回执路径交主控。缺失导致退出码非零时也要保留 JSON。
 
 ## 一键总控（首选，直接对真实意图说人话）
 - `full` 采数时无 `x/z` 调用 `cs2_traffic`，保留 `area:null` 与 `roadsInArea`；`road_graph` 保留道路实体的 `road.index`、`road.version`、`flowPercent`、`volume`。校验以全域公路段数量和图中不重复公路段数量交叉证明道路覆盖。局部图仅供诊断；轨道等其他网络与道路曲线保真仍按各自证据报告。
