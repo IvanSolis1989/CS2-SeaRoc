@@ -3,7 +3,7 @@
 
 用法
   plan_executor.py preview --plan P (--phase N | --ids L12 F30 … | --draft 草稿.json) [--vary 变体.json] --out F
-                           [--max-seconds 90]
+                           [--max-seconds 90] [--retain-access-evidence]
 会联机：自己取工单锁、短暂停，做完恢复成停下前的样子、释放锁。身份取自 logs/snapshot/audit_summary.json，体检红灯也能预演。
 到时没跑完就先收尾，用同一条命令再跑一次会接着做（认 --out 里的记录；方案、草稿、变体或 revision 变了就从头来）。
 
@@ -22,6 +22,7 @@
 线路占用、会不会断供由执行器施工时再核。
 “过”只说明游戏现在让建，不代替方案校验、会诊、审批和 TIA。同一批的路互相看得见，别的都只对着现状预演：
 还没建的东西之间撞不撞，预演看不出来。
+--retain-access-evidence 为选中的港口、机场和接路保留单次原生回执，供离线核对；设施与接路仍分别清除。
 """
 from __future__ import annotations
 
@@ -71,6 +72,9 @@ PREVIEWS = {
 }
 PREVIEW_POSTS = frozenset({*PREVIEWS.values(), NETWORK})
 SIM_POSTS = frozenset({"/sim/control"})  # 停下和恢复，只给短暂停用
+ACCESS_FACILITIES = frozenset({"airport", "harbor", "cargo_harbor", "cargo_port", "port"})
+ACCESS_PLACE = frozenset({PREVIEWS["/build/place"], PREVIEWS["/build/place/shoreline"]})
+ACCESS_MAX_CALLS, ACCESS_MAX_ITEMS, ACCESS_MAX_STRING, ACCESS_MAX_BYTES = 128, 120, 640, 128 * 1024
 
 OK, ASK, UNKNOWN, FAIL = "过", "要批准", "不知道", "不过"
 RANK = {OK: 0, ASK: 1, UNKNOWN: 2, FAIL: 3}
@@ -92,6 +96,79 @@ BUSY = re.compile(r"requires_pause|busy|is running|loading;|is loading|write slo
 META = {"agent", "base_sha256", "notes", "schema_version", "proposal_id", "zone_fill", "mayor", "tia"}
 
 Row = dict[str, Any]
+
+
+def _allow(*scalars: str, **nested: Any) -> dict[str, Any]:
+    return dict.fromkeys(scalars) | nested
+
+
+_POSITION = _allow("x", "y", "z", "elev")
+_ENTITY = _allow("index", "version", "prefab", "building", position=_POSITION)
+_SNAPPED = _allow("kind", "index", "version", ids=[None])
+_END = _allow("joined", position=_POSITION, snappedTo=_SNAPPED)
+_ISSUE = (_allow("type", "previewPrefab", "id", "problem", "with", position=_POSITION, entity=_ENTITY), None)
+_ACCESS_HINT = _allow("requiresRoad", "pipeConnection", "reachesRoad", "advice", frontCenter=_POSITION,
+                      nearestRoad=_allow("index", "version", "edgeGapMeters"), suggestedRoad=_allow("x1", "z1", "x2", "z2"))
+_ACCESS_PARAMS = _allow("prefab", "x", "y", "z", "rotation", "x1", "z1", "x2", "z2", "e1", "e2", "cx", "cz", "snap", "radius", "force")
+_ACCESS_REQUEST = _allow(params=_ACCESS_PARAMS, body=_allow(segments=[_allow("id", "prefab", "snap", start=_POSITION, end=_POSITION,
+                                                                           controls=[_POSITION])]))
+_ACCESS_REPLY = _allow(
+    "preview", "applied", "ok", "verdict", "operation", "error", "errorCount", "warningCount", "ignoreErrorsEnabled",
+    "willHide", "gameValidated", "dryRun", "note", position=_POSITION,
+    coverage=_allow("gameValidated", "scope", notChecked=[None]),
+    input=_allow("prefab", "rotationDegrees", "length", "segments", "pieces", "junctions",
+                 position=_POSITION, start=_POSITION, end=_POSITION, startSnappedTo=_SNAPPED, endSnappedTo=_SNAPPED,
+                 existingBetweenEnds=[_ENTITY],
+                 computed=_allow("rotationDegrees", "waterSurfaceHeight", "snapRadius", "shorelinePlacement", position=_POSITION,
+                                 facesLandToward=_POSITION, roadAccess=_ACCESS_HINT)),
+    unchanged=_allow("status", "moneyChecked", "touchedChecked", changed=[None],
+                     residue=_allow("temp", "errorMarkers", "definitions")),
+    result=_allow("modified", "createdCount", "createdTruncated", "deletedCount", "deletedTruncated", created=[_ENTITY], deleted=[_ENTITY]),
+    willDemolish=_allow("count", "buildings", "truncated", items=[_ENTITY]),
+    demolition=_allow("collateralCount", "collateralBuildings", "rebuiltRoadCount", "truncated", target=[_ENTITY],
+                      collateral=[_ENTITY], rebuiltRoads=[_ENTITY]),
+    segments=[_allow("id", "prefab", "generated", "pieces", "length", "errorCount", "willDemolishCount",
+                     start=_END, end=_END, crosses=[None], problems=[_ISSUE], errors=[_ISSUE], willDemolish=[_ENTITY])],
+    errors=[_ISSUE], warnings=[_ISSUE], batchErrors=[_ISSUE], problems=[_ISSUE],
+)
+
+
+def _access_projection(value: Any, schema: Any) -> tuple[Any, bool]:
+    """白名单保留原生 JSON 形状；本地截断或形状无效另记，桥原有的缺项保持缺项。"""
+    incomplete = False
+
+    def take(given: Any, fields: Any) -> Any:
+        nonlocal incomplete
+        if given is None:
+            return None
+        if isinstance(fields, tuple):
+            fields = fields[0] if isinstance(given, dict) else fields[1]
+        if isinstance(fields, dict) and isinstance(given, dict):
+            return {name: take(given[name], field) for name, field in fields.items() if name in given}
+        if isinstance(fields, list) and isinstance(given, list):
+            incomplete |= len(given) > ACCESS_MAX_ITEMS
+            return [take(item, fields[0]) for item in given[:ACCESS_MAX_ITEMS]]
+        if fields is None:
+            if isinstance(given, str):
+                incomplete |= len(given) > ACCESS_MAX_STRING
+                return given[:ACCESS_MAX_STRING]
+            if type(given) in (bool, int) or type(given) is float and math.isfinite(given):
+                return given
+        incomplete = True
+        return None
+
+    projected = take(value, schema)
+    if len(json.dumps(projected).encode("ascii")) > ACCESS_MAX_BYTES:
+        return None, True
+    return projected, incomplete
+
+
+def _pause_evidence(simulation: dict[str, Any], session: Any = None, city_name: Any = None) -> dict[str, Any]:
+    session = session if isinstance(session, dict) else {}
+    values = {key: simulation.get(key) for key in ("frameIndex", "paused", "selectedSpeed", "effectiveSpeed", "forcedPause")}
+    values.update({key: session.get(key) for key in ("sessionGuid", "loadGeneration", "loadedFrameIndex", "editsSinceCheckpoint")})
+    values.update(source="state_before_previews", cityName=city_name)
+    return _access_projection(values, dict.fromkeys(values))[0]
 
 
 class Stop(Exception):
@@ -305,9 +382,11 @@ class _Gate(pe._Bridge):
     def __init__(self, token: str, transport: Callable[..., Any] | None, posts: frozenset[str]) -> None:
         super().__init__(bridge_guard.WRITER_ROLE, token, transport)
         self.posts, self.seen = posts, {}
+        self.from_cache = False
 
     def call(self, method: str, path: str, params: dict[str, Any], *, body: Any = None,
              timeout: float = pe.TIMEOUT_S) -> tuple[int, Any]:
+        self.from_cache = False
         if method != "GET" and path not in self.posts:
             raise pe.Halt("NOT_A_PREVIEW", f"{path} 不是预演路由，没有发送")
         if path in ("/state", "/build/tools/status", *SIM_POSTS):
@@ -318,6 +397,8 @@ class _Gate(pe._Bridge):
             if reply[0] != 200:
                 return reply
             self.seen[key] = reply
+        else:
+            self.from_cache = True
         return self.seen[key]
 
 
@@ -365,17 +446,23 @@ class _Look:
 
     summary = {"build_allowed": True}  # 红灯只管施工；预演照实判断，能不能开工由执行器管
 
-    def __init__(self, bridge: _Gate, hold: sim_hold.Hold, deadline: float) -> None:
+    def __init__(self, bridge: _Gate, hold: sim_hold.Hold, deadline: float, *, access_calls: int = 0) -> None:
         self.bridge, self.hold, self.deadline, self.no_batch = bridge, hold, deadline, False
         self.frame = 0
+        self.access_entry: dict[str, Any] | None = None
+        self.access_calls = access_calls
+        self.observed_pause: dict[str, Any] | None = None
 
-    def use(self, plan: dict[str, Any], full_plan: dict[str, Any], order: dict[str, Any], rows: dict[str, Row]) -> None:
+    def use(self, plan: dict[str, Any], full_plan: dict[str, Any], order: dict[str, Any], rows: dict[str, Row],
+            access_entry: dict[str, Any] | None = None) -> None:
         # 展开和取点仍用裁小的方案，连带拆除核对需要整份方案点名的旧址。
         self.geometry = plan_rework.expanded(plan)
         self.plan, self.order, self.rows = plan_rework.Plan(self.geometry), order, rows
         self.plan.raw = full_plan
         self.site, self.targets = _Scene(self.bridge, order), set()
         self.cleared, self.kept, self.junction_dry, self.laid = set(), {}, False, None
+        self.access_entry = access_entry
+        self.access_facilities = {f["id"] for f in self.geometry.get("facilities", []) if f.get("service") in ACCESS_FACILITIES} if access_entry is not None else set()
 
     # batch_from 要问的几件事
     def spent(self) -> bool:
@@ -431,19 +518,54 @@ class _Look:
             return
         hold.restore()
         time.sleep(pe.BREATH_S)
-        frame = hold.pause()["frameIndex"]
+        simulation = hold.pause()
+        frame = simulation["frameIndex"]
+        self.observed_pause = _pause_evidence(simulation) if self.access_entry is not None else None
         self.bridge.seen.clear()
         if frame < self.frame:
             raise pe.Halt("SAVE_ROLLED_BACK", "游戏帧号变小了，说明中途读回了旧档")
         self.frame = frame
 
-    def dry_call(self, path: str, params: dict[str, Any], body: Any = None) -> tuple[int, Any]:
+    def keep_access(self, path: str, params: dict[str, Any], body: Any, batch: list[dict[str, Any]],
+                    status: int, reply: Any, attempt: int) -> None:
+        if self.access_entry is None or self.bridge.from_cache or not batch:
+            return
+        if path in ACCESS_PLACE:
+            if batch[0]["source"] not in self.access_facilities:
+                return
+        elif path not in (CONNECT, NETWORK) or not any(s["work"] == "road" or s["params"].get("prefab") == "Medium Seaway" for s in batch):
+            return
+        if self.access_calls >= ACCESS_MAX_CALLS:
+            self.access_entry["access_evidence_limit_reached"] = True
+            return
+        request, request_incomplete = _access_projection({"params": params, "body": body}, _ACCESS_REQUEST)
+        captured, reply_incomplete = _access_projection(reply if status else None, _ACCESS_REPLY)
+        missing = ["NATIVE_RESPONSE_IDENTITY", "NATIVE_RESPONSE_FRAME", "HUB_AND_ACCESS_SHARED_TEMPORARY_SCENE"]
+        if path in ACCESS_PLACE:
+            missing.extend(["NATIVE_FACILITY_ROAD_PORT", "NATIVE_BUILT_IN_TRACK_INTERSECTION"])
+        if path == PREVIEWS["/build/place/shoreline"]:
+            missing.append("NATIVE_FACILITY_WATER_SIDE_PORT")
+        if path == CONNECT:
+            missing.append("NATIVE_TEMPORARY_NETWORK_ENDPOINTS")
+        self.access_entry.setdefault("access_evidence", []).append({
+            "diagnostic_only": True, "scope": "single_native_request", "route": path, "http_status": status or None,
+            "attempt": attempt, "op_ids": [step["op_id"] for step in batch], "request": request, "reply": captured,
+            "projection_incomplete": request_incomplete or reply_incomplete, "missing_evidence": missing,
+            "observed_pause": self.observed_pause, "native_identity": None, "native_frame": None,
+            "received_at": now_iso() if status else None,
+            "audit_identity": {name: self.order[name] for name in ("save_id", "run_id", "revision", "synthetic")},
+        })
+        self.access_calls += 1
+
+    def dry_call(self, path: str, params: dict[str, Any], body: Any = None, *, batch: list[dict[str, Any]] | None = None) -> tuple[int, Any]:
         """超时记成说不清；桥忙就等它空下来再试一次，还忙就停下，不算这一步不过。"""
         for attempt in (1, 2):
             try:
                 status, reply = self.bridge.call("POST", path, params, body=body, timeout=pe.BATCH_TIMEOUT_S if body else pe.TIMEOUT_S)
             except bridge_guard.BridgeTransportError as exc:
                 status, reply = 0, {"error": f"没等到桥的回执：{exc}"}
+            if batch is not None:
+                self.keep_access(path, params, body, batch, status, reply, attempt)
             busy = status == 409 and BUSY.search(str(reply.get("error") if isinstance(reply, dict) else reply))
             if not (status == 0 or busy):
                 break
@@ -492,7 +614,7 @@ class _Look:
                     raise
                 self.put(step, UNKNOWN if halt.code in NOT_YET else FAIL, _say(halt))
                 return
-            status, body = self.dry_call(path, params)
+            status, body = self.dry_call(path, params, batch=[step])
             if step["expect"]["kind"] == "removal":
                 return self.tear(step, status, body)
             self.assess([step], status, body, {})
@@ -501,7 +623,7 @@ class _Look:
             self.site.passed = self.site.passed | (self.targets or {(params.get("index"), params.get("version"))})
 
     def together(self, batch: list[dict[str, Any]]) -> None:
-        status, body = self.dry_call(NETWORK, {}, {"segments": list(map(pe._segment, batch))})
+        status, body = self.dry_call(NETWORK, {}, {"segments": list(map(pe._segment, batch))}, batch=batch)
         if pe._no_preview(status, body):
             self.no_batch = True
             return
@@ -1066,7 +1188,8 @@ def _resume(out: Path, fingerprint: str) -> dict[str, Any] | None:
 
 
 def preview(plan_path: str | Path, out_path: str | Path, *, phase: int | None = None, ids: list[str] | None = None, draft: Any = None,
-            vary: Any = None, max_seconds: float = 90.0, transport: Callable[..., Any] | None = None) -> tuple[bool, str]:
+            vary: Any = None, max_seconds: float = 90.0, retain_access_evidence: bool = False,
+            transport: Callable[..., Any] | None = None) -> tuple[bool, str]:
     """返回 (跑完没有, 要打印的几行)。没法开始抛 Stop。"""
     started, plan_file, out = time.monotonic(), Path(plan_path).resolve(), Path(out_path).resolve()
     full_plan, variants, skipped, chosen = prepare(plan_file, phase=phase, ids=ids, draft=draft, vary=vary)
@@ -1080,7 +1203,7 @@ def preview(plan_path: str | Path, out_path: str | Path, *, phase: int | None = 
         raise Stop("BAD_PLAN", f"拆除或搬迁条目格式不对：{exc!r}", "先改好条目，再预演") from exc
     fingerprint = hashlib.sha256(json.dumps([
         [[v["label"], v.get("error"), [[s["op_id"], s["phase"], s["route"], s["params"]] for s in v["steps"]]] for v in variants],
-        demolition, who["save_id"], who["revision"]],
+        demolition, who["save_id"], who["revision"], *(["access_evidence_v1", who["run_id"]] if retain_access_evidence else [])],
         ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
     record = _resume(out, fingerprint) or {
         "kind": "plan_preview", "fingerprint": fingerprint, "proposal_id": proposal, "plan": str(plan_file), **who, "started_at": now_iso(),
@@ -1088,6 +1211,8 @@ def preview(plan_path: str | Path, out_path: str | Path, *, phase: int | None = 
         "variants": [{"no": v["no"], "label": v["label"], "steps": [s["op_id"] for s in v["steps"]],
                       "params": {s["op_id"]: s["params"] for s in v["steps"] if s["varied"] or not v["no"]}, "rows": {}} for v in variants]}
     for v, entry in zip(variants, record["variants"]):
+        if retain_access_evidence:
+            entry.setdefault("access_evidence", [])
         if "error" in v and not entry["rows"]:
             entry.update(rows={"方案": {"op": "方案", "state": FAIL, "why": [v["error"][:300]], "notes": []}}, finished=True)
             settle(entry)
@@ -1100,17 +1225,21 @@ def preview(plan_path: str | Path, out_path: str | Path, *, phase: int | None = 
         raise Stop("LOCK_BUSY", f"工单锁正被占着：{exc}", "等那张工单收工、锁释放后再跑；不要抢锁") from exc
     except work_order_lock.LockError as exc:
         raise Stop("LOCK_REFUSED", str(exc), "回滚后要用新的 revision：重新采集并跑体检") from exc
-    with_lock = {"save_id": who["save_id"], "synthetic": who["synthetic"], "revision": who["revision"], "city_name": who["city_name"],
+    with_lock = {"save_id": who["save_id"], "run_id": who["run_id"], "synthetic": who["synthetic"], "revision": who["revision"], "city_name": who["city_name"],
                  "wo_id": f"{proposal}-preview", "proposal_id": proposal, "plan": str(plan_file), "neighbours": []}
     try:
         hold = sim_hold.Hold(_Gate(lock.token, transport, SIM_POSTS).call)
         bridge = _Gate(lock.token, transport, PREVIEW_POSTS)
         # 变体多时离线展开要半分钟，也算在额度里；但至少留出一段真去预演，否则永远跑不到。
-        look = _Look(bridge, hold, max(started + max_seconds, time.monotonic() + min(max_seconds, 30.0)))
+        kept = sum(len(entry.get("access_evidence", [])) for entry in record["variants"]) if retain_access_evidence else 0
+        look = _Look(bridge, hold, max(started + max_seconds, time.monotonic() + min(max_seconds, 30.0)), access_calls=kept)
         try:
             pe._game_state(bridge, with_lock)
             hold.pause()
-            look.frame = pe._game_state(bridge, with_lock)["simulation"]["frameIndex"]
+            state = pe._game_state(bridge, with_lock)
+            look.frame = state["simulation"]["frameIndex"]
+            if retain_access_evidence:
+                look.observed_pause = _pause_evidence(state["simulation"], state.get("session"), state.get("cityName"))
             record["game_time"] = _game_time(bridge)
             for v, entry in zip(variants, record["variants"]):
                 if entry.get("finished"):
@@ -1119,7 +1248,8 @@ def preview(plan_path: str | Path, out_path: str | Path, *, phase: int | None = 
                     if step["op_id"] in entry["rows"]:
                         step["state"] = "ok"
                 phase_no = max(i["phase"] for name in city_plan.PHASED for i in v["plan"].get(name) or [] if i["id"] in chosen)
-                look.use(v["plan"], full_plan, {**with_lock, "phase": phase_no, "steps": v["steps"]}, entry["rows"])
+                look.use(v["plan"], full_plan, {**with_lock, "phase": phase_no, "steps": v["steps"]}, entry["rows"],
+                         entry if retain_access_evidence else None)
                 if not look.go():
                     break
                 entry["finished"] = True
@@ -1178,6 +1308,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--vary", default=None, help="变体 JSON，只写取值")
     parser.add_argument("--out", required=True, help="明细写到这个文件；没跑完时用同一个文件接着做")
     parser.add_argument("--max-seconds", type=float, default=90.0)
+    parser.add_argument("--retain-access-evidence", action="store_true", help="保留机场、港口及所选接路的单次原生诊断回执")
     args = parser.parse_args(argv)
     try:
         read = {}
@@ -1187,7 +1318,8 @@ def main(argv: list[str]) -> int:
                 read[name] = load_json(path) if path else None
             except (OSError, ValueError) as exc:
                 raise Stop("BAD_INPUT", f"--{name} 读不出来：{exc}", "核对路径，文件须为 JSON") from exc
-        finished, text = preview(args.plan, args.out, phase=args.phase, ids=args.ids, max_seconds=args.max_seconds, **read)
+        finished, text = preview(args.plan, args.out, phase=args.phase, ids=args.ids, max_seconds=args.max_seconds,
+                                 retain_access_evidence=args.retain_access_evidence, **read)
     except Stop as stop:
         finished, text = False, f"没有预演 {stop.code}：{stop.why}\n下一步：{stop.then}"
     print(text)
