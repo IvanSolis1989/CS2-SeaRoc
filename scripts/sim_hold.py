@@ -52,9 +52,9 @@ class Hold:
         """到现在一共停了几秒，不含中途放开的时间。"""
         return round(self.held + (time.monotonic() - self.since if self.since is not None else 0.0), 1)
 
-    def pause(self) -> dict[str, Any]:
-        """停下并确认帧号不再变，返回停下后的 simulation。"""
-        sim = self.simulation()
+    def pause(self, sim: dict[str, Any] | None = None) -> dict[str, Any]:
+        """停下并确认帧号不再变，返回停下后的 simulation。sim 是调用方刚读到的，给了就不重读。"""
+        sim = sim or self.simulation()
         if sim.get("paused") is True and self.since is None:
             self.forced_by = sim.get("forcedPause")
         if sim.get("paused") is not True:

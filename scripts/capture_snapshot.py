@@ -391,6 +391,18 @@ def _bridge_readings(collector: Collector, facts: Any, failed: list[str], notes:
     return out
 
 
+def _buildings(collector: Collector) -> dict[str, Any]:
+    return collector.listed("/city/buildings", "buildings", limit=500, sweep_path="/city/buildings/near", sweep_limit=300,
+                            sweep_matched="matched", max_radius=1000.0, outside_query="Ruins")
+
+
+def layout(fetch: Callable[..., dict[str, Any]] = guarded_fetch) -> dict[str, Any]:
+    """只读现场的路、轨道和建筑，和全量快照同名同格式：按清单放地发送前核对有没有变过。"""
+    collector = Collector(fetch)
+    return {"road_graph": collector.road_graph(), sc.RAIL_GRAPH_BLOCK: collector.road_graph(nets="all", query="Track"),
+            "buildings": _buildings(collector)}
+
+
 def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., dict[str, Any]] = guarded_fetch,
             release: Callable[[], None] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """返回 (快照, 回执)。桥接不可用时抛 BridgeUnavailable。release 在最后一次读取之后调用。"""
@@ -418,9 +430,7 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
         take(name, lambda path=path, params=params: collector.get(path, **params))
     take("gridmaps", lambda: {layer: collector.get("/city/gridmap", layer=layer) for layer in GRID_LAYERS})
     take("roads", lambda: collector.listed("/city/roads", "roads", limit=500))
-    take("buildings", lambda: collector.listed(
-        "/city/buildings", "buildings", limit=500, sweep_path="/city/buildings/near", sweep_limit=300,
-        sweep_matched="matched", max_radius=1000.0, outside_query="Ruins"))
+    take("buildings", lambda: _buildings(collector))
     take("road_graph", collector.road_graph)
     take("transit_stops", lambda: collector.listed("/transit/stops", "stops", limit=500))
     take("transit_lines", collector.transit_lines)

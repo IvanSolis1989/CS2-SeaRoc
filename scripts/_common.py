@@ -418,18 +418,20 @@ def parse_city_log_residential_added(city_log_path: str | Path = DEFAULT_CITY_LO
     """Read logs/city-log.md for residential additions markers.
 
     Recognized markers (any line): `residential_added=480` / `新增住宅=480` / `新增住宅：480 套`.
-    Returns totals and the most recent single entry.
+    Returns totals and the most recent single entry. 单位是户，只认整数；写成公顷、小数的不截断，记进 malformed。
     """
     p = Path(city_log_path)
-    out = {"entries": [], "last": 0, "max": 0, "sum": 0}
+    out = {"entries": [], "last": 0, "max": 0, "sum": 0, "malformed": []}
     if not p.is_file():
         return out
-    pat = re.compile(r"(?:residential_added|新增住宅)\s*[=：:]\s*(\d+)")
-    for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+    pat = re.compile(r"(?:residential_added|新增住宅)\s*[=：:]\s*(\d+)(?![\d.])(?!\s*(?:ha|公顷|m2|㎡|栋|座|万))", re.IGNORECASE)
+    number = re.compile(r"(?:residential_added|新增住宅)\s*[=：:]\s*\d[\d.,]*[^\s|，；。()（）]*(?:\s*(?:ha|公顷|m2|㎡|栋|座|万))?", re.IGNORECASE)
+    for no, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
         m = pat.search(line)
         if m:
-            v = int(m.group(1))
-            out["entries"].append(v)
+            out["entries"].append(int(m.group(1)))
+        elif bad := number.search(line):
+            out["malformed"].append(f"第 {no} 行 {bad.group(0)}：要写户数整数，如 residential_added=480")
     if out["entries"]:
         out["last"] = out["entries"][-1]
         out["max"] = max(out["entries"])

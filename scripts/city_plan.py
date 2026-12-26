@@ -3530,14 +3530,20 @@ def _check_covered(pieces: list[Piece], report: _Report) -> None:
                      "请拉开距离，或删掉这一段", [source, *(o for o in others if o != source)], phase, at=[r1(v) for v in p])
 
 
-def road_joints(plan: dict[str, Any], snapshot: dict[str, Any], phase: int) -> dict[str, list[dict[str, Any]]]:
+def joint_base(plan: dict[str, Any], snapshot: dict[str, Any]) -> tuple[Any, ...]:
+    """road_joints 里各期共用的部分：整张路网、现有道路、地形、现有道路里哪些是方案已修好的。一次编几期时只算一遍。"""
+    pieces, existing, terrain = _expand(plan), _existing_roads(snapshot) or [], _usable_terrain(snapshot)
+    return pieces, existing, terrain, _twins(pieces, _built(pieces, "road", existing, terrain), "road")
+
+
+def road_joints(plan: dict[str, Any], snapshot: dict[str, Any], phase: int,
+                base: tuple[Any, ...] | None = None) -> dict[str, list[dict[str, Any]]]:
     """完工后要到现场核对的地方，只列有本期道路参与的，高差离半层不到 1 m、说不准是同层还是分层的不列。
 
     meet 是方案认定两条路相接、必须共用路口的地方；apart 是一条从另一条上方或下方越过、不能共用路口的地方。other 是对方的
-    路段编号，现有道路为 None。
+    路段编号，现有道路为 None。base 是同一份方案和快照的 joint_base。
     """
-    pieces, existing, terrain = _expand(plan), _existing_roads(snapshot) or [], _usable_terrain(snapshot)
-    twins = _twins(pieces, _built(pieces, "road", existing, terrain), "road")
+    pieces, existing, terrain, twins = base or joint_base(plan, snapshot)
     planned, present = _Nearby(), _Nearby()
     for i, piece in enumerate(pieces):
         if piece.net == "road" and piece.phase <= phase:

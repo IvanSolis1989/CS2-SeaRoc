@@ -44,7 +44,7 @@ from __future__ import annotations
 import argparse, json, math, re, sys, time, traceback, uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (DEFAULT_PROFILE, REPO_ROOT, clean_id, dump_json, identity_of, load_json, load_profile,  # noqa: E402
@@ -606,7 +606,7 @@ def _manual_file(doc: Any, *, save_id: str, revision: str | None,
             if revision is None or clean_id(item.get("revision")) != revision:
                 errors.append(f"MANUAL_FILE_REVISION_MISMATCH:{metric}:file={item.get('revision')}:current={revision}")
                 continue
-            missing = [key for key in ("basis", "checked_by") if not str(item.get(key) or "").strip()]
+            missing = [key for key in ("basis", "checked_by") if not isinstance(item.get(key), str) or not item[key].strip()]
             if type(item.get("proxy")) is not bool:
                 missing.append("proxy")
             if missing:
@@ -954,8 +954,13 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
     manual_tokens, manual_errors_pre = _metric_tokens(manual_confirmed_metrics)
     abnormal_raw, abnormal_errors = _metric_tokens(manual_abnormal_metrics)
     records: dict[str, dict[str, Any]] = {}
-    if manual_check_file is not None:
-        records, file_errors = _manual_file(manual_check_file, save_id=eff_save_id, revision=eff_revision,
+    fill_table: Callable[[list[dict[str, Any]]], dict[str, Any]] | None = None
+    if callable(manual_check_file):  # 按清单放地：各项算完、知道哪些还盲以后才填表，同一次体检里定总结论
+        fill_table, manual_check_file = manual_check_file, None
+
+    def read_table(doc: Any) -> None:
+        nonlocal records, manual_tokens, abnormal_raw, manual_errors_pre
+        records, file_errors = _manual_file(doc, save_id=eff_save_id, revision=eff_revision,
                                             now=_clock(data)["game_time"])
         cli_confirmed = set(manual_tokens)
         cli_abnormal = {tok.partition(":")[0].strip() for tok in abnormal_raw}
@@ -968,6 +973,9 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
             elif verdict == "abnormal":
                 abnormal_raw = list(dict.fromkeys([*abnormal_raw, *record["tokens"]]))
         manual_errors_pre += file_errors
+
+    if manual_check_file is not None:
+        read_table(manual_check_file)
     manual_set = set(manual_tokens)
     abnormal: dict[str, list[str]] = {}  # 指标 -> 登记的缺口类别，没写类别的为空串
     for tok in abnormal_raw:
@@ -1518,6 +1526,16 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
         if TRAFFIC_METRIC in all_obs:  # 人工核对表带着这句，核对的人看得到
             hint = all_obs[TRAFFIC_METRIC].get("manual_check_hint")
             all_obs[TRAFFIC_METRIC]["manual_check_hint"] = f"{hint or ''} {watch_text}".strip()
+
+    if fill_table and assessed:
+        read_table(fill_table([dict(o) for o in all_obs.values() if o.get("status") == source_contract.UNOBSERVABLE]))
+        manual_set.update(manual_tokens)
+        for tok in abnormal_raw:
+            metric, _, category = (part.strip() for part in tok.partition(":"))
+            abnormal.setdefault(metric, []).append(category)
+        abnormal_tokens = list(abnormal)
+        for entry in all_obs.values():
+            maybe_manual_clear(entry)
 
     non_forecast_health_fail = sorted(
         name for name, st in steps.items()

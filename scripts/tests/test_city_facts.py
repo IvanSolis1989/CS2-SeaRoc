@@ -790,7 +790,8 @@ class JudgementTests(CityFactsCase):
                 ("地表水，排污口在 5 km 外", pump("surface", **intake), rows(outlet()), True),
                 ("地表水，没读到取水点", pump("surface"), rows(outlet()), True),
                 ("地下水", pump("ground"), rows(outlet()), False),
-                ("没有排放点的污水处理厂", pump("surface", **intake), rows(at(6, prefab="WastewaterTreatmentPlant01")), False)):
+                ("没有排放点的污水处理厂", pump("surface", **intake),
+                 rows(at(6, prefab="WastewaterTreatmentPlant01", outfallPosition=None)), False)):
             data = water(pumps={"count": 1, "capacity": 100_000, "polluted": 0, "items": rows(item)},
                          outlets={"count": 1, "capacity": 100_000, "items": outfalls})
             snapshot = capture(FakeBridge(30, 30, 3, facts=facts_block(water=data)))[0]

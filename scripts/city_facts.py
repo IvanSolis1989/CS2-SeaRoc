@@ -333,22 +333,51 @@ def _winter_question(facts: dict[str, dict[str, Any]], _: Any) -> str | None:
     return None
 
 
+def water_surface_points(water: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
+    """完整列表中的地表取水与排污点。None 表示桥证据不足，空列表才表示没有。"""
+    pumps, outfalls = [], []
+    for name, point_key, points in (("pumps", "intakePosition", pumps), ("outlets", "outfallPosition", outfalls)):
+        listed = _at(water, f"{name}.items")
+        if not isinstance(listed, dict) or listed.get("truncated") is not False:
+            return None
+        items = listed.get("items")
+        counts = (_at(water, f"{name}.count"), listed.get("totalMatches"), listed.get("returned"))
+        if not isinstance(items, list) or any(type(count) is not int or count != len(items) for count in counts):
+            return None
+        for row in items:
+            if not isinstance(row, dict):
+                return None
+            if name == "pumps":
+                source = row.get("source")
+                if source in ("ground", "purifiedSewage", "none") and row.get(point_key) is None:
+                    continue
+                if source not in ("surface", "both"):
+                    return None
+            elif point_key in row and row[point_key] is None:  # 桥明确记录处理厂等没有排污出水点
+                continue
+            position = row.get(point_key)
+            if not isinstance(position, dict) or any(not _num(position.get(axis)) for axis in "xyz"):
+                return None
+            points.append(row)
+    return pumps, outfalls
+
+
 def _water_question(facts: dict[str, dict[str, Any]], _: Any) -> str | None:
     """取水口是否在排污口上游，要看整条水系的走向，单点流向推不出来，只要两者都有就留给人看。"""
-    pumps = [p for p in _rows(_at(facts, "water.pumps.items")) if p.get("source") in ("surface", "both")]
-    outfalls = [o for o in _rows(_at(facts, "water.outlets.items")) if isinstance(o.get("outfallPosition"), dict)]
+    points = water_surface_points(facts.get("water"))
+    if points is None:
+        return "取水口或排污口的清单、类型或位置缺证，请补采并在水务视图核对"
+    pumps, outfalls = points
     if not pumps or not outfalls:
         return None
-    pairs = [(math.hypot(p["intakePosition"]["x"] - o["outfallPosition"]["x"],
+    pairs = ((math.hypot(p["intakePosition"]["x"] - o["outfallPosition"]["x"],
                          p["intakePosition"]["z"] - o["outfallPosition"]["z"]), p, o)
-             for p in pumps if isinstance(p.get("intakePosition"), dict) for o in outfalls]
-    hint = ""
-    if pairs:
-        distance, pump, outlet = min(pairs, key=lambda pair: pair[0])
-        toward = outlet.get("flowTowardDegrees")
-        hint = (f"最近的一对相距 {distance:.0f} m：取水口 {_place({**pump, 'position': pump['intakePosition']})}，"
-                f"排污口 {_place({**outlet, 'position': outlet['outfallPosition']})}，"
-                f"排污口处水流朝 {toward if _num(toward) else '未知'} 度（0 北，90 东）")
+             for p in pumps for o in outfalls)
+    distance, pump, outlet = min(pairs, key=lambda pair: pair[0])
+    toward = outlet.get("flowTowardDegrees")
+    hint = (f"最近的一对相距 {distance:.0f} m：取水口 {_place({**pump, 'position': pump['intakePosition']})}，"
+            f"排污口 {_place({**outlet, 'position': outlet['outfallPosition']})}，"
+            f"排污口处水流朝 {toward if _num(toward) else '未知'} 度（0 北，90 东）")
     return f"请在水务视图核对地表取水口都在排污口上游。{hint}"
 
 

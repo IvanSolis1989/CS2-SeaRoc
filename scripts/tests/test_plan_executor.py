@@ -70,6 +70,7 @@ class FakeCity:
         self.next: list = []  # 下一次正式请求的特殊应答：函数(建造动作) -> 应答
         # 推进中读的数。人口按每游戏小时 per_hour 增加；facts 为 None 即旧桥，没有 /city/facts。
         self.population, self.per_hour, self.bottlenecks, self.deadlocks = 5000, 0, 0, 0
+        self.deadlock_items: list[dict] = []
         self.game_time = "2027-01-03 12:00"
         self.facts: dict | None = None
         self.icons: list[dict] = []  # /city/notifications 的条目
@@ -210,7 +211,7 @@ class FakeCity:
             count = self.bottlenecks() if callable(self.bottlenecks) else self.bottlenecks
             return {"cityTrafficFlowPercent": 71, "bottlenecks": {"count": count, "lanes": 0, "items": []}}
         if path == "/city/vehicles":
-            return {"stoppedVehicles": 4, "queueHeads": self.queue_heads, "deadlocks": {"count": self.deadlocks, "items": []}}
+            return {"stoppedVehicles": 4, "queueHeads": self.queue_heads, "deadlocks": {"count": self.deadlocks, "items": self.deadlock_items}}
         if path == "/city/facts":
             if self.facts is None:
                 return 404, {"error": "unknown endpoint: /city/facts"}

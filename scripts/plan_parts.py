@@ -220,7 +220,8 @@ def _sources(plan: dict[str, Any], plan_path: str | Path) -> tuple[set[str], set
             status = ((step.get("result") or {}).get("response") or {}).get("status")
             names = {str(step.get("source")), str(step.get("source")).split("/")[0]}
             listed |= names
-            if step.get("state") in ("ok", "sent", "unknown") or step.get("state") == "failed" and status == 200:
+            if (step.get("state") in ("ok", "sent", "unknown") or step.get("state") == "failed" and status == 200
+                    or step.get("state") == "pending" and step.get("was_built")):  # was_built：重编前已建，还没回读过
                 built |= names
     return built, listed - built
 
