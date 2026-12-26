@@ -71,7 +71,7 @@ def _trace(order: dict, accepted: dict, evidence: dict) -> dict:
         admission.check_stop_lines(observation.get("stop_lines"))
     before, after = trace["before"], trace["after"]
     admission._preview(trace.get("preview"), target, session, before["edits_since_checkpoint"],
-                       accepted.get("native_utility_road"))
+                       accepted.get("native_utility_road"), bridge_version=accepted["bridge_version"])
     execution._match_evidence(before, accepted, evidence, saved=True)
     execution._check_after(before, after, target)
     response = admission._obj(result["response"], code, "正式桥响应")
@@ -107,12 +107,20 @@ def _scope(order: dict, accepted: dict, result: dict) -> dict:
 
 
 def _template(scope: dict, pre_evidence: dict) -> dict:
-    return {"kind": EVIDENCE_KIND, "schema_version": 1, "scope": scope, "checks": {
+    template = {"kind": EVIDENCE_KIND, "schema_version": 1, "scope": scope, "checks": {
         name: {"network": name, "scope_sha256": admission._digest(scope), "continuous": None, "preserved": None,
                "source": {"kind": "manual", "checked_by": "", "reference": ""},
                "proof": {"connections": pre_evidence["continuity"][name]["proof"]["connections"], "detail": ""}}
         for name in admission.NETWORKS
     }}
+    if pre_evidence["bridge_version"] == road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSION:
+        for name, check in template["checks"].items():
+            check["proof"]["attachments"] = [
+                {"kind": row["kind"], "entity": row["entity"], "current_entity": dict(row["entity"]),
+                 "status": None, "reference": "", "detail": ""}
+                for row in pre_evidence["continuity"][name]["proof"].get("attachments", [])
+            ]
+    return template
 
 
 def _utility_input(accepted: dict, result: dict, evidence: dict) -> dict:
@@ -122,7 +130,7 @@ def _utility_input(accepted: dict, result: dict, evidence: dict) -> dict:
             "protected": evidence["protected"]["objects"]}
 
 
-def _prove_bridge(observation: dict, expected_input: dict, result: dict) -> None:
+def _prove_bridge(observation: dict, expected_input: dict, result: dict) -> dict:
     code = "UTILITY_POSTCHECK_READBACK_INVALID"
     admission.check_stop_lines(observation.get("stop_lines"))
     admission._require(observation.get("kind") == "local_traffic_observation"
@@ -157,6 +165,7 @@ def _prove_bridge(observation: dict, expected_input: dict, result: dict) -> None
             admission.validate_connected_utility(native["networks"][name], name)
     except admission.Denied as exc:
         raise pe.Halt(code, exc.detail) from exc
+    return native
 
 
 def _prove(proof: dict, scope: dict, pre_evidence: dict) -> None:
@@ -191,17 +200,64 @@ def _prove(proof: dict, scope: dict, pre_evidence: dict) -> None:
         used_refs.add(reference)
 
 
+def _prove_attachments(proof: dict, pre_evidence: dict, native: dict) -> None:
+    code = "UTILITY_POSTCHECK_EVIDENCE_INVALID"
+    post_refs = admission.utility_attachment_refs(native, code="UTILITY_POSTCHECK_READBACK_INVALID")
+    actual = {(kind, admission._entity_key(entity)) for kind, values in post_refs.items() for entity in values}
+    before_checks = {network: pre_evidence["continuity"][network] for network in admission.NETWORKS}
+    unusable_refs = {
+        document["reference"].strip().casefold()
+        for check in before_checks.values()
+        for document in (check["source"], check["proof"], *check["proof"].get("attachments", []))
+    }
+    unusable_refs.update(check["source"]["reference"].strip().casefold() for check in proof["checks"].values())
+    shared_mapping = None
+    for network, check in proof["checks"].items():
+        expected = {(row["kind"], admission._entity_key(row["entity"])): row["status"]
+                    for row in before_checks[network]["proof"].get("attachments", [])}
+        rows = check["proof"].get("attachments")
+        admission._require(isinstance(rows, list) and len(rows) == len(expected), code,
+                           f"{network} 须逐项核对施工前的直接接入对象，确认无接入时也须提供空列表")
+        mapping = {}
+        for item in rows:
+            row = admission._obj(item, code, f"{network} 直接接入后验记录")
+            kind, original, current = row.get("kind"), row.get("entity"), row.get("current_entity")
+            admission._require(isinstance(kind, str) and kind in post_refs
+                               and admission._entity(original) and admission._entity(current), code,
+                               f"{network} 直接接入对象须指定种类和实际施工前后实体及版本")
+            old_key = (kind, admission._entity_key(original))
+            new_key = (kind, admission._entity_key(current))
+            admission._require(old_key in expected and old_key not in mapping and new_key in actual
+                               and (new_key == old_key or (kind == "roadPhysicalTaps" and old_key not in actual))
+                               and row.get("status") == expected[old_key], code,
+                               f"{network} 接入 {original} 须沿用原判项并命中实际同类接入；直连建筑须原号保留")
+            reference = row.get("reference")
+            admission._require(admission._text(reference) and admission._text(row.get("detail"))
+                               and reference.strip().casefold() not in unusable_refs, code,
+                               f"{network} 接入 {original} 须引用针对本对象的独立施工后实证")
+            mapping[old_key] = new_key
+        admission._require(set(mapping.values()) == actual and len(mapping) == len(actual), code,
+                           f"{network} 施工前后每个接入对象须一一对应，不得漏项或重复匹配")
+        admission._require(shared_mapping is None or shared_mapping == mapping, code,
+                           "三网须引用同一份实体对应关系")
+        shared_mapping = mapping
+
+
 def _validate(inputs: tuple[dict, ...], *, synthetic_ok: bool) -> tuple[dict, dict]:
     order, receipt, tia, evidence = inputs[:4]
     accepted = execution._validate(order, receipt, tia, evidence, synthetic_ok=synthetic_ok, after=True)
+    admission._require(accepted["bridge_version"] in execution.ASSET_BRIDGE_VERSIONS,
+                       "LOCAL_VERSION_UNSUPPORTED", "结案只支持已核对的桥版本")
     result = _trace(order, accepted, evidence)
     scope = _scope(order, accepted, result)
     if len(inputs) > 4:
         _prove(inputs[4], scope, evidence)
-        if accepted["bridge_version"] == road_utility_evidence.BRIDGE_VERSION:
+        if accepted["bridge_version"] in road_utility_evidence.NATIVE_BRIDGE_VERSIONS:
             admission._require(len(inputs) == 6, "UTILITY_POSTCHECK_READBACK_REQUIRED",
                                "须提交采数专员用 --road-utilities --after 保存的原始观测 JSON")
-            _prove_bridge(inputs[5], _utility_input(accepted, result, evidence), result)
+            native = _prove_bridge(inputs[5], _utility_input(accepted, result, evidence), result)
+            if accepted["bridge_version"] == road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSION:
+                _prove_attachments(inputs[4], evidence, native)
         else:
             admission._require(len(inputs) == 5, "UTILITY_POSTCHECK_READBACK_INVALID",
                                "本工单的桥版本不支持原生三网后验回执")
@@ -227,7 +283,7 @@ def finalize(order_path: str | Path, receipt_path: str | Path, tia_path: str | P
         if post_evidence_path is None:
             description = {"ok": True, "code": "UTILITY_POSTCHECK_TEMPLATE",
                            "evidence_template": _template(scope, evidence)}
-            if accepted["bridge_version"] == road_utility_evidence.BRIDGE_VERSION:
+            if accepted["bridge_version"] in road_utility_evidence.NATIVE_BRIDGE_VERSIONS:
                 step, = order["steps"]
                 description["utility_observation_input"] = _utility_input(accepted, step["result"], evidence)
             return description
@@ -288,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--describe", action="store_true", help="离线输出本次动作的三项后验证据模板")
     action.add_argument("--post-evidence", help="具名的三项市政现场证据 JSON")
-    parser.add_argument("--utility-observation", help=".9 采数专员用 --road-utilities --after 保存的原始观测 JSON")
+    parser.add_argument("--utility-observation", help="采数专员用 --road-utilities --after 保存的原生三网观测 JSON")
     args = parser.parse_args(argv)
     result = finalize(args.order, args.admission, args.tia_receipt, args.evidence, args.post_evidence,
                       utility_observation_path=args.utility_observation)

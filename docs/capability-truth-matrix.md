@@ -252,6 +252,8 @@
 
 同锁真预演的 `roadUtilityStructure` 确认原段与目标临时实体的结构，须结合 `coverage.gameValidated=true` 使用。临时实体不生成在役市政流图。预演结构、当前流图与独立证据分别进入局部核验，不能替代全城盲区与正式体检。没有新增 MCP 注册工具，也没有新增正式写路由。 [接入说明](mcp-setup.md#11-searoc9-三网局部证据候选)
 
+`0.9.0-searoc.10` 候选在现有单段真预演响应中增加 `result.roadReplaceImpact`，报告当前预演帧、目标道路、修改对象及其原实体与归属。影响范围视为已查须有完整可核明细。已有只读路由补录直连建筑的当前接入来源及消费读数，接点补录原生所有者、资产和网络层。预演后的网络和建筑服务仍须从实际现场验证。 [候选接入](mcp-setup.md#12-searoc10-单段换型影响明细候选)
+
 ## 3. 盲区输出契约与字段对齐规则
 
 1. 所有 `[当前盲区/人工盯面板]` 项必须在体检输出的 `observability[]` 中给出：`{"metric":..., "classification":"blind", "status":"UNOBSERVABLE_MANUAL_CHECK", "manual_check_hint":"..."}`；`run_audit.py` 将其聚合进 `audit_summary.json.observability`。

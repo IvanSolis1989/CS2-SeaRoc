@@ -1,4 +1,4 @@
-"""Validate the identity and provenance of the native .9 observation for one current road."""
+"""Validate the identity and provenance of the native utility observation for one current road."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from source_contract import CAPTURE_SESSION_FIELDS, voltage_edge_key
 
 
 BRIDGE_VERSION = "0.9.0-searoc.9"
+PREVIEW_IMPACT_BRIDGE_VERSION = "0.9.0-searoc.10"
+NATIVE_BRIDGE_VERSIONS = (BRIDGE_VERSION, PREVIEW_IMPACT_BRIDGE_VERSION)
 NETWORKS = ("electricity", "water", "sewage")
 NETWORK_STATUSES = ("CONNECTED", "DISCONNECTED", "ADVERSE", "UNOBSERVABLE")
 POSITION_M = 0.01  # Unity coordinates also read independently by the road graph.
@@ -102,8 +104,9 @@ def _validate_scene(raw: dict, observation: dict) -> None:
             or not _nat(observation.get("edits_since_checkpoint"))
             or observation["edits_since_checkpoint"] != raw["editsSinceCheckpoint"]):
         raise ValueError("现场回执的摘要身份不符")
+    bridge_version = raw.get("bridgeVersion")
     game_version = raw.get("gameVersion")
-    if (raw.get("bridgeVersion") != BRIDGE_VERSION or observation.get("bridge_version") != BRIDGE_VERSION
+    if (bridge_version not in NATIVE_BRIDGE_VERSIONS or bridge_version != observation.get("bridge_version")
             or not isinstance(game_version, str) or not game_version.strip()
             or game_version != observation.get("game_version")):
         raise ValueError("管线回执游戏或桥版本与现场读数不符")

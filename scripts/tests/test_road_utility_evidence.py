@@ -45,8 +45,13 @@ def _connected_network(name):
 def native_readback(observation, *, connected=False):
     """Synthetic payload in the locked candidate schema, bound to the provided observable road."""
     scene, road = observation["scene_before"], observation["observed_road"]
+    impact_bridge = observation["bridge_version"] == road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSION
+    attachments = {}
+    for kind, reason in (("roadPhysicalTaps", "PHYSICAL_TAP_BUFFER_ABSENT"), ("roadBuildings", "ROAD_BUILDING_BUFFER_ABSENT")):
+        attachments[kind] = ({"complete": True, "reason": None, "count": 0, "items": []} if impact_bridge
+                             else {"complete": False, "reason": reason, "count": None, "items": None})
     return {
-        "schemaVersion": 1, "bridgeVersion": road_utility_evidence.BRIDGE_VERSION,
+        "schemaVersion": 1, "bridgeVersion": observation["bridge_version"],
         "gameVersion": observation["game_version"], "frameIndex": scene["frame"], **scene["identity"],
         "scope": "CURRENT_ROAD_ONLY", "sameFrame": True, "simulationPaused": True,
         "road": {"entity": road["road"], "prefab": road["prefab"], "prefabEntity": entity(42),
@@ -58,8 +63,7 @@ def native_readback(observation, *, connected=False):
         "attachments": {
             "startPhysicalEdges": {"complete": False, "reason": "PHYSICAL_EDGE_BUFFER_MISSING", "count": None, "items": None},
             "endPhysicalEdges": {"complete": False, "reason": "PHYSICAL_EDGE_BUFFER_MISSING", "count": None, "items": None},
-            "roadPhysicalTaps": {"complete": False, "reason": "PHYSICAL_TAP_BUFFER_ABSENT", "count": None, "items": None},
-            "roadBuildings": {"complete": False, "reason": "ROAD_BUILDING_BUFFER_ABSENT", "count": None, "items": None},
+            **attachments,
         },
         "solverFreshness": {"status": "UNOBSERVABLE", "reason": "PER_EDGE_SOLVE_FRAME_NOT_AVAILABLE"},
         "preservation": {"status": "UNOBSERVABLE", "reason": "FUTURE_FLOW_GRAPH_NOT_OBSERVED"},
@@ -151,6 +155,27 @@ class RoadUtilityObservationTests(unittest.TestCase):
         self.assertEqual(road_utility_evidence.validate_readback(raw, report), None)
         self.assertTrue(all(item["status"] == "UNOBSERVABLE_MANUAL_CHECK" for item in report["continuity"].values()))
         self.assertEqual(report["target"]["start"], raw["road"]["start"]["position"])
+
+    def test_cli_accepts_candidate_schema_only_when_native_and_site_versions_match(self):
+        earlier = road_utility_evidence.BRIDGE_VERSION
+        candidate = road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSION
+        future = "0.9.0-searoc.11"
+        cases = ((candidate, candidate, 0), (candidate, earlier, 1),
+                 (earlier, candidate, 1), (future, future, 1), (candidate, [], 1))
+        for site_version, raw_version, expected in cases:
+            with self.subTest(site_version=site_version, raw_version=raw_version):
+                site = _site()
+                site.facts["bridgeVersion"] = site_version
+                raw = native_readback(_site().observe())
+                raw["bridgeVersion"] = raw_version
+                status, report, _ = self._cli(site, raw, "--road-utilities")
+                self.assertEqual(status, expected, report)
+                self.assertEqual(report["road_utility_observation"], raw)
+                if expected:
+                    self.assertIn("ROAD_UTILITY_READBACK_UNVERIFIED", report["issues"])
+                else:
+                    self.assertEqual(report["status"], "OBSERVED")
+                    self.assertEqual(report["issues"], [])
 
     def test_after_cli_requests_only_the_actual_new_road_and_preserves_old_target(self):
         raw = native_readback(_site(after=True).observe(after=True), connected=True)

@@ -7,9 +7,18 @@ import unittest
 from urllib.parse import parse_qs, urlsplit
 
 from test_local_traffic_run import RunFixture, evidence_fixture, local
+from test_local_traffic_observe import entity
 from test_road_utility_evidence import native_readback
 
 import local_traffic_finalize as closing
+
+
+def attachment_buffers(building, taps):
+    buildings = [{"entity": building, "bound": True}]
+    nodes = [{"entity": tap, "position": {"x": 20.0 * offset, "y": 0.0, "z": 0.0},
+              "curvePosition": 0.2 * offset, "bindings": None} for offset, tap in enumerate(taps, 1)]
+    return {kind: {"complete": True, "reason": None, "count": len(items), "items": items}
+            for kind, items in (("roadBuildings", buildings), ("roadPhysicalTaps", nodes))}
 
 
 class FinalizeTests(RunFixture):
@@ -48,10 +57,12 @@ class FinalizeTests(RunFixture):
         self.assertEqual(self.saved_step["state"], "unknown")
         return result
 
-    def native_post_observation(self, *, connected=True):
+    def native_post_observation(self, *, connected=True, attachments=None):
         trace = self.saved_step["result"]["local_traffic"]
         native = native_readback(trace["after"], connected=connected)
         native["road"]["prefabEntity"] = trace["preview"]["body"]["roadUtilityStructure"]["targetPrefab"]
+        if attachments is not None:
+            native["attachments"].update(attachments)
 
         def transport(**request):
             url = urlsplit(request["url"])
@@ -72,6 +83,7 @@ class FinalizeTests(RunFixture):
     def test_native_finalize_retains_manual_checks_and_analyst_original(self):
         self.use_native_utility()
         proof = self.sent_with_proof()
+        self.assertTrue(all("attachments" not in check["proof"] for check in proof["checks"].values()))
         trace = self.saved_step["result"]["local_traffic"]
         self.assertEqual(proof["scope"]["road_after"], trace["after"]["observed_road"]["road"])
         self.assertEqual(proof["scope"]["session"], trace["after"]["session"])
@@ -103,6 +115,115 @@ class FinalizeTests(RunFixture):
         raw = verified["utility_observation"]["road_utility_observation"]
         self.assertEqual(raw["solverFreshness"]["status"], "UNOBSERVABLE")
         self.assertEqual(raw["preservation"]["status"], "UNOBSERVABLE")
+
+    def test_candidate_finalize_rechecks_impact_scope_and_readback_version(self):
+        self.use_native_utility(bridge_version=closing.road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSION)
+        proof = self.sent_with_proof()
+        self.assertTrue(all(check["proof"]["attachments"] == [] for check in proof["checks"].values()))
+        never_call = lambda **request: self.fail(f"unexpected request: {request}")
+        self.reject_unchanged("UTILITY_POSTCHECK_READBACK_REQUIRED", transport=never_call)
+        path, observation = self.native_post_observation()
+
+        original_order = self.fixture.wo.read_bytes()
+        changed_order = json.loads(original_order)
+        changed_trace = changed_order["steps"][0]["result"]
+        impact = changed_trace["local_traffic"]["preview"]["body"]["result"]["roadReplaceImpact"]
+        impact["entries"][1]["originalOwner"]["index"] += 1
+        changed_trace["trace_sha256"] = local.trace_digest(changed_trace)
+        evidence_fixture.write(self.fixture.wo, changed_order)
+        self.reject_unchanged("LOCAL_PREVIEW_INVALID", transport=never_call, utility_observation_path=path)
+        self.fixture.wo.write_bytes(original_order)
+
+        earlier = deepcopy(observation)
+        earlier["road_utility_observation"]["bridgeVersion"] = closing.road_utility_evidence.BRIDGE_VERSION
+        evidence_fixture.write(path, earlier)
+        self.reject_unchanged("UTILITY_POSTCHECK_READBACK_INVALID", transport=never_call, utility_observation_path=path)
+        evidence_fixture.write(path, observation)
+        result = self.finish(self.post_path, utility_observation_path=path)
+        self.assertEqual(result["code"], "LOCAL_TRAFFIC_DONE", result)
+
+    def test_candidate_attachment_postcheck_requires_independent_proof_and_exact_correspondence(self):
+        before = self.use_native_utility(bridge_version=closing.road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSION)
+        building, tap, other_tap = entity(901), entity(902), entity(903)
+        rebuilt, other_rebuilt = {**tap, "version": 2}, entity(904)
+        before["road_utility_observation"]["attachments"].update(attachment_buffers(building, (tap, other_tap)))
+        for network, check in self.fixture.evidence["continuity"].items():
+            check["proof"]["attachments"] = [
+                {"kind": kind, "entity": ref, "status": "NOT_APPLICABLE" if ref == other_tap else "PRESERVED",
+                 "reference": f"施工前台账 {network} {ref['index']}", "detail": f"原现场接入逐项核对 {ref['index']}"}
+                for kind, ref in (("roadBuildings", building), ("roadPhysicalTaps", tap), ("roadPhysicalTaps", other_tap))
+            ]
+        self.fixture.evidence["continuity"]["metadata"] = {"note": "三网附属对象按同一现场记录"}
+        self.write_scope()
+        proof = self.sent_with_proof()
+        path, observation = self.native_post_observation(attachments=attachment_buffers(building, (rebuilt, other_rebuilt)))
+        for network, check in proof["checks"].items():
+            original = self.fixture.evidence["continuity"][network]["proof"]["attachments"]
+            for row, old, current in zip(check["proof"]["attachments"], original, (building, rebuilt, other_rebuilt), strict=True):
+                self.assertEqual(row, {"kind": old["kind"], "entity": old["entity"], "current_entity": old["entity"],
+                                       "status": None, "reference": "", "detail": ""})
+                row.update(current_entity=current, status=old["status"], reference=f"施工后册 {network} {current['index']}",
+                           detail=f"按原接点逐项核对实际接入 {current['index']}:{current['version']}")
+
+        never_call = lambda **request: self.fail(f"unexpected request: {request}")
+        for case in ("missing_tap", "wrong_status", "reused_reference", "different_mapping"):
+            with self.subTest(case=case):
+                changed = deepcopy(proof)
+                water = changed["checks"]["water"]["proof"]["attachments"]
+                if case == "missing_tap":
+                    water.pop()
+                elif case == "wrong_status":
+                    water[2]["status"] = "PRESERVED"
+                elif case == "reused_reference":
+                    water[1]["reference"] = self.fixture.evidence["continuity"]["water"]["proof"]["attachments"][1]["reference"]
+                else:
+                    water[1]["current_entity"], water[2]["current_entity"] = other_rebuilt, rebuilt
+                evidence_fixture.write(self.post_path, changed)
+                self.reject_unchanged("UTILITY_POSTCHECK_EVIDENCE_INVALID", transport=never_call, utility_observation_path=path)
+
+        evidence_fixture.write(self.post_path, proof)
+        incomplete = deepcopy(observation)
+        incomplete["road_utility_observation"]["attachments"]["roadPhysicalTaps"]["complete"] = False
+        evidence_fixture.write(path, incomplete)
+        self.reject_unchanged("UTILITY_POSTCHECK_READBACK_INVALID", transport=never_call, utility_observation_path=path)
+
+        missing = deepcopy(observation)
+        missing["road_utility_observation"]["attachments"].update(attachment_buffers(building, (rebuilt,)))
+        evidence_fixture.write(path, missing)
+        self.reject_unchanged("UTILITY_POSTCHECK_EVIDENCE_INVALID", transport=never_call, utility_observation_path=path)
+
+        relocated = deepcopy(observation)
+        new_building = {**building, "version": 2}
+        relocated["road_utility_observation"]["attachments"]["roadBuildings"]["items"][0]["entity"] = new_building
+        changed = deepcopy(proof)
+        for check in changed["checks"].values():
+            check["proof"]["attachments"][0]["current_entity"] = new_building
+        evidence_fixture.write(self.post_path, changed)
+        evidence_fixture.write(path, relocated)
+        self.reject_unchanged("UTILITY_POSTCHECK_EVIDENCE_INVALID", transport=never_call, utility_observation_path=path)
+
+        evidence_fixture.write(self.post_path, proof)
+        evidence_fixture.write(path, observation)
+        result = self.finish(self.post_path, utility_observation_path=path)
+        self.assertEqual(result["code"], "LOCAL_TRAFFIC_DONE", result)
+        self.assertEqual(self.saved_step["result"]["utility_postcheck"]["evidence"], proof)
+        self.assertEqual(self.saved_step["result"]["utility_postcheck"]["utility_observation"], observation)
+
+    def test_finalize_rejects_unknown_bridge_before_live_readback(self):
+        self.sent_with_proof()
+        version = "0.9.0-searoc.11"
+        self.fixture.evidence["bridge_version"] = version
+        self.write_scope()
+        order = json.loads(self.fixture.wo.read_bytes())
+        result = order["steps"][0]["result"]
+        trace = result["local_traffic"]
+        trace["admission_sha256"] = json.loads(self.receipt_file.read_bytes())["sha256"]
+        for phase in ("before", "after"):
+            trace[phase]["bridge_version"] = version
+        result["trace_sha256"] = local.trace_digest(result)
+        evidence_fixture.write(self.fixture.wo, order)
+        never_call = lambda **request: self.fail(f"unexpected request: {request}")
+        self.reject_unchanged("LOCAL_VERSION_UNSUPPORTED", transport=never_call)
 
     def test_native_finalize_rejects_prework_packet_and_mismatched_edit_or_ordered_endpoint(self):
         self.use_native_utility()

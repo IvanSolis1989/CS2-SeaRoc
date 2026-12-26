@@ -142,9 +142,9 @@ class RunFixture(unittest.TestCase):
         evidence_fixture.write(self.evidence_file, self.fixture.evidence)
         evidence_fixture.write(self.receipt_file, local.admission.admit(self.fixture.order, self.fixture.tia, self.fixture.evidence))
 
-    def use_native_utility(self):
+    def use_native_utility(self, *, bridge_version=local.admission.NATIVE_UTILITY_BRIDGE_VERSION):
         evidence = self.fixture.evidence
-        evidence["bridge_version"] = local.admission.NATIVE_UTILITY_BRIDGE_VERSION
+        evidence["bridge_version"] = bridge_version
         self.game.scene.facts["bridgeVersion"] = evidence["bridge_version"]
         self.game.instigator = INSTIGATOR_GUID
 
@@ -191,6 +191,45 @@ class RunTests(RunFixture):
         self.assertEqual(self.saved_step["attempts"], 0)
         self.assertFalse(self.lock_path.exists())
         self.assertNotIn("/city/road-utility-evidence", [path for path, _ in self.game.gets])
+
+    def test_candidate_clean_impact_passes_preview_and_same_formal_runner(self):
+        self.use_native_utility(bridge_version=local.admission.PREVIEW_IMPACT_BRIDGE_VERSION)
+        output = local.run(self.fixture.wo, None, self.tia_file, self.evidence_file, preview_only=True, transport=self.game)
+        self.assertEqual(output["code"], "LOCAL_PREVIEW_PASS", output)
+        self.assertEqual(output["preview"]["body"]["result"]["modified"], 7)
+        self.assertEqual(self.sent_routes, [local.PREVIEW_ROUTE])
+        self.assertEqual(self.saved_step["attempts"], 0)
+        self.assertFalse(self.lock_path.exists())
+
+        self.fixture.evidence["preview"] = output["preview"]
+        self.write_scope()
+        output = self.execute()
+        self.assertEqual(output["code"], "UTILITY_POSTCHECK_REQUIRED", output)
+        self.assertEqual(self.sent_routes, [local.PREVIEW_ROUTE, "/game/save", local.PREVIEW_ROUTE, local.ROUTE])
+        self.assertEqual(self.saved_step["attempts"], 1)
+
+    def test_candidate_preview_only_cannot_use_legacy_count_without_impact(self):
+        self.use_native_utility(bridge_version=local.admission.PREVIEW_IMPACT_BRIDGE_VERSION)
+        result = self.game.preview_body["result"]
+        result.pop("roadReplaceImpact")
+        result["modified"] = 1
+        output = local.run(self.fixture.wo, None, self.tia_file, self.evidence_file, preview_only=True, transport=self.game)
+        self.assertEqual(output["code"], "LOCAL_PREVIEW_INVALID", output)
+        self.assertIn("roadReplaceImpact", output["reason"])
+        self.assertEqual(self.sent_routes, [local.PREVIEW_ROUTE])
+        self.assertEqual(self.saved_step["attempts"], 0)
+        self.assertFalse(self.lock_path.exists())
+
+    def test_candidate_fresh_formal_preview_rejects_additional_junction_impact(self):
+        self.use_native_utility(bridge_version=local.admission.PREVIEW_IMPACT_BRIDGE_VERSION)
+        entries = self.game.preview_body["result"]["roadReplaceImpact"]["entries"]
+        entries[-1].update(classification="EXTERNAL", reason="live_junction_effect", tempType="JUNCTION_NODE")
+        output = self.execute()
+        self.assertEqual(output["code"], "LOCAL_PREVIEW_INVALID", output)
+        self.assertIn("EXTERNAL", output["reason"])
+        self.assertEqual(self.sent_routes, ["/game/save", local.PREVIEW_ROUTE])
+        self.assertEqual(self.saved_step["state"], "pending")
+        self.assertEqual(self.saved_step["attempts"], 0)
 
     def test_native_exact_length_passes_control_polygon_roundoff_and_leaves_postcheck_unknown(self):
         original_site = self.game.site

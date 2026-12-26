@@ -64,7 +64,32 @@ def native_preview_body(observation: dict) -> dict:
             "water": {"hasNativeComponent": True, "freshCapacity": 80, "sewageCapacity": 80,
                       "capacitySource": ("Game.Prefabs.WaterPipeConnectionData" if is_target else "Game.Net.WaterPipeConnection")},
         }
-    return deepcopy({**preview_body(), "roadUtilityStructure": structure})
+    body = {**preview_body(), "roadUtilityStructure": structure}
+    if observation["bridge_version"] == local.PREVIEW_IMPACT_BRIDGE_VERSION:
+        temporary_road, original_road = structure["target"]["road"], structure["originalRoad"]
+
+        def lane(owner):
+            return {**dict.fromkeys(("startOwnerIndex", "middleOwnerIndex", "endOwnerIndex"), owner["index"]),
+                    "connectedStartCount": 0, "connectedEndCount": 0, "ownerBufferMatches": 1}
+
+        entries = [{"countsAsModified": True, "classification": "TARGET_ROAD", "reason": "exact_target_road",
+                    "temp": temporary_road, "original": original_road, "tempType": "ROAD_EDGE", "originalType": "ROAD_EDGE",
+                    "tempFlags": 256, "tempDeleted": False, "tempOwner": None, "originalOwner": None,
+                    "tempLane": None, "originalLane": None}]
+        for offset in range(1, 9):
+            has_original = offset < 8
+            entries.append({"countsAsModified": offset <= 6, "classification": "TARGET_DERIVED", "reason": "target_edge_lane",
+                            "temp": entity(700 + offset), "original": entity(800 + offset) if has_original else None,
+                            "tempType": "EDGE_LANE", "originalType": "EDGE_LANE" if has_original else None,
+                            "tempFlags": 64 if has_original else 1, "tempDeleted": False, "tempOwner": temporary_road,
+                            "originalOwner": original_road if has_original else None, "tempLane": lane(temporary_road),
+                            "originalLane": lane(original_road) if has_original else None})
+        body["result"].update(modified=7, roadReplaceImpact={
+            "schemaVersion": 1, "observedFrame": raw["frameIndex"], "targetRoad": original_road, "targetPrefab": target_prefab,
+            "modifiedCount": 7, "additionalCount": 2, "coverage": "ECS_TEMP_QUERY", "reason": None,
+            "complete": True, "truncated": False, "entries": entries,
+        })
+    return deepcopy(body)
 
 
 class LocalTrafficAdmissionTests(unittest.TestCase):
@@ -119,10 +144,10 @@ class LocalTrafficAdmissionTests(unittest.TestCase):
                          "protected": {"complete": True, "unaffected": True, "source": source,
                                        "objects": [{"entity": entity(50), "prefab": "Fire House"}]}})
 
-    def native_evidence(self) -> dict:
+    def native_evidence(self, *, bridge_version: str = local.NATIVE_UTILITY_BRIDGE_VERSION) -> dict:
         evidence = deepcopy(self.evidence)
         session, target = evidence["session"], evidence["target"]
-        evidence.update(bridge_version=local.NATIVE_UTILITY_BRIDGE_VERSION, game_version=local.NATIVE_UTILITY_GAME_RELEASE)
+        evidence.update(bridge_version=bridge_version, game_version=local.NATIVE_UTILITY_GAME_RELEASE)
         native_identity = {"sessionGuid": session["session_guid"], "loadGeneration": session["load_generation"],
                            "loadedFrameIndex": session["frame"], "instigatorGuid": INSTIGATOR_GUID,
                            "editsSinceCheckpoint": evidence["edits_since_checkpoint"]}
@@ -141,6 +166,28 @@ class LocalTrafficAdmissionTests(unittest.TestCase):
         evidence["preview"]["body"] = native_preview_body(obs)
         return evidence
 
+    def candidate_evidence_with_attachments(self) -> dict:
+        evidence = self.native_evidence(bridge_version=local.PREVIEW_IMPACT_BRIDGE_VERSION)
+        inventory = evidence["observation"]["road_utility_observation"]["attachments"]
+        groups = {
+            "roadBuildings": [{"entity": entity(index), "bound": True} for index in (90, 91)],
+            "roadPhysicalTaps": [{"entity": entity(index), "position": {"x": -550, "y": 0, "z": 0},
+                                  "curvePosition": 0.5, "bindings": {"electricity": None, "water": None}}
+                                 for index in (92, 93, 94)],
+        }
+        for kind, rows in groups.items():
+            inventory[kind] = {"complete": True, "reason": None, "count": len(rows), "items": rows}
+        for network in local.NETWORKS:
+            evidence["continuity"][network]["proof"]["attachments"] = [
+                {"kind": kind, "entity": dict(row["entity"]),
+                 "status": "NOT_APPLICABLE" if network == "electricity" and row["entity"] == entity(94) else "PRESERVED",
+                 "reference": f"{network} 对象 {row['entity']['index']} 原证",
+                 "detail": "经独立接口核实本网络不适用" if network == "electricity" and row["entity"] == entity(94)
+                 else "接入路径在本段换型范围外，仍可达"}
+                for kind, rows in groups.items() for row in rows
+            ]
+        return deepcopy(evidence)
+
     def test_native_preview_preparation_keeps_continuity_independent(self):
         evidence = self.native_evidence()
         self.assertEqual(local.admit(self.order, self.tia, evidence)["admission"], "ALLOW")
@@ -157,6 +204,125 @@ class LocalTrafficAdmissionTests(unittest.TestCase):
             local.validate_for_preview(self.order, self.tia, evidence)
         with self.assertRaisesRegex(local.Denied, "附属供电"):
             local.validate_for_preview(self.order, self.tia, {k: v for k, v in self.evidence.items() if k != "continuity"})
+
+    def test_candidate_impact_admission_keeps_manual_preservation_and_legacy_limit(self):
+        candidate = self.native_evidence(bridge_version=local.PREVIEW_IMPACT_BRIDGE_VERSION)
+        receipt = local.admit(self.order, self.tia, candidate)
+        self.assertEqual(receipt["admission"], "ALLOW")
+        self.assertEqual(local.verify_receipt(receipt, self.order, self.tia, candidate), receipt)
+        with self.assertRaises(local.Denied) as error:
+            local.admit(self.order, self.tia, {key: value for key, value in candidate.items() if key != "continuity"})
+        self.assertEqual(error.exception.code, "LOCAL_CONTINUITY_UNVERIFIED")
+
+        legacy = self.native_evidence()
+        legacy["preview"]["body"]["result"]["modified"] = 7
+        with self.assertRaisesRegex(local.Denied, "修改多于一个"):
+            local.admit(self.order, self.tia, legacy)
+        legacy["preview"]["body"]["result"] = candidate["preview"]["body"]["result"]
+        with self.assertRaisesRegex(local.Denied, "修改多于一个"):
+            local.admit(self.order, self.tia, legacy)
+
+    def test_candidate_attachment_proof_matches_complete_inventory_for_each_network(self):
+        evidence = self.candidate_evidence_with_attachments()
+        raw = evidence["observation"]["road_utility_observation"]
+        self.assertEqual(local.utility_attachment_refs(raw), {
+            "roadBuildings": [entity(90), entity(91)], "roadPhysicalTaps": [entity(92), entity(93), entity(94)],
+        })
+        self.assertEqual(local.admit(self.order, self.tia, evidence)["admission"], "ALLOW")
+        missing = deepcopy(evidence)
+        for network in local.NETWORKS:
+            missing["continuity"][network]["proof"].pop("attachments")
+        local.validate_for_preview(self.order, self.tia, missing)
+        with self.assertRaisesRegex(local.Denied, "逐项保留证据") as error:
+            local.admit(self.order, self.tia, missing)
+        self.assertEqual(error.exception.code, "LOCAL_CONTINUITY_UNVERIFIED")
+
+        changes = (
+            (lambda rows: rows.pop(), "缺 1 项"),
+            (lambda rows: rows[-1]["entity"].update(version=2), "版本不符"),
+            (lambda rows: rows.append(rows[0]), "重复"),
+            (lambda rows: rows[-1].update(reference=" "), "独立原证"),
+            (lambda rows: rows[-1].update(status="UNKNOWN"), "独立原证"),
+        )
+        for edit, detail in changes:
+            with self.subTest(detail=detail):
+                invalid = deepcopy(evidence)
+                edit(invalid["continuity"]["sewage"]["proof"]["attachments"])
+                with self.assertRaisesRegex(local.Denied, detail) as error:
+                    local.admit(self.order, self.tia, invalid)
+                self.assertEqual(error.exception.code, "LOCAL_CONTINUITY_UNVERIFIED")
+
+    def test_candidate_missing_or_inconsistent_attachment_inventory_blocks_formal_admission(self):
+        evidence = self.candidate_evidence_with_attachments()
+        raw_attachment_cases = (
+            (lambda groups: groups.pop("roadPhysicalTaps"), "roadPhysicalTaps"),
+            (lambda groups: groups["roadPhysicalTaps"].update(complete=False, reason="PHYSICAL_TAP_BUFFER_LIMIT"), "不完整"),
+            (lambda groups: groups["roadBuildings"].update(count=3), "计数不符"),
+            (lambda groups: groups["roadBuildings"]["items"][1].update(entity=entity(90)), "实体身份缺失或重复"),
+            (lambda groups: groups["roadBuildings"]["items"][0].update(bound=False), "直连未核实"),
+            (lambda groups: groups["roadPhysicalTaps"]["items"][0].update(curvePosition=1.1), "位置无效"),
+        )
+        for edit, detail in raw_attachment_cases:
+            with self.subTest(detail=detail):
+                invalid = deepcopy(evidence)
+                edit(invalid["observation"]["road_utility_observation"]["attachments"])
+                local.validate_for_preview(self.order, self.tia, invalid)
+                with self.assertRaisesRegex(local.Denied, detail) as error:
+                    local.admit(self.order, self.tia, invalid)
+                self.assertEqual(error.exception.code, "LOCAL_CONTINUITY_UNVERIFIED")
+
+    def test_candidate_impact_requires_complete_frame_bound_counts_and_unique_entries(self):
+        candidate = self.native_evidence(bridge_version=local.PREVIEW_IMPACT_BRIDGE_VERSION)
+        outcomes = (
+            (("roadReplaceImpact",), None, "roadReplaceImpact"),
+            (("roadReplaceImpact", "observedFrame"), candidate["session"]["frame"] + 1, "暂停帧"),
+            (("roadReplaceImpact", "targetRoad"), {**self.old, "version": self.old["version"] + 1}, "实体与版本"),
+            (("roadReplaceImpact", "targetPrefab"), entity(44), "目标预制件"),
+            (("roadReplaceImpact", "coverage"), "summary_only", "原生临时实体查询"),
+            (("roadReplaceImpact", "reason"), "query_failed", "读取失败"),
+            (("roadReplaceImpact", "truncated"), True, "不完整"),
+            (("roadReplaceImpact", "complete"), False, "不完整"),
+            (("roadReplaceImpact", "entries"), [{}] * 65, "记录上限"),
+            (("roadReplaceImpact", "additionalCount"), 0, "明细行数"),
+            (("modified",), 6, "原生汇总"),
+            (("roadReplaceImpact", "entries", 1, "countsAsModified"), False, "逐行修改标志"),
+            (("roadReplaceImpact", "entries", 1, "temp"), entity(700), "重复记录"),
+            (("roadReplaceImpact", "entries", 1, "tempDeleted"), True, "未删除标志"),
+            (("roadReplaceImpact", "entries", 1, "tempLane", "endOwnerIndex"), 701, "车道证明"),
+            (("roadReplaceImpact", "entries", 1, "tempLane", "connectedEndCount"), 1, "车道证明"),
+            (("roadReplaceImpact", "entries", 1, "originalLane", "ownerBufferMatches"), 0, "车道证明"),
+            (("roadReplaceImpact", "entries", 1, "originalLane"), None, "车道证明"),
+            (("roadReplaceImpact", "entries", 8, "tempLane"), None, "车道证明"),
+            (("roadReplaceImpact", "entries", 8, "originalLane"), {}, "车道证明"),
+        )
+        for path, value, detail in outcomes:
+            with self.subTest(path=path):
+                evidence = deepcopy(candidate)
+                node = evidence["preview"]["body"]["result"]
+                for field in path[:-1]:
+                    node = node[field]
+                node[path[-1]] = value
+                with self.assertRaisesRegex(local.Denied, detail) as error:
+                    local.admit(self.order, self.tia, evidence)
+                self.assertEqual(error.exception.code, "LOCAL_PREVIEW_INVALID")
+
+    def test_candidate_impact_rejects_junction_unproven_lane_and_unbound_target(self):
+        changes = (
+            (0, {"temp": entity(900)}, "预演道路实体"),
+            (1, {"classification": "EXTERNAL", "originalType": "JUNCTION_NODE"}, "EXTERNAL"),
+            (1, {"classification": "UNKNOWN"}, "UNKNOWN"),
+            (1, {"tempType": "JUNCTION_NODE"}, "车道证明"),
+            (1, {"tempOwner": entity(901)}, "车道证明"),
+            (1, {"originalOwner": {**self.old, "version": self.old["version"] + 1}}, "车道证明"),
+            (8, {"originalOwner": self.old}, "车道证明"),
+        )
+        for index, fields, detail in changes:
+            with self.subTest(fields=fields):
+                evidence = self.native_evidence(bridge_version=local.PREVIEW_IMPACT_BRIDGE_VERSION)
+                evidence["preview"]["body"]["result"]["roadReplaceImpact"]["entries"][index].update(fields)
+                with self.assertRaisesRegex(local.Denied, detail) as error:
+                    local.admit(self.order, self.tia, evidence)
+                self.assertEqual(error.exception.code, "LOCAL_PREVIEW_INVALID")
 
     def test_native_observation_requires_exact_binding_and_reciprocal_flow(self):
         native = ("observation", "road_utility_observation")

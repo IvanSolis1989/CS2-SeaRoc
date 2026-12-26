@@ -21,8 +21,11 @@ RECEIPT_KIND = "local_traffic_admission"
 PREVIEW_ROUTE = "/build/preview/road/replace"
 REPLACE_ROUTE = "/build/road/replace"
 MAX_LENGTH_M = 100.0
+MAX_PREVIEW_IMPACT_ENTRIES = 64
 NATIVE_UTILITY_GAME_RELEASE = "1.7.0f1"
 NATIVE_UTILITY_BRIDGE_VERSION = road_utility_evidence.BRIDGE_VERSION
+NATIVE_UTILITY_BRIDGE_VERSIONS = road_utility_evidence.NATIVE_BRIDGE_VERSIONS
+PREVIEW_IMPACT_BRIDGE_VERSION = road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSION
 IDENTITY_KEYS = ("save_id", "run_id", "synthetic", "revision")
 STOP_LINES = ("deadlocks", "no_water", "no_power", "sewage_backup")
 NETWORKS = ("electricity", "water", "sewage")
@@ -282,7 +285,85 @@ def _preview_utility(body: dict, target: dict, original_road: dict, frame: int |
                  f"{name} 缺少原生低压、给水或污水的有效组件、方向或容量来源")
 
 
-def validate_preview(value: Any, target: dict, *, native_road: dict | None = None, frame: int | None = None) -> None:
+def _exclusive_lane_path(value: Any, owner: dict) -> bool:
+    return (isinstance(value, dict)
+            and all(_int(value.get(key), 1) and value[key] == owner["index"]
+                    for key in ("startOwnerIndex", "middleOwnerIndex", "endOwnerIndex"))
+            and _zero(value.get("connectedStartCount")) and _zero(value.get("connectedEndCount"))
+            and type(value.get("ownerBufferMatches")) is int and value["ownerBufferMatches"] == 1)
+
+
+def _preview_impact(outcome: dict, target_road: dict, structure: dict, frame: int | None) -> None:
+    code = "LOCAL_PREVIEW_INVALID"
+    impact = _obj(outcome.get("roadReplaceImpact"), code, "原生修改对象明细 roadReplaceImpact")
+    _require(type(impact.get("schemaVersion")) is int and impact["schemaVersion"] == 1
+             and _int(impact.get("observedFrame")) and impact["observedFrame"] == frame
+             and _entity(impact.get("targetRoad")) and impact["targetRoad"] == target_road, code,
+             "修改明细须绑定本次暂停帧和已批准道路的实体与版本")
+    _require(_entity(impact.get("targetPrefab")) and impact["targetPrefab"] == structure["targetPrefab"], code,
+             "修改明细的目标预制件与原生三网结构的目标资产不一致")
+    temporary_road = structure["target"]["road"]
+    entries = impact.get("entries")
+    _require(impact.get("coverage") == "ECS_TEMP_QUERY" and "reason" in impact and impact["reason"] is None, code,
+             "修改明细须由完整的原生临时实体查询提供，且没有读取失败原因")
+    _require(impact.get("complete") is True and impact.get("truncated") is False
+             and isinstance(entries, list) and len(entries) <= MAX_PREVIEW_IMPACT_ENTRIES, code,
+             "修改明细不完整、已截断或超出原生记录上限")
+    modified, additional = impact.get("modifiedCount"), impact.get("additionalCount")
+    _require(_int(modified) and _int(additional) and _int(outcome.get("modified"))
+             and modified == outcome["modified"] and modified + additional == len(entries), code,
+             "修改明细数量与原生汇总或明细行数不符")
+
+    refs = ("original", "tempOwner", "originalOwner")
+    required = {"countsAsModified", "classification", "reason", "temp", "tempType", "originalType", "tempFlags",
+                "tempDeleted", "tempLane", "originalLane", *refs}
+    seen_temps = set()
+    for entry in entries:
+        _require(isinstance(entry, dict) and required <= entry.keys() and _entity(entry["temp"])
+                 and all(entry[key] is None or _entity(entry[key]) for key in refs)
+                 and entry["temp"] != entry["original"]
+                 and all(_text(entry[key]) for key in ("classification", "reason", "tempType"))
+                 and (entry["originalType"] is None or _text(entry["originalType"]))
+                 and type(entry["countsAsModified"]) is bool and _int(entry["tempFlags"]), code,
+                 "修改明细缺少有效临时实体、原实体、归属或计数标志")
+        temp_key = _entity_key(entry["temp"])
+        _require(temp_key not in seen_temps, code, f"修改明细重复记录临时实体 {temp_key[0]}:{temp_key[1]}")
+        seen_temps.add(temp_key)
+        # The bridge checks the game's TempFlags allowlist before issuing either accepted classification.
+        if entry["classification"] not in ("TARGET_ROAD", "TARGET_DERIVED"):
+            original = entry["original"]
+            original_id = f"{original['index']}:{original['version']}" if original is not None else "无"
+            raise Denied(code, f"临时实体 {temp_key[0]}:{temp_key[1]}、原实体 {original_id} 的影响需核实"
+                               f"（{entry['classification'][:40]!r}，{entry['reason'][:80]!r}）")
+        _require(entry["tempDeleted"] is False, code, f"临时实体 {temp_key[0]}:{temp_key[1]} 缺少明确的未删除标志")
+    _require(sum(entry["countsAsModified"] for entry in entries) == modified, code,
+             "逐行修改标志与原生修改总数不符")
+
+    targets = [entry for entry in entries if entry["classification"] == "TARGET_ROAD"]
+    _require(len(targets) == 1, code, "修改明细须包含唯一一行已批准正式道路")
+    road, = targets
+    _require(road["reason"] == "exact_target_road" and road["countsAsModified"]
+             and road["temp"] == temporary_road and road["original"] == target_road
+             and road["tempType"] == road["originalType"] == "ROAD_EDGE"
+             and all(road[key] is None for key in ("tempOwner", "originalOwner", "tempLane", "originalLane")), code,
+             "正式道路修改与批准实体或原生三网结构的预演道路实体不符")
+    for entry in entries:
+        if entry is road:
+            continue
+        if entry["original"] is None:
+            original_proven = (all(entry[key] is None for key in ("originalType", "originalOwner", "originalLane"))
+                               and not entry["countsAsModified"])
+        else:
+            original_proven = (entry["originalType"] == "EDGE_LANE" and entry["originalOwner"] == target_road
+                               and _exclusive_lane_path(entry["originalLane"], target_road))
+        _require(entry["reason"] == "target_edge_lane" and entry["tempType"] == "EDGE_LANE"
+                 and entry["tempOwner"] == temporary_road and _exclusive_lane_path(entry["tempLane"], temporary_road)
+                 and original_proven, code,
+                 f"临时实体 {entry['temp']['index']}:{entry['temp']['version']} 缺少仅归属本段道路的原生车道证明")
+
+
+def validate_preview(value: Any, target: dict, *, native_road: dict | None = None, frame: int | None = None,
+                     bridge_version: str | None = None) -> None:
     """Accept native replace_road preview only when the edit has no collateral effects."""
     code = "LOCAL_PREVIEW_INVALID"
     body = _obj(value, code, "原始换型预演回执")
@@ -310,18 +391,25 @@ def validate_preview(value: Any, target: dict, *, native_road: dict | None = Non
              and _only_target(deleted, target) and _int(outcome.get("deletedCount"))
              and outcome["deletedCount"] == len(deleted) and outcome.get("deletedTruncated") is False
              and (not deleted or bool(rebuilt)), code, "拆改清单须完整，且只能含原位重建的本段道路")
-    # CreateReplaceDefinitions points to the existing edge. The native inspection
-    # counts entries without an original as newly created, outside a single replacement.
+    no_creation = (outcome.get("created") == [] and _zero(outcome.get("createdCount"))
+                   and outcome.get("createdTruncated") is False)
     modified = outcome.get("modified")
-    _require(outcome.get("created") == [] and _zero(outcome.get("createdCount")) and outcome.get("createdTruncated") is False
-             and _int(modified) and modified <= 1 and modified + len(deleted) > 0,
-             code, "原位换型不得预报新增对象或修改多于一个独立实体")
+    impact_required = bridge_version == PREVIEW_IMPACT_BRIDGE_VERSION
+    if impact_required:
+        _require(no_creation, code, "原位换型不得预报新增对象，新增清单须完整")
+        _require(native_road is not None, code, "修改明细须有同一暂停帧的原生道路证据")
+    else:
+        _require(no_creation and _int(modified) and modified <= 1 and modified + len(deleted) > 0,
+                 code, "原位换型不得预报新增对象或修改多于一个独立实体")
     _require(all(_zero(zoning.get(key)) for key in ("changedCells", "occupiedCells")), code, "局部换型不得改变或占用划区格")
     if native_road is not None:
         _preview_utility(body, target, native_road, frame)
+    if impact_required:
+        _preview_impact(outcome, target["road"], body["roadUtilityStructure"], frame)
 
 
-def _preview(value: Any, target: dict, session: dict, edits: int, native_road: dict | None = None) -> None:
+def _preview(value: Any, target: dict, session: dict, edits: int, native_road: dict | None = None, *,
+             bridge_version: str) -> None:
     code = "LOCAL_PREVIEW_INVALID"
     preview = _obj(value, code, "有原始回执的同帧换型预演")
     captured = _session(preview.get("session"), session["frame"])
@@ -331,7 +419,7 @@ def _preview(value: Any, target: dict, session: dict, edits: int, native_road: d
              and params == replacement_params(target) and _int(preview.get("edits_since_checkpoint"))
              and preview["edits_since_checkpoint"] == edits, code,
              "预演须与本段道路、目标预制件、换型方向、暂停帧及桥编辑计数完全一致")
-    validate_preview(preview.get("body"), target, native_road=native_road, frame=session["frame"])
+    validate_preview(preview.get("body"), target, native_road=native_road, frame=session["frame"], bridge_version=bridge_version)
 
 
 def _junctions(value: Any, target: dict) -> None:
@@ -354,11 +442,67 @@ def _junctions(value: Any, target: dict) -> None:
     _require(len(nodes) == 2, code, "两端须为两个不同节点")
 
 
-def _continuity(value: Any, target: dict, session: dict, edits: int) -> None:
+def utility_attachment_refs(raw: Any, *, code: str = "LOCAL_CONTINUITY_UNVERIFIED") -> dict[str, list[dict]]:
+    """Read the complete, versioned inventory of buildings and physical taps attached to the road."""
+    observation = _obj(raw, code, "原生附属对象回读")
+    inventory = _obj(observation.get("attachments"), code, "原生附属对象清单")
+    result = {}
+    for kind in ("roadBuildings", "roadPhysicalTaps"):
+        group = _obj(inventory.get(kind), code, kind)
+        rows = group.get("items")
+        _require(group.get("complete") is True and "reason" in group and group["reason"] is None
+                 and isinstance(rows, list) and _int(group.get("count")) and group["count"] == len(rows),
+                 code, f"{kind} 附属对象清单不完整或计数不符")
+        refs = []
+        seen = set()
+        for value in rows:
+            row = _obj(value, code, f"{kind} 条目")
+            entity = row.get("entity")
+            _require(_entity(entity) and _entity_key(entity) not in seen, code,
+                     f"{kind} 附属对象实体身份缺失或重复")
+            seen.add(_entity_key(entity))
+            if kind == "roadBuildings":
+                _require(row.get("bound") is True, code, f"{kind} 建筑与本段道路的直连未核实")
+            else:
+                location = _obj(row.get("position"), code, f"{kind} 接点坐标")
+                curve = row.get("curvePosition")
+                _require(all(_number(location.get(axis)) for axis in "xyz") and _number(curve) and 0 <= curve <= 1,
+                         code, f"{kind} 接点的三维位置或本段曲线位置无效")
+            refs.append(entity)
+        result[kind] = refs
+    return result
+
+
+def _attachment_proof(proof: dict, network: str, expected: set[tuple[str, int, int]], code: str) -> None:
+    rows = proof.get("attachments", [] if not expected else None)
+    _require(isinstance(rows, list), code, f"{network} 缺少建筑和物理接点的逐项保留证据")
+    confirmed = set()
+    for value in rows:
+        row = _obj(value, code, f"{network} 附属对象保留条目")
+        kind, entity = row.get("kind"), row.get("entity")
+        _require(kind in ("roadBuildings", "roadPhysicalTaps") and _entity(entity), code,
+                 f"{network} 附属对象种类或实体身份无效")
+        ref = (kind, *_entity_key(entity))
+        _require(ref in expected and ref not in confirmed, code,
+                 f"{network} 附属对象 {kind} {ref[1]}:{ref[2]} 超出同帧清单、版本不符或重复")
+        _require(row.get("status") in ("PRESERVED", "NOT_APPLICABLE")
+                 and all(_text(row.get(key)) for key in ("reference", "detail")), code,
+                 f"{network} 附属对象 {kind} {ref[1]}:{ref[2]} 须有保留或不适用的独立原证")
+        confirmed.add(ref)
+    missing = expected - confirmed
+    if missing:
+        kind, index, version = min(missing)
+        raise Denied(code, f"{network} 缺 {len(missing)} 项附属对象的保留证据，包括 {kind} {index}:{version}")
+
+
+def _continuity(value: Any, target: dict, session: dict, edits: int, *,
+                attachments: dict[str, list[dict]] | None = None) -> None:
     code = "LOCAL_CONTINUITY_UNVERIFIED"
     items = _obj(value, code, "附属供电、供水、排污连续性")
     scope = {**{key: target[key] for key in ("road", "path", "from_prefab", "prefab")}, "session": session,
              "edits_since_checkpoint": edits}
+    expected = ({(kind, *_entity_key(entity)) for kind, refs in attachments.items() for entity in refs}
+                if attachments is not None else None)
     for network in NETWORKS:
         item = _obj(items.get(network), code, f"{network} 接续证据")
         _require(item.get("continuous") is True and item.get("preserved") is True, code,
@@ -375,6 +519,8 @@ def _continuity(value: Any, target: dict, session: dict, edits: int) -> None:
                  and isinstance(joins, list) and len(joins) == 2 and all(_text(ref) for ref in joins)
                  and joins[0].strip() != joins[1].strip() and all(_text(proof.get(k)) for k in ("reference", "detail")),
                  code, f"{network} 缺上游/下游定位、真实接续及目标资产保留的原证")
+        if expected is not None:
+            _attachment_proof(proof, network, expected, code)
 
 
 def _protected(value: Any, target: dict) -> None:
@@ -479,7 +625,7 @@ def _validated(order: Any, tia_receipt: Any, evidence: Any, *, after: bool, prev
              "LOCAL_EVIDENCE_REQUIRED", "须提供正式工单、方案指纹和同一轮次的局部安全证据")
     versions = {key: evidence.get(key) for key in ("game_version", "bridge_version")}
     _require(all(map(_text, versions.values())), "LOCAL_EVIDENCE_REQUIRED", "局部证据须记录现场游戏与桥版本")
-    native_utility = versions["bridge_version"] == NATIVE_UTILITY_BRIDGE_VERSION
+    native_utility = versions["bridge_version"] in NATIVE_UTILITY_BRIDGE_VERSIONS
     if native_utility:
         _require(versions["game_version"].split()[0] == NATIVE_UTILITY_GAME_RELEASE, "LOCAL_UTILITY_OBSERVATION_UNVERIFIED",
                  "原生三网局部证据只适用于已核对的游戏版本")
@@ -497,8 +643,11 @@ def _validated(order: Any, tia_receipt: Any, evidence: Any, *, after: bool, prev
     scope = {"target": target, "session": session, "identity": identity, "edits_since_checkpoint": edits, **versions}
     if native_utility:
         scope["native_utility_road"] = _native_observation(evidence, scope, preview_only=preview_only)
-    if not native_utility or not preview_only:
-        _continuity(evidence.get("continuity"), target, session, edits)
+        if preview_only:
+            return scope, approval
+    attachments = (utility_attachment_refs(evidence["observation"]["road_utility_observation"])
+                   if versions["bridge_version"] == PREVIEW_IMPACT_BRIDGE_VERSION else None)
+    _continuity(evidence.get("continuity"), target, session, edits, attachments=attachments)
     return scope, approval
 
 
@@ -516,7 +665,8 @@ def _order_binding(order: dict) -> dict:
 
 def _receipt(order: dict, tia_receipt: dict, evidence: dict, *, after: bool) -> dict:
     scope, approval = _validated(order, tia_receipt, evidence, after=after)
-    _preview(evidence.get("preview"), scope["target"], scope["session"], scope["edits_since_checkpoint"], scope.get("native_utility_road"))
+    _preview(evidence.get("preview"), scope["target"], scope["session"], scope["edits_since_checkpoint"],
+             scope.get("native_utility_road"), bridge_version=scope["bridge_version"])
     if "native_utility_road" in scope:
         scope["utility_target_prefab"] = evidence["preview"]["body"]["roadUtilityStructure"]["targetPrefab"]
     receipt = {"kind": RECEIPT_KIND, "schema_version": 1, "admission": "ALLOW",

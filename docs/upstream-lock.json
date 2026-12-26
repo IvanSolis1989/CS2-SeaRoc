@@ -316,6 +316,33 @@
         "isolated_mcp_tools": 113
       },
       "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
+    },
+    "cs2_road_preview_impact": {
+      "candidate_base": {
+        "component": "cs2_mcp",
+        "role": "叠加在 .9 上的单段换型影响明细候选",
+        "path": ".local/upstreams/cs2mcp-road-preview-impact",
+        "commit": "d035511273b912bf505aece3f31355f8d370f22d",
+        "applies_after": "patches/cs2mcp/cs2-road-utility-evidence.patch",
+        "base_source_tree": "094052d5583bd430c1e70ba4d4ac7585bf3c5f30"
+      },
+      "patch": "patches/cs2mcp/cs2-road-preview-impact.patch",
+      "patch_sha256": "a6bf164dabe88b4b0c3e526cff1d13fd303e8a0e1adfce1cf2bc01258361a3ae",
+      "candidate_source_tree": "b164df8e3ec4ad7cc2a47232680d9e2a3302cfef",
+      "bridge_version": "0.9.0-searoc.10",
+      "scope": "已有换型真预演补同帧临时实体影响明细，已有三网只读证据补直连建筑的当前服务和接点原生属性",
+      "offline_validation": {
+        "installed_steam_build_id": "26983845",
+        "game_dll_sha256": "7e90cbafeccca140f70e91fd7f57c5c4bda5c1a7797187eb01bc05f6593b2760",
+        "build": "Release, SkipDeploy=true, DeployToGame=false",
+        "candidate_dll_sha256": "cba10f09e1e86fe91d477c3c3e1e032ae50b1257f784dafd59b270852bfd198f",
+        "candidate_pdb_sha256": "64c3e9c6fc3648f918129d5e5d38e9160edbf8c4c9279a34d38d867e1f9beb74",
+        "candidate_dll_note": "哈希对应本机隔离重放构建，其他目录重放按源码树校验",
+        "bridge_rule_checks": 1062,
+        "preserved_mcp_tools": 83,
+        "isolated_mcp_tools": 113
+      },
+      "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
     }
   },
   "upstream_observation": {

@@ -27,7 +27,7 @@ LIFELINES = ("electricity", "water", "sewage")
 TRACE_FIELDS = ("sent_revision", "sent_at", "sent_frame", "response", "local_traffic")
 ASSET_GAME_RELEASE = admission.NATIVE_UTILITY_GAME_RELEASE
 ASSET_BRIDGE_VERSION = "0.9.0-searoc.8"
-ASSET_BRIDGE_VERSIONS = (ASSET_BRIDGE_VERSION, admission.NATIVE_UTILITY_BRIDGE_VERSION)
+ASSET_BRIDGE_VERSIONS = (ASSET_BRIDGE_VERSION, *admission.NATIVE_UTILITY_BRIDGE_VERSIONS)
 
 
 def _local_post(bridge: pe._Bridge, path: str, params: dict) -> tuple[int, Any]:
@@ -112,7 +112,7 @@ def _observed(bridge: pe._Bridge, order: dict, accepted: dict, evidence: dict, *
     if any(scene.get(key) != accepted[key] for key in ("bridge_version", "game_version")):
         raise pe.Halt("LOCAL_VERSION_CHANGED", scene)
     upper = scene["observed_road"].get("length_upper_bound_m")
-    # .9 uses the analyst's bound native Curve reading and the native true preview.
+    # Native utility observations use the analyst's bound Curve reading and the native true preview.
     # After the send, _check_after still requires the same live geometry before the analyst's own recheck.
     if "native_utility_road" not in accepted and not admission._local_length(upper):
         raise pe.Halt("LOCAL_LENGTH_UNVERIFIED", {"length_upper_bound_m": upper, "observed_road": scene["observed_road"]})
@@ -178,7 +178,7 @@ def _same_before(first: dict, current: dict, *, saved: bool = False) -> None:
         fields.append("edits_since_checkpoint")
     if changed := [key for key in fields if first[key] != current[key]]:
         raise pe.Halt("LOCAL_SITE_CHANGED", {"fields": changed, "observed": current})
-    if first["bridge_version"] == admission.NATIVE_UTILITY_BRIDGE_VERSION:
+    if first["bridge_version"] in admission.NATIVE_UTILITY_BRIDGE_VERSIONS:
         _check_native_identity(first, current, saved=saved)
 
 
@@ -386,7 +386,7 @@ def _preview(bridge: pe._Bridge, order: dict, accepted: dict, evidence: dict, pa
     if status != 200:
         raise pe.Halt("LOCAL_PREVIEW_FAILED", {"status": status, "body": preview})
     admission.validate_preview(preview, accepted["target"], native_road=accepted.get("native_utility_road"),
-                               frame=accepted["session"]["frame"])
+                               frame=accepted["session"]["frame"], bridge_version=accepted["bridge_version"])
     if "utility_target_prefab" in accepted and preview["roadUtilityStructure"]["targetPrefab"] != accepted["utility_target_prefab"]:
         raise pe.Halt("LOCAL_PREVIEW_ASSET_CHANGED", "持锁真预演的目标资产实体与局部准入回执不符")
     _same_before(before, checked)
