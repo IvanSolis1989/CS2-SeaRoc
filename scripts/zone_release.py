@@ -1416,7 +1416,8 @@ class ZoneRelease(bc.Campaign):
                         for s in chosen:
                             if denied := self.held.get(s["op_id"]) or self.state["skips"].get(s["op_id"]):
                                 raise pe.Halt(*denied)
-                    self.wait_gate(no)
+                    if self.pilot or review is not None or self.pending_steps(chosen):
+                        self.wait_gate(no)
                     if review is not None and snapshot is None and not refresh_review and self.frame - self.taken_frame > FPH + pe.SIM_SLACK_FRAMES:
                         # 已等到放量窗口，换一份当场采集的数据给人看，保留这一轮的合格读数。
                         refresh_review = True
