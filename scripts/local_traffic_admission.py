@@ -13,6 +13,7 @@ import uuid
 
 from _common import identity_of
 import city_plan
+import road_utility_evidence
 
 
 EVIDENCE_KIND = "local_traffic_evidence"
@@ -20,9 +21,12 @@ RECEIPT_KIND = "local_traffic_admission"
 PREVIEW_ROUTE = "/build/preview/road/replace"
 REPLACE_ROUTE = "/build/road/replace"
 MAX_LENGTH_M = 100.0
+NATIVE_UTILITY_GAME_RELEASE = "1.7.0f1"
+NATIVE_UTILITY_BRIDGE_VERSION = road_utility_evidence.BRIDGE_VERSION
 IDENTITY_KEYS = ("save_id", "run_id", "synthetic", "revision")
 STOP_LINES = ("deadlocks", "no_water", "no_power", "sewage_backup")
 NETWORKS = ("electricity", "water", "sewage")
+FLOW_DIRECTIONS = {"Forward": 1, "Backward": 2, "Both": 3}
 SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
@@ -169,7 +173,11 @@ def _matches_path(path: list, native: list) -> bool:
     return all(math.dist(a, b) <= city_plan.SNAP_M for a, b in zip(path, native))
 
 
-def _target(value: Any, step: dict) -> dict:
+def _local_length(value: Any) -> bool:
+    return _number(value) and 0 < value <= MAX_LENGTH_M
+
+
+def _target(value: Any, step: dict, *, native_utility: bool) -> dict:
     code = "LOCAL_TARGET_MISMATCH"
     target = _obj(value, code, "道路实体与目标")
     expect = step["expect"]
@@ -181,7 +189,7 @@ def _target(value: Any, step: dict) -> dict:
     widths = [target.get(key) for key in ("width_m", "target_width_m")]
     length = target.get("length_m")
     _require(all(_number(width) and width > 0 for width in widths) and widths[0] == widths[1]
-             and _number(length) and 0 < length <= MAX_LENGTH_M
+             and _number(length) and length > 0 and (native_utility or _local_length(length))
              and all(0 < math.dist(*target[key]) <= MAX_LENGTH_M for key in ("path", "native_path")), code,
              f"现有和目标道路须同宽，现场实长及方案/现场端点间距均须不超过 {MAX_LENGTH_M:g} 米")
     direct = _matches_path(target["path"], target["native_path"])
@@ -224,7 +232,57 @@ def _only_target(entries: Any, target: dict) -> bool:
         and entries[0].get("building") is False and entries[0].get("prefab") == target["from_prefab"])
 
 
-def validate_preview(value: Any, target: dict) -> None:
+def _flow_direction(value: Any) -> int:
+    return FLOW_DIRECTIONS.get(value, 0) if isinstance(value, str) else 0
+
+
+def _preview_utility(body: dict, target: dict, original_road: dict, frame: int | None) -> None:
+    code = "LOCAL_PREVIEW_UTILITY_UNVERIFIED"
+    structure = _obj(body.get("roadUtilityStructure"), code, "换型预演的原生三网结构")
+    target_prefab = structure.get("targetPrefab")
+    _require(structure.get("status") == "STRUCTURE_OBSERVED" and structure.get("continuity") == "UNKNOWN"
+             and _int(structure.get("observedFrame")) and structure["observedFrame"] == frame
+             and structure.get("invert") is target["invert"] and _entity(structure.get("originalRoad"))
+             and structure["originalRoad"] == target["road"] and _entity(target_prefab)
+             and target_prefab != original_road["prefabEntity"], code,
+             "原生预演须绑定同帧、原道路、目标预制件和换型方向，并保留换后接续未知")
+    length = original_road["nativeCurveLengthM"]
+    native_ends = ("start", "end")
+    for name in ("original", "target"):
+        row = _obj(structure.get(name), code, f"{name} 预演道路")
+        is_target = name == "target"
+        expected_prefab = target_prefab if is_target else original_road["prefabEntity"]
+        _require(_entity(row.get("road")) and (row["road"] != target["road"]) is is_target
+                 and _entity(row.get("prefab")) and row["prefab"] == expected_prefab, code,
+                 "预演须有唯一的原路和目标临时边，两者预制件须对应实际原资产和请求目标")
+        measured = row.get("nativeCurveLengthM")
+        _require(_local_length(measured) and measured == length, code,
+                 f"{name} 的原生 Curve 长须和本段实测一致，且在 (0, {MAX_LENGTH_M:g}] 米内")
+        expected_ends = native_ends[::-1] if is_target and target["invert"] else native_ends
+        nodes = set()
+        for end, original_end in zip(native_ends, expected_ends):
+            endpoint = _obj(row.get(end), code, f"{name}.{end} 端点")
+            expected = original_road[original_end]
+            position = _obj(endpoint.get("position"), code, f"{name}.{end} 三维坐标")
+            _require(_entity(endpoint.get("node")) and _entity(endpoint.get("liveNode"))
+                     and endpoint["liveNode"] == expected["entity"]
+                     and (is_target or endpoint["node"] == endpoint["liveNode"])
+                     and all(_number(position.get(axis)) and position[axis] == expected["position"][axis] for axis in "xyz"),
+                     code, f"{name}.{end} 必须对应批准方向的同一原生节点与坐标")
+            nodes.add(_entity_key(endpoint["node"]))
+        _require(len(nodes) == 2, code, f"{name} 两端必须为不同的原生节点")
+        electricity = _obj(row.get("electricity"), code, f"{name} 原生低压结构")
+        water = _obj(row.get("water"), code, f"{name} 原生给排水结构")
+        water_source = "Game.Prefabs.WaterPipeConnectionData" if is_target else "Game.Net.WaterPipeConnection"
+        _require(electricity.get("hasNativeComponent") is True and electricity.get("voltage") == "Low"
+                 and _int(electricity.get("capacity"), 1) and _flow_direction(electricity.get("direction")) > 0
+                 and electricity.get("capacitySource") == "Game.Prefabs.ElectricityConnectionData"
+                 and water.get("hasNativeComponent") is True and water.get("capacitySource") == water_source
+                 and all(_int(water.get(key), 1) for key in ("freshCapacity", "sewageCapacity")), code,
+                 f"{name} 缺少原生低压、给水或污水的有效组件、方向或容量来源")
+
+
+def validate_preview(value: Any, target: dict, *, native_road: dict | None = None, frame: int | None = None) -> None:
     """Accept native replace_road preview only when the edit has no collateral effects."""
     code = "LOCAL_PREVIEW_INVALID"
     body = _obj(value, code, "原始换型预演回执")
@@ -259,9 +317,11 @@ def validate_preview(value: Any, target: dict) -> None:
              and _int(modified) and modified <= 1 and modified + len(deleted) > 0,
              code, "原位换型不得预报新增对象或修改多于一个独立实体")
     _require(all(_zero(zoning.get(key)) for key in ("changedCells", "occupiedCells")), code, "局部换型不得改变或占用划区格")
+    if native_road is not None:
+        _preview_utility(body, target, native_road, frame)
 
 
-def _preview(value: Any, target: dict, session: dict, edits: int) -> None:
+def _preview(value: Any, target: dict, session: dict, edits: int, native_road: dict | None = None) -> None:
     code = "LOCAL_PREVIEW_INVALID"
     preview = _obj(value, code, "有原始回执的同帧换型预演")
     captured = _session(preview.get("session"), session["frame"])
@@ -271,7 +331,7 @@ def _preview(value: Any, target: dict, session: dict, edits: int) -> None:
              and params == replacement_params(target) and _int(preview.get("edits_since_checkpoint"))
              and preview["edits_since_checkpoint"] == edits, code,
              "预演须与本段道路、目标预制件、换型方向、暂停帧及桥编辑计数完全一致")
-    validate_preview(preview.get("body"), target)
+    validate_preview(preview.get("body"), target, native_road=native_road, frame=session["frame"])
 
 
 def _junctions(value: Any, target: dict) -> None:
@@ -307,8 +367,7 @@ def _continuity(value: Any, target: dict, session: dict, edits: int) -> None:
         _require(_entity(known.get("road")) and _path(known.get("path")) and _int(known.get("edits_since_checkpoint"))
                  and _session(known.get("session"), session["frame"]) == session and known == scope, code,
                  f"{network} 证据与本段、两种预制件或同一读档暂停帧不一致")
-        # This bridge does not expose the actual attached low-voltage/water/sewage
-        # topology and preservation across a retrofit. A bridge label is no proof.
+        # Current flow and preview structure cannot establish continuity after replacement.
         _source(item.get("source"), f"{network} 的独立实地核查", manual_only=True)
         proof = _obj(item.get("proof"), code, f"{network} 具体接续原证")
         joins = proof.get("connections")
@@ -332,7 +391,85 @@ def _protected(value: Any, target: dict) -> None:
     _source(protected.get("source"), "保护对象与出入口基线")
 
 
-def _validated(order: Any, tia_receipt: Any, evidence: Any, *, after: bool) -> tuple[dict, dict]:
+def validate_connected_utility(network: Any, name: str) -> None:
+    """Verify the native three-anchor and two reciprocal half-edge evidence for CONNECTED."""
+    code = "LOCAL_CONTINUITY_UNVERIFIED"
+    network = _obj(network, code, name)
+    electricity = name == "electricity"
+    source = ("ElectricityNodeConnection/ConnectedFlowEdge/ElectricityFlowEdge" if electricity
+              else "WaterPipeNodeConnection/ConnectedFlowEdge/WaterPipeEdge")
+    _require(network.get("status") == "CONNECTED" and network.get("source") == source, code, f"{name} 缺少原生接续来源")
+    anchors = [_obj(network.get(key), code, f"{name}.{key}") for key in ("start", "middle", "end")]
+    nodes = set()
+    for anchor in anchors:
+        incident = anchor.get("incidentEdges")
+        count = anchor.get("incidentCount")
+        node = anchor.get("flowNode")
+        _require(_entity(node) and anchor.get("complete") is True and anchor.get("reason") is None
+                 and isinstance(incident, list) and _int(count, 1) and count == len(incident)
+                 and all(isinstance(edge, dict) and _entity(edge.get("entity")) for edge in incident)
+                 and len({_entity_key(edge["entity"]) for edge in incident}) == count, code, f"{name} 锚点未完整读取")
+        nodes.add(_entity_key(node))
+    _require(len(nodes) == len(anchors), code, f"{name} 三个流节点须互不相同")
+
+    through = FLOW_DIRECTIONS["Both"]
+    edge_ids = set()
+    for key, start, end in zip(("startHalf", "endHalf"), anchors, anchors[1:]):
+        half = _obj(network.get(key), code, f"{name}.{key}")
+        edge = _obj(half.get("edge"), code, f"{name}.{key}.edge")
+        edge_id, edge_start, edge_end = (edge.get(field) for field in ("entity", "startFlowNode", "endFlowNode"))
+        a, b = start["flowNode"], end["flowNode"]
+        direction = _flow_direction(edge.get("nativeDirection"))
+        flags = edge.get("flags")
+        blocking = (4 | 16) if electricity else (1 | 4) if name == "water" else (2 | 8)
+        _require(all(map(_entity, (edge_id, edge_start, edge_end))) and ((edge_start, edge_end) in ((a, b), (b, a)))
+                 and half.get("status") == "CONNECTED" and half.get("reason") is None
+                 and edge.get("systemSink") is False and edge.get("disconnected") is False and edge.get("adverse") is False
+                 and _int(edge.get("capacity"), 1) and type(edge.get("flow")) is int and _int(flags) and not flags & blocking
+                 and direction > 0 and (flags & 3 == direction if electricity else direction == FLOW_DIRECTIONS["Both"]),
+                 code, f"{name}.{key} 缺少有效方向、容量、接续或无告警的原生半边")
+        for anchor, opposite in ((start, b), (end, a)):
+            same_pair = [candidate for candidate in anchor["incidentEdges"] if opposite in (
+                candidate.get("startFlowNode"), candidate.get("endFlowNode"))]
+            _require(same_pair == [edge], code, f"{name}.{key} 未在两端读到唯一互证的同一条原生边")
+        edge_ids.add(_entity_key(edge_id))
+        along = direction if edge_start == a else ((direction & 1) << 1) | ((direction & 2) >> 1)
+        _require(_flow_direction(half.get("roadDirection")) == along, code, f"{name}.{key} 原生方向与道路方向不符")
+        through &= along
+    _require(len(edge_ids) == 2 and through > 0 and _flow_direction(network.get("roadDirection")) == through, code,
+             f"{name} 两半接续必须为不同边，且有原生读数确认的共同通过方向")
+
+
+def _native_observation(evidence: dict, scope: dict, *, preview_only: bool) -> dict:
+    code = "LOCAL_UTILITY_OBSERVATION_UNVERIFIED"
+    observation = _obj(evidence.get("observation"), code, "采数专员同帧原始局部观察")
+    raw = observation.get("road_utility_observation")
+    try:
+        road_utility_evidence.validate_readback(raw, observation)
+    except ValueError as exc:
+        raise Denied(code, str(exc)) from exc
+    _require(observation.get("after") is False and all(observation.get(key) == scope[key] for key in (
+        "identity", "session", "edits_since_checkpoint", "game_version", "bridge_version")), code,
+        "原始现场观察须与本工单身份、版本和桥编辑计数一致，且发生在换型前")
+    check_stop_lines(observation.get("stop_lines"))
+    target = scope["target"]
+    site_target = observation["target"]
+    _require(site_target.get("invert") is target["invert"] and all(site_target.get(key) == target[key] for key in (
+        "op_id", "road", "path", "native_path", "from_prefab", "prefab", "width_m", "target_width_m", "length_m")), code,
+        "原始现场观察的实体、端点、预制件、方向、宽度或长度与批准段不一致")
+    length = raw["road"]["nativeCurveLengthM"]
+    _require(_local_length(length), "LOCAL_LENGTH_UNVERIFIED", f"原生 Curve 长 {length!r} 须在 (0, {MAX_LENGTH_M:g}] 米内")
+    for network in NETWORKS:
+        current = raw["networks"][network]
+        status = current["status"]
+        _require(status == "CONNECTED" or (preview_only and status == "UNOBSERVABLE"),
+                 "LOCAL_CONTINUITY_UNVERIFIED", f"{network} 的原生接续状态为 {status}")
+        if status == "CONNECTED":
+            validate_connected_utility(current, network)
+    return raw["road"]
+
+
+def _validated(order: Any, tia_receipt: Any, evidence: Any, *, after: bool, preview_only: bool = False) -> tuple[dict, dict]:
     order = _obj(order, "LOCAL_ORDER_SCOPE", "工单")
     step, identity, approval = _approved_step(order, after=after)
     evidence = _obj(evidence, "LOCAL_EVIDENCE_REQUIRED", "局部安全证据")
@@ -342,24 +479,32 @@ def _validated(order: Any, tia_receipt: Any, evidence: Any, *, after: bool) -> t
              "LOCAL_EVIDENCE_REQUIRED", "须提供正式工单、方案指纹和同一轮次的局部安全证据")
     versions = {key: evidence.get(key) for key in ("game_version", "bridge_version")}
     _require(all(map(_text, versions.values())), "LOCAL_EVIDENCE_REQUIRED", "局部证据须记录现场游戏与桥版本")
+    native_utility = versions["bridge_version"] == NATIVE_UTILITY_BRIDGE_VERSION
+    if native_utility:
+        _require(versions["game_version"].split()[0] == NATIVE_UTILITY_GAME_RELEASE, "LOCAL_UTILITY_OBSERVATION_UNVERIFIED",
+                 "原生三网局部证据只适用于已核对的游戏版本")
     _tia(tia_receipt, order, identity)
     session = _session(evidence.get("session"), order.get("snapshot_frame"))
     edits = evidence.get("edits_since_checkpoint")
     _require(_int(edits), "LOCAL_EVIDENCE_REQUIRED", "局部证据须记录同帧原生桥编辑计数")
-    target = _target(evidence.get("target"), step)
+    target = _target(evidence.get("target"), step, native_utility=native_utility)
     _approve(order, target, approval)
     check_stop_lines(evidence.get("stop_lines"))
     _source(evidence.get("stop_line_source"), "四条停手线")
     _junctions(evidence.get("junctions"), target)
     _source(evidence.get("junction_source"), "信号、过街与接续")
-    _continuity(evidence.get("continuity"), target, session, edits)
     _protected(evidence.get("protected"), target)
-    return {"target": target, "session": session, "identity": identity, "edits_since_checkpoint": edits, **versions}, approval
+    scope = {"target": target, "session": session, "identity": identity, "edits_since_checkpoint": edits, **versions}
+    if native_utility:
+        scope["native_utility_road"] = _native_observation(evidence, scope, preview_only=preview_only)
+    if not native_utility or not preview_only:
+        _continuity(evidence.get("continuity"), target, session, edits)
+    return scope, approval
 
 
 def validate_for_preview(order: Any, tia_receipt: Any, evidence: Any) -> dict:
     """Check the local work order and prerequisite evidence before capturing a true preview."""
-    scope, _ = _validated(order, tia_receipt, evidence, after=False)
+    scope, _ = _validated(order, tia_receipt, evidence, after=False, preview_only=True)
     return scope
 
 
@@ -371,7 +516,9 @@ def _order_binding(order: dict) -> dict:
 
 def _receipt(order: dict, tia_receipt: dict, evidence: dict, *, after: bool) -> dict:
     scope, approval = _validated(order, tia_receipt, evidence, after=after)
-    _preview(evidence.get("preview"), scope["target"], scope["session"], scope["edits_since_checkpoint"])
+    _preview(evidence.get("preview"), scope["target"], scope["session"], scope["edits_since_checkpoint"], scope.get("native_utility_road"))
+    if "native_utility_road" in scope:
+        scope["utility_target_prefab"] = evidence["preview"]["body"]["roadUtilityStructure"]["targetPrefab"]
     receipt = {"kind": RECEIPT_KIND, "schema_version": 1, "admission": "ALLOW",
                **{key: order[key] for key in ("wo_id", "proposal_id", "plan_sha256")}, **scope,
                "hashes": {label: _digest(value) for label, value in (("order", _order_binding(order)), ("approval", approval),

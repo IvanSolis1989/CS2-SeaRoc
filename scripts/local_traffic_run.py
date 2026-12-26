@@ -14,6 +14,7 @@ import local_traffic_admission as admission
 import local_traffic_observe as observe
 import plan_executor as pe
 import rollback_slots
+from source_contract import CAPTURE_SESSION_FIELDS
 import work_order_lock
 from _common import ModeUnknown, resolve_mode
 
@@ -24,8 +25,9 @@ IDENTITY = ("save_id", "run_id", "synthetic", "revision")
 STOP_LINES = ("deadlocks", "no_water", "no_power", "sewage_backup")
 LIFELINES = ("electricity", "water", "sewage")
 TRACE_FIELDS = ("sent_revision", "sent_at", "sent_frame", "response", "local_traffic")
-ASSET_GAME_RELEASE = "1.7.0f1"
+ASSET_GAME_RELEASE = admission.NATIVE_UTILITY_GAME_RELEASE
 ASSET_BRIDGE_VERSION = "0.9.0-searoc.8"
+ASSET_BRIDGE_VERSIONS = (ASSET_BRIDGE_VERSION, admission.NATIVE_UTILITY_BRIDGE_VERSION)
 
 
 def _local_post(bridge: pe._Bridge, path: str, params: dict) -> tuple[int, Any]:
@@ -110,7 +112,9 @@ def _observed(bridge: pe._Bridge, order: dict, accepted: dict, evidence: dict, *
     if any(scene.get(key) != accepted[key] for key in ("bridge_version", "game_version")):
         raise pe.Halt("LOCAL_VERSION_CHANGED", scene)
     upper = scene["observed_road"].get("length_upper_bound_m")
-    if type(upper) not in (int, float) or not math.isfinite(upper) or not 0 < upper <= admission.MAX_LENGTH_M:
+    # .9 uses the analyst's bound native Curve reading and the native true preview.
+    # After the send, _check_after still requires the same live geometry before the analyst's own recheck.
+    if "native_utility_road" not in accepted and not admission._local_length(upper):
         raise pe.Halt("LOCAL_LENGTH_UNVERIFIED", {"length_upper_bound_m": upper, "observed_road": scene["observed_road"]})
     return scene
 
@@ -140,12 +144,24 @@ def _junctions(scene: dict, target_road: dict, *, controls: bool = False) -> lis
     return junctions
 
 
-def _match_evidence(scene: dict, target: dict, evidence: dict) -> None:
+def _check_native_identity(first: dict, current: dict, *, saved: bool) -> None:
+    a, b = (scene["scene_before"]["identity"] for scene in (first, current))
+    if any(a[key] != b[key] for key in CAPTURE_SESSION_FIELDS if not saved or key != "editsSinceCheckpoint"):
+        raise pe.Halt("LOCAL_UTILITY_OBSERVATION_CHANGED", "读档身份已变化，须重新采证")
+
+
+def _match_evidence(scene: dict, accepted: dict, evidence: dict, *, saved: bool = False) -> None:
+    target = accepted["target"]
     road = scene["observed_road"]
     expected = {"road": target["road"], "prefab": target["from_prefab"], "native_path": target["native_path"],
                 "width_m": target["width_m"], "length_m": target["length_m"]}
     if any(road.get(key) != value for key, value in expected.items()):
         raise pe.Halt("LOCAL_TARGET_CHANGED", {"expected": expected, "observed_road": road})
+    if "native_utility_road" in accepted:
+        observation = evidence["observation"]
+        _check_native_identity(observation, scene, saved=saved)
+        if road != observation["observed_road"]:
+            raise pe.Halt("LOCAL_UTILITY_OBSERVATION_CHANGED", "实时道路几何或端点与采数专员的原始观察不一致")
     if _junctions(scene, target["road"]) != _junctions(evidence, target["road"]):
         raise pe.Halt("LOCAL_JUNCTION_CHANGED", scene["junctions"])
     protected = evidence["protected"]["objects"]
@@ -162,6 +178,8 @@ def _same_before(first: dict, current: dict, *, saved: bool = False) -> None:
         fields.append("edits_since_checkpoint")
     if changed := [key for key in fields if first[key] != current[key]]:
         raise pe.Halt("LOCAL_SITE_CHANGED", {"fields": changed, "observed": current})
+    if first["bridge_version"] == admission.NATIVE_UTILITY_BRIDGE_VERSION:
+        _check_native_identity(first, current, saved=saved)
 
 
 def _state(bridge: pe._Bridge, order: dict, accepted: dict, *, edits: int | None = None) -> dict:
@@ -217,7 +235,7 @@ def _planned_lanes(bridge: pe._Bridge, before: dict, accepted: dict) -> list[int
         raise pe.Halt("LOCAL_ASSET_LANES_UNKNOWN", "当前道路通行设置与批准的暂停帧或版本不一致")
     settings = city_facts.sections({city_facts.BLOCK: facts}).get("settings", {})
     if (settings.get("leftHandTraffic") is not False or accepted["game_version"].split(maxsplit=1)[0] != ASSET_GAME_RELEASE
-            or accepted["bridge_version"] != ASSET_BRIDGE_VERSION):
+            or accepted["bridge_version"] not in ASSET_BRIDGE_VERSIONS):
         raise pe.Halt("LOCAL_ASSET_LANES_UNKNOWN", "目标车道基准只适用于已核版本的右侧通行原版资产")
     target = accepted["target"]
     expected_native = target["native_path"][::-1] if target["invert"] else target["native_path"]
@@ -367,7 +385,10 @@ def _preview(bridge: pe._Bridge, order: dict, accepted: dict, evidence: dict, pa
     checked = _observed(bridge, order, accepted, evidence)
     if status != 200:
         raise pe.Halt("LOCAL_PREVIEW_FAILED", {"status": status, "body": preview})
-    admission.validate_preview(preview, accepted["target"])
+    admission.validate_preview(preview, accepted["target"], native_road=accepted.get("native_utility_road"),
+                               frame=accepted["session"]["frame"])
+    if "utility_target_prefab" in accepted and preview["roadUtilityStructure"]["targetPrefab"] != accepted["utility_target_prefab"]:
+        raise pe.Halt("LOCAL_PREVIEW_ASSET_CHANGED", "持锁真预演的目标资产实体与局部准入回执不符")
     _same_before(before, checked)
     return {"session": accepted["session"], "edits_since_checkpoint": checked["edits_since_checkpoint"], "route": PREVIEW_ROUTE,
             "status": status, "params": params, "body": preview}, checked
@@ -405,7 +426,7 @@ def run(order_path: str | Path, receipt_path: str | Path | None, tia_path: str |
             initial = _observed(bridge, order, accepted, evidence)
             if initial["edits_since_checkpoint"] != accepted["edits_since_checkpoint"]:
                 raise pe.Halt("LOCAL_SITE_CHANGED", "现场桥操作计数与局部证据不一致")
-            _match_evidence(initial, accepted["target"], evidence)
+            _match_evidence(initial, accepted, evidence)
             _lane_counts(initial["observed_road"])
             before = initial
             if not preview_only:

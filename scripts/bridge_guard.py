@@ -4,9 +4,9 @@
 This module is the single sanctioned HTTP path for cooperative project roles:
 
 - Read-only GET: explicit whitelist for authorized read-only roles
-  (``snapshot-analyst`` and ``carto-visual-inspector``). ``builder-ops`` may read the
-  same whitelist only while it holds the work-order lock and presents its token, so a
-  running work order can check what the game actually built.
+  (``snapshot-analyst`` and ``carto-visual-inspector``). ``builder-ops`` may read
+  allowlisted routes under its work-order lock. Road utility evidence is exclusive
+  to ``snapshot-analyst``.
 - Mutating POST: only ``builder-ops`` with a valid active
   ``logs/work-order.lock`` (owner/token/save_id/run_id/wo_id/synthetic/revision)
   and a matching lock token; restricted to the known mutating bridge paths.
@@ -56,6 +56,7 @@ MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 TERRAFORM_CANDIDATE_PATH = "/build/terraform"
 LOCAL_TRAFFIC_REPLACE = "/build/road/replace"
 LOCAL_TRAFFIC_PREVIEW = "/build/preview/road/replace"
+ROAD_UTILITY_EVIDENCE = "/city/road-utility-evidence"
 
 # Read-only GET routes from the CS2MCP bridge route table (RequestHandlers.cs).
 READ_ONLY_GET_PATHS = frozenset({
@@ -83,6 +84,7 @@ READ_ONLY_GET_PATHS = frozenset({
     "/city/buildings/near",
     "/city/roads",
     "/city/road-graph",
+    ROAD_UTILITY_EVIDENCE,
     "/city/loan",
     "/city/fees",
     "/city/objects",
@@ -583,6 +585,16 @@ def authorize_request(
     if not isinstance(method, str) or method not in ("GET", "POST"):
         raise BridgeMethodError("BRIDGE_METHOD_DENIED", f"method must be GET or POST, got {method!r}")
     route = _validate_request_target(path)
+    if route == ROAD_UTILITY_EVIDENCE:
+        if method != "GET":
+            raise BridgeMethodError("BRIDGE_METHOD_DENIED", "road utility evidence requires GET")
+        if role != "snapshot-analyst":
+            raise BridgeAuthError("BRIDGE_ROLE_DENIED", "road utility evidence is only available to snapshot-analyst")
+        fields = [field.partition("=") for field in path.partition("?")[2].split("&")]
+        if (len(fields) != 2 or {key for key, _, _ in fields} != {"index", "version"}
+                or any(not re.fullmatch(r"[1-9][0-9]{0,9}", value) or int(value) > 2147483647
+                       for _, _, value in fields)):
+            raise BridgeRequestError("BRIDGE_QUERY_INVALID", "road utility evidence requires exactly two positive int32 values: index and version")
     is_traffic_replacement = method == "POST" and route in (LOCAL_TRAFFIC_PREVIEW, LOCAL_TRAFFIC_REPLACE)
     if local_traffic_execution is True and not is_traffic_replacement:
         raise BridgePathError("BRIDGE_LOCAL_TRAFFIC_SCOPE", "local execution only applies to the road replacement and its preview")

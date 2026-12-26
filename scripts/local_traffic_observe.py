@@ -11,6 +11,7 @@ from typing import Any
 import bridge_guard
 import city_facts
 import city_plan
+import road_utility_evidence
 import source_contract as sc
 from _common import dump_json, load_json
 from capture_snapshot import CaptureError, BridgeUnavailable, Collector
@@ -315,7 +316,8 @@ def _read_protected(read: Read, protected: Iterable[dict[str, Any]], report: dic
 
 
 def observe(read: Read, target: dict[str, Any], *, identity: dict[str, Any],
-            protected: Iterable[dict[str, Any]] = (), after: bool = False) -> dict[str, Any]:
+            protected: Iterable[dict[str, Any]] = (), after: bool = False,
+            utility_read: Read | None = None) -> dict[str, Any]:
     """`read` 必须是调用角色经桥接守卫授权的只读请求函数。"""
     target = _dict(target)
     report = {"kind": "local_traffic_observation", "identity": identity, "target": dict(target), "after": after,
@@ -346,6 +348,15 @@ def observe(read: Read, target: dict[str, Any], *, identity: dict[str, Any],
     if _read_stop_lines(read, start, report):
         _read_road(read, report, path, target, after)
         _read_protected(read, protected, report)
+        if utility_read is not None and not report["issues"]:
+            try:
+                road_utility_evidence.validate_target_binding(report)
+                entity = report["observed_road"]["road"]
+                report["road_utility_observation"] = utility_read(
+                    bridge_guard.ROAD_UTILITY_EVIDENCE, index=entity["index"], version=entity["version"])
+            except (OSError, ValueError, CaptureError, BridgeUnavailable, bridge_guard.BridgeGuardError) as exc:
+                report["road_utility_error"] = str(exc)
+                report["issues"].append("ROAD_UTILITY_READ_FAILED")
     elif any(_nat(v) and v > 0 for v in report["stop_lines"].values()):
         report["status"] = "STOP_LINE"
         report["issues"].append("STOP_LINE")
@@ -361,12 +372,24 @@ def observe(read: Read, target: dict[str, Any], *, identity: dict[str, Any],
         report["status"] = "OBSERVED"
         report["junction_source"] = {"kind": "bridge", "reference": sc.ROAD_GRAPH_PATH}
         report["stop_line_source"] = {"kind": "bridge", "reference": "/city/vehicles + /city/facts"}
+        if utility_read is not None:
+            try:
+                road_utility_evidence.validate_readback(report["road_utility_observation"], report)
+            except ValueError as exc:
+                report["road_utility_error"] = str(exc)
+                report["issues"].append("ROAD_UTILITY_READBACK_UNVERIFIED")
+                report["status"] = "OBSERVATION_INCOMPLETE"
+            else:
+                if not after:
+                    report["target"].update({end: report["observed_road"][end] for end in ("start", "end")})
     return report
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, help="JSON 含工单 identity、target 及待回读 protected 对象列表。")
+    parser.add_argument("--road-utilities", action="store_true", help="同时采集 .9 原生管线回执，仅 snapshot-analyst。")
+    parser.add_argument("--after", action="store_true", help="按旧目标的原生路径和三维端点回读唯一换型道路。")
     args = parser.parse_args(argv)
     try:
         source = load_json(args.input)
@@ -375,7 +398,16 @@ def main(argv: list[str] | None = None) -> int:
         protected = source.get("protected", [])
         if not isinstance(protected, list):
             raise ValueError("protected 必须为待回读对象列表")
-        report = observe(Collector().get, source.get("target"), identity=source["identity"], protected=protected)
+        collector = Collector()
+        report = observe(collector.get, source.get("target"), identity=source["identity"], protected=protected,
+                         after=args.after, utility_read=collector.get if args.road_utilities else None)
+        if args.after and not args.road_utilities and report["status"] == "OBSERVED":
+            try:
+                road_utility_evidence.validate_target_binding(report)
+            except ValueError as exc:
+                report["error"] = str(exc)
+                report["issues"].append("ROAD_REPLACEMENT_UNVERIFIED")
+                report["status"] = "OBSERVATION_INCOMPLETE"
     except (OSError, ValueError, CaptureError, BridgeUnavailable, bridge_guard.BridgeGuardError) as exc:
         report = {"kind": "local_traffic_observation", "status": "READ_FAILED", "error": str(exc)}
     dump_json(report)

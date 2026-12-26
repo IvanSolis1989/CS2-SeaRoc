@@ -246,6 +246,12 @@
 
 缺原料图标（`noInputs`）看的是公司累计运输单价大于 5，不是库存为空；要分开看 `lacking` 和 `tooExpensive`。加工类公司的近期实际产量游戏不保存，`potentialPerDay` 只是公式值。
 
+### 2.6 单段道路市政取证候选
+
+`0.9.0-searoc.9` 增加由采数员调用的只读 `GET /city/road-utility-evidence`。回执绑定道路实体和版本、两端与中点的实际流网节点、暂停帧、读档实例及桥编辑计数。低压、给水、污水各有独立状态。`CONNECTED` 指本段的在役流网结构已读到，求解新鲜度和换型后保留分别留在 `solverFreshness` 和 `preservation`，仍为 `UNOBSERVABLE`。原生曲线长度以米计，保留原始精度。
+
+同锁真预演的 `roadUtilityStructure` 确认原段与目标临时实体的结构，须结合 `coverage.gameValidated=true` 使用。临时实体不生成在役市政流图。预演结构、当前流图与独立证据分别进入局部核验，不能替代全城盲区与正式体检。没有新增 MCP 注册工具，也没有新增正式写路由。 [接入说明](mcp-setup.md#11-searoc9-三网局部证据候选)
+
 ## 3. 盲区输出契约与字段对齐规则
 
 1. 所有 `[当前盲区/人工盯面板]` 项必须在体检输出的 `observability[]` 中给出：`{"metric":..., "classification":"blind", "status":"UNOBSERVABLE_MANUAL_CHECK", "manual_check_hint":"..."}`；`run_audit.py` 将其聚合进 `audit_summary.json.observability`。

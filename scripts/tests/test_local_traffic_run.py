@@ -8,13 +8,14 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import local_traffic_run as local  # noqa: E402
 import test_local_traffic_admission as evidence_fixture  # noqa: E402
 import test_local_traffic_observe as scene_fixture  # noqa: E402
 import test_rollback_slots as saves_fixture  # noqa: E402
+from test_road_utility_evidence import INSTIGATOR_GUID, native_readback  # noqa: E402
 
 
 class LocalGame(saves_fixture.FakeGame):
@@ -141,6 +142,25 @@ class RunFixture(unittest.TestCase):
         evidence_fixture.write(self.evidence_file, self.fixture.evidence)
         evidence_fixture.write(self.receipt_file, local.admission.admit(self.fixture.order, self.fixture.tia, self.fixture.evidence))
 
+    def use_native_utility(self):
+        evidence = self.fixture.evidence
+        evidence["bridge_version"] = local.admission.NATIVE_UTILITY_BRIDGE_VERSION
+        self.game.scene.facts["bridgeVersion"] = evidence["bridge_version"]
+        self.game.instigator = INSTIGATOR_GUID
+
+        def read(path, **params):
+            response = self.game(method="GET", url=f"http://synthetic.test{path}?{urlencode(params)}")
+            return json.loads(response["body"])
+
+        observation = local.observe.observe(read, evidence["target"], identity=evidence["identity"],
+                                            protected=evidence["protected"]["objects"])
+        observation["road_utility_observation"] = native_readback(observation, connected=True)
+        evidence["observation"] = observation
+        evidence["preview"]["body"] = evidence_fixture.native_preview_body(observation)
+        self.game.preview_body = copy.deepcopy(evidence["preview"]["body"])
+        self.write_scope()
+        return observation
+
     def execute(self, **kwargs):
         output = local.run(*self.inputs, transport=self.game, **kwargs)
         self.assertFalse(self.lock_path.exists())
@@ -157,6 +177,66 @@ class RunFixture(unittest.TestCase):
 
 
 class RunTests(RunFixture):
+    def test_native_preview_only_has_no_baseline_or_formal_send_without_manual_proof(self):
+        observation = self.use_native_utility()
+        observation["road_utility_observation"] = native_readback(observation)
+        self.fixture.evidence.pop("preview")
+        self.fixture.evidence.pop("continuity")
+        evidence_fixture.write(self.evidence_file, self.fixture.evidence)
+        output = local.run(self.fixture.wo, None, self.tia_file, self.evidence_file, preview_only=True, transport=self.game)
+        self.assertEqual(output["code"], "LOCAL_PREVIEW_PASS", output)
+        self.assertEqual(output["preview"]["body"]["roadUtilityStructure"]["continuity"], "UNKNOWN")
+        self.assertEqual(self.sent_routes, [local.PREVIEW_ROUTE])
+        self.assertEqual(self.saved_step["state"], "pending")
+        self.assertEqual(self.saved_step["attempts"], 0)
+        self.assertFalse(self.lock_path.exists())
+        self.assertNotIn("/city/road-utility-evidence", [path for path, _ in self.game.gets])
+
+    def test_native_exact_length_passes_control_polygon_roundoff_and_leaves_postcheck_unknown(self):
+        original_site = self.game.site
+
+        def slight_roundoff(*, after):
+            scene = original_site(after=after)
+            scene.controls[0][4 if after else 1] += 0.00005
+            return scene
+
+        self.game.site = slight_roundoff
+        self.game.scene = self.game.site(after=False)
+        self.game.edits = 2
+        self.fixture.evidence["edits_since_checkpoint"] = self.game.edits
+        self.fixture.evidence["preview"]["edits_since_checkpoint"] = self.game.edits
+        for item in self.fixture.evidence["continuity"].values():
+            item["scope"]["edits_since_checkpoint"] = self.game.edits
+        observation = self.use_native_utility()
+        self.assertGreater(observation["observed_road"]["length_upper_bound_m"], 100)
+        output = self.execute()
+        self.assertEqual(output["code"], "UTILITY_POSTCHECK_REQUIRED", output)
+        self.assertEqual(self.sent_routes, ["/game/save", local.PREVIEW_ROUTE, local.ROUTE])
+        self.assertEqual(self.saved_step["state"], "unknown")
+        self.assertEqual(self.saved_step["attempts"], 1)
+        self.assertTrue(self.execute(verify_only=True)["utility_postcheck_required"])
+        self.assertEqual(self.sent_routes.count(local.ROUTE), 1)
+        self.assertNotIn("/city/road-utility-evidence", [path for path, _ in self.game.gets])
+
+    def test_stale_native_identity_and_long_engine_preview_prevent_formal_send(self):
+        self.use_native_utility()
+        self.game.loaded_frame += 1
+        self.assertEqual(self.execute()["code"], "LOCAL_UTILITY_OBSERVATION_CHANGED")
+        self.assertEqual(self.sent_routes, [])
+        self.game.loaded_frame -= 1
+        self.game.preview_body["roadUtilityStructure"]["target"]["nativeCurveLengthM"] = 100.0000001
+        self.assertEqual(self.execute()["code"], "LOCAL_PREVIEW_UTILITY_UNVERIFIED")
+        self.assertEqual(self.sent_routes, ["/game/save", local.PREVIEW_ROUTE])
+        self.assertEqual(self.saved_step["state"], "pending")
+
+    def test_fresh_preview_target_prefab_must_match_formal_receipt(self):
+        self.use_native_utility()
+        structure = self.game.preview_body["roadUtilityStructure"]
+        structure["targetPrefab"] = structure["target"]["prefab"] = evidence_fixture.entity(702)
+        self.assertEqual(self.execute()["code"], "LOCAL_PREVIEW_ASSET_CHANGED")
+        self.assertEqual(self.sent_routes, ["/game/save", local.PREVIEW_ROUTE])
+        self.assertEqual(self.saved_step["attempts"], 0)
+
     def test_real_guard_baseline_preview_send_and_readback_then_manual_utility_check(self):
         output = self.execute()
         self.assertEqual(output["code"], "UTILITY_POSTCHECK_REQUIRED", output)

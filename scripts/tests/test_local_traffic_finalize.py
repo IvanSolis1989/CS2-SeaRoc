@@ -4,8 +4,10 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 import unittest
+from urllib.parse import parse_qs, urlsplit
 
 from test_local_traffic_run import RunFixture, evidence_fixture, local
+from test_road_utility_evidence import native_readback
 
 import local_traffic_finalize as closing
 
@@ -17,6 +19,7 @@ class FinalizeTests(RunFixture):
         self.assertEqual(result["code"], "UTILITY_POSTCHECK_REQUIRED", result)
         describe = self.finish(None)
         self.assertEqual(describe["code"], "UTILITY_POSTCHECK_TEMPLATE", describe)
+        self.utility_observation_input = describe.get("utility_observation_input")
         proof = describe["evidence_template"]
         for name, check in proof["checks"].items():
             check.update(continuous=True, preserved=True)
@@ -26,23 +29,139 @@ class FinalizeTests(RunFixture):
         evidence_fixture.write(self.post_path, proof)
         return proof
 
-    def finish(self, post_path, *, transport=None):
+    def finish(self, post_path, *, transport=None, utility_observation_path=None):
         roads_posts = self.sent_routes
         bridge = self.game if transport is None else transport
-        result = closing.finalize(*self.inputs, post_path, transport=bridge)
+        result = closing.finalize(*self.inputs, post_path, transport=bridge,
+                                  utility_observation_path=utility_observation_path)
         self.assertEqual(self.sent_routes, roads_posts)
         self.assertFalse(self.lock_path.exists())
         return result
 
-    def reject_unchanged(self, code=None, *, transport=None):
+    def reject_unchanged(self, code=None, *, transport=None, utility_observation_path=None):
         before = self.fixture.wo.read_bytes()
-        result = self.finish(self.post_path, transport=transport)
+        result = self.finish(self.post_path, transport=transport, utility_observation_path=utility_observation_path)
         self.assertFalse(result["ok"], result)
         if code is not None:
             self.assertEqual(result["code"], code, result)
         self.assertEqual(self.fixture.wo.read_bytes(), before)
         self.assertEqual(self.saved_step["state"], "unknown")
         return result
+
+    def native_post_observation(self, *, connected=True):
+        trace = self.saved_step["result"]["local_traffic"]
+        native = native_readback(trace["after"], connected=connected)
+        native["road"]["prefabEntity"] = trace["preview"]["body"]["roadUtilityStructure"]["targetPrefab"]
+
+        def transport(**request):
+            url = urlsplit(request["url"])
+            if url.path == "/city/road-utility-evidence":
+                self.assertEqual(request["method"], "GET")
+                self.assertEqual(parse_qs(url.query), {key: [str(value)] for key, value in native["road"]["entity"].items()})
+                return {"status": 200, "body": json.dumps(native)}
+            return self.game(**request)
+
+        read = closing.pe._Bridge("snapshot-analyst", None, transport).read
+        observation = local.observe.observe(read, **self.utility_observation_input, after=True, utility_read=read)
+        self.assertEqual(observation["status"], "OBSERVED", observation)
+        self.assertEqual(observation["road_utility_observation"], native)
+        path = self.root / "after-utility.json"
+        evidence_fixture.write(path, observation)
+        return path, observation
+
+    def test_native_finalize_retains_manual_checks_and_analyst_original(self):
+        self.use_native_utility()
+        proof = self.sent_with_proof()
+        trace = self.saved_step["result"]["local_traffic"]
+        self.assertEqual(proof["scope"]["road_after"], trace["after"]["observed_road"]["road"])
+        self.assertEqual(proof["scope"]["session"], trace["after"]["session"])
+        never_call = lambda **request: self.fail(f"unexpected request: {request}")
+        self.reject_unchanged("UTILITY_POSTCHECK_READBACK_REQUIRED", transport=never_call)
+        path, observation = self.native_post_observation()
+
+        missing = deepcopy(proof)
+        missing["checks"].pop("sewage")
+        evidence_fixture.write(self.post_path, missing)
+        self.reject_unchanged("UTILITY_POSTCHECK_EVIDENCE_INVALID", transport=never_call, utility_observation_path=path)
+        evidence_fixture.write(self.post_path, proof)
+        water = self.game.scene.facts["sections"]["water"]["data"]
+        water["buildingsWithSewageBackup"] = 1
+        self.reject_unchanged("LOCAL_STOP_LINE", utility_observation_path=path)
+        water["buildingsWithSewageBackup"] = 0
+        original_instigator = self.game.instigator
+        self.game.instigator = "33333333-3333-3333-3333-333333333333"
+        self.reject_unchanged("LOCAL_UTILITY_OBSERVATION_CHANGED", utility_observation_path=path)
+        self.game.instigator = original_instigator
+        self.game.gets.clear()
+        closed = self.finish(self.post_path, utility_observation_path=path)
+        self.assertEqual(closed["code"], "LOCAL_TRAFFIC_DONE", closed)
+        self.assertEqual(self.saved_step["attempts"], 1)
+        self.assertNotIn("/city/road-utility-evidence", {route for route, _ in self.game.gets})
+        verified = self.saved_step["result"]["utility_postcheck"]
+        self.assertEqual(verified["utility_observation"], observation)
+        self.assertEqual(verified["evidence"], proof)
+        raw = verified["utility_observation"]["road_utility_observation"]
+        self.assertEqual(raw["solverFreshness"]["status"], "UNOBSERVABLE")
+        self.assertEqual(raw["preservation"]["status"], "UNOBSERVABLE")
+
+    def test_native_finalize_rejects_prework_packet_and_mismatched_edit_or_ordered_endpoint(self):
+        self.use_native_utility()
+        self.sent_with_proof()
+        path, observation = self.native_post_observation()
+        original = self.saved_step["result"]["local_traffic"]["before"]
+        never_call = lambda **request: self.fail(f"unexpected request: {request}")
+        for case in ("before_observation", "before_packet", "entity_version", "prefab_entity", "ordered_nodes",
+                     "load", "frame", "native_edit", "reciprocal_edges"):
+            with self.subTest(case=case):
+                changed = deepcopy(observation)
+                native = changed["road_utility_observation"]
+                if case == "before_observation":
+                    changed["after"] = False
+                elif case == "before_packet":
+                    changed["road_utility_observation"] = native_readback(original, connected=True)
+                elif case == "entity_version":
+                    native["road"]["entity"]["version"] += 1
+                elif case == "prefab_entity":
+                    native["road"]["prefabEntity"]["version"] += 1
+                elif case == "ordered_nodes":
+                    native["road"]["start"], native["road"]["end"] = native["road"]["end"], native["road"]["start"]
+                elif case == "load":
+                    changed["session"]["load_generation"] += 1
+                elif case == "frame":
+                    native["frameIndex"] += 1
+                elif case == "native_edit":
+                    native["editsSinceCheckpoint"] -= 1
+                else:
+                    native["networks"]["water"]["end"].update(incidentEdges=[], incidentCount=0)
+                evidence_fixture.write(path, changed)
+                self.reject_unchanged("UTILITY_POSTCHECK_READBACK_INVALID", transport=never_call, utility_observation_path=path)
+
+    def test_native_finalize_rejects_unconfirmed_network_and_tracks_original_file_changes(self):
+        self.use_native_utility()
+        self.sent_with_proof()
+        path, _ = self.native_post_observation(connected=False)
+        never_call = lambda **request: self.fail(f"unexpected request: {request}")
+        rejected = self.reject_unchanged("UTILITY_POSTCHECK_NETWORK_UNCONFIRMED", transport=never_call,
+                                         utility_observation_path=path)
+        self.assertEqual(set(rejected["reason"]), {"electricity", "water", "sewage"})
+
+        path, observation = self.native_post_observation()
+        for status, reason in (("DISCONNECTED", "NATIVE_DISCONNECT_FLAG"), ("ADVERSE", "NATIVE_CHANNEL_WARNING")):
+            with self.subTest(status=status):
+                blocked = deepcopy(observation)
+                blocked["road_utility_observation"]["networks"]["water"].update(status=status, reason=reason)
+                evidence_fixture.write(path, blocked)
+                rejected = self.reject_unchanged("UTILITY_POSTCHECK_NETWORK_UNCONFIRMED", transport=never_call,
+                                                 utility_observation_path=path)
+                self.assertEqual(rejected["reason"], {"water": {"status": status, "reason": reason}})
+        evidence_fixture.write(path, observation)
+
+        def changed(**request):
+            observation["road_utility_observation"]["frameIndex"] += 1
+            evidence_fixture.write(path, observation)
+            return self.game(**request)
+
+        self.reject_unchanged("LOCAL_INPUT_CHANGED", transport=changed, utility_observation_path=path)
 
     def test_formal_ack_with_manual_utilities_closes_original_without_game_write(self):
         proof = self.sent_with_proof()

@@ -15,6 +15,7 @@ import local_traffic_admission as local  # noqa: E402
 import plan_executor as pe  # noqa: E402
 from test_city_plan import sample  # noqa: E402
 from test_plan_executor import LaneCity  # noqa: E402
+from test_road_utility_evidence import INSTIGATOR_GUID, native_readback  # noqa: E402
 
 
 EVIDENCE = "市长点名原位换型 100 米路段并准许按局部安全项核对，测试原话记录"
@@ -40,6 +41,30 @@ def preview_body() -> dict:
             "result": {"created": [], "createdCount": 0, "createdTruncated": False, "modified": 1,
                        "deleted": [], "deletedCount": 0, "deletedTruncated": False},
             "zoning": {"changedCells": 0, "occupiedCells": 0}}
+
+
+def native_preview_body(observation: dict) -> dict:
+    raw = observation["road_utility_observation"]
+    road, target = raw["road"], observation["target"]
+    target_prefab = entity(43)
+    structure = {"status": "STRUCTURE_OBSERVED", "continuity": "UNKNOWN", "observedFrame": raw["frameIndex"],
+                 "invert": target["invert"], "originalRoad": road["entity"], "targetPrefab": target_prefab}
+    for name in ("original", "target"):
+        is_target = name == "target"
+        end_order = ("end", "start") if is_target and target["invert"] else ("start", "end")
+        nodes = {key: {"node": entity(301 + i) if is_target else road[end]["entity"],
+                       "liveNode": road[end]["entity"], "position": road[end]["position"]}
+                 for i, (key, end) in enumerate(zip(("start", "end"), end_order))}
+        structure[name] = {
+            "road": entity(700) if is_target else road["entity"],
+            "prefab": target_prefab if is_target else road["prefabEntity"],
+            "nativeCurveLengthM": road["nativeCurveLengthM"], **nodes,
+            "electricity": {"hasNativeComponent": True, "voltage": "Low", "capacity": 40, "direction": "Both",
+                            "capacitySource": "Game.Prefabs.ElectricityConnectionData"},
+            "water": {"hasNativeComponent": True, "freshCapacity": 80, "sewageCapacity": 80,
+                      "capacitySource": ("Game.Prefabs.WaterPipeConnectionData" if is_target else "Game.Net.WaterPipeConnection")},
+        }
+    return deepcopy({**preview_body(), "roadUtilityStructure": structure})
 
 
 class LocalTrafficAdmissionTests(unittest.TestCase):
@@ -93,6 +118,90 @@ class LocalTrafficAdmissionTests(unittest.TestCase):
                                         for key in local.NETWORKS},
                          "protected": {"complete": True, "unaffected": True, "source": source,
                                        "objects": [{"entity": entity(50), "prefab": "Fire House"}]}})
+
+    def native_evidence(self) -> dict:
+        evidence = deepcopy(self.evidence)
+        session, target = evidence["session"], evidence["target"]
+        evidence.update(bridge_version=local.NATIVE_UTILITY_BRIDGE_VERSION, game_version=local.NATIVE_UTILITY_GAME_RELEASE)
+        native_identity = {"sessionGuid": session["session_guid"], "loadGeneration": session["load_generation"],
+                           "loadedFrameIndex": session["frame"], "instigatorGuid": INSTIGATOR_GUID,
+                           "editsSinceCheckpoint": evidence["edits_since_checkpoint"]}
+        scene = {"frame": session["frame"], "identity": native_identity, "paused": True, "city_loaded": True, "loading": False}
+        obs = {key: deepcopy(evidence[key]) for key in ("identity", "session", "target", "game_version", "bridge_version",
+                                                       "edits_since_checkpoint", "stop_lines", "junctions")}
+        obs.update(kind="local_traffic_observation", status="OBSERVED", same_frame=True, after=False, issues=[],
+                   scene_before=scene, scene_after=deepcopy(scene),
+                   observed_road={"road": self.old, "prefab": target["from_prefab"], "length_m": target["length_m"]})
+        for i, end in enumerate(("start", "end")):
+            obs["observed_road"][end + "_node"] = evidence["junctions"][1 - i]["node"]
+            x, z = target["native_path"][i]
+            obs["observed_road"][end] = {"x": x, "y": 0, "z": z}
+        obs["road_utility_observation"] = native_readback(obs, connected=True)
+        evidence["observation"] = obs
+        evidence["preview"]["body"] = native_preview_body(obs)
+        return evidence
+
+    def test_native_preview_preparation_keeps_continuity_independent(self):
+        evidence = self.native_evidence()
+        self.assertEqual(local.admit(self.order, self.tia, evidence)["admission"], "ALLOW")
+        evidence.pop("continuity")
+        self.assertIn("native_utility_road", local.validate_for_preview(self.order, self.tia, evidence))
+        with self.assertRaisesRegex(local.Denied, "附属供电"):
+            local.admit(self.order, self.tia, evidence)
+        evidence["observation"]["road_utility_observation"]["networks"]["water"] = {"status": "UNOBSERVABLE", "reason": "missing"}
+        local.validate_for_preview(self.order, self.tia, evidence)
+        with self.assertRaisesRegex(local.Denied, "water .*UNOBSERVABLE"):
+            local.admit(self.order, self.tia, evidence)
+        evidence["observation"]["road_utility_observation"]["networks"]["water"]["status"] = "ADVERSE"
+        with self.assertRaisesRegex(local.Denied, "water .*ADVERSE"):
+            local.validate_for_preview(self.order, self.tia, evidence)
+        with self.assertRaisesRegex(local.Denied, "附属供电"):
+            local.validate_for_preview(self.order, self.tia, {k: v for k, v in self.evidence.items() if k != "continuity"})
+
+    def test_native_observation_requires_exact_binding_and_reciprocal_flow(self):
+        native = ("observation", "road_utility_observation")
+        cases = (
+            (native + ("frameIndex",), lambda value: value + 1, "现场暂停帧"),
+            (native + ("instigatorGuid",), lambda value: "00000000-0000-0000-0000-000000000000", "instigatorGuid"),
+            (native + ("road", "end", "entity"), lambda value: entity(111), "end 节点"),
+            (native + ("road", "nativeCurveLengthM"), lambda value: 100.0000001, "原生 Curve 长"),
+            (native + ("road", "nativeCurveLengthM"), lambda value: None, "Curve 长度缺失"),
+            (native + ("networks", "water", "middle", "incidentEdges"), lambda value: value[1:], "锚点未完整"),
+            (native + ("networks", "electricity", "endHalf", "roadDirection"), lambda value: "Forward", "原生方向"),
+            (("observation", "identity", "revision"), lambda value: value + 1, "本工单身份"),
+        )
+        for path, change, error in cases:
+            with self.subTest(path=path), self.assertRaisesRegex(local.Denied, error):
+                evidence = self.native_evidence()
+                node = evidence
+                for key in path[:-1]:
+                    node = node[key]
+                node[path[-1]] = change(node[path[-1]])
+                local.admit(self.order, self.tia, evidence)
+
+    def test_native_preview_checks_asset_binding_and_no_length_tolerance(self):
+        for path, changed in (
+            (("continuity",), "CONNECTED"),
+            (("observedFrame",), -1),
+            (("invert",), False),
+            (("originalRoad",), entity(801)),
+            (("targetPrefab",), entity(802)),
+            (("target", "road"), self.old),
+            (("target", "start", "liveNode"), entity(803)),
+            (("original", "nativeCurveLengthM"), None),
+            (("target", "nativeCurveLengthM"), 100.0000001),
+            (("target", "nativeCurveLengthM"), 99.99),
+            (("target", "water", "capacitySource"), "Game.Net.WaterPipeConnection"),
+            (("target", "electricity", "direction"), "None"),
+        ):
+            evidence = self.native_evidence()
+            node = evidence["preview"]["body"]["roadUtilityStructure"]
+            for key in path[:-1]:
+                node = node[key]
+            node[path[-1]] = changed
+            with self.subTest(path=path, changed=changed), self.assertRaises(local.Denied) as error:
+                local.admit(self.order, self.tia, evidence)
+            self.assertEqual(error.exception.code, "LOCAL_PREVIEW_UTILITY_UNVERIFIED")
 
     def test_normal_work_order_can_receive_and_revalidate_receipt(self) -> None:
         receipt = local.admit(self.order, self.tia, self.evidence)

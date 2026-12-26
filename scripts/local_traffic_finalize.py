@@ -11,10 +11,17 @@ import bridge_guard
 import local_traffic_admission as admission
 import local_traffic_run as execution
 import plan_executor as pe
+import road_utility_evidence
 import work_order_lock
 
 
 EVIDENCE_KIND = "local_traffic_utility_postcheck"
+# The analyst sees the road independently. Builder-only response fields and manual
+# continuity judgments are validated through the trace and named postcheck instead.
+ANALYST_READBACK_FIELDS = (
+    "identity", "session", "observed_road", "old_entity", "junctions", "protected_readback", "stop_lines",
+    "bridge_version", "game_version", "edits_since_checkpoint",
+)
 READBACK_FIELDS = (
     "observed_road", "old_entity", "junctions", "protected_readback", "stop_lines",
     "bridge_version", "game_version", "continuity", "edits_since_checkpoint", "response_status",
@@ -63,8 +70,9 @@ def _trace(order: dict, accepted: dict, evidence: dict) -> dict:
                            code, f"{label} 须是同次现场的完整暂停回读")
         admission.check_stop_lines(observation.get("stop_lines"))
     before, after = trace["before"], trace["after"]
-    admission._preview(trace.get("preview"), target, session, before["edits_since_checkpoint"])
-    execution._match_evidence(before, target, evidence)
+    admission._preview(trace.get("preview"), target, session, before["edits_since_checkpoint"],
+                       accepted.get("native_utility_road"))
+    execution._match_evidence(before, accepted, evidence, saved=True)
     execution._check_after(before, after, target)
     response = admission._obj(result["response"], code, "正式桥响应")
     response_status = after.get("response_status")
@@ -107,6 +115,50 @@ def _template(scope: dict, pre_evidence: dict) -> dict:
     }}
 
 
+def _utility_input(accepted: dict, result: dict, evidence: dict) -> dict:
+    before_road = result["local_traffic"]["before"]["observed_road"]
+    return {"identity": accepted["identity"],
+            "target": {**accepted["target"], "start": before_road["start"], "end": before_road["end"]},
+            "protected": evidence["protected"]["objects"]}
+
+
+def _prove_bridge(observation: dict, expected_input: dict, result: dict) -> None:
+    code = "UTILITY_POSTCHECK_READBACK_INVALID"
+    admission.check_stop_lines(observation.get("stop_lines"))
+    admission._require(observation.get("kind") == "local_traffic_observation"
+                       and observation.get("status") == "OBSERVED" and observation.get("same_frame") is True
+                       and observation.get("after") is True and observation.get("issues") == [],
+                       code, "须提交换型后同一暂停帧的完整道路三网观测")
+    after = result["local_traffic"]["after"]
+    changed = [key for key in ANALYST_READBACK_FIELDS
+               if admission._digest(observation.get(key)) != admission._digest(after[key])]
+    if admission._digest(observation.get("target")) != admission._digest(expected_input["target"]):
+        changed.append("target")
+    native_session = admission._obj(observation.get("scene_before"), code, "原生读档会话").get("identity")
+    if admission._digest(native_session) != admission._digest(after["scene_before"]["identity"]):
+        changed.append("scene_before.identity")
+    if changed:
+        raise pe.Halt(code, {"fields": changed, "reason": "采集范围与本次实际换型记录不符"})
+    native = admission._obj(observation.get("road_utility_observation"), code, "换型后的原生三网回执")
+    try:
+        road_utility_evidence.validate_readback(native, observation)
+    except ValueError as exc:
+        raise pe.Halt(code, str(exc)) from exc
+    target_prefab = result["local_traffic"]["preview"]["body"]["roadUtilityStructure"]["targetPrefab"]
+    admission._require(native["road"]["prefabEntity"] == target_prefab
+                       and admission._local_length(native["road"]["nativeCurveLengthM"]), code,
+                       "现有路段的原生预制件实体须与本次目标预演一致，原生长度须在批准范围内")
+    findings = {name: {key: native["networks"][name].get(key) for key in ("status", "reason")}
+                for name in admission.NETWORKS if native["networks"][name]["status"] != "CONNECTED"}
+    if findings:
+        raise pe.Halt("UTILITY_POSTCHECK_NETWORK_UNCONFIRMED", findings)
+    try:
+        for name in admission.NETWORKS:
+            admission.validate_connected_utility(native["networks"][name], name)
+    except admission.Denied as exc:
+        raise pe.Halt(code, exc.detail) from exc
+
+
 def _prove(proof: dict, scope: dict, pre_evidence: dict) -> None:
     code = "UTILITY_POSTCHECK_EVIDENCE_INVALID"
     admission._require(proof.get("kind") == EVIDENCE_KIND and type(proof.get("schema_version")) is int
@@ -144,24 +196,41 @@ def _validate(inputs: tuple[dict, ...], *, synthetic_ok: bool) -> tuple[dict, di
     accepted = execution._validate(order, receipt, tia, evidence, synthetic_ok=synthetic_ok, after=True)
     result = _trace(order, accepted, evidence)
     scope = _scope(order, accepted, result)
-    if len(inputs) == 5:
+    if len(inputs) > 4:
         _prove(inputs[4], scope, evidence)
+        if accepted["bridge_version"] == road_utility_evidence.BRIDGE_VERSION:
+            admission._require(len(inputs) == 6, "UTILITY_POSTCHECK_READBACK_REQUIRED",
+                               "须提交采数专员用 --road-utilities --after 保存的原始观测 JSON")
+            _prove_bridge(inputs[5], _utility_input(accepted, result, evidence), result)
+        else:
+            admission._require(len(inputs) == 5, "UTILITY_POSTCHECK_READBACK_INVALID",
+                               "本工单的桥版本不支持原生三网后验回执")
     return accepted, scope
 
 
 def finalize(order_path: str | Path, receipt_path: str | Path, tia_path: str | Path, evidence_path: str | Path,
-             post_evidence_path: str | Path | None, *, transport: Callable[..., Any] | None = None) -> dict:
+             post_evidence_path: str | Path | None, *, utility_observation_path: str | Path | None = None,
+             transport: Callable[..., Any] | None = None) -> dict:
     """未提供后验证据时输出待填模板。提供时持锁只读回核验，再原子封存原工单。"""
     lock_path = bridge_guard.DEFAULT_LOCK_PATH
     paths = tuple(Path(path) for path in (order_path, receipt_path, tia_path, evidence_path))
     if post_evidence_path is not None:
         paths += (Path(post_evidence_path),)
     try:
+        if utility_observation_path is not None:
+            admission._require(post_evidence_path is not None, "UTILITY_POSTCHECK_EVIDENCE_INVALID",
+                               "原生三网回执须随三项独立现场后验证据提交")
+            paths += (Path(utility_observation_path),)
         inputs = _load(paths)
         accepted, scope = _validate(inputs, synthetic_ok=transport is not None)
         order, _, _, evidence = inputs[:4]
         if post_evidence_path is None:
-            return {"ok": True, "code": "UTILITY_POSTCHECK_TEMPLATE", "evidence_template": _template(scope, evidence)}
+            description = {"ok": True, "code": "UTILITY_POSTCHECK_TEMPLATE",
+                           "evidence_template": _template(scope, evidence)}
+            if accepted["bridge_version"] == road_utility_evidence.BRIDGE_VERSION:
+                step, = order["steps"]
+                description["utility_observation_input"] = _utility_input(accepted, step["result"], evidence)
+            return description
         temporary = paths[0].with_suffix(".tmp").resolve()
         source_paths = (*paths, Path(order["plan"]), Path(order["approval"]))
         if temporary in {path.resolve() for path in source_paths}:
@@ -186,12 +255,16 @@ def finalize(order_path: str | Path, receipt_path: str | Path, tia_path: str | P
                        if admission._digest(current[key]) != admission._digest(original["after"][key])]
             if changed:
                 raise pe.Halt("LOCAL_POSTCHECK_SITE_CHANGED", {"fields": changed})
+            if utility_observation_path is not None:
+                execution._check_native_identity(original["after"], current, saved=False)
             execution._state(bridge, order, accepted, edits=current["edits_since_checkpoint"])
             if admission._digest(_load(paths)) != admission._digest(inputs):
                 raise pe.Halt("LOCAL_INPUT_CHANGED", "回读后原工单、回执或证据已变化")
             _validate(inputs, synthetic_ok=transport is not None)
             execution._mode(order, lock_path)
             result["utility_postcheck"] = {"evidence": inputs[4], "after": current, "verified_at": pe.now_iso()}
+            if utility_observation_path is not None:
+                result["utility_postcheck"]["utility_observation"] = inputs[5]
             step["state"] = "ok"
             stop = {"code": "LOCAL_TRAFFIC_DONE", "reason": "同一暂停现场的道路回读、四项停手线与三项市政接续已验收"}
             order["last_stop"] = stop
@@ -215,8 +288,10 @@ def main(argv: list[str] | None = None) -> int:
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--describe", action="store_true", help="离线输出本次动作的三项后验证据模板")
     action.add_argument("--post-evidence", help="具名的三项市政现场证据 JSON")
+    parser.add_argument("--utility-observation", help=".9 采数专员用 --road-utilities --after 保存的原始观测 JSON")
     args = parser.parse_args(argv)
-    result = finalize(args.order, args.admission, args.tia_receipt, args.evidence, args.post_evidence)
+    result = finalize(args.order, args.admission, args.tia_receipt, args.evidence, args.post_evidence,
+                      utility_observation_path=args.utility_observation)
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result["ok"] else 2
 

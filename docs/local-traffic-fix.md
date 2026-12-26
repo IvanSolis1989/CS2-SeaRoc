@@ -19,3 +19,12 @@ python scripts/local_traffic_run.py --order 工单.json --tia-receipt TIA.json -
 正式发送后首次回读若因通信失败或工具忙而中断，用 `--verify-only` 保留后续现场读数并交主控复核，工单维持结果未定。这个状态下保留基准档，禁止重发。两端的过街状态读不到时保留缺证，节点只有两臂不足以证明现场没有过街。
 
 局部回执只适用于签批的工单身份、载入实例、实体版本、道路资产和方向。原有全城审计是普通施工和划区的依据。局部换型之后，先完成交通复测，再按补划工单本身的审批和放量条件检查是否可继续。
+
+## .9 的原生证据流程
+
+1. 采数员用 `python scripts/local_traffic_observe.py --input 采集输入.json --road-utilities` 保存完整现场观察。`road_utility_observation` 来自 `/city/road-utility-evidence`，该端点限采数员的只读访问。观察保留道路实体及版本、两个端点、低压、给水和污水的各自流网、原生未取整长度和暂停身份。把完整观察原件放在证据文件的 `observation` 字段，保持嵌套原生回执和身份不变。
+2. 用 `local_traffic_run.py --preview-only` 取得游戏真正执行验证的预演记录。结构项 `roadUtilityStructure` 需对应原道路和目标资产、实体版本、`invert`、同帧及实际端点，并保留原、目标的原生长度。本步骤只预演，三网保留证据可后补。四项停手线、受限施工锁、身份和批准仍须齐全。
+3. 正式 `admit` 同时核三网在役流图、`gameValidated` 的原始预演以及逐类独立的保留证据。回执中的 `CONNECTED` 只证明本段两半流边；`solverFreshness` 和 `preservation` 不提供求解时效或换后保留结论。仅同宽、同资产连接类别，或预演出现目标临时结构，不足以签发局部准入。正式施工前仍以同锁重跑真预演，核原生长度、实体与四项停手线。
+4. 正式换型后保持暂停。先用 `local_traffic_finalize.py --describe` 取得 `utility_observation_input`，单独保存为换后采集输入。采数员在同一载入实例运行 `local_traffic_observe.py --input 换后采集输入.json --road-utilities --after` 保存现场观察。实际新道路及其有序端点由回读识别。施工员使用 `local_traffic_finalize.py` 的 `--utility-observation 换后观察.json` 与 `--post-evidence 独立后验证据.json` 验收。三网均需同一实际新实体上的原生接续，仍须独立确认各网保留、对照原接点，并实时重核保护对象、道路控制和四项停手线。换型前的回执、换后原生状态未知或告警均不能结案。
+
+`.9` 当前按锁定的 `1.7.0f1` 和右侧通行情形准备，未实机验证。其原生长度不取整，超过 100 米即拒绝；读不到按未核处理。
