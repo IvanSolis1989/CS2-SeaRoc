@@ -133,13 +133,14 @@ _BUILDING_MATERIAL_REPORT = _allow(
 )
 _FRONTAGE = _allow(edge=_ENTITY, start=_ENTITY, end=_ENTITY)
 _FRONTAGE_ATTACHMENT = _allow(
-    "schemaVersion", "status", "topologyComplete", "bidirectionalVerified", "permanentVehiclePathVerified",
+    "schemaVersion", "status", "policy", "facilityRoadAttached", "topologyComplete", "bidirectionalVerified", "permanentVehiclePathVerified",
     "permanentPedestrianPathVerified", "entryAndExitVerified", root=_ENTITY, frontage=_FRONTAGE,
     frontageLot=_allow("halfWidth", "halfDepth"),
     originalConnections=[_allow("curvePosition", node=_ENTITY, edges=[_ENTITY])],
     addedConnections=[_allow("curvePosition", "parameterKind", node=_ENTITY, owner=_ENTITY, prefab=_ENTITY,
                              position=_POSITION, frontagePoint=_POSITION, requiredModes=[None], privateEdges=[_ENTITY])],
     vehicleLanes=[_ENTITY], pedestrianLanes=[_ENTITY],
+    laneDiagnostics=_allow("source", "originalCount", "stagedCount", "appliedCount"),
 )
 _ACCESS_REPLY = _allow(
     "preview", "applied", "ok", "verdict", "operation", "error", "reason", "errorCount", "warningCount", "ignoreErrorsEnabled",
@@ -152,6 +153,9 @@ _ACCESS_REPLY = _allow(
     constructionScope=_allow("schemaVersion", "status", "phase", "sceneSha256", "ownedCleanupVerified", "formalStatus",
                              actualImpact=_allow("complete", "temporaryMarkerCount", "nativeValidationPassed",
                                                  originals=[_allow("role", "effect", "reportedModified", entity=_ENTITY)],
+                                                 removals=[_allow("effect", entity=_ENTITY,
+                                                                  cover=_allow("status", "category", "unknownComponent", entity=_ENTITY,
+                                                                               prefab=_ENTITY, bounds=_allow("minX", "minZ", "maxX", "maxZ")))],
                                                  growableDemolitionCandidates=[_ENTITY],
                                                  existingMarkers=[_allow("mask", "effect", entity=_ENTITY,
                                                                          cover=_allow("status", "category", "unknownComponent",
@@ -159,6 +163,7 @@ _ACCESS_REPLY = _allow(
                                                                                       bounds=_allow("minX", "minZ", "maxX", "maxZ")))]),
                              lotRect=[None], coverRect=[None],
                              frontage=_FRONTAGE, access=_FRONTAGE_ATTACHMENT, accessReadback=_FRONTAGE_ATTACHMENT,
+                             roadTopology=_allow("complete", roads=[_allow(edge=_ENTITY, prefab=_ENTITY, start=_ENTITY, end=_ENTITY)]),
                              formalBlockers=[_allow("role", "reason", "field", entity=_ENTITY)]),
     buildingPreviewScope=_allow("schemaVersion", "status", "safeCleanup", "formalCreationEligible", "formalRefusal", "total",
                                "originalCount", "truncated", root=_ENTITY, samples=[_BUILDING_MATERIAL_SAMPLE],

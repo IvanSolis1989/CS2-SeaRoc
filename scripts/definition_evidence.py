@@ -23,6 +23,7 @@ BUILDING_PREVIEW_CAPABILITY = "scopedBuildingPreviewMaterial"
 BUILDING_REGENERATION_CAPABILITY = "scopedBuildingRegenerationEvidence"
 CONSTRUCTION_SCOPE_CAPABILITY = "nativeConstructionScope"
 CONSTRUCTION_ATTACHMENT_CAPABILITY = "nativeConstructionFrontageAttachment"
+CONSTRUCTION_FOUR_CHECKS_CAPABILITY = "nativeConstructionFourChecks"
 UI_HANDOFF_CAPABILITIES = (CAPABILITY, STABLE_CAPABILITY, UI_HANDOFF_CAPABILITY)
 NATIVE_WINDOW_CAPABILITIES = (*UI_HANDOFF_CAPABILITIES, NATIVE_WINDOW_CAPABILITY)
 BUILDING_PREVIEW_CAPABILITIES = (*NATIVE_WINDOW_CAPABILITIES, BUILDING_PREVIEW_CAPABILITY)
@@ -66,7 +67,8 @@ def supports_definitions(handshake: Any) -> bool:
     required = _REQUIRED_CAPABILITIES.get(version) if isinstance(version, str) else None
     return (ping.get("ok") is True and isinstance(capabilities, list) and required is not None
             and all(capability in capabilities for capability in required)
-            and (version == CONSTRUCTION_SCOPE_BRIDGE_VERSION or CONSTRUCTION_ATTACHMENT_CAPABILITY not in capabilities)
+            and (version == CONSTRUCTION_SCOPE_BRIDGE_VERSION or not any(capability in capabilities for capability in
+                (CONSTRUCTION_ATTACHMENT_CAPABILITY, CONSTRUCTION_FOUR_CHECKS_CAPABILITY)))
             and not any(capability in capabilities for capability in CAPABILITIES[2:] if capability not in required))
 
 
@@ -96,6 +98,10 @@ def supports_construction_scope(handshake: Any) -> bool:
 
 def supports_construction_attachment(handshake: Any) -> bool:
     return supports_construction_scope(handshake) and CONSTRUCTION_ATTACHMENT_CAPABILITY in handshake["capabilities"]
+
+
+def supports_construction_four_checks(handshake: Any) -> bool:
+    return supports_construction_attachment(handshake) and CONSTRUCTION_FOUR_CHECKS_CAPABILITY in handshake["capabilities"]
 
 
 def window_proof(value: Any, *, phase: str | None = None) -> dict[str, Any] | None:

@@ -15,6 +15,7 @@ from urllib.parse import parse_qsl, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bridge_guard  # noqa: E402
+import definition_evidence  # noqa: E402
 import record_metrics  # noqa: E402
 import rollback_slots as rs  # noqa: E402
 import sim_hold  # noqa: E402
@@ -165,6 +166,48 @@ class FakeGame:
             raise AssertionError(q)
         self.stop_frame, self.paused = 0, True
         return {"cancelled": True, "paused": True}
+
+
+class FakeConstructionRecovery(FakeGame):
+    """Expose the native checkpoint witness through the same GET routes as the bridge."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.recovery = None
+        self.definition_fences = ["BridgeToolSystem"]
+        self.definition_scopes = []
+        self.definition_conflict = False
+        self.capabilities = [
+            *definition_evidence.CONSTRUCTION_SCOPE_CAPABILITIES,
+            definition_evidence.CONSTRUCTION_ATTACHMENT_CAPABILITY,
+            definition_evidence.CONSTRUCTION_FOUR_CHECKS_CAPABILITY,
+        ]
+        self.effective_speed = 0
+        self.selected_speed = None
+        self.change_after_status = lambda: None
+
+    def get(self, path: str):
+        if path == "/build/tools/status":
+            status = {"definitionCleanupRecovery": {"constructionCheckpoint": copy.deepcopy(self.recovery)},
+                      "nativeDefinitionFences": self.definition_fences,
+                      "nativeDefinitionScopes": self.definition_scopes,
+                      "nativeDefinitionScopeConflict": self.definition_conflict}
+            self.change_after_status()
+            return status
+        result = super().get(path)
+        if path == "/ping":
+            return {**result, "version": definition_evidence.CONSTRUCTION_SCOPE_BRIDGE_VERSION,
+                    "capabilities": self.capabilities}
+        if path == "/state" and self.loaded and result["simulation"] is not None:
+            result["simulation"].update(effectiveSpeed=self.effective_speed, autoPauseTargetFrame=self.stop_frame)
+            if self.selected_speed is not None:
+                result["simulation"]["selectedSpeed"] = self.selected_speed
+        return result
+
+    def run(self, q: dict):
+        if self.recovery is not None:
+            return 409, {"error": "construction recovery fence prevents simulation commands"}
+        return super().run(q)
 
 
 class RollbackCase(unittest.TestCase):
@@ -889,6 +932,96 @@ class RestoreTests(RollbackCase):
         self.assertEqual(len(record("b", 8, 1000, "同一帧被撤销")["interventions"]), 2)
         self.job("restore", S1, revision=8, execute=True)
         self.assertEqual([e["name"] for e in record("c", 9, 1000)["interventions"]], ["存档前"])
+
+
+class ConstructionCheckpointRestoreTests(RollbackCase):
+    def recovery_fixture(self) -> FakeConstructionRecovery:
+        game = self.game = FakeConstructionRecovery()
+        self.built()
+        stored = game.files[S1]
+        guid = "244206c9e6ed4c24951bd99a29d4ed08"
+        stored.update(guid=guid, nativeCheckpointGuid=guid)
+        game.last_save.update(nativeCheckpointGuid=guid, frameIndex=stored["world"]["frame"], sessionGuid=game.city)
+        game.recovery = {"guid": guid, "frameIndex": stored["world"]["frame"], "sessionGuid": game.city,
+                         "loadGeneration": game.generation, "loadAllowed": True}
+        game.posts.clear()
+        return game
+
+    def execute(self) -> dict:
+        return self.job("restore", S1, revision=8, execute=True, skip_hold=True, **MAYOR)
+
+    def test_verified_recovery_posts_only_the_original_checkpoint_load(self):
+        game = self.recovery_fixture()
+        result = self.execute()
+        self.assertEqual((result["code"], result["new_revision"], result["undo"]), ("RESTORED", 9, None), result)
+        self.assertEqual(game.posts, [("/game/load", {
+            "slot": S1, "expectSavedAt": game.files[S1]["lastModified"],
+            "expectSession": game.files[S1]["sessionGuid"], "expectFrame": "9000", "expectEdits": "3",
+        })])
+        self.assertIsNone(self.ledger()["pending"])
+
+    def test_recovery_does_not_substitute_for_skip_hold_approval_or_preflight(self):
+        game = self.recovery_fixture()
+        self.refused("APPROVAL_REQUIRED", 2, self.job("restore", S1, revision=8, execute=True, skip_hold=True))
+        self.assertEqual(self.job("restore", S1, revision=8, skip_hold=True, **MAYOR)["code"], "PREVIEW")
+        self.assertEqual(game.posts, [])
+
+    def test_legacy_bridge_uses_the_normal_cancel_path(self):
+        self.built()
+        self.game.posts.clear()
+        done = self.execute()
+        self.assertEqual(done["code"], "RESTORED", done)
+        self.assertEqual([path for path, _ in self.game.posts], ["/sim/run", "/game/load"])
+
+    def test_scope_without_the_four_checks_cannot_enter_the_direct_load_path(self):
+        game = self.recovery_fixture()
+        game.capabilities.remove(definition_evidence.CONSTRUCTION_FOUR_CHECKS_CAPABILITY)
+        self.refused("BRIDGE_REFUSED", 2, self.execute())
+        self.assertEqual(game.posts, [("/sim/run", {"cancel": "true"})])
+        self.assertIsNone(self.ledger()["pending"])
+
+    def test_wrong_checkpoint_or_foreign_pending_work_sends_no_post(self):
+        scenarios = {
+            "slot metadata": lambda g: g.files[S1].update(nativeCheckpointGuid="different-guid"),
+            "last completed save": lambda g: g.last_save.update(name=S2),
+            "saved frame": lambda g: g.recovery.update(frameIndex=123),
+            "loaded generation": lambda g: g.recovery.update(loadGeneration=123),
+            "native refusal": lambda g: g.recovery.update(loadAllowed=False),
+            "foreign fence": lambda g: g.definition_fences.append("BridgeRoadToolSystem"),
+            "foreign scope": lambda g: g.definition_scopes.append("BridgeRoadToolSystem"),
+        }
+        for name, change in scenarios.items():
+            with self.subTest(name=name):
+                self.setUp()
+                game = self.recovery_fixture()
+                change(game)
+                self.refused("CONSTRUCTION_CHECKPOINT_UNVERIFIED", 2, self.execute())
+                self.assertEqual(game.posts, [])
+                self.assertIsNone(self.ledger()["pending"])
+
+    def test_rechecks_actual_resting_state_after_the_tool_witness(self):
+        scenarios = {
+            "pending timed run": lambda g: setattr(g, "stop_frame", 9001),
+            "effective speed": lambda g: setattr(g, "effective_speed", 1),
+            "selected speed": lambda g: setattr(g, "selected_speed", 1),
+            "non-numeric speed": lambda g: setattr(g, "effective_speed", False),
+            "frame moved": lambda g: g.world.update(frame=9001),
+            "edits changed": lambda g: setattr(g, "edits", 4),
+        }
+        for name, change in scenarios.items():
+            with self.subTest(name=name):
+                self.setUp()
+                game = self.recovery_fixture()
+                game.change_after_status = lambda: change(game)
+                self.refused("CONSTRUCTION_CHECKPOINT_UNVERIFIED", 2, self.execute())
+                self.assertEqual(game.posts, [])
+                self.assertIsNone(self.ledger()["pending"])
+
+    def test_recovery_with_a_hold_does_not_silently_skip_the_hold_or_cancel(self):
+        game = self.recovery_fixture()
+        self.refused("BRIDGE_REFUSED", 2, self.job("restore", S1, revision=8, execute=True, **MAYOR))
+        self.assertEqual(game.posts, [("/sim/run", {"cancel": "true"})])
+        self.assertNotIn(HOLD, self.ledger()["slots"])
 
 
 class InterruptionTests(RollbackCase):

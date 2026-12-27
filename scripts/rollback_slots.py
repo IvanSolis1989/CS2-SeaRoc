@@ -15,7 +15,7 @@
 旧桥（/state 没有 session）只能存、不能恢复：save 返回 SAVED_UNREGISTERED，不登记；超时返回 3，但没有可接续的记录。
 
 save 要求游戏已暂停；加 --brief 则自己停下，存完、登记完再恢复成原样，结果未定时保持暂停。
-restore --execute 读档前先取消没到期的定时运行，否则桥见到停止帧就拒绝读档。
+restore --execute 通常在读档前取消定时运行。原生已核仅可恢复的本单基准档且定时为零时，凭已批准的 --skip-hold 直接执行原有读档。
 
 用法
   rollback_slots.py save    --lock-token T [--brief] [--approved-by 市长 --evidence 依据]
@@ -51,6 +51,7 @@ from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bridge_guard  # noqa: E402
+import definition_evidence  # noqa: E402
 import rollback_steps  # noqa: E402
 import sim_hold  # noqa: E402
 import work_order_lock  # noqa: E402
@@ -647,6 +648,49 @@ class Rollback:
 
     # -------------------------------------------------------------- 读档
 
+    def _construction_recovery_can_skip_cancel(self, slot: str, record: dict[str, Any],
+                                               entry: dict[str, Any], state: dict[str, Any]) -> bool:
+        if not definition_evidence.supports_construction_four_checks(self._read("/ping")):
+            return False
+        tools = self._read("/build/tools/status")
+        recovery = tools.get("definitionCleanupRecovery")
+        checkpoint = recovery.get("constructionCheckpoint") if isinstance(recovery, dict) else None
+        if checkpoint is None:
+            return False
+        if (not isinstance(checkpoint, dict) or checkpoint.get("loadAllowed") is not True
+                or tools.get("nativeDefinitionScopes") != []
+                or tools.get("nativeDefinitionFences") != ["BridgeToolSystem"]
+                or tools.get("nativeDefinitionScopeConflict") is not False):
+            raise Stop("CONSTRUCTION_CHECKPOINT_UNVERIFIED", "原生尚未确认只剩本单可恢复围栏")
+
+        session = state["session"]
+        completed = session.get("lastSave")
+        guid = checkpoint.get("guid")
+        if (not isinstance(completed, dict) or completed.get("status") != "completed" or completed.get("name") != slot
+                or type(checkpoint.get("frameIndex")) is not int or type(completed.get("frameIndex")) is not int
+                or checkpoint["frameIndex"] != record["frame"] or completed["frameIndex"] != record["frame"]
+                or type(checkpoint.get("loadGeneration")) is not int or checkpoint["loadGeneration"] != session["loadGeneration"]
+                or checkpoint.get("sessionGuid") != record["session_guid"] or completed.get("sessionGuid") != record["session_guid"]
+                or session.get("sessionGuid") != record["session_guid"]
+                or not isinstance(guid, str) or not guid.strip() or guid != guid.strip()
+                or any(not isinstance(value, str) or value.casefold() != guid.casefold()
+                       for value in (completed.get("nativeCheckpointGuid"), entry.get("nativeCheckpointGuid")))):
+            raise Stop("CONSTRUCTION_CHECKPOINT_UNVERIFIED", "目标槽与本单已完成的原生检查点不一致")
+
+        current = self._state()
+        simulation, identity = current.get("simulation") or {}, current["session"]
+        if (current.get("cityLoaded") is not True or simulation.get("paused") is not True
+                or any(type(simulation.get(key)) not in (int, float) or simulation[key] != 0
+                       for key in ("selectedSpeed", "effectiveSpeed"))
+                or type(simulation.get("autoPauseTargetFrame")) is not int or simulation["autoPauseTargetFrame"] != 0
+                or type(simulation.get("frameIndex")) is not int or type(state["simulation"].get("frameIndex")) is not int
+                or simulation["frameIndex"] != state["simulation"]["frameIndex"]
+                or type(identity.get("editsSinceCheckpoint")) is not int
+                or any(identity.get(key) != session.get(key)
+                       for key in ("sessionGuid", "loadGeneration", "editsSinceCheckpoint", "lastSave"))):
+            raise Stop("CONSTRUCTION_CHECKPOINT_UNVERIFIED", "读档前暂停、定时或同载入身份已变")
+        return True
+
     def _restore(self, slot: str, execute: bool, approval: dict[str, str] | None, skip_hold: bool) -> dict[str, Any]:
         lock = self._writer()
         record = self._slot(slot)
@@ -699,7 +743,10 @@ class Rollback:
                     "unsaved_edits": edits, "discard_work_of": later, "population": record["population"], "hold": hold,
                     "needs_approval": needs, "note": UNSEEN if loaded else None}
         self._need(needs, approval)
-        if loaded:
+        checkpoint_recovery = (loaded and skip_hold and approval is not None and slot in SLOTS
+                               and record["wo_id"] == lock["wo_id"]
+                               and self._construction_recovery_can_skip_cancel(slot, record, entry, state))
+        if loaded and not checkpoint_recovery:
             # 施工放开游戏时留下的停止帧没到期，桥就不肯读档。取消只清停止帧并停住游戏：
             # 帧号不变，/sim/ 请求也不计入 editsSinceCheckpoint，下面的核对照旧。
             self._post("/sim/run", cancel="true")

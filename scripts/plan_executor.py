@@ -4847,19 +4847,20 @@ class _Run:
                 return False
             if definition_route:
                 self.verify_placement_definition(status, body)
-            if ordinary_place:
+            construction = (self.placement_definition or {}).get("construction_scope")
+            four_check_facility = construction is not None and "roadTopology" in construction and step["expect"]["kind"] == "building"
+            if ordinary_place or four_check_facility:
                 import order_scope
 
                 # A separately approved demolition keeps its established path.
-                construction = (self.placement_definition or {}).get("construction_scope")
                 existing_effects = order_scope.placement_has_existing_effects(body, construction=construction)
-                protected_scope = existing_effects and not _demolition_approved(step, body)
+                protected_scope = existing_effects and (four_check_facility or not _demolition_approved(step, body))
                 if protected_scope:
                     if body.get("verdict") == "blocked":
                         raise Halt("PREVIEW_BLOCKED", {"path": path, "http_status": status,
                                    "message": "原生设施预演未证实可放置，不能先单独清除影响对象",
                                    "preview": order_scope._bounded_diagnostic(body)})
-                    if not isinstance(body.get("buildingPreviewImpact"), dict):
+                    if not four_check_facility and not isinstance(body.get("buildingPreviewImpact"), dict):
                         raise Halt("ORDER_SCOPE_NATIVE_IMPACT", {"path": path, "http_status": status,
                                    "message": "无单独拆改批准，且桥未返回逐个已有实体的原生保护证据，不能发送拆除许可",
                                    "preview": order_scope._bounded_diagnostic(body)})
@@ -4990,13 +4991,16 @@ class _Run:
                                          "route": route, "request_body": copy.deepcopy(request_body),
                                          "binding": order_scope._park_binding(self.order, step), "params": dict(params)}
             if order_scope.definition_evidence.supports_construction_scope(self.placement_bridge) and route in order_scope._SCOPED_BUILDING_OPERATIONS:
+                if not order_scope.definition_evidence.supports_construction_four_checks(self.placement_bridge):
+                    raise Halt("ORDER_SCOPE_APPLY_UNAVAILABLE", "当前桥缺市长批准的原生四项施工检查能力")
                 self.placement_definition["construction_cover_context"] = lambda: order_scope.construction_cover_context(
                     self.plan, self.order, step, lambda: _layout(self.plan))
             if order_scope.definition_evidence.supports_construction_attachment(self.placement_bridge) and route in order_scope._SCOPED_BUILDING_OPERATIONS:
                 try:
                     access = order_scope.construction_access_authority(self.plan, self.order, step, params, scene,
                         lambda: _layout(self.plan), self.bridge.read, local_scope=self.park_scope,
-                        snapshot=lambda: self.construction_frontage_snapshot)
+                        snapshot=lambda: self.construction_frontage_snapshot,
+                        four_checks=order_scope.definition_evidence.supports_construction_four_checks(self.placement_bridge))
                     if access is not None:
                         self.placement_definition["construction_access_authority"] = access
                 except order_scope.ScopeRejected as exc:
@@ -5025,7 +5029,9 @@ class _Run:
     def preview_scoped_park(self, step: dict[str, Any], path: str, params: dict[str, Any], *, received: tuple[int, Any] | None = None) -> bool:
         import order_scope
 
-        if path != "/build/preview/place":
+        scope = ((getattr(self, "placement_definition", None) or {}).get("construction_scope") or {})
+        authorized_alias = received is not None and "roadTopology" in scope and step["route"] in order_scope._SCOPED_BUILDING_OPERATIONS
+        if path != "/build/preview/place" and (not authorized_alias or path != _preview_path(step)):
             raise Halt("ORDER_SCOPE_PREVIEW", "公园局部核验只支持原生放置预演")
         if received is None and self.parking_step and "audit_frame" in self.park_scope["report"]:
             try:
@@ -5259,8 +5265,14 @@ class _Run:
             if changes.get("effective") is False:
                 raise _not_effective(step, "没有施工", {"notInPrefabMask": changes.get("notInPrefabMask")})
         if verdict in ("pass", "needs_approval"):
-            records = (self.inspect_demolition(info, [step]) if diagnostic is None else
-                       self.inspect_demolition(info, [step], classified=diagnostic["classified_objects"]))
+            if construction is not None and "roadTopology" in construction:
+                import order_scope
+
+                records = order_scope.inspect_construction_demolition(self, step, construction,
+                    [] if diagnostic is None else diagnostic["classified_objects"])
+            else:
+                records = (self.inspect_demolition(info, [step]) if diagnostic is None else
+                           self.inspect_demolition(info, [step], classified=diagnostic["classified_objects"]))
         else:
             records = []
         authorized_growables = False
@@ -5279,21 +5291,25 @@ class _Run:
             except order_scope.ScopeRejected as exc:
                 raise Halt(exc.code, exc.reason) from exc
             self.park_scope["report"]["growable_removals"] = len(records)
-        approved = verdict == "needs_approval" and (
-            taken > 0 or self.auto_demolition(info, records) or _demolition_approved(step, info))
+        four_checks = construction is not None and "roadTopology" in construction
+        approved = verdict == "needs_approval" and (authorized_growables or not four_checks and (
+            taken > 0 or self.auto_demolition(info, records) or _demolition_approved(step, info)))
         if approved and self.summary.get("build_allowed") is not True and not authorized_growables and not _is_traffic_fix(
                 self.summary, step, self.gap_approval):
             raise Halt("GAP_FILL_ONLY", "体检有严重问题，补缺口不含拆改；体检恢复后再按批准的清单拆除")
-        if verdict == "pass" or approved:
+        construction_allowed = (four_checks and verdict == "needs_approval"
+                                and not records and construction.get("formalStatus") == "ELIGIBLE")
+        if verdict == "pass" or approved or construction_allowed:
             self.check_snap(step, info.get("input"))
             self.check_transit(step, info)
-            self.check_warnings(info, [step], path, reconciled=bool(diagnostic and diagnostic.get("native_impact_reconciled")))
+            if construction is None or "roadTopology" not in construction:
+                self.check_warnings(info, [step], path, reconciled=bool(diagnostic and diagnostic.get("native_impact_reconciled")))
             self.pending = records
             if taken:  # 不带 allowDemolish：桥只在真要拆东西时才要它，不带才能拦住预演以后新冒出来的拆除
                 step["result"]["zoned_over"] = self.zone_over(step, taken)
                 return False
-            return approved
-        if verdict == "blocked" and (blocking := self.clearable(info, [step])):
+            return approved or authorized_growables
+        if verdict == "blocked" and (construction is None or "roadTopology" not in construction) and (blocking := self.clearable(info, [step])):
             self.check_snap(step, info.get("input"))  # 反正建不成的，先停下，不白拆
             self.check_warnings(info, [step], path)
             self.tear_down(blocking, [step])
@@ -5530,11 +5546,12 @@ class _Run:
                     self.order.pop(key, None)
             del self.demolished[previous_demolished:]
 
+        planned_removals = ("planned_construction_removals" if definition is not None and
+                            "roadTopology" in (definition.get("construction_scope") or {}) else "planned_growable_removals")
         if park_apply is not None:
-            # Keep the pre-Apply network baseline and prospective list, but no
-            # scoped grown building enters the actual-removals ledger yet.
+            # Keep prospective removals distinct until the actual versions have been read back.
             self.note_before()
-            result["planned_growable_removals"] = copy.deepcopy(self.pending)
+            result[planned_removals] = copy.deepcopy(self.pending)
         else:
             self.note_demolished()
         if step["expect"]["kind"] in city_plan.ROADWORK_KINDS:
@@ -5662,7 +5679,7 @@ class _Run:
             try:
                 if not confirmed or not self.tools_idle():
                     raise Halt("ORDER_SCOPE_APPLY_EVIDENCE", "正式放置未获原生确认或工具未 Idle，不能记实拆")
-                result["scoped_demolition_readback"] = order_scope.scoped_demolition_readback(body, result["planned_growable_removals"])
+                result["scoped_demolition_readback"] = order_scope.scoped_demolition_readback(body, result[planned_removals])
                 self.note_demolished()
             except (Halt, order_scope.ScopeRejected) as exc:
                 step["state"] = "unknown"
@@ -6009,7 +6026,8 @@ class _Run:
                 import order_scope
 
                 try:
-                    step["result"]["parking_readback"] = order_scope.retest_parking(self.park_scope, step, self.bridge.read)
+                    step["result"]["parking_readback"] = order_scope.retest_parking(self.park_scope, step, self.bridge.read,
+                        **({"services": placement_readback["frontage_utilities"]} if "frontage_utilities" in placement_readback else {}))
                 except order_scope.ScopeRejected as exc:
                     step["state"] = "unknown"
                     self.save()
@@ -7133,6 +7151,21 @@ def verify_park_water(order: dict[str, Any], op_id: str, role: str, snapshot: st
         raise Halt(exc.code, exc.reason) from exc
 
 
+def verify_facility_services(order: dict[str, Any], op_id: str, role: str, transport: Callable[..., Any] | None = None) -> dict:
+    import order_scope
+
+    if role != "snapshot-analyst":
+        raise Halt("ORDER_SCOPE_ROLE", "正式设施后续三网由采数席只读取证")
+    step = next((s for s in order["steps"] if s["op_id"] == op_id and s.get("expect", {}).get("kind") == "building"), None)
+    if step is None:
+        raise Halt("ORDER_SCOPE_WORK", "没有符合核销范围的原工单设施步骤")
+    try:
+        evidence = order_scope.readback_construction_facility_services(step, _Bridge(role, None, transport).read)
+    except order_scope.ScopeRejected as exc:
+        raise Halt(exc.code, exc.reason) from exc
+    return {"ok": True, "kind": "construction_facility_services", "binding": order_scope._park_binding(order, step), "evidence": evidence}
+
+
 def parking_short_window_template(order: dict[str, Any], op_id: str, *, approved_by: str | None = None,
                                   evidence: str | None = None) -> dict[str, Any]:
     import order_scope
@@ -7504,6 +7537,7 @@ def main(argv: list[str] | None = None) -> int:
     facility_evidence = v.add_mutually_exclusive_group()
     facility_evidence.add_argument("--park-water", metavar="步骤编号", help="采数席只读核对同暂停帧的沿路公园供水证据")
     facility_evidence.add_argument("--parking-utilities", metavar="步骤编号", help="采数席只读核对同暂停帧的停车场正面水电污接续")
+    facility_evidence.add_argument("--facility-services", metavar="步骤编号", help="采数席只读核销已发送设施的物理水电污接续")
     v.add_argument("--parking-short-window", action="store_true", help="与 --parking-utilities 同用，核对获分窗授权的停车场")
     s = sub.add_parser("status", help="查看进度，不访问游戏")
     s.add_argument("--parking-short-window-template", metavar="步骤编号", help="只读打印分窗授权模板，不能代签或写入")
@@ -7546,7 +7580,11 @@ def main(argv: list[str] | None = None) -> int:
                              stop_on_faults=args.stop_on_faults, handoff_on_faults=not (args.stop_on_faults or args.keep_observing_faults),
                              preserve_pause=True)
         elif args.command == "verify":
-            if args.park_water or args.parking_utilities or args.parking_short_window:
+            if args.facility_services:
+                if args.lock_token or args.snapshot or args.parking_short_window:
+                    raise Halt("ORDER_SCOPE_ROLE", "后续三网核销只读本工单和真实场景，不带施工状态参数")
+                result = verify_facility_services(load_json(args.wo), args.facility_services, args.role)
+            elif args.park_water or args.parking_utilities or args.parking_short_window:
                 result = verify_park_water(load_json(args.wo), args.park_water or args.parking_utilities, args.role,
                                            args.snapshot, args.lock_token, parking=bool(args.parking_utilities),
                                            parking_short_window=args.parking_short_window)

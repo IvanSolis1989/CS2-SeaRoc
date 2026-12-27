@@ -446,7 +446,8 @@ def validate(path: Path, bindings: dict, snapshot: dict, step: dict, *, plan: di
 
 
 def _live_graph(read: Callable, snapshot: dict, route: list[int], *,
-                unrelated_new_road: Callable[[dict, dict], bool] | None = None) -> dict:
+                unrelated_new_road: Callable[[dict, dict], bool] | None = None,
+                facility_topology: bool = False) -> dict:
     original = snapshot["road_graph"]
     old_nodes, old_edges = jr._index_graph(original)
     before = {ref: road for index in route for ref, road in old_edges[index].items()}
@@ -458,15 +459,29 @@ def _live_graph(read: Callable, snapshot: dict, route: list[int], *,
              "局部实际路线超出已核单次原生路网读回半径")
     area = {"x": center[0], "z": center[1], "radius": radius}
     page = read(sc.ROAD_GRAPH_PATH, **area, limit=sc.ROAD_GRAPH_LIMIT, curves=True)
-    roads, curves = page["roads"], page["curves"]
+    roads, curves = page["roads"], page.get("curves")
+    has_curves = isinstance(curves, list) and len(curves) == len(roads)
     _require(sc.sweep_area_matches(page.get("area"), area) and _same(page.get("roadsMatched"), len(roads))
-             and isinstance(curves, list) and len(curves) == len(roads) and page.get("unknownPrefabCount", 0) == 0,
+             and (facility_topology or has_curves) and page.get("unknownPrefabCount", 0) == 0,
              "PILOT_LIVE_ROADS_UNVERIFIED", "现场路网读回的范围、资产或分页不完整")
-    parts = [{**road, "controls": controls} for road, controls in zip(roads, curves)]
+    parts = [{**road, "controls": controls} for road, controls in zip(roads, curves)] if has_curves else roads
     graph = {"roads": parts, "junctions": page["junctions"]}
     by_ref = jr._native_rows(parts, "road", "现场局部路网")
     node_refs = jr._native_rows(graph["junctions"], "node", "现场局部路网节点")
     nodes, edges = jr._index_graph(graph)
+    if facility_topology:
+        # Only public roads and existing junction connections are construction invariants.
+        def road_ends(row, junctions):
+            return row["prefab"], *(sc.voltage_edge_key(junctions[row[key]]["node"]) for key in ("startNode", "endNode"))
+
+        for index in route:
+            _require(index in nodes and nodes[index]["node"] == old_nodes[index]["node"],
+                     "PILOT_LIVE_ROADS_CHANGED", f"既有路口 {index} 未回读到同一版本")
+            previous = {ref: road for ref, road in old_edges[index].items() if road.get("partOfBuilding") is not True}
+            current = {ref: road for ref, road in edges.get(index, {}).items() if road.get("partOfBuilding") is not True}
+            _require(current.keys() == previous.keys() and all(road_ends(road, nodes) == road_ends(previous[ref], old_nodes)
+                     for ref, road in current.items()), "PILOT_LIVE_ROADS_CHANGED", f"路口 {index} 的既有道路、路型、端点或接续已变")
+        return graph
     _require(len(node_refs) == len(nodes) and before.keys() <= by_ref.keys()
              and all(index in nodes for index in route)
              and jr._strict_network(old_nodes, old_edges, route) == jr._strict_network(nodes, edges, route),
@@ -494,12 +509,12 @@ def revalidate_live(read: Callable[..., dict], proof: dict, snapshot: dict, *,
                     collect_continuity: tuple[pc.Ref, ...] = (), current_scene: dict | None = None,
                     check_graph: Callable[[dict], None] | None = None,
                     unrelated_new_road: Callable[[dict, dict], bool] | None = None,
-                    parking_vehicles: Callable[..., dict] | None = None) -> dict | None:
+                    parking_vehicles: Callable[..., dict] | None = None, facility_topology: bool = False) -> dict | None:
     """Re-read only the approved local road, queue and traffic evidence under the caller's lock."""
     try:
         route = proof["route_nodes"]
-        graph = (_live_graph(read, snapshot, route, unrelated_new_road=unrelated_new_road)
-                 if unrelated_new_road is not None else _live_graph(read, snapshot, route))
+        graph = _live_graph(read, snapshot, route, **({"unrelated_new_road": unrelated_new_road} if unrelated_new_road is not None else {}),
+                            **({"facility_topology": True} if facility_topology else {}))
         if check_graph is not None:
             check_graph(graph)
         scene = local._scene(snapshot["state"]) if current_scene is None else current_scene
@@ -527,6 +542,8 @@ def revalidate_live(read: Callable[..., dict], proof: dict, snapshot: dict, *,
         _require(current_scene is None or rounded, "PILOT_TRAFFIC_UNVERIFIED", "施工帧排队读数与原快照的游戏或桥版本不一致")
         _traffic({**snapshot, sc.CITY_FACTS_BLOCK: live_facts}, review, nodes, edges, route, rounded_lengths=rounded,
                  scene=current_scene, parking_incident=parking_vehicles is not None)
+        if facility_topology:
+            return None  # Approved facilities use actual current traffic and old road topology, not a lane continuity lock.
         continuity = {}
         native_seal = None
         if pc.FIELD in proof or collect_continuity:

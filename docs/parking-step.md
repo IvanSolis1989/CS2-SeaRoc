@@ -22,7 +22,7 @@ python scripts/plan_executor.py verify --wo W --role snapshot-analyst --parking-
 python scripts/plan_executor.py run --wo W --lock-token T --baseline S --parking-step ID --parking-utilities-evidence utilities.json
 ```
 
-本次只允许该步。核对门前地面道路、低压、给水、污水的原生接续，检查相关交通和真实预演影响。预演有警告、拆改、未知影响或未证清场时不发。管网接续本身不能证明新楼已经取得服务。
+本次只允许该步。核对门前地面道路、低压、给水、污水的原生接续，检查相关交通和真实预演影响。按[设施施工的四项检查](construction-handoff.md)区分允许的出入口和未经批准的道路改接，逐项核对拆盖影响。管网接续本身不能证明新楼已经取得服务。
 
 ## 已获单独授权的停车场分窗
 

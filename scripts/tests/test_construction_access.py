@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import city_plan
 import order_scope as scope
 import plan_executor as pe
+from test_building_regeneration import BEFORE, CLOCK, formal_readback, local_proof
 from test_construction_scope import construction_preview
 
 
@@ -41,6 +42,52 @@ def frontend_packet(frontage, root, port, point, *, mode, applied=False):
 
 def attachment_handshake(ping):
     return {**ping, "capabilities": [*ping["capabilities"], scope.definition_evidence.CONSTRUCTION_ATTACHMENT_CAPABILITY]}
+
+
+def topology_receipt(attachment=True):
+    ping, baseline, body = construction_preview()
+    ping = attachment_handshake(ping)
+    ping["capabilities"].append(scope.definition_evidence.CONSTRUCTION_FOUR_CHECKS_CAPABILITY)
+    frontage = dict(zip(("edge", "start", "end"), (ref(*value) for value in FRONTAGE)))
+    road = {**frontage, "prefab": ref(140)}
+    report = body["constructionScope"]
+    report.update(frontage=frontage, root=ref(301), roadTopology={"complete": True, "roads": [road]})
+    report["actualImpact"].update(originals=[{"entity": frontage["edge"], "role": "edge", "effect": "UNCHANGED"}], removals=[])
+    del report["actualImpact"]["temporaryMarkerCount"]
+    if attachment:
+        report["access"] = {"schemaVersion": 2, "policy": "APPROVED_FACILITY_FRONTAGE_TOPOLOGY",
+                            "status": "APPROVED_FRONTAGE_ATTACHMENT", "root": report["root"], "frontage": frontage,
+                            "topologyComplete": True, "bidirectionalVerified": True, "facilityRoadAttached": False,
+                            "originalConnections": [{"node": ref(400), "edges": [road["edge"], ref(401)]}],
+                            "addedConnections": [{"node": ref(302), "owner": report["root"], "privateEdges": []}]}
+    return ping, baseline, body
+
+
+def physical_service():
+    return {"consumer": True, "connected": False, "wanted": 0, "applicability": "REQUIRED", "binding": {"status": "OBSERVED",
+            "physicalStatus": "STRUCTURALLY_CONNECTED", "source": "ROAD_SHARED_SINK_EDGE",
+            "edge": {"entity": ref(100), "disconnected": False, "adverse": False}}}
+
+
+def with_tree_removal(preview):
+    current = preview["constructionScope"]
+    rect = [-5571.998, 1208.002, -5524.002, 1287.998]
+    current.update(coverRect=rect, lotRect=rect)
+    tree, asset = ref(451), ref(452)
+    record = {"entity": tree, "effect": "AUTHORIZED_ORDINARY_REMOVAL", "target": {
+              "entity": tree, "state": "EXISTING", "building": False, "ownerComponent": False, "owner": None,
+              "position": {"x": -5551, "y": 410, "z": 1248},
+              "prefab": {"entity": asset, "name": "Fixture Tree", "status": "OBSERVED"},
+              "nativeFlags": {"temporary": False, "deleted": False, "error": False, "override": False, "warning": True},
+              "protection": dict.fromkeys(("signaturePrefab", "placeableZonedBuildingPrefab", "placeableZonedInstance",
+                                           "uniquePrefab", "uniqueInstance", "nativeComponent"), False)},
+              "cover": {"entity": tree, "prefab": asset, "category": "ORDINARY_TREE", "unknownComponent": None,
+                        "status": "VERIFIED_NATIVE_REMOVAL_TARGET",
+                        "bounds": {"minX": -5552, "minZ": 1247, "maxX": -5551, "maxZ": 1248}}}
+    current["actualImpact"].update(removals=[record], existingMarkers=[{**record, "mask": 2},
+        {"entity": ref(970), "mask": 2, "effect": "NATIVE_ROAD_DERIVATIVE"}])
+    return {"site": SITE, "rect": (-5572, 1208, -5524, 1288),
+            "outline": scope._rect_corners((-5572, 1208, -5524, 1288))}
 
 
 class ConstructionAccessTests(unittest.TestCase):
@@ -226,6 +273,229 @@ class ConstructionAccessTests(unittest.TestCase):
         self.assertEqual(len(blockers["details"]["body"]) + blockers["details"]["omitted_count"], len(rows))
         self.assertEqual((step["state"], step["attempts"]), ("pending", 0))
         job.bridge.call.assert_not_called()
+
+    def test_four_checks_use_exact_road_and_actual_effects_without_lane_or_summary_counts(self):
+        ping, baseline, preview = topology_receipt()
+        stage = {"handshake": ping, "baseline": baseline, "route": "/build/place",
+                 "construction_access_authority": {"frontage": FRONTAGE, "four_checks": True, "local": True}}
+        preview.update(result={"modified": 842}, warningCount=61, willHide=99)
+        scope.confirm_definition_preview(preview, stage)
+        original = preview["constructionScope"]
+        failures, _, _ = scope._park_preview_failures({}, 200, preview, [], construction=original)
+        self.assertFalse(failures)
+        apply = {**deepcopy(original), "phase": "apply", "status": "APPLIED_VERIFIED",
+                 "coverReadback": {"complete": True, "items": []}}
+        apply["accessReadback"] = {**apply["access"], "status": "APPLIED_FRONTAGE_ATTACHMENT_VERIFIED",
+                                   "facilityRoadAttached": True, "laneDiagnostics": {"appliedCount": None}}
+        apply["access"]["laneDiagnostics"] = {"stagedCount": 13}
+        self.assertEqual(scope._construction_readback({"applied": True, "constructionScope": apply}, original,
+                                                       stage["construction_access_authority"]), apply)
+        for key in ("prefab", "edge", "end"):
+            changed = deepcopy(apply)
+            changed["roadTopology"]["roads"][0][key]["version"] = 2
+            with self.subTest(key=key), self.assertRaises(scope.ScopeRejected):
+                scope._construction_readback({"applied": True, "constructionScope": changed}, original, stage["construction_access_authority"])
+        changed = deepcopy(apply)
+        changed["accessReadback"]["facilityRoadAttached"] = False
+        with self.assertRaises(scope.ScopeRejected):
+            scope._construction_readback({"applied": True, "constructionScope": changed}, original, stage["construction_access_authority"])
+        unknown = deepcopy(preview)
+        unknown["constructionScope"]["actualImpact"]["removals"] = [ref(790)]
+        with self.assertRaises(scope.ScopeRejected):
+            scope.confirm_definition_preview(unknown, stage)
+        with self.assertRaises(scope.ScopeRejected):
+            scope.confirm_definition_preview({**preview, "errorCount": 1}, stage)
+
+    def test_four_checks_match_original_nearby_roads_without_accepting_route_remap(self):
+        nodes = [{"node": ref(index), "trafficLights": True, "approaches": [{"road": ref(996407)}]}
+                 for index in (1080565, 1856647)]
+        snapshot = {"road_graph": {"roads": [ROAD], "junctions": nodes}}
+        live = [{"node": row["node"], "trafficLights": False, "approaches": [], "segmentsConnected": 3} for row in nodes]
+
+        def confirm(roads, junctions=live):
+            def read(path, **params):
+                return {"area": {key: params[key] for key in ("x", "z", "radius")}, "roadsMatched": len(roads),
+                        "roads": roads, "junctions": junctions}
+            return scope.pilot._live_graph(read, snapshot, [1080565, 1856647], facility_topology=True)
+
+        self.assertEqual(confirm([ROAD])["junctions"], live)
+        new = {**ROAD, "road": ref(997001), "partOfBuilding": True}
+        self.assertEqual(len(confirm([ROAD, new])["roads"]), 2)
+        for changed in ([], [{**ROAD, "prefab": "Two-lane Road"}], [{**ROAD, "endNode": 1080565}],
+                        [ROAD, {**new, "partOfBuilding": False}]):
+            with self.subTest(changed=changed), self.assertRaises(scope.pilot.PilotEvidenceError):
+                confirm(changed)
+
+    def test_four_checks_ordinary_tree_removal_respects_approved_lot_and_ignores_painted_lane_derivative(self):
+        ping, before, preview = topology_receipt(attachment=False)
+        site = with_tree_removal(preview)
+        current = preview["constructionScope"]
+        stage = {"handshake": ping, "baseline": before, "route": "/build/place", "construction_cover_context": lambda: site}
+        with patch.object(scope, "_cover_protected_boundaries", return_value=[]):
+            scope.confirm_definition_preview(preview, stage)
+            with patch.object(scope, "placement_definition_baseline", return_value=before):
+                self.assertIn("approvedConstructionRect", scope.definition_apply_param({**stage, "scene": CLOCK}, Mock(return_value=ping)))
+        executor = Mock()
+        items = scope.inspect_construction_demolition(executor, {"op_id": "fixture"}, current, [])
+        executor.inspect_demolition.assert_not_called()
+        self.assertEqual([item["kind"] for item in items], ["ordinary_object"])
+        failures, requires_approval, effect = scope._park_preview_failures({}, 200, preview, items, construction=current)
+        self.assertFalse(failures)
+        self.assertTrue(requires_approval)
+        self.assertEqual(scope.park_apply_params({"apply_impact": effect}, items), {"approvedDemolition": "451:1"})
+        with patch.object(scope, "_cover_protected_boundaries", return_value=[("retained-green", scope._rect_corners((-5553, 1246, -5550, 1249)))]):
+            with self.assertRaises(scope.ScopeRejected):
+                scope.confirm_definition_preview(preview, stage)
+        changed = deepcopy(preview)
+        changed["constructionScope"]["actualImpact"]["removals"][0]["target"]["protection"]["uniqueInstance"] = True
+        with self.assertRaises(scope.ScopeRejected):
+            scope.confirm_definition_preview(changed, stage)
+        mark_only = deepcopy(preview)
+        mark_only["constructionScope"]["actualImpact"].update(removals=[], existingMarkers=[{"entity": ref(971), "mask": 2,
+                                                                                             "effect": "NATIVE_ROAD_DERIVATIVE"}])
+        scope.confirm_definition_preview(mark_only, stage)
+        self.assertFalse(scope.placement_has_existing_effects(mark_only, construction=mark_only["constructionScope"]))
+
+    def test_ordinary_building_preview_to_dispatch_uses_exact_tree_version_not_legacy_lane_or_counts(self):
+        for route, operation in (("/build/place", "place_building"), ("/build/place/roadside", "place_roadside")):
+            with self.subTest(route=route):
+                self._ordinary_tree_dispatch(route, operation)
+
+    def _ordinary_tree_dispatch(self, route, operation):
+        ping, baseline, preview = topology_receipt(attachment=False)
+        ping["capabilities"].extend((scope.PARK_APPLY_CAPABILITY, scope.GROWABLE_PROTECTION_CAPABILITY))
+        site = with_tree_removal(preview)
+        preview.update(operation=operation, verdict="needs_approval", warningCount=250, willHide=842,
+                       buildingPreviewScope={"formalCreationEligible": False}, buildingPreviewImpact={"modified": None})
+        self.assertFalse(scope.definition_evidence.supports_building_preview(ping))
+        params = {**APPROVED, "prefab": "CityPark03"}
+        state = {"cityName": BEFORE["city_name"], "cityLoaded": True, "isLoading": False, "session": BEFORE["identity"],
+                 "simulation": {"paused": True, "selectedSpeed": 0, "effectiveSpeed": 0, "frameIndex": BEFORE["frame"]}}
+        step = {"op_id": "ordinary", "source": "ordinary", "route": route, "params": params, "attempts": 0, "state": "pending",
+                "result": {}, "expect": {"kind": "building", "prefab": params["prefab"]}}
+        job = pe._Run.__new__(pe._Run)
+        job.parking_step, job.park_scope, job.pilot_claim = None, None, None
+        job.summary, job.order, job.clock, job.sent, job.demolished = {"build_allowed": True}, {"revision": 122}, BEFORE["frame"], 0, []
+        job.placement_scene = state
+        job.is_definition_tool_route = Mock(return_value=True)
+        job.definition_route_mode = Mock(return_value="scoped")
+        stage = {"handshake": ping, "baseline": baseline, "scene": scope.local._scene(state), "route": route, "step": step["op_id"],
+                 "params": params, "binding": {"original": True}, "construction_cover_context": lambda: site}
+        job.prepare_placement_definition = Mock(side_effect=lambda *_: setattr(job, "placement_definition", stage))
+        job.site, job.bridge = Mock(), Mock()
+        job.site.spots.return_value = []
+        job.site.capable.side_effect = lambda name: name in ping["capabilities"]
+        job.check_snap, job.check_transit, job.save, job.note_before, job.note_demolished = (Mock() for _ in range(5))
+        job.auto_demolition = Mock(side_effect=AssertionError("four-check construction must not consult legacy demolition heuristics"))
+        job.tools_idle = Mock(return_value=True)
+        job.settle = Mock(return_value=True)
+        job.bridge.read.side_effect = lambda path, **_: {"/state": state, "/ping": ping}[path]
+        applied = {"applied": True, "scopedDemolitionReadback": {"complete": True, "count": 1,
+                   "items": [{"entity": ref(451), "state": "DELETED"}]}}
+        job.bridge.call.side_effect = [(200, preview), (200, applied)]
+        facts = {"bridge_version": ping["version"], "game_version": "fixture", "stop_lines": {}}
+        with patch.object(scope, "_cover_protected_boundaries", return_value=[]), \
+                patch.object(scope, "_read_checked", return_value=facts), patch.object(scope, "_park_binding", return_value=stage["binding"]), \
+                patch.object(scope, "placement_definition_baseline", return_value=baseline), \
+                patch.object(scope, "retest_definition_apply", return_value={"fixture": True}), \
+                patch.object(pe, "_check_lock"), patch.object(pe, "_check_order", return_value=({}, {})), \
+                patch.object(pe, "_audit_summary", return_value=job.summary):
+            self.assertTrue(job.preview(step, params))
+            self.assertTrue(job.send(step, {**params, "allowDemolish": True}))
+        dispatch = job.bridge.call.call_args_list
+        self.assertEqual([call.args[:2] for call in dispatch], [("POST", pe._preview_path(step)), ("POST", route)])
+        self.assertEqual(dispatch[1].args[2]["approvedDemolition"], "451:1")
+        self.assertEqual(dispatch[1].args[2]["approvedConstructionScope"], preview["constructionScope"]["sceneSha256"])
+        self.assertTrue(dispatch[1].args[2]["allowDemolish"])
+        self.assertNotIn("approvedOverlapCounts", dispatch[1].args[2])
+        self.assertEqual(step["result"]["scoped_demolition_readback"]["items"], applied["scopedDemolitionReadback"]["items"])
+        self.assertEqual(step["attempts"], 1)
+
+    def test_construction_demolition_limit_uses_complete_decoded_value_not_legacy_object_count(self):
+        refs = [(400 + i, 1) for i in range(21)]
+        proof = {"apply_impact": {"demolition": tuple(refs), "four_checks": True}}
+        records = [{"entity": ref(*item), "kind": "ordinary_object", "removed": True} for item in refs]
+        self.assertEqual(len(scope.park_apply_params(proof, records)["approvedDemolition"].split(",")), 21)
+        boundary = [(2_000_000_000 + i, 2_000_000_000) for i in range(46)] + [(2_000_000_046, 1)]
+        self.assertEqual(len(scope._construction_demolition_param(boundary, declared_limit=1024)), 1024)
+        oversized = [*boundary[:-1], (2_000_000_046, 10)]
+        with self.assertRaises(scope.ScopeRejected) as caught:
+            scope._construction_demolition_param(oversized, declared_limit=1024)
+        self.assertEqual(caught.exception.code, "NATIVE_CONSTRUCTION_DEMOLITION_AUTHORIZATION_TOO_LARGE")
+        self.assertEqual((caught.exception.reason["objects"], caught.exception.reason["value_bytes"]), (47, 1025))
+
+    def test_blocked_four_check_preview_cannot_reach_legacy_clear_and_retry(self):
+        ping, baseline, preview = topology_receipt(attachment=False)
+        blocked = preview["constructionScope"]
+        blocked.update(formalStatus="BLOCKED", formalBlockers=[{"field": "material.removal", "reason": "PROTECTED_OBJECT"}])
+        preview.update(verdict="blocked", errorCount=1)
+        job = pe._Run.__new__(pe._Run)
+        job.is_definition_tool_route = Mock(return_value=True)
+        stage = {"handshake": ping, "baseline": baseline, "scene": CLOCK, "route": "/build/place", "step": "facility"}
+        job.prepare_placement_definition = Mock(side_effect=lambda *_: setattr(job, "placement_definition", stage))
+        job.dry_call = Mock(return_value=(200, preview))
+        job.clearable, job.tear_down, job.bridge = Mock(), Mock(), Mock()
+        job.park_scope = None
+        job.parking_step = None
+        step = {"op_id": "facility", "route": "/build/place", "expect": {"kind": "building"},
+                "result": {}, "state": "pending", "attempts": 0}
+        with patch.object(scope, "placement_definition_baseline", return_value=baseline):
+            with self.assertRaises(pe.Halt):
+                job.preview(step, APPROVED)
+        job.clearable.assert_not_called()
+        job.tear_down.assert_not_called()
+        job.bridge.call.assert_not_called()
+        self.assertEqual((step["state"], step["attempts"]), ("pending", 0))
+
+    def test_frontage_main_networks_do_not_prove_actual_facility_service_or_nonapplicability(self):
+        _, _, body = topology_receipt(attachment=False)
+        construction = body["constructionScope"]
+        utility = formal_readback(local_proof())["frontageUtilities"]
+        utility.update(dict(zip(("road", "start", "end"), (ref(*value) for value in FRONTAGE))))
+        utility["facility"] = {"entity": construction["root"], "bound": True,
+                               "services": {name: physical_service() for name in scope.PARKING_NETWORKS}}
+        readback = {"frontageUtilities": utility}
+        self.assertIs(scope._construction_facility_utilities(readback, construction, CLOCK), utility)
+        sewage = utility["facility"]["services"]["sewage"]
+        sewage.update(consumer=False, connected=None, applicability="NOT_APPLICABLE", declaredDemand=0)
+        with self.assertRaises(scope.ScopeRejected):
+            scope._construction_facility_utilities(readback, construction, CLOCK)
+        sewage["applicabilitySource"] = "Game.Prefabs.ConsumptionData"
+        self.assertIs(scope._construction_facility_utilities(readback, construction, CLOCK), utility)
+        utility["facility"]["services"]["electricity"]["binding"]["edge"]["disconnected"] = True
+        utility["networks"]["water"]["status"] = "DISCONNECTED"
+        with self.assertRaises(scope.ScopeRejected) as refused:
+            scope._construction_facility_utilities(readback, construction, CLOCK)
+        self.assertEqual({row["network"] for row in refused.exception.reason["checks_failed"]}, {"electricity", "water"})
+
+    def test_later_service_readback_keeps_unknown_order_unchanged_and_rejects_another_load(self):
+        ping, before, preview = topology_receipt(attachment=False)
+        original = preview["constructionScope"]
+        applied = {**original, "phase": "apply", "status": "APPLIED_VERIFIED", "coverReadback": {"complete": True, "items": []}}
+        ack = {**formal_readback(), "sceneSha256": original["sceneSha256"], "root": original["root"], "facilityRoadAttached": True}
+        body = {**preview, "applied": True, "constructionScope": applied, "buildingRegenerationReadback": ack}
+        step = {"state": "unknown", "result": {"placement_definition_baseline": before, "placement_construction": original,
+                                                 "response": {"status": 200, "body": body}}}
+        identity = {**BEFORE["identity"], "sessionGuid": before["sessionGuid"], "loadGeneration": before["loadGeneration"],
+                    "loadedFrameIndex": 1, "editsSinceCheckpoint": before["editsSinceCheckpoint"] + 1}
+        state = {"cityLoaded": True, "isLoading": False, "session": identity, "simulation": {"paused": True,
+                 "selectedSpeed": 0, "effectiveSpeed": 0, "frameIndex": before["frameIndex"] + 91}}
+        edge, start, end = (original["frontage"][key] for key in ("edge", "start", "end"))
+        raw = {**scope.definition_evidence.scene_stamp(state), "sameFrame": True, "simulationPaused": True,
+               "road": {"entity": edge, "start": {"entity": start}, "end": {"entity": end}, "prefabEntity": ref(140)},
+               "networks": formal_readback(local_proof())["frontageUtilities"]["networks"],
+               "attachments": {"roadBuildings": {"complete": True, "count": 1, "items": [
+                   {"entity": original["root"], "bound": True, "services": {name: physical_service() for name in scope.PARKING_NETWORKS}}]}}}
+        original_step = deepcopy(step)
+        reader = Mock(side_effect=lambda path, **params: {"/ping": ping, "/state": state, "/city/road-utility-evidence": raw}[path])
+        outcome = scope.readback_construction_facility_services(step, reader)
+        self.assertEqual(outcome["facility"]["entity"], original["root"])
+        self.assertEqual(step, original_step)
+        self.assertEqual([call.args[0] for call in reader.call_args_list],
+                         ["/ping", "/state", "/city/road-utility-evidence", "/state"])
+        identity["loadGeneration"] += 1
+        with self.assertRaises(scope.ScopeRejected):
+            scope.readback_construction_facility_services(step, reader)
 
 
 if __name__ == "__main__":
