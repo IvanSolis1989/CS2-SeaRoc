@@ -131,6 +131,16 @@ _BUILDING_MATERIAL_REPORT = _allow(
     localProjection=_allow("diagnosticOnly", "groupUnknownDetailsOmitted",
                            omittedRows=_allow("groups", "groupsUnknown", "unknownReferences")),
 )
+_FRONTAGE = _allow(edge=_ENTITY, start=_ENTITY, end=_ENTITY)
+_FRONTAGE_ATTACHMENT = _allow(
+    "schemaVersion", "status", "topologyComplete", "bidirectionalVerified", "permanentVehiclePathVerified",
+    "permanentPedestrianPathVerified", "entryAndExitVerified", root=_ENTITY, frontage=_FRONTAGE,
+    frontageLot=_allow("halfWidth", "halfDepth"),
+    originalConnections=[_allow("curvePosition", node=_ENTITY, edges=[_ENTITY])],
+    addedConnections=[_allow("curvePosition", "parameterKind", node=_ENTITY, owner=_ENTITY, prefab=_ENTITY,
+                             position=_POSITION, frontagePoint=_POSITION, requiredModes=[None], privateEdges=[_ENTITY])],
+    vehicleLanes=[_ENTITY], pedestrianLanes=[_ENTITY],
+)
 _ACCESS_REPLY = _allow(
     "preview", "applied", "ok", "verdict", "operation", "error", "reason", "errorCount", "warningCount", "ignoreErrorsEnabled",
     "isolationVariant", "nativeToolHandoffVerified", "nativeDefaultContinuity",
@@ -148,7 +158,7 @@ _ACCESS_REPLY = _allow(
                                                                                       entity=_ENTITY, prefab=_ENTITY,
                                                                                       bounds=_allow("minX", "minZ", "maxX", "maxZ")))]),
                              lotRect=[None], coverRect=[None],
-                             frontage=_allow(edge=_ENTITY, start=_ENTITY, end=_ENTITY),
+                             frontage=_FRONTAGE, access=_FRONTAGE_ATTACHMENT, accessReadback=_FRONTAGE_ATTACHMENT,
                              formalBlockers=[_allow("role", "reason", "field", entity=_ENTITY)]),
     buildingPreviewScope=_allow("schemaVersion", "status", "safeCleanup", "formalCreationEligible", "formalRefusal", "total",
                                "originalCount", "truncated", root=_ENTITY, samples=[_BUILDING_MATERIAL_SAMPLE],
@@ -713,7 +723,8 @@ class _Look:
             if batch is not None:
                 self.keep_access(path, params, body, batch, status, reply, attempt)
             clean_refusal = False
-            if scoped_version and status == 409 and isinstance(reply, dict) and reply.get("applied") is False:
+            if (scoped_version and status == 409 and isinstance(reply, dict) and reply.get("applied") is False
+                    and reply.get("nativeHandbackPending") is not True):
                 unchanged = reply.get("unchanged")
                 report = reply.get("constructionScope")
                 cleanup_verified = reply.get("cleanupVerified") is True or (

@@ -272,7 +272,8 @@ LIFELINE_WORK = {"road", "path", "power", "pipe", *city_plan.UTILITY_SERVICES}
 PLACE_ROUTES = ("/build/place", "/build/place/shoreline", "/transit/stops/place")
 HINTS = ("ends", "placed_at", "sent_frame", "sent_at", "sent_revision", "zone_anyway", "before", "removed", "done", "zoned_over",
          "installed_before", "aim", "carry", "gone", "parking_dispatched", "parking_readback",
-         "order_scope_preview_diagnostic", "order_scope_preview_diagnostic_first_failure")  # 诊断只随未变步骤留档，不作新验收
+         "order_scope_preview_diagnostic", "order_scope_preview_diagnostic_first_failure",
+         "construction_preview_refusal")  # 诊断只随未变步骤留档，不作新验收
 # 买地、删除、改现有行政区和建成后设置：不修东西，发送前读现值，回读相等才算完成。
 CHANGE_KINDS = ("tiles", "line_removed", "district_removed", "district_shape", "district_renamed", "line_setting", "setting",
                 *plan_buildings.DRY_KINDS)
@@ -4831,6 +4832,16 @@ class _Run:
             if self.park_scope and self.park_scope["report"]["step"] == step["op_id"]:
                 return self.preview_scoped_park(step, path, params)
             status, body = self.dry_call(path, params)
+            if status == 409 and self.placement_definition and route in ("/build/place", "/build/place/roadside", "/build/place/shoreline"):
+                import order_scope
+
+                stage = self.placement_definition
+                if order_scope.definition_evidence.supports_construction_scope(stage.get("handshake")):
+                    failure = self.construction_preview_refusal(body, stage)
+                    step["result"]["construction_preview_refusal"] = {"http_status": status, "response": order_scope._bounded_diagnostic(body),
+                                                                      "native_failure": failure}
+                    self.save()
+                    raise Halt("ORDER_SCOPE_PREVIEW", {"http_status": status, "native_failure": failure})
             if step["expect"]["kind"] == "upgrade" and _unchanged(status, body):
                 self.unchanged = True
                 return False
@@ -4914,6 +4925,21 @@ class _Run:
             return None
         return None
 
+    @functools.cached_property
+    def construction_frontage_snapshot(self) -> dict | None:
+        source = self.summary.get("input")
+        if not isinstance(source, str) or not source:
+            return None
+        try:
+            snapshot = load_json(source)
+            actual, expected = identity_of(snapshot), identity_of(self.order)
+            if (all(actual[key] == expected[key] for key in ("save_id", "run_id", "revision", "synthetic"))
+                    and city_plan._snapshot_sha256(snapshot) == self.order.get("snapshot_sha256")):
+                return snapshot
+        except (AttributeError, OSError, TypeError, ValueError):
+            pass  # No trusted frontage exception. A placement with no new attachment retains its usual scope checks.
+        return None
+
     @staticmethod
     def is_definition_tool_route(route: Any) -> bool:
         return isinstance(route, str) and (route.startswith("/build/") or route in _DEFINITION_TOOL_GROUP)
@@ -4966,6 +4992,15 @@ class _Run:
             if order_scope.definition_evidence.supports_construction_scope(self.placement_bridge) and route in order_scope._SCOPED_BUILDING_OPERATIONS:
                 self.placement_definition["construction_cover_context"] = lambda: order_scope.construction_cover_context(
                     self.plan, self.order, step, lambda: _layout(self.plan))
+            if order_scope.definition_evidence.supports_construction_attachment(self.placement_bridge) and route in order_scope._SCOPED_BUILDING_OPERATIONS:
+                try:
+                    access = order_scope.construction_access_authority(self.plan, self.order, step, params, scene,
+                        lambda: _layout(self.plan), self.bridge.read, local_scope=self.park_scope,
+                        snapshot=lambda: self.construction_frontage_snapshot)
+                    if access is not None:
+                        self.placement_definition["construction_access_authority"] = access
+                except order_scope.ScopeRejected as exc:
+                    self.placement_definition["construction_access_refusal"] = exc.reason
         except order_scope.ScopeRejected as exc:
             raise Halt(exc.code, exc.reason) from exc
 
@@ -5005,6 +5040,7 @@ class _Run:
             result.setdefault(f"{key}_first_failure", previous)
         result[key] = diagnostic
         self.save()
+        body = None
         try:
             status, body = self.dry_call(path, params) if received is None else received
             order_scope.park_preview_received(diagnostic, status, body)
@@ -5023,7 +5059,7 @@ class _Run:
             reason = getattr(exc, "reason", str(exc))
             diagnostic["failure"] = order_scope._bounded_diagnostic({"code": exc.code, "reason": reason})
             self.save()
-            failure = self.park_preview_failure_readback(diagnostic)
+            failure = self.park_preview_failure_readback(diagnostic, response=body)
             if isinstance(exc, Halt) and failure is not None:
                 exc.reason = {"native_failure": failure, "reason": reason}
                 diagnostic["failure"] = order_scope._bounded_diagnostic({"code": exc.code, "reason": exc.reason})
@@ -5033,7 +5069,7 @@ class _Run:
             reason = {"error": str(exc), "diagnostic": f"step.result.{order_scope.PARK_PREVIEW_DIAGNOSTIC}"}
             diagnostic["failure"] = order_scope._bounded_diagnostic(reason)
             self.save()
-            self.park_preview_failure_readback(diagnostic)
+            self.park_preview_failure_readback(diagnostic, response=body)
             raise Halt("ORDER_SCOPE_PREVIEW", reason) from exc
         finally:
             classified = diagnostic["classified_objects"]
@@ -5042,10 +5078,11 @@ class _Run:
                 diagnostic["state"] = "INTERRUPTED"
             self.save()
 
-    def park_preview_failure_readback(self, diagnostic: dict) -> dict | None:
+    def park_preview_failure_readback(self, diagnostic: dict, *, response=None) -> dict | None:
         import order_scope
 
         after = diagnostic["failure_readback"] = {"reads": {}, "errors": []}
+        tools = None
 
         def retain(path: str, **params: Any) -> dict:
             response = self.bridge.read(path, **params)
@@ -5055,19 +5092,40 @@ class _Run:
         for label, verify in (("tools", lambda: retain("/build/tools/status")),
                               ("scene_and_stop_lines", lambda: order_scope.confirm_park_scene(self.park_scope, retain))):
             try:
-                verify()
+                observed = verify()
+                if label == "tools":
+                    tools = observed
                 after[label] = "READ" if label == "tools" else "VERIFIED"
             except (Halt, order_scope.ScopeRejected, bridge_guard.BridgeGuardError, AttributeError,
                     IndexError, OSError, ValueError, KeyError, TypeError) as exc:
                 after["errors"].append(order_scope._bounded_diagnostic({"read": label, "code": getattr(exc, "code", type(exc).__name__),
                                        "reason": getattr(exc, "reason", str(exc))}))
-        response = (diagnostic.get("response") or {}).get("body")
-        tools = (after["reads"].get("/build/tools/status") or {}).get("body")
-        failure = order_scope.native_building_failure(response, tools, diagnostic.get("expected_scene"))
-        if failure["cause"] is not None or failure["recovery"]["fenced"]:
+        stage = getattr(self, "placement_definition", None)
+        failure = self.construction_preview_refusal(response, stage, tools=tools, scene=diagnostic.get("expected_scene"))
+        if diagnostic.get("formal_blockers") is not None:
+            failure["formal_blockers"] = diagnostic["formal_blockers"]
+        if failure["cause"] is not None or failure["recovery"]["fenced"] or failure.get("formal_blockers") is not None:
             diagnostic["native_failure"] = failure
             return failure
         return None
+
+    def construction_preview_refusal(self, body, stage: dict | None, *, tools=None, scene=None) -> dict:
+        import order_scope
+
+        cleanup_verified = False
+        failed_sample = None
+        if stage is not None:
+            scene = stage["scene"]
+            try:
+                cleanup_verified = order_scope.confirm_construction_preview_refusal_clean(body, stage, self.bridge.read)
+            except (Halt, order_scope.ScopeRejected, bridge_guard.BridgeGuardError) as exc:
+                failed_sample = {"code": exc.code, "reason": getattr(exc, "reason", str(exc))}
+        failure = order_scope.native_building_failure(body, tools, scene, cleanup_verified=cleanup_verified)
+        if stage is not None and "construction_access_refusal" in stage:
+            failure["approval_frontage_refusal"] = stage["construction_access_refusal"]
+        if failed_sample is not None:
+            failure["cleanup_read_error"] = order_scope._bounded_diagnostic(failed_sample)
+        return failure
 
     def park_apply_refusal_readback(self, definition: dict | None = None, *, response=None) -> dict[str, Any]:
         import order_scope
@@ -5132,6 +5190,9 @@ class _Run:
             if after is not None and before != after:
                 report["errors"].append({"code": "ORDER_SCOPE_SCENE", "reason": "拒绝后的独立读取期间场景或编辑计数变化"})
         if response is not None:
+            if definition is not None and definition.get("construction_scope") is not None:
+                report["cleanup_verified"] = (report["cleanup_verified"]
+                    and order_scope.construction_refusal_clean_envelope(response, definition, phase="apply"))
             report["native_failure"] = order_scope.native_building_failure(response, diagnostic_status, before,
                                                                           cleanup_verified=report["cleanup_verified"])
         return report
@@ -5160,6 +5221,14 @@ class _Run:
 
     def dry_call(self, path: str, params: dict[str, Any]) -> tuple[int, Any]:
         try:
+            stage = getattr(self, "placement_definition", None) or {}
+            access = stage.get("construction_access_authority")
+            if access is not None and path == stage["route"].replace("/build/", "/build/preview/", 1):
+                import order_scope
+
+                if not order_scope.definition_evidence.supports_construction_attachment(stage.get("handshake")):
+                    raise Halt("ORDER_SCOPE_ACCESS", "原生桥没有声明设施入口接入能力")
+                params = {**params, "approvedConstructionFrontage": ":".join(map(str, access["frontage"][0]))}
             status, body = self.bridge.call("POST", path, params)
             self.last_definition_preview = (path, status, body)
             return status, body
@@ -5181,7 +5250,8 @@ class _Run:
             import order_scope
 
             raise Halt("ORDER_SCOPE_APPLY_EVIDENCE", {"reason": "原生预演已清场，正式影响未获放行",
-                                                      "native_scope": order_scope._bounded_diagnostic(construction)})
+                                                      "native_scope": order_scope._bounded_diagnostic(construction),
+                                                      "native_failure": self.construction_preview_refusal(body, definition)})
         painting = step["expect"]["kind"] == "zone" and step["expect"]["zone"].casefold() not in UNZONED_NAMES
         taken = _only_occupied(info) if status == 200 and painting else 0
         if step["expect"]["kind"] == "upgrade" and verdict in ("pass", "needs_approval"):
@@ -5517,7 +5587,8 @@ class _Run:
                 self.keep_ends(step, *((body.get(end) or {}).get("position") for end in ("start", "end")))
             exact_refusal = isinstance(body, dict) and status == 409 and body.get("applied") is False
             impact_refusal = exact_refusal and park_apply is not None and body.get("error") == "scoped_building_impact_refused"
-            definition_refusal = exact_refusal and definition is not None and body.get("error") == "scoped_creation_definitions_refused"
+            definition_refusal = exact_refusal and definition is not None and (
+                body.get("error") == "scoped_creation_definitions_refused" or definition.get("construction_scope") is not None)
             if impact_refusal or definition_refusal:
                 if park_apply is not None:
                     undo_park_accounting()
@@ -5547,9 +5618,11 @@ class _Run:
                         self.save()
                         raise Halt("STEP_UNKNOWN", {"why": "原生拒绝已保留，独立清场或围栏归档未核实，禁止重发",
                                                     "response": result["response"]})
-                raise Halt("ORDER_SCOPE_APPLY_REFUSED" if impact_refusal else "ORDER_SCOPE_DEFINITIONS",
+                construction_attempt = building_attempt and definition.get("construction_scope") is not None
+                raise Halt("ORDER_SCOPE_APPLY_REFUSED" if impact_refusal or construction_attempt else "ORDER_SCOPE_DEFINITIONS",
                            {**result["response"], "readback": "step.result.scope_apply_readback",
-                            "cleanup_verified": result["scope_apply_readback"]["cleanup_verified"]})
+                            "cleanup_verified": result["scope_apply_readback"]["cleanup_verified"],
+                            **({"native_failure": result["scope_apply_readback"]["native_failure"]} if building_attempt else {})})
             if status == 409 and isinstance(body, dict) and body.get("error") == "would_demolish":
                 if self.parking_step:
                     self.sent += 1

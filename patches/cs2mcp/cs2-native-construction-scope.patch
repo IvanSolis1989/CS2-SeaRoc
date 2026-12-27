@@ -436,10 +436,18 @@ index 187f21b1be435e09b69fdc5b3a54bdb539fcf8f0..5ca088b2da6188c8dfc3e4fcf9f7becf
              && m_BuildingCheckHighlight.All(entity =>
                  EM.Exists(entity) && !EM.HasComponent<Deleted>(entity) && !EM.HasComponent<Highlighted>(entity));
 diff --git a/CS2MCP.Bridge/BridgePreview.BuildingRegeneration.cs b/CS2MCP.Bridge/BridgePreview.BuildingRegeneration.cs
-index 7eee38f6c9ef72cd84cb4b8ee992421905f70170..7207a8e812c4b655138efe6dfd73bbddf40872fc 100644
+index 7eee38f6c9ef72cd84cb4b8ee992421905f70170..f3f4882ea01bd74429ca739bcdae5ccd7a0c55c0 100644
 --- a/CS2MCP.Bridge/BridgePreview.BuildingRegeneration.cs
 +++ b/CS2MCP.Bridge/BridgePreview.BuildingRegeneration.cs
-@@ -66,93 +66,6 @@ namespace CS2MCP
+@@ -55,6 +55,7 @@ namespace CS2MCP
+             internal Dictionary<Entity, Entity> Remap;
+             internal List<BuildingOwnedRoad> OwnedNewRoads;
+             internal HashSet<Entity> OwnedNewEdges;
++            internal ConstructionAccessProof Access;
+ 
+             internal object FrontageReport => new { edge = ImpactRef(Frontage), start = ImpactRef(Endpoints.m_Start), end = ImpactRef(Endpoints.m_End) };
+ 
+@@ -66,93 +67,6 @@ namespace CS2MCP
              };
          }
  
@@ -533,7 +541,17 @@ index 7eee38f6c9ef72cd84cb4b8ee992421905f70170..7207a8e812c4b655138efe6dfd73bbdd
          private bool NewBuildingEdgeClosed(Entity entity, Entity root, Dictionary<Entity, BuildingTemp> material,
              Dictionary<Entity, Entity> owners, out Edge endpoints)
          {
-@@ -239,53 +152,6 @@ namespace CS2MCP
+@@ -170,7 +84,8 @@ namespace CS2MCP
+         private bool NewOwnedEnd(Entity entity, Entity root, Dictionary<Entity, BuildingTemp> material,
+             Dictionary<Entity, Entity> owners)
+             => material.TryGetValue(entity, out BuildingTemp node) && node.Role == "node" && node.Original == Entity.Null
+-                && !EM.HasComponent<Deleted>(entity) && ScopedBuildingApply.IsOwnedBy(root, node.Owner, owners);
++                && !EM.HasComponent<Deleted>(entity) && (ScopedBuildingApply.IsOwnedBy(root, node.Owner, owners)
++                    || ConstructionAccessDuringAssessment?.ContainsAccessNode(entity) == true);
+ 
+         internal static bool IsNewAuthoredBuildingArea(TempFlags flags)
+         {
+@@ -239,53 +154,6 @@ namespace CS2MCP
              return matches == 1;
          }
  
@@ -587,7 +605,7 @@ index 7eee38f6c9ef72cd84cb4b8ee992421905f70170..7207a8e812c4b655138efe6dfd73bbdd
          private void WriteBuildingNetworkGeometry(BinaryWriter writer, Entity entity)
          {
              Entity owner = ImpactOwnerSafe(entity);
-@@ -352,7 +218,10 @@ namespace CS2MCP
+@@ -352,7 +220,10 @@ namespace CS2MCP
              var proof = m_BuildingRegeneration;
              if (proof == null) return true;
              foreach (BuildingRegenerationItem item in proof.Originals)
@@ -599,6 +617,731 @@ index 7eee38f6c9ef72cd84cb4b8ee992421905f70170..7207a8e812c4b655138efe6dfd73bbdd
                      return false;
              return FrontageIntact(proof);
          }
+@@ -365,8 +236,9 @@ namespace CS2MCP
+             if (!EM.Exists(proof.Root) || EM.HasComponent<Deleted>(proof.Root) || EM.HasComponent<Temp>(proof.Root)
+                 || !EM.HasComponent<Building>(proof.Root) || EM.GetComponentData<Building>(proof.Root).m_RoadEdge != proof.Frontage
+                 || !FrontageIntact(proof) || proof.Originals.Any(item => !item.Readback())
+-                || proof.OwnedNewRoads.Any(item => !BuildingOwnedRoadPresent(item, proof.OwnedNewEdges)))
+-                return false;
++                || proof.OwnedNewRoads.Any(item => !BuildingOwnedRoadPresent(item, proof.OwnedNewEdges, proof.Access))
++                || proof.Access != null && !proof.Access.CheckAfter()) return false;
++            if (proof.Access != null) m_ConstructionAccessReadback = proof.Access.ReadbackReport;
+             object frontageUtilities = m_World.GetExistingSystemManaged<BridgeSystem>()
+                 ?.ObserveApprovedBuildingFrontageUtilities(proof.Frontage, proof.Endpoints);
+             if (frontageUtilities == null) return false;
+@@ -380,7 +252,7 @@ namespace CS2MCP
+             return true;
+         }
+ 
+-        private bool BuildingOwnedRoadPresent(BuildingOwnedRoad road, HashSet<Entity> ownedEdges)
++        private bool BuildingOwnedRoadPresent(BuildingOwnedRoad road, HashSet<Entity> ownedEdges, ConstructionAccessProof access)
+         {
+             if (!LiveBuildingOriginal(road.Road) || !EM.HasComponent<Edge>(road.Road) || !EM.HasComponent<Road>(road.Road)
+                 || ImpactOwnerSafe(road.Road) != road.Owner) return false;
+@@ -391,11 +263,12 @@ namespace CS2MCP
+             if (ancestor != road.Root) return false;
+             Edge edge = EM.GetComponentData<Edge>(road.Road);
+             return edge.m_Start == road.Endpoints.m_Start && edge.m_End == road.Endpoints.m_End
+-                && BuildingPrivateEndpointIsClosed(edge.m_Start, road.Road, ownedEdges, out road.StartRoadCount)
+-                && BuildingPrivateEndpointIsClosed(edge.m_End, road.Road, ownedEdges, out road.EndRoadCount);
++                && BuildingPrivateEndpointIsClosed(edge.m_Start, road.Road, ownedEdges, access, out road.StartRoadCount)
++                && BuildingPrivateEndpointIsClosed(edge.m_End, road.Road, ownedEdges, access, out road.EndRoadCount);
+         }
+ 
+-        private bool BuildingPrivateEndpointIsClosed(Entity node, Entity road, HashSet<Entity> ownedEdges, out int roadCount)
++        private bool BuildingPrivateEndpointIsClosed(Entity node, Entity road, HashSet<Entity> ownedEdges,
++            ConstructionAccessProof access, out int roadCount)
+         {
+             roadCount = 0;
+             if (!LiveBuildingOriginal(node) || !EM.HasComponent<Node>(node) || !EM.HasBuffer<ConnectedEdge>(node)) return false;
+@@ -405,8 +278,9 @@ namespace CS2MCP
+             foreach (ConnectedEdge link in adjacency)
+             {
+                 Entity edge = link.m_Edge;
+-                if (!ownedEdges.Contains(edge) || !visited.Add(edge) || !LiveBuildingOriginal(edge) || !EM.HasComponent<Edge>(edge))
+-                    return false;
++                bool approvedPublicAccess = access != null && edge == access.Frontage && access.ContainsAccessNode(node);
++                if ((!ownedEdges.Contains(edge) && !approvedPublicAccess) || !visited.Add(edge)
++                    || !LiveBuildingOriginal(edge) || !EM.HasComponent<Edge>(edge)) return false;
+                 if (EM.HasComponent<Road>(edge)) roadCount++;
+             }
+             return roadCount > 0 && visited.Contains(road);
+diff --git a/CS2MCP.Bridge/BridgePreview.ConstructionAccess.cs b/CS2MCP.Bridge/BridgePreview.ConstructionAccess.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b27eabd1cf003107aa3e65471c96d89b57a2383f
+--- /dev/null
++++ b/CS2MCP.Bridge/BridgePreview.ConstructionAccess.cs
+@@ -0,0 +1,670 @@
++using System;
++using System.Collections.Generic;
++using System.IO;
++using System.Linq;
++using Colossal.Entities;
++using Colossal.Mathematics;
++using Game.Common;
++using Game.Net;
++using Game.Prefabs;
++using Game.Tools;
++using Unity.Entities;
++using Unity.Mathematics;
++using Building = Game.Buildings.Building;
++using CarLane = Game.Net.CarLane;
++using ConstructionTransform = Game.Objects.Transform;
++using ParkingLane = Game.Net.ParkingLane;
++using PathMethod = Game.Pathfind.PathMethod;
++using PathNode = Game.Pathfind.PathNode;
++using PedestrianLane = Game.Net.PedestrianLane;
++using RoadData = Game.Prefabs.RoadData;
++using SubLane = Game.Net.SubLane;
++using SubNet = Game.Net.SubNet;
++
++namespace CS2MCP
++{
++    internal sealed partial class BridgePreview
++    {
++        private object m_ConstructionAccessRefusals;
++
++        [Flags]
++        private enum ConstructionAccessMode { None = 0, Vehicle = 1, Pedestrian = 2 }
++
++        private sealed class ConstructionAccessProof
++        {
++            internal BridgePreview Preview;
++            internal Entity Root, Frontage, StagedFrontage, FrontagePrefab;
++            internal Entity RootPrefab;
++            internal ConstructionTransform RootPose;
++            internal float2 LotExtents;
++            internal Edge Ends;
++            internal Node StartPose, EndPose;
++            internal Curve Curve;
++            internal ConnectedNode[] Prior, Projected;
++            internal Dictionary<Entity, HashSet<Entity>> PriorInverse;
++            internal NativeConstructionMaterial Batch;
++            internal Dictionary<Entity, Entity> Owners, Remap;
++            internal ConstructionAccessNode[] Nodes;
++            private Dictionary<ConstructionAccessMode, Entity[]> m_PermanentLanes;
++
++            internal Entity AccessNode => Nodes.Length == 1 ? Nodes[0].Id : Entity.Null;
++            internal bool ContainsAccessNode(Entity entity) => Nodes.Any(node => node.Id == entity);
++            internal bool CheckBefore() => Preview.CheckConstructionAccessBefore(this);
++
++            internal bool CheckAfter()
++            {
++                m_PermanentLanes = null;
++                return Preview.CheckConstructionAccessAfter(this, out m_PermanentLanes);
++            }
++
++            internal bool ValidateStagedFrontage(Entity temporary, Entity original, out string field)
++            {
++                field = "temp.edge.constructionAccess";
++                if (Frontage != original || StagedFrontage != temporary || !CheckBefore()) return false;
++                field = null;
++                return true;
++            }
++
++            internal object Report => Describe(applied: false);
++            internal object ReadbackReport => m_PermanentLanes == null ? null : Describe(applied: true);
++
++            private object Describe(bool applied) => new
++            {
++                schemaVersion = 1, status = applied ? "APPLIED_FRONTAGE_ATTACHMENT_VERIFIED" : "APPROVED_FRONTAGE_ATTACHMENT",
++                root = ImpactRef(Root), frontage = new { edge = ImpactRef(Frontage), start = ImpactRef(Ends.m_Start), end = ImpactRef(Ends.m_End) },
++                originalConnections = Prior.Select(row => new
++                {
++                    node = ImpactRef(row.m_Node), curvePosition = row.m_CurvePosition,
++                    edges = OrderedConstructionRefs(PriorInverse[row.m_Node]).Select(ImpactRef).ToArray(),
++                }).ToArray(),
++                addedConnections = Nodes.Select(row => new
++                {
++                    node = ImpactRef(row.Id), owner = ImpactRef(row.Owner), prefab = ImpactRef(row.Prefab),
++                    position = new { x = row.Pose.m_Position.x, y = row.Pose.m_Position.y, z = row.Pose.m_Position.z },
++                    frontagePoint = new { x = row.FrontagePoint.x, y = row.FrontagePoint.y, z = row.FrontagePoint.z },
++                    curvePosition = row.CurvePosition, parameterKind = "NATIVE_BEZIER_T",
++                    requiredModes = ConstructionAccessModes(row.Mode).Select(ConstructionAccessModeName).ToArray(),
++                    privateEdges = OrderedConstructionRefs(row.PrivateEdges).Select(ImpactRef).ToArray(),
++                }).ToArray(),
++                frontageLot = new { halfWidth = LotExtents.x, halfDepth = LotExtents.y },
++                topologyComplete = true, bidirectionalVerified = true,
++                permanentVehiclePathVerified = applied && m_PermanentLanes.ContainsKey(ConstructionAccessMode.Vehicle),
++                permanentPedestrianPathVerified = applied && m_PermanentLanes.ContainsKey(ConstructionAccessMode.Pedestrian),
++                entryAndExitVerified = applied,
++                vehicleLanes = applied ? Lanes(ConstructionAccessMode.Vehicle) : null,
++                pedestrianLanes = applied ? Lanes(ConstructionAccessMode.Pedestrian) : null,
++            };
++
++            private object[] Lanes(ConstructionAccessMode mode) => m_PermanentLanes.TryGetValue(mode, out Entity[] lanes)
++                ? lanes.Select(lane => (object)ImpactRef(lane)).ToArray() : Array.Empty<object>();
++        }
++
++        private sealed class ConstructionAccessNode
++        {
++            internal Entity Id, Owner, Prefab;
++            internal Node Pose;
++            internal float3 FrontagePoint;
++            internal float CurvePosition;
++            internal ConstructionAccessMode Mode;
++            internal HashSet<Entity> PrivateEdges;
++        }
++
++        private bool TryPrepareConstructionAccess(Entity root, Entity approvedFrontage, NativeConstructionMaterial batch,
++            Dictionary<Entity, Entity> owners, Dictionary<Entity, Entity> remap, out ConstructionAccessProof access, out string field)
++        {
++            access = null;
++            field = null;
++            m_ConstructionAccessRefusals = null;
++            if (root == Entity.Null || approvedFrontage == Entity.Null) return true;
++
++            Entity staged = Entity.Null;
++            foreach (BuildingTemp item in batch.Temps.Values)
++            {
++                if (item.Role != "edge" || item.Original != approvedFrontage) continue;
++                if (staged != Entity.Null)
++                {
++                    field = "temp.edge.constructionAccess.frontageDuplicate";
++                    return false;
++                }
++                staged = item.Id;
++            }
++            if (staged == Entity.Null) return true;
++
++            field = "temp.edge.constructionAccess.forward";
++            if (!TryReadBuildingConnectedNodes(approvedFrontage, out ConnectedNode[] prior)
++                || !TryReadBuildingConnectedNodes(staged, out ConnectedNode[] raw)) return false;
++            if (SameBuildingConnectedNodes(raw, prior, remap)) { field = null; return true; }
++            if (!TryProjectConstructionConnections(raw, batch, remap, out ConnectedNode[] projected)
++                || !TryConstructionAccessDifferences(prior, projected, out ConnectedNode[] added)) return false;
++
++            field = "temp.edge.constructionAccess.frontageIdentity";
++            if (!BuildingNetworkLive(approvedFrontage, false) || !EM.HasComponent<Road>(approvedFrontage)
++                || !EM.TryGetComponent(approvedFrontage, out Edge ends) || ends.m_Start == ends.m_End
++                || !EM.TryGetComponent(approvedFrontage, out Curve curve) || !ReadFiniteBuildingCurve(approvedFrontage)
++                || !EM.TryGetComponent(staged, out Edge stageEnds)
++                || !BuildingNodeReference(stageEnds.m_Start, ends.m_Start, remap)
++                || !BuildingNodeReference(stageEnds.m_End, ends.m_End, remap)
++                || !EM.TryGetComponent(ends.m_Start, out Node startPose) || !SameBuildingNodePose(startPose, startPose)
++                || !EM.TryGetComponent(ends.m_End, out Node endPose) || !SameBuildingNodePose(endPose, endPose)
++                || !EM.TryGetComponent(staged, out Curve stagedCurve) || !BuildingNetworkCurveMatches(stagedCurve, curve)
++                || !EM.TryGetComponent(approvedFrontage, out PrefabRef prefab) || prefab.m_Prefab == Entity.Null
++                || !EM.TryGetComponent(staged, out PrefabRef stagedPrefab) || stagedPrefab.m_Prefab != prefab.m_Prefab
++                || !m_BuildingPrior.ContainsKey(approvedFrontage)) return false;
++
++            field = "temp.edge.constructionAccess.approvedBuildingLot";
++            if (!EM.HasComponent<Building>(root) || !EM.TryGetComponent(root, out PrefabRef rootPrefab)
++                || !EM.TryGetComponent(root, out ConstructionTransform rootPose)
++                || !EM.TryGetComponent(rootPrefab.m_Prefab, out BuildingData buildingData)
++                || (buildingData.m_Flags & Game.Prefabs.BuildingFlags.NoRoadConnection) != 0) return false;
++            float2 lot = Game.Buildings.BuildingUtils.GetLotExtents(buildingData.m_LotSize);
++            if (!math.all(math.isfinite(lot)) || math.any(lot <= 0f)) return false;
++
++            var result = new ConstructionAccessProof
++            {
++                Preview = this, Root = root, Frontage = approvedFrontage, StagedFrontage = staged, FrontagePrefab = prefab.m_Prefab,
++                Ends = ends, Curve = curve, Prior = prior, Projected = projected,
++                StartPose = startPose, EndPose = endPose,
++                RootPrefab = rootPrefab.m_Prefab, RootPose = rootPose, LotExtents = lot,
++                PriorInverse = new Dictionary<Entity, HashSet<Entity>>(), Nodes = new ConstructionAccessNode[added.Length],
++                Batch = batch, Owners = owners, Remap = remap,
++            };
++            field = "temp.edge.constructionAccess.originalInverse";
++            foreach (Entity node in new[] { ends.m_Start, ends.m_End }.Concat(prior.Select(row => row.m_Node)))
++            {
++                if (result.PriorInverse.ContainsKey(node) || !BuildingNetworkLive(node, false) || !EM.HasComponent<Node>(node)
++                    || !TryReadBuildingNodeArms(node, out HashSet<Entity> arms) || !arms.Contains(approvedFrontage)
++                    || arms.Any(arm => !BuildingNetworkLive(arm, false) || !ConstructionEdgeReferencesNode(arm, node))) return false;
++                result.PriorInverse.Add(node, arms);
++            }
++
++            var rejected = new List<object>();
++            for (int i = 0; i < added.Length; i++)
++            {
++                var failures = new List<string>();
++                result.Nodes[i] = InspectConstructionAccessNode(result, added[i], failures);
++                if (failures.Count == 0) continue;
++                if (rejected.Count == 0) field = failures[0];
++                rejected.Add(new { node = ImpactRef(added[i].m_Node), curvePosition = added[i].m_CurvePosition, fields = failures.ToArray() });
++            }
++            if (rejected.Count > 0)
++            {
++                m_ConstructionAccessRefusals = new { complete = true, nodes = rejected.ToArray() };
++                return false;
++            }
++
++            if ((EM.HasComponent<Game.Buildings.CarParkingFacility>(root)
++                || EM.TryGetComponent(rootPrefab.m_Prefab, out ParkingFacilityData parking) && (parking.m_RoadTypes & RoadTypes.Car) != 0)
++                && !result.Nodes.Any(node => (node.Mode & ConstructionAccessMode.Vehicle) != 0))
++            {
++                field = "temp.edge.constructionAccess.facilityVehicleAccess";
++                return false;
++            }
++
++            field = null;
++            access = result;
++            return true;
++        }
++
++        private ConstructionAccessNode InspectConstructionAccessNode(ConstructionAccessProof proof, ConnectedNode row,
++            List<string> failures)
++        {
++            Entity node = row.m_Node;
++            if (proof.PriorInverse.ContainsKey(node) || !proof.Batch.Temps.TryGetValue(node, out BuildingTemp material)
++                || material.Role != "node" || material.Original != Entity.Null || proof.Batch.NativeDeleted.Contains(node)
++                || !EM.HasComponent<LocalConnect>(node) || !EM.TryGetComponent(node, out Node pose)
++                || !SameBuildingNodePose(pose, pose) || material.Prefab == Entity.Null)
++            {
++                failures.Add("temp.edge.constructionAccess.node");
++                return null;
++            }
++            if (!TryTraceConstructionAccessOwner(proof.Root, node, true, proof.Batch, proof.Owners))
++                failures.Add("temp.edge.constructionAccess.owner");
++            if (!NativeConstructionAccessPosition(proof, material.Prefab, pose, row.m_CurvePosition, out float3 frontagePoint))
++                failures.Add("temp.edge.constructionAccess.site");
++            if (!ReadConstructionAccessArms(proof, node, proof.Batch, proof.Owners, out var privateEdges))
++                failures.Add("temp.edge.constructionAccess.newInverse");
++            ConstructionAccessMode mode = ConstructionAccessMode.None;
++            if (privateEdges.Count != 0 && !TryReadConstructionAccessMode(privateEdges, temporary: true, out mode))
++                failures.Add("temp.edge.constructionAccess.pathMode");
++            return failures.Count == 0 ? new ConstructionAccessNode { Id = node, Owner = material.Owner, Prefab = material.Prefab,
++                Pose = pose, FrontagePoint = frontagePoint, CurvePosition = row.m_CurvePosition, Mode = mode, PrivateEdges = privateEdges } : null;
++        }
++
++        private bool TryReadConstructionAccessMode(IEnumerable<Entity> edges, bool temporary, out ConstructionAccessMode result)
++        {
++            result = ConstructionAccessMode.None;
++            foreach (Entity edge in edges)
++            {
++                if (!EM.TryGetComponent(edge, out PrefabRef prefab) || !EM.TryGetComponent(prefab.m_Prefab, out NetData data)
++                    || !EM.HasBuffer<SubLane>(edge)) return false;
++                bool road = EM.HasComponent<Road>(edge) || (data.m_RequiredLayers & Layer.Road) != 0;
++                bool path = (data.m_RequiredLayers & (Layer.Pathway | Layer.MarkerPathway)) != 0;
++                var lanes = EM.GetBuffer<SubLane>(edge, true);
++                if (lanes.Length == 0 || lanes.Length > BuildingNetworkBufferLimit) return false;
++                bool cars = false;
++                bool pedestrians = false;
++                var seen = new HashSet<Entity>();
++                foreach (SubLane lane in lanes)
++                {
++                    Entity id = lane.m_SubLane;
++                    if (!seen.Add(id) || !BuildingNetworkLive(id, temporary) || ImpactOwnerSafe(id) != edge
++                        || !EM.HasComponent<Lane>(id)) return false;
++                    cars |= (lane.m_PathMethods & (PathMethod.Road | PathMethod.MediumRoad | PathMethod.Parking | PathMethod.SpecialParking)) != 0
++                        || EM.HasComponent<CarLane>(id) || EM.HasComponent<ParkingLane>(id)
++                        || EM.TryGetComponent(id, out Game.Net.ConnectionLane conn) && (conn.m_RoadTypes & RoadTypes.Car) != 0;
++                    pedestrians |= (lane.m_PathMethods & PathMethod.Pedestrian) != 0 && (EM.HasComponent<PedestrianLane>(id)
++                        || EM.TryGetComponent(id, out Game.Net.ConnectionLane pedestrian)
++                        && (pedestrian.m_Flags & Game.Net.ConnectionLaneFlags.Pedestrian) != 0);
++                }
++                if (road || cars) result |= ConstructionAccessMode.Vehicle;
++                if (path)
++                {
++                    if (!pedestrians) return false;
++                    result |= ConstructionAccessMode.Pedestrian;
++                }
++                // A road's sidewalks do not, by themselves, say the private port is a pedestrian entrance.
++                if (!road && !cars && !path) return false;
++            }
++            return result != ConstructionAccessMode.None;
++        }
++
++        private static IEnumerable<ConstructionAccessMode> ConstructionAccessModes(ConstructionAccessMode mode)
++        {
++            if ((mode & ConstructionAccessMode.Vehicle) != 0) yield return ConstructionAccessMode.Vehicle;
++            if ((mode & ConstructionAccessMode.Pedestrian) != 0) yield return ConstructionAccessMode.Pedestrian;
++        }
++
++        private static string ConstructionAccessModeName(ConstructionAccessMode mode)
++            => mode == ConstructionAccessMode.Vehicle ? "VEHICLE" : "PEDESTRIAN";
++
++        private bool TryProjectConstructionConnections(ConnectedNode[] rows, NativeConstructionMaterial batch,
++            IReadOnlyDictionary<Entity, Entity> remap, out ConnectedNode[] projected)
++        {
++            projected = new ConnectedNode[rows.Length];
++            for (int i = 0; i < rows.Length; i++)
++            {
++                ConnectedNode row = rows[i];
++                Entity node = row.m_Node;
++                if (batch.Temps.TryGetValue(node, out BuildingTemp material))
++                {
++                    if (material.Role != "node" || batch.NativeDeleted.Contains(node)
++                        || (material.Flags & (TempFlags.Delete | TempFlags.Replace | TempFlags.Cancel | TempFlags.Combine)) != 0) return false;
++                    if (material.Original != Entity.Null && (!remap.TryGetValue(node, out node) || node != material.Original))
++                        return false;
++                }
++                if (!EM.Exists(node) || !EM.HasComponent<Node>(node) || EM.HasComponent<Deleted>(node)) return false;
++                projected[i] = new ConnectedNode(node, row.m_CurvePosition);
++            }
++            return true;
++        }
++
++        // ConnectedNode.Equals only compares the entity in Game.dll. Curve position must be checked separately.
++        internal static bool TryConstructionAccessDelta(ConnectedNode[] original, ConnectedNode[] staged, Entity expectedNew, out float position)
++        {
++            position = default;
++            if (expectedNew == Entity.Null || !TryConstructionAccessDifferences(original, staged, out ConnectedNode[] additions)
++                || additions.Length != 1 || additions[0].m_Node != expectedNew) return false;
++            position = additions[0].m_CurvePosition;
++            return true;
++        }
++
++        private static bool TryConstructionAccessDifferences(ConnectedNode[] original, ConnectedNode[] staged, out ConnectedNode[] added)
++        {
++            added = null;
++            if (original == null || staged == null || original.Length >= staged.Length || staged.Length > BuildingNetworkBufferLimit)
++                return false;
++            var prior = new Dictionary<Entity, float>();
++            foreach (ConnectedNode row in original)
++            {
++                if (!ValidConstructionConnection(row) || prior.ContainsKey(row.m_Node)) return false;
++                prior.Add(row.m_Node, row.m_CurvePosition);
++            }
++            var newRows = new List<ConnectedNode>();
++            var seen = new HashSet<Entity>();
++            int retained = 0;
++            foreach (ConnectedNode row in staged)
++            {
++                if (!ValidConstructionConnection(row) || !seen.Add(row.m_Node)) return false;
++                if (!prior.TryGetValue(row.m_Node, out float oldPosition)) newRows.Add(row);
++                else if (retained >= original.Length || row.m_Node != original[retained].m_Node
++                    || !row.m_CurvePosition.Equals(oldPosition)) return false;
++                else retained++;
++            }
++            if (retained != prior.Count) return false;
++            added = newRows.ToArray();
++            return added.Length > 0;
++        }
++
++        private static bool ValidConstructionConnection(ConnectedNode value)
++            => value.m_Node != Entity.Null && math.isfinite(value.m_CurvePosition)
++                && value.m_CurvePosition >= 0f && value.m_CurvePosition <= 1f;
++
++        private bool NativeConstructionAccessPosition(ConstructionAccessProof proof, Entity nodePrefab, Node node, float position,
++            out float3 frontagePoint)
++        {
++            // Match the native local-connect projection and reach, after direct ownership and both native links are proven.
++            frontagePoint = MathUtils.Position(proof.Curve.m_Bezier, position);
++            if (!EM.TryGetComponent(proof.FrontagePrefab, out NetGeometryData roadGeometry)
++                || !EM.TryGetComponent(proof.FrontagePrefab, out NetData roadNet)
++                || !EM.TryGetComponent(nodePrefab, out NetGeometryData nodeGeometry)
++                || !EM.TryGetComponent(nodePrefab, out NetData nodeNet)
++                || !EM.TryGetComponent(nodePrefab, out LocalConnectData local)
++                || (local.m_Layers & roadNet.m_ConnectLayers) == 0 || (nodeNet.m_ConnectLayers & roadNet.m_LocalConnectLayers) == 0)
++                return false;
++            const int endpointProjection = 64;
++            const int standaloneNet = 16777216;
++            if (((int)roadGeometry.m_Flags & endpointProjection) != 0 || EM.HasComponent<Roundabout>(proof.Ends.m_Start)
++                || EM.HasComponent<Roundabout>(proof.Ends.m_End) || !math.isfinite(roadGeometry.m_DefaultWidth)
++                || !math.isfinite(nodeGeometry.m_DefaultWidth) || !math.isfinite(local.m_SearchDistance)
++                || roadGeometry.m_DefaultWidth < 0f || nodeGeometry.m_DefaultWidth < 0f) return false;
++            float distance = MathUtils.Distance(proof.Curve.m_Bezier.xz, node.m_Position.xz, out float projected);
++            float reach = roadGeometry.m_DefaultWidth * .5f + math.max(0f, nodeGeometry.m_DefaultWidth * .5f + local.m_SearchDistance);
++            if (!EM.HasComponent<Owner>(proof.Frontage) && ((int)nodeGeometry.m_Flags & standaloneNet) == 0
++                && EM.TryGetComponent(proof.FrontagePrefab, out RoadData road) && (road.m_Flags & Game.Prefabs.RoadFlags.EnableZoning) != 0)
++                reach += 8f;
++            return math.isfinite(distance) && math.isfinite(projected) && math.abs(position - projected) <= .001f
++                && distance <= reach + .001f && MathUtils.Intersect(local.m_HeightRange, frontagePoint.y - node.m_Position.y)
++                && ConstructionAccessOnFront(proof.RootPose.m_Position, proof.RootPose.m_Rotation, proof.LotExtents,
++                    node.m_Position, frontagePoint, reach);
++        }
++
++        internal static bool ConstructionAccessOnFront(float3 center, quaternion orientation, float2 lot, float3 port,
++            float3 frontage, float reach)
++        {
++            if (!math.all(math.isfinite(center)) || !math.all(math.isfinite(orientation.value)) || !math.all(math.isfinite(lot))
++                || !math.all(math.isfinite(port)) || !math.all(math.isfinite(frontage)) || math.any(lot <= 0f)
++                || !math.isfinite(reach) || reach < 0f || math.abs(math.lengthsq(orientation.value) - 1f) > .0001f) return false;
++            quaternion inverse = math.inverse(orientation);
++            float3 localPort = math.rotate(inverse, port - center);
++            float3 localFrontage = math.rotate(inverse, frontage - center);
++            // BuildingUtils.CalculateFrontPosition uses rotated local +Z at the lot's half-depth.
++            // Limit frontage to that face, so a nearby side, back or remote point on the same road is insufficient.
++            return math.abs(localPort.x) <= lot.x + .001f && localPort.z > 0f
++                && math.abs(localFrontage.x) <= lot.x + .001f && localFrontage.z >= lot.y - .001f
++                && localFrontage.z <= lot.y + reach + .001f;
++        }
++
++        private bool TryTraceConstructionAccessOwner(Entity root, Entity entity, bool expectedTemporary,
++            NativeConstructionMaterial batch = null, Dictionary<Entity, Entity> owners = null)
++        {
++            for (int depth = 0; depth < 16 && entity != root; depth++)
++            {
++                if (!BuildingNetworkLive(entity, expectedTemporary)) return false;
++                if (expectedTemporary && (!batch.Temps.TryGetValue(entity, out BuildingTemp item)
++                    || item.Original != Entity.Null || batch.NativeDeleted.Contains(entity))) return false;
++                Entity owner = ImpactOwnerSafe(entity);
++                if (expectedTemporary && (!owners.TryGetValue(entity, out Entity recorded) || recorded != owner)) return false;
++                if (owner == Entity.Null || !BuildingNetworkLive(owner, expectedTemporary) || !EM.HasBuffer<SubNet>(owner)) return false;
++                var subnet = EM.GetBuffer<SubNet>(owner, true);
++                if (subnet.Length > HubTempPorts.TempLimit) return false;
++                int count = 0;
++                foreach (SubNet child in subnet) if (child.m_SubNet == entity) count++;
++                if (count != 1) return false;
++                entity = owner;
++            }
++            return entity == root && root != Entity.Null;
++        }
++
++        private bool ReadConstructionAccessArms(ConstructionAccessProof proof, Entity node, NativeConstructionMaterial batch,
++            Dictionary<Entity, Entity> owners, out HashSet<Entity> privateEdges)
++        {
++            privateEdges = new HashSet<Entity>();
++            if (!TryReadBuildingNodeArms(node, out var connected)) return false;
++            bool seenFrontage = false;
++            foreach (Entity edge in connected)
++            {
++                if (edge == proof.StagedFrontage || edge == proof.Frontage)
++                {
++                    if (seenFrontage) return false;
++                    seenFrontage = true;
++                    continue;
++                }
++                if (!batch.Temps.TryGetValue(edge, out BuildingTemp item) || item.Role != "edge" || item.Original != Entity.Null
++                    || !ConstructionEdgeReferencesNode(edge, node) || !TryTraceConstructionAccessOwner(proof.Root, edge, true, batch, owners))
++                    return false;
++                privateEdges.Add(edge);
++            }
++            return seenFrontage && privateEdges.Count > 0;
++        }
++
++        private bool ConstructionEdgeReferencesNode(Entity edge, Entity node)
++            => EM.TryGetComponent(edge, out Edge ends) && (ends.m_Start == node || ends.m_End == node
++                || TryReadBuildingConnectedNodes(edge, out ConnectedNode[] interior) && interior.Count(row => row.m_Node == node) == 1);
++
++        private bool CheckConstructionAccessOriginals(ConstructionAccessProof proof, ConnectedNode[] expected)
++        {
++            if (!BuildingNetworkLive(proof.Frontage, false) || !EM.HasComponent<Road>(proof.Frontage)
++                || !EM.TryGetComponent(proof.Frontage, out PrefabRef prefab) || prefab.m_Prefab != proof.FrontagePrefab
++                || !EM.TryGetComponent(proof.Frontage, out Edge edge) || !edge.Equals(proof.Ends)
++                || !EM.TryGetComponent(proof.Ends.m_Start, out Node start) || !SameBuildingNodePose(start, proof.StartPose)
++                || !EM.TryGetComponent(proof.Ends.m_End, out Node end) || !SameBuildingNodePose(end, proof.EndPose)
++                || !EM.TryGetComponent(proof.Frontage, out Curve curve) || !BuildingNetworkCurveMatches(curve, proof.Curve)
++                || !TryReadBuildingConnectedNodes(proof.Frontage, out ConnectedNode[] live)
++                || !SameBuildingConnectedNodes(live, expected, null)) return false;
++            return proof.PriorInverse.All(entry => BuildingNetworkLive(entry.Key, false)
++                && TryReadBuildingNodeArms(entry.Key, out var arms) && arms.SetEquals(entry.Value)
++                && arms.All(arm => BuildingNetworkLive(arm, false) && ConstructionEdgeReferencesNode(arm, entry.Key)));
++        }
++
++        private bool CheckConstructionAccessBefore(ConstructionAccessProof proof)
++        {
++            if (!SameConstructionAccessRoot(proof, true) || !CheckConstructionAccessOriginals(proof, proof.Prior)
++                || !TryReadBuildingConnectedNodes(proof.StagedFrontage, out ConnectedNode[] staged)
++                || !TryProjectConstructionConnections(staged, proof.Batch, proof.Remap, out ConnectedNode[] projected)
++                || !SameBuildingConnectedNodes(projected, proof.Projected, null)) return false;
++            return proof.Nodes.All(row => EM.TryGetComponent(row.Id, out Node pose) && SameBuildingNodePose(row.Pose, pose)
++                && ImpactOwnerSafe(row.Id) == row.Owner && EM.HasComponent<LocalConnect>(row.Id)
++                && TryTraceConstructionAccessOwner(proof.Root, row.Id, true, proof.Batch, proof.Owners)
++                && ReadConstructionAccessArms(proof, row.Id, proof.Batch, proof.Owners, out var edges) && edges.SetEquals(row.PrivateEdges)
++                && TryReadConstructionAccessMode(edges, temporary: true, out var mode) && mode == row.Mode);
++        }
++
++        private bool CheckConstructionAccessAfter(ConstructionAccessProof proof, out Dictionary<ConstructionAccessMode, Entity[]> laneEvidence)
++        {
++            laneEvidence = null;
++            if (!CheckConstructionAccessOriginals(proof, proof.Projected) || !SameConstructionAccessRoot(proof, false)
++                || !EM.TryGetComponent(proof.Root, out Building building) || building.m_RoadEdge != proof.Frontage) return false;
++            var lanes = new Dictionary<ConstructionAccessMode, HashSet<Entity>>();
++            ConstructionAccessMode ingress = ConstructionAccessMode.None;
++            ConstructionAccessMode egress = ConstructionAccessMode.None;
++            ConstructionAccessMode required = ConstructionAccessMode.None;
++            foreach (ConstructionAccessNode row in proof.Nodes)
++            {
++                if (!BuildingNetworkLive(row.Id, false) || ImpactOwnerSafe(row.Id) != row.Owner
++                    || !EM.HasComponent<LocalConnect>(row.Id) || !EM.TryGetComponent(row.Id, out PrefabRef prefab) || prefab.m_Prefab != row.Prefab
++                    || !EM.TryGetComponent(row.Id, out Node pose) || !SameBuildingNodePose(row.Pose, pose)
++                    || !TryTraceConstructionAccessOwner(proof.Root, row.Id, false)
++                    || !TryReadBuildingNodeArms(row.Id, out var adjacent) || !adjacent.Remove(proof.Frontage)
++                    || !adjacent.SetEquals(row.PrivateEdges) || adjacent.Any(edge => !ConstructionEdgeReferencesNode(edge, row.Id)
++                        || !TryTraceConstructionAccessOwner(proof.Root, edge, false))
++                    || !TryReadConstructionAccessMode(adjacent, temporary: false, out var mode) || mode != row.Mode) return false;
++                required |= mode;
++                foreach (ConstructionAccessMode pathMode in ConstructionAccessModes(mode))
++                {
++                    if (!lanes.TryGetValue(pathMode, out var evidence)) lanes.Add(pathMode, evidence = new HashSet<Entity>());
++                    if (!ReadPermanentConstructionPath(proof, row, pathMode, evidence, out bool portIngress, out bool portEgress)) return false;
++                    if (portIngress) ingress |= pathMode;
++                    if (portEgress) egress |= pathMode;
++                }
++            }
++            if (required == ConstructionAccessMode.None || ingress != required || egress != required) return false;
++            laneEvidence = lanes.ToDictionary(row => row.Key, row => OrderedConstructionRefs(row.Value).ToArray());
++            return true;
++        }
++
++        private bool SameConstructionAccessRoot(ConstructionAccessProof proof, bool temporary)
++            => BuildingNetworkLive(proof.Root, temporary) && EM.TryGetComponent(proof.Root, out PrefabRef prefab)
++                && prefab.m_Prefab == proof.RootPrefab && EM.TryGetComponent(proof.Root, out ConstructionTransform pose)
++                && HubTempPorts.SamePose(pose.m_Position, pose.m_Rotation, proof.RootPose.m_Position, proof.RootPose.m_Rotation);
++
++        private bool ReadPermanentConstructionPath(ConstructionAccessProof proof, ConstructionAccessNode port,
++            ConstructionAccessMode mode, HashSet<Entity> evidence, out bool ingress, out bool egress)
++        {
++            // The temporary public owner can discard newly-generated lanes at Apply. Only permanent
++            // versioned lanes present in their owner's native SubLane buffer count after Apply.
++            ingress = false;
++            egress = false;
++            var laneOwners = new HashSet<Entity>(port.PrivateEdges) { proof.Frontage, port.Id, proof.Root };
++            foreach (Entity edge in port.PrivateEdges)
++            {
++                if (!EM.TryGetComponent(edge, out Edge ends) || !BuildingNetworkLive(ends.m_Start, false)
++                    || !BuildingNetworkLive(ends.m_End, false) || !TryTraceConstructionAccessOwner(proof.Root, ends.m_Start, false)
++                    || !TryTraceConstructionAccessOwner(proof.Root, ends.m_End, false)) return false;
++                laneOwners.Add(ends.m_Start);
++                laneOwners.Add(ends.m_End);
++            }
++            var byIndex = laneOwners.Where(entity => entity != proof.Root).ToDictionary(entity => entity.Index);
++            foreach (Entity owner in laneOwners)
++            {
++                if (!EM.HasBuffer<SubLane>(owner)) continue;
++                DynamicBuffer<SubLane> lanes = EM.GetBuffer<SubLane>(owner, true);
++                if (lanes.Length > BuildingNetworkBufferLimit) return false;
++                var seen = new HashSet<Entity>();
++                foreach (SubLane entry in lanes)
++                {
++                    Entity lane = entry.m_SubLane;
++                    if (!seen.Add(lane) || !BuildingNetworkLive(lane, false) || ImpactOwnerSafe(lane) != owner
++                        || !EM.TryGetComponent(lane, out Lane path)) return false;
++                    if (!ConstructionAccessLane(lane, entry.m_PathMethods, mode, out bool twoWay)
++                        || !byIndex.TryGetValue(path.m_StartNode.GetOwnerIndex(), out Entity start)
++                        || !byIndex.TryGetValue(path.m_EndNode.GetOwnerIndex(), out Entity end)
++                        || (start == proof.Frontage) == (end == proof.Frontage)) continue;
++                    if (TryConstructionPathLane(start, path.m_StartNode, departing: false, lane, mode, out Entity from)
++                        && TryConstructionPathLane(end, path.m_EndNode, departing: true, lane, mode, out Entity to))
++                    {
++                        AddConstructionDriveEvidence(evidence, lane, from, to);
++                        ingress |= start == proof.Frontage;
++                        egress |= end == proof.Frontage;
++                    }
++                    if (twoWay && TryConstructionPathLane(end, path.m_EndNode, departing: false, lane, mode, out from)
++                        && TryConstructionPathLane(start, path.m_StartNode, departing: true, lane, mode, out to))
++                    {
++                        AddConstructionDriveEvidence(evidence, lane, from, to);
++                        ingress |= end == proof.Frontage;
++                        egress |= start == proof.Frontage;
++                    }
++                }
++            }
++            return ingress || egress;
++        }
++
++        private static void AddConstructionDriveEvidence(HashSet<Entity> evidence, Entity connector, Entity from, Entity to)
++        {
++            evidence.Add(connector);
++            evidence.Add(from);
++            evidence.Add(to);
++        }
++
++        private bool TryConstructionPathLane(Entity owner, PathNode target, bool departing, Entity connector,
++            ConstructionAccessMode mode, out Entity match)
++        {
++            match = Entity.Null;
++            if (!EM.HasBuffer<SubLane>(owner)) return false;
++            DynamicBuffer<SubLane> lanes = EM.GetBuffer<SubLane>(owner, true);
++            if (lanes.Length > BuildingNetworkBufferLimit) return false;
++            foreach (SubLane item in lanes)
++            {
++                Entity lane = item.m_SubLane;
++                if (lane == connector || !BuildingNetworkLive(lane, false) || ImpactOwnerSafe(lane) != owner
++                    || !ConstructionAccessLane(lane, item.m_PathMethods, mode, out bool twoWay)
++                    || !EM.TryGetComponent(lane, out Lane path)) continue;
++                bool exactEnd = HubTempPorts.EndpointDirection(target, path.m_StartNode, path.m_EndNode, departing, twoWay) != 0;
++                bool withinLane = target.EqualsIgnoreCurvePos(path.m_StartNode) && target.EqualsIgnoreCurvePos(path.m_EndNode)
++                    && Math.Sign(target.GetCurvePosOrder(path.m_StartNode)) * Math.Sign(target.GetCurvePosOrder(path.m_EndNode)) < 0;
++                if (!exactEnd && !withinLane) continue;
++                if (match != Entity.Null) return false;
++                match = lane;
++            }
++            return match != Entity.Null;
++        }
++
++        private bool ConstructionAccessLane(Entity lane, PathMethod methods, ConstructionAccessMode mode, out bool twoWay)
++        {
++            twoWay = false;
++            if (EM.HasComponent<MasterLane>(lane)) return false;
++            if (mode == ConstructionAccessMode.Vehicle)
++            {
++                if ((methods & (PathMethod.Road | PathMethod.MediumRoad)) == 0) return false;
++                if (EM.TryGetComponent(lane, out CarLane car))
++                {
++                    twoWay = (car.m_Flags & CarLaneFlags.Twoway) != 0;
++                    return HubTempPorts.UsableVehicleLane(car.m_Flags) && car.m_AccessRestriction == Entity.Null
++                        && EM.TryGetComponent(lane, out PrefabRef prefab) && EM.TryGetComponent(prefab.m_Prefab, out CarLaneData data)
++                        && (data.m_RoadTypes & RoadTypes.Car) != 0;
++                }
++            }
++            else if (mode == ConstructionAccessMode.Pedestrian)
++            {
++                if ((methods & PathMethod.Pedestrian) == 0) return false;
++                if (EM.TryGetComponent(lane, out PedestrianLane pedestrian))
++                {
++                    twoWay = true;
++                    return (pedestrian.m_Flags & (PedestrianLaneFlags.Unsafe | PedestrianLaneFlags.OnWater)) == 0
++                        && pedestrian.m_AccessRestriction == Entity.Null;
++                }
++            }
++            else return false;
++
++            const Game.Net.ConnectionLaneFlags forbidden = Game.Net.ConnectionLaneFlags.Disabled | Game.Net.ConnectionLaneFlags.Outside;
++            if (!EM.TryGetComponent(lane, out Game.Net.ConnectionLane connection) || (connection.m_Flags & forbidden) != 0
++                || connection.m_AccessRestriction != Entity.Null) return false;
++            return mode == ConstructionAccessMode.Vehicle
++                ? (connection.m_Flags & Game.Net.ConnectionLaneFlags.Road) != 0 && (connection.m_RoadTypes & RoadTypes.Car) != 0
++                : (connection.m_Flags & Game.Net.ConnectionLaneFlags.Pedestrian) != 0;
++        }
++
++        private void WriteConstructionAccessDigest(BinaryWriter writer, ConstructionAccessProof proof)
++        {
++            writer.Write(proof != null);
++            if (proof == null) return;
++            WriteBuildingDigestEntity(writer, proof.Frontage);
++            WriteBuildingDigestEntity(writer, proof.FrontagePrefab);
++            WriteBuildingDigestEntity(writer, proof.Ends.m_Start);
++            WriteBuildingDigestEntity(writer, proof.Ends.m_End);
++            WriteBuildingDigestEntity(writer, proof.RootPrefab);
++            writer.Write(proof.LotExtents.x);
++            writer.Write(proof.LotExtents.y);
++            WriteBuildingNetworkGeometry(writer, proof.Frontage);
++            writer.Write(proof.Prior.Length);
++            foreach (ConnectedNode row in proof.Prior)
++            {
++                WriteBuildingDigestEntity(writer, row.m_Node);
++                writer.Write(row.m_CurvePosition);
++            }
++            writer.Write(proof.PriorInverse.Count);
++            foreach (Entity node in OrderedConstructionRefs(proof.PriorInverse.Keys))
++            {
++                WriteBuildingDigestEntity(writer, node);
++                Entity[] arms = OrderedConstructionRefs(proof.PriorInverse[node]).ToArray();
++                writer.Write(arms.Length);
++                foreach (Entity edge in arms) WriteBuildingDigestEntity(writer, edge);
++            }
++            var encodings = new List<string>(proof.Nodes.Length);
++            foreach (ConstructionAccessNode node in proof.Nodes)
++            {
++                using (var bytes = new MemoryStream())
++                using (var row = new BinaryWriter(bytes))
++                {
++                    row.Write(node.CurvePosition);
++                    row.Write((int)node.Mode);
++                    WriteBuildingDigestEntity(row, node.Prefab);
++                    WriteBuildingPosition(row, node.Pose.m_Position);
++                    WriteBuildingPosition(row, node.FrontagePoint);
++                    row.Write(node.Pose.m_Rotation.value.x); row.Write(node.Pose.m_Rotation.value.y);
++                    row.Write(node.Pose.m_Rotation.value.z); row.Write(node.Pose.m_Rotation.value.w);
++                    var edges = node.PrivateEdges.Select(edge => ConstructionNewEdgeEffect(proof.Batch.Temps[edge]))
++                        .OrderBy(value => value, StringComparer.Ordinal).ToArray();
++                    row.Write(edges.Length);
++                    foreach (string edge in edges) row.Write(edge);
++                    row.Flush();
++                    encodings.Add(Convert.ToBase64String(bytes.ToArray()));
++                }
++            }
++            writer.Write(encodings.Count);
++            foreach (string row in encodings.OrderBy(value => value, StringComparer.Ordinal)) writer.Write(row);
++        }
++
++        private static IOrderedEnumerable<Entity> OrderedConstructionRefs(IEnumerable<Entity> entities)
++            => entities.OrderBy(entity => entity.Index).ThenBy(entity => entity.Version);
++    }
++}
 diff --git a/CS2MCP.Bridge/BridgePreview.ConstructionCover.cs b/CS2MCP.Bridge/BridgePreview.ConstructionCover.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..931247bf7270a91cf31b3b142f925793b3fd390f
@@ -754,10 +1497,10 @@ index 0000000000000000000000000000000000000000..931247bf7270a91cf31b3b142f925793
 +}
 diff --git a/CS2MCP.Bridge/BridgePreview.ConstructionImpact.cs b/CS2MCP.Bridge/BridgePreview.ConstructionImpact.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f419aedd795c8c2e382fd3b29d8a75e69004b17d
+index 0000000000000000000000000000000000000000..a0bf67b4fd0e80cbe45c426db612ac972ae0e677
 --- /dev/null
 +++ b/CS2MCP.Bridge/BridgePreview.ConstructionImpact.cs
-@@ -0,0 +1,700 @@
+@@ -0,0 +1,797 @@
 +using System;
 +using System.Collections.Generic;
 +using System.IO;
@@ -795,6 +1538,11 @@ index 0000000000000000000000000000000000000000..f419aedd795c8c2e382fd3b29d8a75e6
 +        private quaternion m_ConstructionEffectRotation;
 +        private Dictionary<Entity, EntityArchetype> m_ConstructionApplyArchetypes;
 +        private string m_ConstructionDispatchRefusal;
++        private List<object> m_ConstructionDispatchBlockers;
++        private ConstructionAccessProof m_ConstructionApprovedAccess, m_AssessingConstructionAccess;
++        private object m_ConstructionAccessReadback;
++        private ConstructionAccessProof ConstructionAccessDuringAssessment
++            => m_AssessingDiscardedLanes == null ? m_ConstructionApprovedAccess : m_AssessingConstructionAccess;
 +
 +        private sealed class ConstructionAssessment
 +        {
@@ -804,6 +1552,7 @@ index 0000000000000000000000000000000000000000..f419aedd795c8c2e382fd3b29d8a75e6
 +            internal Edge Ends;
 +            internal float4? LotRect, CoverRect;
 +            internal BuildingRegenerationProof Regeneration;
++            internal ConstructionAccessProof Access;
 +            internal object Impact, Blockers;
 +            internal string Digest, Refusal;
 +        }
@@ -840,6 +1589,9 @@ index 0000000000000000000000000000000000000000..f419aedd795c8c2e382fd3b29d8a75e6
 +            m_ConstructionEffectRequest = null;
 +            m_ConstructionApplyArchetypes = null;
 +            m_ConstructionDispatchRefusal = null;
++            m_ConstructionDispatchBlockers = null;
++            m_ConstructionApprovedAccess = null;
++            m_ConstructionAccessReadback = null;
 +        }
 +
 +        private string AssessConstructionApply(BridgeRequest request, Entity prefab, float3 position, quaternion rotation, Entity root,
@@ -861,6 +1613,7 @@ index 0000000000000000000000000000000000000000..f419aedd795c8c2e382fd3b29d8a75e6
 +            m_ConstructionDiscardedLanes.Clear();
 +            foreach (var lane in assessment.DiscardedLanes) m_ConstructionDiscardedLanes.Add(lane.Key, lane.Value);
 +            m_BuildingRegeneration = assessment.Regeneration;
++            m_ConstructionApprovedAccess = assessment.Access;
 +            if (assessment.Refusal == null)
 +            {
 +                m_ConstructionEffectRequest = request;
@@ -882,7 +1635,11 @@ index 0000000000000000000000000000000000000000..f419aedd795c8c2e382fd3b29d8a75e6
 +                PopulateConstructionAssessment(assessment, request, prefab, position, rotation, root, batch, nativeAllow);
 +                return assessment;
 +            }
-+            finally { m_AssessingDiscardedLanes = null; }
++            finally
++            {
++                m_AssessingDiscardedLanes = null;
++                m_AssessingConstructionAccess = null;
++            }
 +        }
 +
 +        private void PopulateConstructionAssessment(ConstructionAssessment assessment, BridgeRequest request, Entity prefab,
@@ -906,6 +1663,35 @@ index 0000000000000000000000000000000000000000..f419aedd795c8c2e382fd3b29d8a75e6
 +                findings.Add(new BuildingMaterialFinding("native.validation", "NATIVE_CONSTRUCTION_APPLY_VALIDATION_REFUSED", default));
 +            if (root == Entity.Null)
 +                findings.Add(new BuildingMaterialFinding("temp.root", "NATIVE_CONSTRUCTION_SUBJECT_UNVERIFIED", default));
++
++            if (root != Entity.Null && EM.HasComponent<Game.Buildings.Building>(root))
++            {
++                Entity nativeRoad = EM.GetComponentData<Game.Buildings.Building>(root).m_RoadEdge;
++                if (remap.TryGetValue(nativeRoad, out Entity mapped)) nativeRoad = mapped;
++                if (TryBuildingFrontage(root, nativeRoad, all, owners, remap, out Entity frontage, out Edge endpoints))
++                {
++                    assessment.Frontage = frontage;
++                    assessment.Ends = endpoints;
++                }
++            }
++            Entity approvedFrontage = Entity.Null;
++            if (request.Query.TryGetValue("approvedConstructionFrontage", out string rawFrontage))
++            {
++                if (!TryReadApprovedAccessFrontage(rawFrontage, out approvedFrontage) || approvedFrontage != assessment.Frontage)
++                {
++                    approvedFrontage = Entity.Null;
++                    findings.Add(new BuildingMaterialFinding("root.frontage.approval", "NATIVE_CONSTRUCTION_APPROVED_FRONTAGE_MISMATCH",
++                        default, new { expected = rawFrontage, actual = ImpactRef(assessment.Frontage) }));
++                }
++            }
++            if (root != Entity.Null && !TryPrepareConstructionAccess(root, approvedFrontage, batch, owners, remap,
++                out assessment.Access, out string accessField))
++                findings.Add(new BuildingMaterialFinding(accessField ?? "root.access", "NATIVE_CONSTRUCTION_ACCESS_EFFECT_UNVERIFIED",
++                    default, m_ConstructionAccessRefusals));
++            m_AssessingConstructionAccess = assessment.Access;
++            if (assessment.Access != null)
++                foreach (BuildingTemp item in all)
++                    if (assessment.Access.ContainsAccessNode(item.Id)) newRootMaterial.Add(item.Id);
 +
 +            foreach (BuildingTemp item in all)
 +            {
@@ -957,7 +1743,9 @@ index 0000000000000000000000000000000000000000..f419aedd795c8c2e382fd3b29d8a75e6
 +                    certified.Add(new BuildingRegenerationItem { Material = item, Readback = retained, ReportedModified = reported });
 +                }
 +                else
-+                    findings.Add(new BuildingMaterialFinding(field ?? "temp.original", "NATIVE_CONSTRUCTION_EXISTING_EFFECT_UNVERIFIED", item));
++                    foreach (string flag in (field ?? "temp.original.unassessable").Split('|'))
++                        findings.Add(new BuildingMaterialFinding(flag, flag.EndsWith(".unassessable", StringComparison.Ordinal)
++                            ? "NATIVE_CONSTRUCTION_DEPENDENT_EFFECT_UNASSESSED" : "NATIVE_CONSTRUCTION_EXISTING_EFFECT_UNVERIFIED", item));
 +            }
 +
 +            var certifiedTemps = new HashSet<Entity>(certified.Select(item => item.Material.Id));
@@ -1012,28 +1800,19 @@ index 0000000000000000000000000000000000000000..f419aedd795c8c2e382fd3b29d8a75e6
 +                        marked, new { mask = marker.Value }));
 +            }
 +
-+            assessment.Frontage = Entity.Null;
-+            if (root != Entity.Null && EM.HasComponent<Game.Buildings.Building>(root))
++            if (assessment.Frontage != Entity.Null && findings.Count == 0)
 +            {
-+                Entity nativeRoad = EM.GetComponentData<Game.Buildings.Building>(root).m_RoadEdge;
-+                if (remap.TryGetValue(nativeRoad, out Entity mapped)) nativeRoad = mapped;
-+                if (TryBuildingFrontage(root, nativeRoad, all, owners, remap, out Entity frontage, out Edge endpoints))
++                Entity frontage = assessment.Frontage;
++                Edge endpoints = assessment.Ends;
++                assessment.Regeneration = new BuildingRegenerationProof
 +                {
-+                    assessment.Frontage = frontage;
-+                    assessment.Ends = endpoints;
-+                    if (findings.Count == 0)
-+                    {
-+                        assessment.Regeneration = new BuildingRegenerationProof
-+                        {
-+                            Root = root, Frontage = frontage, Endpoints = endpoints, Originals = certified, Remap = remap,
-+                            OwnedNewRoads = roads, OwnedNewEdges = privateEdges,
-+                            FrontagePrefab = EM.GetComponentData<PrefabRef>(frontage).m_Prefab,
-+                            FrontageCurve = EM.GetComponentData<Curve>(frontage),
-+                            FrontageStart = EM.GetComponentData<Node>(endpoints.m_Start),
-+                            FrontageEnd = EM.GetComponentData<Node>(endpoints.m_End),
-+                        };
-+                    }
-+                }
++                    Root = root, Frontage = frontage, Endpoints = endpoints, Originals = certified, Remap = remap,
++                    OwnedNewRoads = roads, OwnedNewEdges = privateEdges, Access = assessment.Access,
++                    FrontagePrefab = EM.GetComponentData<PrefabRef>(frontage).m_Prefab,
++                    FrontageCurve = EM.GetComponentData<Curve>(frontage),
++                    FrontageStart = EM.GetComponentData<Node>(endpoints.m_Start),
++                    FrontageEnd = EM.GetComponentData<Node>(endpoints.m_End),
++                };
 +            }
 +            if (assessment.Frontage == Entity.Null && (originals.Count != 0 || roads.Count != 0))
 +                findings.Add(new BuildingMaterialFinding("root.frontage", "NATIVE_CONSTRUCTION_FRONTAGE_UNVERIFIED", default));
@@ -1070,6 +1849,18 @@ index 0000000000000000000000000000000000000000..f419aedd795c8c2e382fd3b29d8a75e6
 +                    ? DescribeImpactEntity(finding.Item.Original) : null,
 +            }).ToArray();
 +            assessment.Refusal = findings.Count == 0 ? null : findings[0].Reason;
++        }
++
++        internal static bool TryReadApprovedAccessFrontage(string raw, out Entity frontage)
++        {
++            frontage = Entity.Null;
++            string[] parts = raw?.Split(':');
++            if (parts == null || parts.Length != 2
++                || !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int index)
++                || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int version)
++                || index <= 0 || version <= 0) return false;
++            frontage = new Entity { Index = index, Version = version };
++            return true;
 +        }
 +
 +        private bool IsNativeDiscardedConstructionLane(BuildingTemp item, NativeConstructionMaterial batch, out Entity owner)
@@ -1246,6 +2037,8 @@ index 0000000000000000000000000000000000000000..f419aedd795c8c2e382fd3b29d8a75e6
 +                WriteBuildingDigestEntity(writer, assessment.Frontage);
 +                WriteBuildingDigestEntity(writer, assessment.Ends.m_Start);
 +                WriteBuildingDigestEntity(writer, assessment.Ends.m_End);
++                writer.Write(assessment.Access != null);
++                if (assessment.Access != null) WriteConstructionAccessDigest(writer, assessment.Access);
 +                writer.Write(assessment.Covers.Count);
 +                if (assessment.Covers.Count != 0)
 +                {
@@ -1407,24 +2200,68 @@ index 0000000000000000000000000000000000000000..f419aedd795c8c2e382fd3b29d8a75e6
 +
 +        private bool ConstructionApplyEffectStillMatches(NativeConstructionMaterial latest, bool nativeAllow)
 +        {
-+            if (m_ConstructionEffectRequest == null || m_ConstructionApplyArchetypes == null
-+                || m_ConstructionApplyArchetypes.Count != latest.Temps.Count) return false;
++            if (m_ConstructionEffectRequest == null || m_ConstructionApplyArchetypes == null)
++            {
++                RecordConstructionLateRefusal("dispatch.approvedEffect", "NATIVE_CONSTRUCTION_EFFECT_UNASSESSED");
++                return false;
++            }
++            bool verified = true;
++            if (m_ConstructionApprovedAccess != null && !m_ConstructionApprovedAccess.CheckBefore())
++            {
++                RecordConstructionLateRefusal("dispatch.approvedAccess", "NATIVE_CONSTRUCTION_APPROVED_ACCESS_CHANGED");
++                verified = false;
++            }
 +            foreach (var item in latest.Temps)
 +                if (!m_ConstructionApplyArchetypes.TryGetValue(item.Key, out EntityArchetype approved)
-+                    || !EM.GetChunk(item.Key).Archetype.Equals(approved)) return false;
++                    || !EM.GetChunk(item.Key).Archetype.Equals(approved))
++                {
++                    RecordConstructionLateRefusal("dispatch.temp.archetype", "NATIVE_CONSTRUCTION_TEMP_APPLY_COMPONENTS_CHANGED", item.Key);
++                    verified = false;
++                }
 +
 +            ConstructionAssessment actual = EvaluateConstructionApply(m_ConstructionEffectRequest, m_ConstructionEffectPrefab,
 +                m_ConstructionEffectPosition, m_ConstructionEffectRotation, m_ConstructionRoot, latest, nativeAllow);
-+            if (actual.Refusal != null || !string.Equals(actual.Digest, m_ConstructionSceneSha, StringComparison.Ordinal)
-+                || actual.DiscardedLanes.Count != m_ConstructionDiscardedLanes.Count) return false;
-+            if (ScopedBuildingApply.Requested(m_ConstructionEffectRequest)
-+                && CheckScopedBuilding(m_ConstructionEffectRequest,
++            if (actual.Refusal != null)
++            {
++                if (actual.Blockers is IEnumerable<object> issues) m_ConstructionDispatchBlockers.AddRange(issues);
++                verified = false;
++            }
++            if (!string.Equals(actual.Digest, m_ConstructionSceneSha, StringComparison.Ordinal))
++            {
++                RecordConstructionLateRefusal("dispatch.approvedEffect", "NATIVE_CONSTRUCTION_APPROVED_EFFECT_DIGEST_CHANGED");
++                verified = false;
++            }
++            if (ScopedBuildingApply.Requested(m_ConstructionEffectRequest))
++            {
++                string demolition = CheckScopedBuilding(m_ConstructionEffectRequest,
 +                    m_ConstructionEffectRequest.TryGetBool("allowDemolish", out bool allowsDemolish) && allowsDemolish,
 +                    m_ConstructionEffectPrefab, m_ConstructionEffectPosition, m_ConstructionEffectRotation,
-+                    Demolished(), Issues(), rememberApproval: false) != null) return false;
++                    Demolished(), Issues(), rememberApproval: false);
++                if (demolition != null)
++                {
++                    RecordConstructionLateRefusal("dispatch.approvedDemolition", demolition);
++                    verified = false;
++                }
++            }
 +            foreach (var lane in m_ConstructionDiscardedLanes)
-+                if (!actual.DiscardedLanes.TryGetValue(lane.Key, out Entity owner) || owner != lane.Value) return false;
-+            return true;
++                if (!actual.DiscardedLanes.TryGetValue(lane.Key, out Entity owner) || owner != lane.Value)
++                {
++                    RecordConstructionLateRefusal("dispatch.discardedLane.owner", "NATIVE_CONSTRUCTION_DISCARDED_LANE_EFFECT_CHANGED", lane.Key);
++                    verified = false;
++                }
++            foreach (Entity lane in actual.DiscardedLanes.Keys)
++                if (!m_ConstructionDiscardedLanes.ContainsKey(lane))
++                {
++                    RecordConstructionLateRefusal("dispatch.discardedLane", "NATIVE_CONSTRUCTION_DISCARDED_LANE_EFFECT_ADDED", lane);
++                    verified = false;
++                }
++            return verified;
++        }
++
++        internal void RecordConstructionLateRefusal(string field, string reason, Entity entity = default)
++        {
++            m_ConstructionDispatchBlockers ??= new List<object>();
++            m_ConstructionDispatchBlockers.Add(new { entity = ImpactRef(entity), field, reason });
 +        }
 +
 +        internal void RefuseConstructionDispatch(string reason) => m_ConstructionDispatchRefusal = reason;
@@ -1451,8 +2288,11 @@ index 0000000000000000000000000000000000000000..f419aedd795c8c2e382fd3b29d8a75e6
 +                    edge = ImpactRef(m_ConstructionFrontage), start = ImpactRef(m_ConstructionEnds.m_Start), end = ImpactRef(m_ConstructionEnds.m_End),
 +                },
 +                lotRect = ConstructionRectReport(m_ConstructionLotRect), coverRect = ConstructionRectReport(m_ConstructionCoverRect),
++                access = m_ConstructionApprovedAccess?.Report, accessReadback = applied ? m_ConstructionAccessReadback : null,
 +                ownedCleanupVerified = cleaned, formalStatus = m_ConstructionDispatchRefusal == null ? m_ConstructionFormalStatus : "BLOCKED",
-+                formalBlockers = m_ConstructionBlockers, dispatchRefusal = m_ConstructionDispatchRefusal,
++                formalBlockers = m_ConstructionDispatchRefusal != null && m_ConstructionDispatchBlockers?.Count > 0
++                    ? m_ConstructionDispatchBlockers.ToArray() : m_ConstructionBlockers,
++                dispatchRefusal = m_ConstructionDispatchRefusal,
 +                coverReadback = applied ? m_ConstructionCoverReadback : null,
 +            };
 +        }
@@ -1460,10 +2300,10 @@ index 0000000000000000000000000000000000000000..f419aedd795c8c2e382fd3b29d8a75e6
 +}
 diff --git a/CS2MCP.Bridge/BridgePreview.ConstructionScope.cs b/CS2MCP.Bridge/BridgePreview.ConstructionScope.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..cec3534ecf46a778343f97b0db66f1902f5fa78e
+index 0000000000000000000000000000000000000000..c87326e86a1c5894f0acff268ff868cdb8910f73
 --- /dev/null
 +++ b/CS2MCP.Bridge/BridgePreview.ConstructionScope.cs
-@@ -0,0 +1,423 @@
+@@ -0,0 +1,476 @@
 +using System;
 +using System.Collections.Generic;
 +using System.Linq;
@@ -1480,6 +2320,7 @@ index 0000000000000000000000000000000000000000..cec3534ecf46a778343f97b0db66f190
 +    internal sealed partial class BridgePreview
 +    {
 +        internal const string ConstructionScopeCapability = "nativeConstructionScope";
++        internal const string ConstructionFrontageAttachmentCapability = "nativeConstructionFrontageAttachment";
 +        internal const string ConstructionScopeApproval = "approvedConstructionScope";
 +        private static readonly Guid s_ConstructionGame = new Guid("a60b6406-9c42-47a2-b6fe-fc4cb2d36e3d");
 +
@@ -1730,12 +2571,64 @@ index 0000000000000000000000000000000000000000..cec3534ecf46a778343f97b0db66f190
 +        }
 +
 +        internal bool ConstructionApplyStillExact(bool nativeAllow)
-+            => nativeAllow && m_ConstructionMaterial != null && m_ConstructionCleanupBoundaryConfirmed
-+                && ReadConstructionSnapshot(out var latest) == null && ConstructionMaterialMatches(latest)
-+                && m_ConstructionRoot != Entity.Null && latest.Temps.ContainsKey(m_ConstructionRoot)
++        {
++            m_ConstructionDispatchBlockers = new List<object>();
++            if (!nativeAllow)
++                RecordConstructionLateRefusal("dispatch.native.validation", "NATIVE_CONSTRUCTION_APPLY_VALIDATION_REFUSED");
++            if (m_ConstructionMaterial == null || !m_ConstructionCleanupBoundaryConfirmed
++                || ReadConstructionSnapshot(out var latest) != null)
++            {
++                RecordConstructionLateRefusal("dispatch.material.unassessable", "NATIVE_CONSTRUCTION_EFFECT_UNASSESSED");
++                return false;
++            }
++            bool safeToReassess = ConstructionMaterialMatches(latest) && ConstructionOwnedDefinitionsKnown();
++            if (!safeToReassess)
++            {
++                RecordConstructionMaterialChanges(latest);
++                RecordConstructionLateRefusal("dispatch.effects.unassessable", "NATIVE_CONSTRUCTION_DEPENDENT_EFFECT_UNASSESSED");
++                return false;
++            }
++            bool rootMatches = m_ConstructionRoot != Entity.Null && latest.Temps.ContainsKey(m_ConstructionRoot)
 +                && !latest.NativeDeleted.Contains(m_ConstructionRoot) && EM.HasComponent<Game.Objects.Transform>(m_ConstructionRoot)
-+                && EM.GetComponentData<Game.Objects.Transform>(m_ConstructionRoot).Equals(m_ConstructionRootPose)
-+                && ConstructionOwnedDefinitionsKnown() && ConstructionApplyEffectStillMatches(latest, nativeAllow);
++                && EM.GetComponentData<Game.Objects.Transform>(m_ConstructionRoot).Equals(m_ConstructionRootPose);
++            if (!rootMatches)
++            {
++                RecordConstructionLateRefusal("dispatch.root", "NATIVE_CONSTRUCTION_APPROVED_ROOT_CHANGED", m_ConstructionRoot);
++                RecordConstructionLateRefusal("dispatch.effects.unassessable", "NATIVE_CONSTRUCTION_DEPENDENT_EFFECT_UNASSESSED");
++                return false;
++            }
++            bool unchanged = ConstructionApplyEffectStillMatches(latest, nativeAllow);
++            return nativeAllow && unchanged;
++        }
++
++        private void RecordConstructionMaterialChanges(NativeConstructionMaterial latest)
++        {
++            foreach (BuildingTemp item in latest.Temps.Values)
++            {
++                if (!m_ConstructionMaterial.Temps.TryGetValue(item.Id, out var old))
++                {
++                    RecordConstructionLateRefusal("dispatch.temp", "NATIVE_CONSTRUCTION_TEMP_APPEARED", item.Id);
++                    continue;
++                }
++                if (old.Original != item.Original || old.Owner != item.Owner || old.Prefab != item.Prefab || old.Flags != item.Flags
++                    || old.Role != item.Role || latest.NativeDeleted.Contains(item.Id) != m_ConstructionMaterial.NativeDeleted.Contains(item.Id)
++                    || !latest.NativeTemp[item.Id].Equals(m_ConstructionMaterial.NativeTemp[item.Id]))
++                    RecordConstructionLateRefusal("dispatch.temp", "NATIVE_CONSTRUCTION_TEMP_CHANGED", item.Id);
++                if (!SameSealedConstructionRelations(latest, item.Id))
++                    RecordConstructionLateRefusal("dispatch.relationships", "NATIVE_CONSTRUCTION_TEMP_RELATIONSHIPS_CHANGED", item.Id);
++            }
++            foreach (Entity entity in m_ConstructionMaterial.Temps.Keys)
++                if (!latest.Temps.ContainsKey(entity))
++                    RecordConstructionLateRefusal("dispatch.temp", "NATIVE_CONSTRUCTION_TEMP_DISAPPEARED", entity);
++            foreach (Entity entity in m_ConstructionMaterial.Markers.Keys.Union(latest.Markers.Keys))
++            {
++                m_ConstructionMaterial.Markers.TryGetValue(entity, out int before);
++                latest.Markers.TryGetValue(entity, out int after);
++                if (before != after) RecordConstructionLateRefusal("dispatch.marker", "NATIVE_CONSTRUCTION_MARKER_CHANGED", entity);
++            }
++            if (!ConstructionOwnedDefinitionsKnown())
++                RecordConstructionLateRefusal("dispatch.definition", "NATIVE_CONSTRUCTION_DEFINITION_OWNERSHIP_CHANGED");
++        }
 +
 +        internal bool ConstructionOwnedDefinitionsKnown()
 +        {
@@ -1888,11 +2781,231 @@ index 0000000000000000000000000000000000000000..cec3534ecf46a778343f97b0db66f190
 +    }
 +}
 diff --git a/CS2MCP.Bridge/BridgePreview.EdgeLaneApply.cs b/CS2MCP.Bridge/BridgePreview.EdgeLaneApply.cs
-index 08974e4a0d9940ff9bb450ba8198e21ec891d5df..698eca9dcc5583d0c89fb61fb184eeb6795496f9 100644
+index 08974e4a0d9940ff9bb450ba8198e21ec891d5df..1f3890c9d629b9cc0872e7ac3739ffb66a6c06fe 100644
 --- a/CS2MCP.Bridge/BridgePreview.EdgeLaneApply.cs
 +++ b/CS2MCP.Bridge/BridgePreview.EdgeLaneApply.cs
-@@ -150,8 +150,10 @@ namespace CS2MCP
-             field = "temp.edge.subLanes";
+@@ -1,5 +1,7 @@
+ using System;
+ using System.Collections.Generic;
++using System.Linq;
++using Colossal.Entities;
+ using Game.Common;
+ using Game.Net;
+ using Game.Tools;
+@@ -7,6 +9,7 @@ using Unity.Entities;
+ using Unity.Mathematics;
+ using CompositionFlags = Game.Prefabs.CompositionFlags;
+ using PathNode = Game.Pathfind.PathNode;
++using PathMethod = Game.Pathfind.PathMethod;
+ using PrefabData = Game.Prefabs.PrefabData;
+ using PrefabRef = Game.Prefabs.PrefabRef;
+ 
+@@ -22,59 +25,74 @@ namespace CS2MCP
+         internal bool TryCertifyBuildingEdgeLaneApply(Entity temporary, Entity original,
+             IReadOnlyDictionary<Entity, Entity> versionedRemap, out Func<bool> readback, out string field)
+         {
+-            readback = null;
+-            field = "temp.net.applyContract";
+-            if (typeof(Temp).Module.ModuleVersionId != BuildingEdgeLaneApplyGame) return false;
++            if (typeof(Temp).Module.ModuleVersionId != BuildingEdgeLaneApplyGame)
++            {
++                readback = null;
++                field = "temp.net.applyContract";
++                return false;
++            }
++            return CertifyBuildingEdgeLaneApply(temporary, original, versionedRemap, out readback, out field);
++        }
+ 
+-            field = "temp.net.original";
++        private bool CertifyBuildingEdgeLaneApply(Entity temporary, Entity original,
++            IReadOnlyDictionary<Entity, Entity> versionedRemap, out Func<bool> readback, out string field)
++        {
++            readback = null;
++            field = "temp.net.original|temp.net.effects.unassessable";
+             if (!BuildingNetworkLive(temporary, true) || !BuildingNetworkLive(original, false) || temporary == original
+                 || versionedRemap == null || versionedRemap.Count > HubTempPorts.TempLimit
+                 || !versionedRemap.TryGetValue(temporary, out Entity mapped) || mapped != original) return false;
++
++            var issues = new List<string>();
++            void Check(bool valid, string name) { if (!valid) issues.Add(name); }
+             Temp temp = EM.GetComponentData<Temp>(temporary);
+-            field = temp.m_Cost != 0 ? "temp.net.cost" : "temp.net.flags";
+-            if (!BuildingExistingNetUpdate(temp, original)) return false;
++            Check(temp.m_Cost == 0, "temp.net.cost");
++            Temp shape = temp;
++            shape.m_Cost = 0;
++            Check(BuildingExistingNetUpdate(shape, original), "temp.net.flags");
+ 
+             var checks = new List<Func<bool>>();
+-            field = "temp.net.prefab";
+-            if (!EM.HasComponent<PrefabRef>(original) || !CompareBuildingNetData<PrefabRef>(temporary, original, checks))
+-                return false;
+-            Entity prefab = EM.GetComponentData<PrefabRef>(original).m_Prefab;
+-            if (!BuildingNetworkLive(prefab, false) || !EM.HasComponent<PrefabData>(prefab)) return false;
+-            bool activePrefab = EM.IsComponentEnabled<PrefabData>(prefab);
+-            checks.Add(() => BuildingNetworkLive(prefab, false) && EM.HasComponent<PrefabData>(prefab)
+-                && EM.IsComponentEnabled<PrefabData>(prefab) == activePrefab);
++            bool originalPrefabKnown = EM.TryGetComponent(original, out PrefabRef prefabRef)
++                && BuildingNetworkLive(prefabRef.m_Prefab, false) && EM.HasComponent<PrefabData>(prefabRef.m_Prefab);
++            Check(originalPrefabKnown && CompareBuildingNetData<PrefabRef>(temporary, original, checks), "temp.net.prefab");
++            bool activePrefab = originalPrefabKnown && EM.IsComponentEnabled<PrefabData>(prefabRef.m_Prefab);
++            if (originalPrefabKnown)
++                checks.Add(() => BuildingNetworkLive(prefabRef.m_Prefab, false) && EM.HasComponent<PrefabData>(prefabRef.m_Prefab)
++                    && EM.IsComponentEnabled<PrefabData>(prefabRef.m_Prefab) == activePrefab);
+             RememberBuildingNetData<Recent>(original, checks);
+ 
+-            field = "temp.net.owner";
+-            if (EM.HasComponent<Owner>(temporary) != EM.HasComponent<Owner>(original)) return false;
+-            Entity owner = EM.HasComponent<Owner>(original) ? EM.GetComponentData<Owner>(original).m_Owner : Entity.Null;
+-            Entity tempOwner = EM.HasComponent<Owner>(temporary) ? EM.GetComponentData<Owner>(temporary).m_Owner : Entity.Null;
+-            if (!BuildingNetReference(tempOwner, owner, versionedRemap)) return false;
++            bool hasOwner = EM.TryGetComponent(original, out Owner liveOwner);
++            bool tempHasOwner = EM.TryGetComponent(temporary, out Owner tempOwner);
++            Entity owner = hasOwner ? liveOwner.m_Owner : Entity.Null;
++            Check(hasOwner == tempHasOwner && BuildingNetReference(tempOwner.m_Owner, owner, versionedRemap), "temp.net.owner");
+             RememberBuildingNetData<Owner>(original, checks);
+-            // An unchanged projected Owner keeps the native SubNet update off the existing
+-            // owner's buffer. Verify the original owner and its existing associations as well.
+-            if (owner != Entity.Null && !ObserveBuildingNetBuffer<SubNet>(owner, checks, out _)) return false;
++            if (owner != Entity.Null) Check(ObserveBuildingNetBuffer<SubNet>(owner, checks, out _), "temp.net.owner.subNet");
+ 
+             bool edge = EM.HasComponent<Edge>(temporary);
+             bool lane = EM.HasComponent<Lane>(temporary);
+-            field = "temp.net.role";
+-            if (edge == lane || EM.HasComponent<Edge>(original) != edge || EM.HasComponent<Lane>(original) != lane
+-                || EM.HasComponent<Node>(temporary) || EM.HasComponent<Node>(original)
+-                || EM.HasComponent<Aggregate>(temporary) || EM.HasComponent<Aggregate>(original)
+-                || EM.HasComponent<Game.Objects.Object>(temporary) || EM.HasComponent<Game.Objects.Object>(original))
+-                return false;
+-            field = "temp.net.curve";
+-            if (!EM.HasComponent<Curve>(original)
+-                || !CompareBuildingNetData<Curve>(temporary, original, checks, BuildingNetworkCurveMatches)) return false;
+-            field = "temp.net.upgrade";
+-            if (!CompareBuildingNetData<Upgraded>(temporary, original, checks)
+-                || EM.HasComponent<Upgraded>(temporary)
+-                    && !BuildingNetUpgradeDoesNotTrigger(EM.GetComponentData<Upgraded>(temporary))) return false;
+-            if (edge
+-                ? !CertifyBuildingEdge(temporary, original, activePrefab, versionedRemap, checks, out field)
+-                : !CertifyBuildingLane(temporary, original, owner, versionedRemap, checks, out field)) return false;
++            bool role = edge != lane && EM.HasComponent<Edge>(original) == edge && EM.HasComponent<Lane>(original) == lane
++                && !EM.HasComponent<Node>(temporary) && !EM.HasComponent<Node>(original)
++                && !EM.HasComponent<Aggregate>(temporary) && !EM.HasComponent<Aggregate>(original)
++                && !EM.HasComponent<Game.Objects.Object>(temporary) && !EM.HasComponent<Game.Objects.Object>(original);
++            Check(role, "temp.net.role");
++            Check(EM.HasComponent<Curve>(original)
++                && CompareBuildingNetData<Curve>(temporary, original, checks, BuildingNetworkCurveMatches), "temp.net.curve");
++            Check(CompareBuildingNetData<Upgraded>(temporary, original, checks)
++                && (!EM.HasComponent<Upgraded>(temporary)
++                    || BuildingNetUpgradeDoesNotTrigger(EM.GetComponentData<Upgraded>(temporary))), "temp.net.upgrade");
+ 
+-            field = null;
++            if (role)
++            {
++                if (edge && !originalPrefabKnown) issues.Add("temp.edge.applyComponents.unassessable");
++                bool equal = edge
++                    ? CertifyBuildingEdge(temporary, original, activePrefab, versionedRemap, checks, out string detail)
++                    : CertifyBuildingLane(temporary, original, owner, versionedRemap, checks, out detail);
++                if (!equal) issues.AddRange(detail.Split('|'));
++            }
++            else issues.Add("temp.net.topology.unassessable");
++
++            field = issues.Count == 0 ? null : string.Join("|", issues.Distinct());
++            if (field != null) return false;
+             readback = () => BuildingNetworkLive(original, false) && checks.TrueForAll(check => check());
+             return true;
+         }
+@@ -97,70 +115,141 @@ namespace CS2MCP
+         private bool CertifyBuildingEdge(Entity temporary, Entity original, bool activePrefab, IReadOnlyDictionary<Entity, Entity> remap,
+             List<Func<bool>> checks, out string field)
+         {
+-            field = "temp.edge.endpoints";
++            var issues = new List<string>();
++            void Check(bool valid, string name) { if (!valid) issues.Add(name); }
++
+             Edge actual = EM.GetComponentData<Edge>(original);
+             Edge copied = EM.GetComponentData<Edge>(temporary);
+             // PatchTempReferencesJob's existing-Edge branch directly indexes Temp for both endpoints.
+-            if (actual.m_Start == actual.m_End || !BuildingNetworkLive(copied.m_Start, true)
+-                || !BuildingNetworkLive(copied.m_End, true) || !EM.HasComponent<Node>(actual.m_Start)
+-                || !EM.HasComponent<Node>(actual.m_End) || !BuildingNetReference(copied.m_Start, actual.m_Start, remap)
+-                || !BuildingNetReference(copied.m_End, actual.m_End, remap)) return false;
++            Check(actual.m_Start != actual.m_End && BuildingNetworkLive(copied.m_Start, true)
++                && BuildingNetworkLive(copied.m_End, true) && EM.HasComponent<Node>(actual.m_Start)
++                && EM.HasComponent<Node>(actual.m_End) && BuildingNetReference(copied.m_Start, actual.m_Start, remap)
++                && BuildingNetReference(copied.m_End, actual.m_End, remap), "temp.edge.endpoints");
+             RememberBuildingNetData<Edge>(original, checks);
+             foreach (Entity endpoint in new[] { actual.m_Start, actual.m_End })
+-            {
+-                if (!ObserveBuildingNetBuffer<ConnectedEdge>(endpoint, checks, out var edges) || edges == null
+-                    || Array.FindAll(edges, item => item.m_Edge == original).Length != 1) return false;
+-            }
+-
+-            field = "temp.edge.connectedNodes";
+-            // Native clears the old interior-node buffer, edits inverse buffers and re-adds
+-            // the projected entries. Only the empty/empty case proves those writes inert here.
+-            if (!EM.HasBuffer<ConnectedNode>(temporary)
+-                || !ObserveBuildingNetBuffer<ConnectedNode>(original, checks, out var connected)
+-                || connected == null || connected.Length != 0 || EM.GetBuffer<ConnectedNode>(temporary, true).Length != 0)
+-                return false;
++                Check(ObserveBuildingNetNodeIncidence(endpoint, checks, out var edges) && edges.Contains(original),
++                    "temp.edge.endpoint.backlink");
+ 
+-            field = "temp.edge.elevation";
+-            if (!CompareBuildingNetData<Elevation>(temporary, original, checks, (left, right) =>
+-                    math.all(math.isfinite(left.m_Elevation)) && math.all(left.m_Elevation == right.m_Elevation))) return false;
+-            field = "temp.edge.subReplacement";
+-            if (!ObserveBuildingNetBuffer<SubReplacement>(original, checks, out var replacements)
+-                || (replacements != null) != EM.HasBuffer<SubReplacement>(temporary)
+-                || replacements != null && !BuildingNetworkBufferMatches(temporary, replacements)) return false;
+-            field = "temp.edge.road";
++            Check(CertifyBuildingEdgeInterior(temporary, original, actual, remap, checks), "temp.edge.connectedNodes");
++            Check(CompareBuildingNetData<Elevation>(temporary, original, checks, (left, right) =>
++                math.all(math.isfinite(left.m_Elevation)) && math.all(left.m_Elevation == right.m_Elevation)), "temp.edge.elevation");
++            Check(ObserveBuildingNetBuffer<SubReplacement>(original, checks, out var replacements)
++                && (replacements != null) == EM.HasBuffer<SubReplacement>(temporary)
++                && (replacements == null || BuildingNetworkBufferMatches(temporary, replacements)), "temp.edge.subReplacement");
+             // The native Road overload copies m_Flags only when both components already exist.
+-            if (!EM.HasComponent<Road>(original) || (activePrefab
+-                ? !CompareBuildingNetData<Road>(temporary, original, checks, (left, right) => left.m_Flags == right.m_Flags)
+-                : !PreserveBuildingNetData<Road>(temporary, original, checks))) return false;
+-            field = "temp.edge.applyComponents";
+-            if (!CompareBuildingNetData<NetCustomColorVariation>(temporary, original, checks)
+-                || !CompareBuildingNetData<EditorContainer>(temporary, original, checks)
+-                || !CompareBuildingNetPresence<Native>(temporary, original, checks)) return false;
+-            field = "temp.edge.activePrefabApplyComponents";
+-            if (!PreserveBuildingNetData<Pollution>(temporary, original, checks)
+-                || !CompareBuildingNetPresence<TramTrack>(temporary, original, checks)
+-                || !PreserveBuildingNetData<LandValue>(temporary, original, checks)) return false;
+-
+-            field = "temp.edge.topology";
+-            if (!CompareBuildingNetData<Composition>(temporary, original, checks)
+-                || !CompareBuildingNetData<EdgeGeometry>(temporary, original, checks)
+-                || !CompareBuildingNetData<StartNodeGeometry>(temporary, original, checks)
+-                || !CompareBuildingNetData<EndNodeGeometry>(temporary, original, checks)
+-                || !CompareBuildingNetData<Aggregated>(temporary, original, checks)) return false;
+-            field = "temp.edge.subLanes";
++            Check(EM.HasComponent<Road>(original) && (activePrefab
++                ? CompareBuildingNetData<Road>(temporary, original, checks, (left, right) => left.m_Flags == right.m_Flags)
++                : PreserveBuildingNetData<Road>(temporary, original, checks)), "temp.edge.road");
++            Check(CompareBuildingNetData<NetCustomColorVariation>(temporary, original, checks), "temp.edge.color");
++            Check(CompareBuildingNetData<EditorContainer>(temporary, original, checks), "temp.edge.editorContainer");
++            Check(CompareBuildingNetPresence<Native>(temporary, original, checks), "temp.edge.native");
++            Check(PreserveBuildingNetData<Pollution>(temporary, original, checks), "temp.edge.pollution");
++            Check(CompareBuildingNetPresence<TramTrack>(temporary, original, checks), "temp.edge.tramTrack");
++            Check(PreserveBuildingNetData<LandValue>(temporary, original, checks), "temp.edge.landValue");
++
++            Check(CompareBuildingNetData<Composition>(temporary, original, checks), "temp.edge.composition");
++            Check(CompareBuildingNetData<EdgeGeometry>(temporary, original, checks), "temp.edge.geometry");
++            Check(CompareBuildingNetData<StartNodeGeometry>(temporary, original, checks), "temp.edge.startGeometry");
++            Check(CompareBuildingNetData<EndNodeGeometry>(temporary, original, checks), "temp.edge.endGeometry");
++            Check(CompareBuildingNetData<Aggregated>(temporary, original, checks), "temp.edge.aggregate");
++            Check(CertifyBuildingEdgeSubLanes(temporary, original, remap, checks), "temp.edge.subLanes");
++            field = issues.Count == 0 ? null : string.Join("|", issues.Distinct());
++            return issues.Count == 0;
++        }
++
++        private bool CertifyBuildingEdgeSubLanes(Entity temporary, Entity original, IReadOnlyDictionary<Entity, Entity> remap, List<Func<bool>> checks)
++        {
              if (!ObserveBuildingNetBuffer<SubLane>(original, checks, out var lanes, BuildingSubLaneMatches)
                  || lanes == null || !EM.HasBuffer<SubLane>(temporary)) return false;
 -            DynamicBuffer<SubLane> copiedLanes = EM.GetBuffer<SubLane>(temporary, true);
@@ -1904,8 +3017,501 @@ index 08974e4a0d9940ff9bb450ba8198e21ec891d5df..698eca9dcc5583d0c89fb61fb184eeb6
              for (int i = 0; i < lanes.Length; i++)
                  if (!BuildingLaneMethodsMatch(copiedLanes[i], lanes[i])
                      || !BuildingNetReference(copiedLanes[i].m_SubLane, lanes[i].m_SubLane, remap)) return false;
+             return true;
+         }
+ 
++        private bool CertifyBuildingEdgeInterior(Entity temporary, Entity original, Edge endpoints,
++            IReadOnlyDictionary<Entity, Entity> remap, List<Func<bool>> checks)
++        {
++            // PatchTempReferences clears and reconstructs the interior and inverse buffers.
++            // Prove that it reconstructs the existing versioned links and positions exactly.
++            ConstructionAccessProof access = ConstructionAccessDuringAssessment;
++            bool frontageAttachment = access != null && access.Frontage == original;
++            if (!TryReadBuildingConnectedNodes(original, out ConnectedNode[] live)
++                || !TryReadBuildingConnectedNodes(temporary, out ConnectedNode[] staged)
++                || (frontageAttachment ? !access.ValidateStagedFrontage(temporary, original, out _)
++                    : !SameBuildingConnectedNodes(staged, live, remap))) return false;
++            var seen = new HashSet<Entity> { endpoints.m_Start, endpoints.m_End };
++            for (int i = 0; i < live.Length; i++)
++            {
++                Entity middle = live[i].m_Node;
++                if (!seen.Add(middle) || !BuildingNetworkLive(middle, false) || !EM.HasComponent<Node>(middle)
++                    || (!frontageAttachment && !BuildingNetReference(staged[i].m_Node, middle, remap))
++                    || !ObserveBuildingNetNodeIncidence(middle, checks, out var inverse) || !inverse.Contains(original)) return false;
++            }
++            if (!frontageAttachment)
++                checks.Add(() => BuildingNetworkLive(original, false) && TryReadBuildingConnectedNodes(original, out ConnectedNode[] observed)
++                    && SameBuildingConnectedNodes(observed, live, null));
++            return true;
++        }
++
+         private bool CertifyBuildingLane(Entity temporary, Entity original, Entity owner,
+             IReadOnlyDictionary<Entity, Entity> remap, List<Func<bool>> checks, out string field)
+         {
++            var problems = new List<string>();
++            void Check(bool valid, string name)
++            {
++                if (!valid) problems.Add(name);
++            }
++
++            bool knownPath = ReadBuildingLanePathProjection(original, owner, remap, checks, out var samePath, out string pathField);
++            if (!knownPath)
++            {
++                problems.Add(pathField);
++                problems.Add("temp.lane.path.unassessable");
++            }
++            else
++            {
++                Lane current = EM.GetComponentData<Lane>(original);
++                Lane copied = EM.GetComponentData<Lane>(temporary);
++                Check(samePath(copied.m_StartNode, current.m_StartNode), "temp.lane.path.start");
++                Check(samePath(copied.m_MiddleNode, current.m_MiddleNode), "temp.lane.path.middle");
++                Check(samePath(copied.m_EndNode, current.m_EndNode), "temp.lane.path.end");
++                RememberBuildingNetData<Lane>(original, checks);
++            }
++
++            Check(CompareBuildingNetData<EdgeLane>(temporary, original, checks), "temp.lane.edgeLane");
++            Check(CompareBuildingNetData<NodeLane>(temporary, original, checks), "temp.lane.nodeLane");
++            if (!CompareBuildingNetData<CarLane>(temporary, original, checks,
++                BuildingCarLaneStructureMatches, BuildingCarLaneReadbackMatches))
++                CollectBuildingCarLaneDifferences(temporary, original, problems);
++            Check(CompareBuildingNetData<PedestrianLane>(temporary, original, checks), "temp.lane.pedestrian");
++            Check(CompareBuildingNetData<TrackLane>(temporary, original, checks), "temp.lane.track");
++            Check(CompareBuildingNetData<UtilityLane>(temporary, original, checks), "temp.lane.utility");
++            Check(CompareBuildingNetData<LaneSignal>(temporary, original, checks,
++                BuildingLaneSignalConfigurationMatches, BuildingLaneSignalConfigurationMatches), "temp.lane.signal.configuration");
++            Check(CompareBuildingNetData<MasterLane>(temporary, original, checks), "temp.lane.masterLane");
++            Check(CompareBuildingNetData<SlaveLane>(temporary, original, checks), "temp.lane.slaveLane");
++            Check(CompareBuildingNetPresence<SecondaryLane>(temporary, original, checks), "temp.lane.secondaryLane");
++
++            Check(CertifyBuildingParkingLane(temporary, original, remap, samePath, checks, out string parkingField), parkingField);
++            bool knownAssociations = !BuildingLaneUnsupportedAssociations(temporary) && !BuildingLaneUnsupportedAssociations(original);
++            Check(knownAssociations, "temp.lane.association.unassessable");
++            if (knownAssociations) checks.Add(() => !BuildingLaneUnsupportedAssociations(original));
++            Check(CompareBuildingNetData<ConnectionLane>(temporary, original, checks, SameBuildingConnectionLane), "temp.lane.connection");
++            Check(CertifyBuildingLaneOccupants(temporary, original, checks), "temp.lane.occupants");
++            Check(CertifyBuildingLaneOverlap(temporary, original, remap, checks), "temp.lane.overlap");
++            field = problems.Count == 0 ? null : string.Join("|", problems);
++            return problems.Count == 0;
++        }
++
++        private bool ReadBuildingLanePathProjection(Entity original, Entity owner, IReadOnlyDictionary<Entity, Entity> remap,
++            List<Func<bool>> checks, out Func<PathNode, PathNode, bool> projection, out string field)
++        {
++            projection = null;
+             field = "temp.lane.owner";
+             if (owner == Entity.Null || EM.HasComponent<Edge>(owner) == EM.HasComponent<Node>(owner)
+                 || !ObserveBuildingNetBuffer<SubLane>(owner, checks, out var lanes, BuildingSubLaneMatches) || lanes == null
+@@ -175,18 +264,26 @@ namespace CS2MCP
+                     if (!BuildingNetworkLive(endpoint, false) || !EM.HasComponent<Node>(endpoint)) return false;
+                     pathOwners[endpoint.Index] = endpoint;
+                 }
++                if (!ReadBuildingLaneInteriorOwners(owner, pathOwners, checks)) return false;
+                 RememberBuildingNetData<Edge>(owner, checks);
+             }
+             else
+             {
+-                if (!ObserveBuildingNetBuffer<ConnectedEdge>(owner, checks, out var edges) || edges == null) return false;
+-                foreach (ConnectedEdge edge in edges)
++                if (!ObserveBuildingNetNodeIncidence(owner, checks, out var edges)) return false;
++                foreach (Entity edge in edges)
+                 {
+-                    if (!BuildingNetworkLive(edge.m_Edge, false) || !EM.HasComponent<Edge>(edge.m_Edge)) return false;
+-                    Edge actual = EM.GetComponentData<Edge>(edge.m_Edge);
+-                    if (actual.m_Start != owner && actual.m_End != owner) return false;
+-                    pathOwners[edge.m_Edge.Index] = edge.m_Edge;
+-                    RememberBuildingNetData<Edge>(edge.m_Edge, checks);
++                    if (!BuildingNetworkLive(edge, false) || !EM.HasComponent<Edge>(edge)) return false;
++                    Edge actual = EM.GetComponentData<Edge>(edge);
++                    if (actual.m_Start != owner && actual.m_End != owner)
++                    {
++                        if (!ReadBuildingLaneInteriorOwners(edge, pathOwners, checks)
++                            || !TryReadBuildingConnectedNodes(edge, out ConnectedNode[] interior)
++                            || Array.FindAll(interior, point => point.m_Node == owner).Length != 1)
++                            return false;
++                    }
++                    if (pathOwners.TryGetValue(edge.Index, out Entity previous) && previous != edge) return false;
++                    pathOwners[edge.Index] = edge;
++                    RememberBuildingNetData<Edge>(edge, checks);
+                 }
+             }
+             bool SamePath(PathNode trial, PathNode live)
+@@ -199,42 +296,309 @@ namespace CS2MCP
+                         return BuildingPathWithOwner(trial, live, pair.Key, liveRef);
+                 return false;
+             }
+-            field = "temp.lane.path";
+-            Lane current = EM.GetComponentData<Lane>(original);
+-            Lane copied = EM.GetComponentData<Lane>(temporary);
+-            if (!SamePath(copied.m_StartNode, current.m_StartNode)
+-                || !SamePath(copied.m_MiddleNode, current.m_MiddleNode)
+-                || !SamePath(copied.m_EndNode, current.m_EndNode)) return false;
+-            RememberBuildingNetData<Lane>(original, checks);
+-            foreach (Entity reference in pathOwners.Values)
+-                checks.Add(() => BuildingNetworkLive(reference, false));
+-            // Retained Lane originals only receive native Update metadata, not copies of
+-            // Lane/Curve; matching the material here also catches mismatched generated paths.
+-            field = "temp.lane.material";
+-            if (!CompareBuildingNetData<EdgeLane>(temporary, original, checks)
+-                || !CompareBuildingNetData<NodeLane>(temporary, original, checks)
+-                || !CompareBuildingNetData<CarLane>(temporary, original, checks)
+-                || !CompareBuildingNetData<PedestrianLane>(temporary, original, checks)
+-                || !CompareBuildingNetData<TrackLane>(temporary, original, checks)
+-                || !CompareBuildingNetData<UtilityLane>(temporary, original, checks)
+-                || !CompareBuildingNetData<ParkingLane>(temporary, original, checks)
+-                || !CompareBuildingNetData<LaneSignal>(temporary, original, checks)
+-                || !CompareBuildingNetData<MasterLane>(temporary, original, checks)
+-                || !CompareBuildingNetData<SlaveLane>(temporary, original, checks)
+-                || !CompareBuildingNetPresence<SecondaryLane>(temporary, original, checks)) return false;
+-            field = "temp.lane.association";
+-            if (BuildingLaneUnsupportedAssociations(temporary) || BuildingLaneUnsupportedAssociations(original))
++            projection = SamePath;
++            field = null;
++            return true;
++        }
++
++        private void CollectBuildingCarLaneDifferences(Entity temporary, Entity original, List<string> fields)
++        {
++            if (!EM.TryGetComponent(temporary, out CarLane trial) || !EM.TryGetComponent(original, out CarLane live))
++            {
++                fields.Add("temp.lane.carLane.presence");
++                return;
++            }
++            fields.AddRange(BuildingCarLaneDifferenceFields(trial, live));
++        }
++
++        internal static string[] BuildingCarLaneDifferenceFields(CarLane trial, CarLane live)
++        {
++            var differences = new List<string>();
++            if (trial.m_AccessRestriction != live.m_AccessRestriction) differences.Add("temp.lane.carLane.accessRestriction");
++            if (trial.m_Flags != live.m_Flags) differences.Add("temp.lane.carLane.directionOrControl");
++            if (!math.isfinite(trial.m_DefaultSpeedLimit) || trial.m_DefaultSpeedLimit != live.m_DefaultSpeedLimit)
++                differences.Add("temp.lane.carLane.defaultSpeedLimit");
++            if (!math.isfinite(trial.m_SpeedLimit) || trial.m_SpeedLimit != live.m_SpeedLimit)
++                differences.Add("temp.lane.carLane.effectiveSpeedLimit");
++            if (!math.isfinite(trial.m_Curviness) || trial.m_Curviness != live.m_Curviness)
++                differences.Add("temp.lane.carLane.curviness");
++            if (trial.m_CarriagewayGroup != live.m_CarriagewayGroup) differences.Add("temp.lane.carLane.carriagewayGroup");
++            return differences.ToArray();
++        }
++
++        private bool ReadBuildingLaneInteriorOwners(Entity edge, Dictionary<int, Entity> owners, List<Func<bool>> checks)
++        {
++            if (!EM.HasBuffer<ConnectedNode>(edge)) return true;
++            if (!TryReadBuildingConnectedNodes(edge, out ConnectedNode[] nodes)) return false;
++            var seen = new HashSet<Entity>();
++            foreach (ConnectedNode point in nodes)
++            {
++                Entity node = point.m_Node;
++                if (!seen.Add(node) || !BuildingNetworkLive(node, false) || !EM.HasComponent<Node>(node)
++                    || owners.TryGetValue(node.Index, out Entity previous) && previous != node
++                    || !ObserveBuildingNetNodeIncidence(node, checks, out var inverse) || !inverse.Contains(edge)) return false;
++                owners[node.Index] = node;
++            }
++            if (ConstructionAccessDuringAssessment?.Frontage != edge)
++                checks.Add(() => TryReadBuildingConnectedNodes(edge, out ConnectedNode[] live) && SameBuildingConnectedNodes(live, nodes, null));
++            return true;
++        }
++
++        private bool ObserveBuildingNetNodeIncidence(Entity node, List<Func<bool>> checks, out HashSet<Entity> edges)
++        {
++            edges = null;
++            if (!BuildingNetworkLive(node, false) || !TryReadBuildingNodeArms(node, out var previous)) return false;
++            edges = previous;
++            // Native removes and re-adds its inverse entry. Order can change without a new arm.
++            checks.Add(() => BuildingNetworkLive(node, false) && TryReadBuildingNodeArms(node, out var live) && previous.SetEquals(live));
++            return true;
++        }
++
++        internal static bool BuildingCarLaneStructureMatches(CarLane trial, CarLane live)
++            // LaneDataSystem and TrafficFlowSystem update blockage, caution and FlowOffset.
++            // LaneOverlapSystem derives LaneCrossCount. Keep direction and actual speed policy.
++            => trial.m_AccessRestriction == live.m_AccessRestriction && trial.m_Flags == live.m_Flags
++                && math.isfinite(trial.m_DefaultSpeedLimit) && trial.m_DefaultSpeedLimit == live.m_DefaultSpeedLimit
++                && math.isfinite(trial.m_SpeedLimit) && trial.m_SpeedLimit == live.m_SpeedLimit
++                && math.isfinite(trial.m_Curviness) && trial.m_Curviness == live.m_Curviness
++                && trial.m_CarriagewayGroup == live.m_CarriagewayGroup;
++
++        internal static bool BuildingCarLaneReadbackMatches(CarLane actual, CarLane before)
++            => BuildingCarLaneStructureMatches(actual, before)
++                && actual.m_BlockageStart == before.m_BlockageStart && actual.m_BlockageEnd == before.m_BlockageEnd
++                && actual.m_CautionStart == before.m_CautionStart && actual.m_CautionEnd == before.m_CautionEnd;
++
++        internal static bool BuildingLaneSignalConfigurationMatches(LaneSignal trial, LaneSignal live)
++        {
++            const LaneSignalFlags known = LaneSignalFlags.CanExtend | LaneSignalFlags.Physical;
++            return trial.m_GroupMask == live.m_GroupMask && trial.m_Default == live.m_Default
++                && trial.m_Flags == live.m_Flags && (live.m_Flags & ~known) == 0;
++        }
++
++        internal static bool BuildingParkingLaneFlagsMatch(ParkingLane trial, ParkingLane live)
++        {
++            // These policy/status values are maintained on the live lane. Do not compare a
++            // newly generated Temp with the live parking policy or taxi state.
++            const ParkingLaneFlags dynamic = ParkingLaneFlags.TaxiAvailabilityUpdated | ParkingLaneFlags.TaxiAvailabilityChanged
++                | ParkingLaneFlags.ParkingDisabled | ParkingLaneFlags.AllowEnter | ParkingLaneFlags.AllowExit;
++            const ParkingLaneFlags knownNative = (ParkingLaneFlags)0x3ffff;
++            return ((trial.m_Flags | live.m_Flags) & ~knownNative) == 0
++                && (trial.m_Flags & ~dynamic) == (live.m_Flags & ~dynamic);
++        }
++
++        internal static bool BuildingParkingLaneReadbackMatches(ParkingLane actual, ParkingLane before)
++        {
++            const ParkingLaneFlags access = ParkingLaneFlags.ParkingDisabled | ParkingLaneFlags.AllowEnter | ParkingLaneFlags.AllowExit;
++            return BuildingParkingLaneFlagsMatch(actual, before) && (actual.m_Flags & access) == (before.m_Flags & access)
++                && actual.m_AccessRestriction == before.m_AccessRestriction && actual.m_ParkingFee == before.m_ParkingFee
++                && actual.m_ComfortFactor == before.m_ComfortFactor && actual.m_TaxiFee == before.m_TaxiFee
++                && ((before.m_Flags & ParkingLaneFlags.AdditionalStart) == 0
++                    || actual.m_AdditionalStartNode.Equals(before.m_AdditionalStartNode));
++        }
++
++        internal static bool BuildingTrafficLightConfigurationMatches(TrafficLights actual, TrafficLights before)
++            => actual.m_Flags == before.m_Flags && actual.m_SignalGroupCount == before.m_SignalGroupCount;
++
++        private bool CertifyBuildingParkingLane(Entity temporary, Entity original, IReadOnlyDictionary<Entity, Entity> remap,
++            Func<PathNode, PathNode, bool> samePath, List<Func<bool>> checks, out string field)
++        {
++            field = "temp.lane.parking.presence";
++            bool oldParking = EM.TryGetComponent(original, out ParkingLane live);
++            bool newParking = EM.TryGetComponent(temporary, out ParkingLane stage);
++            bool oldConnection = EM.TryGetComponent(original, out LaneConnection links);
++            bool newConnection = EM.TryGetComponent(temporary, out LaneConnection previewLinks);
++            if (oldParking != newParking) return false;
++            if (!oldParking)
++            {
++                field = "temp.lane.parking.connectionRole.unassessable";
++                return !oldConnection && !newConnection;
++            }
++
++            field = "temp.lane.parking.capacitySource";
++            if (!CaptureBuildingParkingPrefab(original, checks)) return false;
++            field = "temp.lane.parking.connection";
++            const ParkingLaneFlags resolved = ParkingLaneFlags.AdditionalStart | ParkingLaneFlags.ParkingInverted | ParkingLaneFlags.SecondaryStart;
++            // LaneConnectionSystem excludes Temp. Require a real original and the same producer
++            // flag before treating a missing Temp association as the live-only stage.
++            bool nativeLiveOnly = oldConnection && !newConnection
++                && (live.m_Flags & ParkingLaneFlags.FindConnections) != 0
++                && (stage.m_Flags & ParkingLaneFlags.FindConnections) != 0
++                && (stage.m_Flags & resolved) == 0 && stage.m_AdditionalStartNode.Equals(default);
++            if (oldConnection != newConnection && !nativeLiveOnly) return false;
++            if (oldConnection)
++            {
++                if (!BuildingParkingConnectionPositionsValid(links)
++                    || !CaptureBuildingParkingConnectionLane(links.m_StartLane, true, checks, out Entity startOwner)
++                    || !CaptureBuildingParkingConnectionLane(links.m_EndLane, false, checks, out _)) return false;
++                if ((live.m_Flags & ParkingLaneFlags.AdditionalStart) != 0
++                    && !BuildingAdditionalStartHasOneLiveLane(startOwner, live.m_AdditionalStartNode)) return false;
++                if (newConnection && (!BuildingNetReference(previewLinks.m_StartLane, links.m_StartLane, remap)
++                    || !BuildingNetReference(previewLinks.m_EndLane, links.m_EndLane, remap)
++                    || previewLinks.m_StartPosition != links.m_StartPosition || previewLinks.m_EndPosition != links.m_EndPosition)) return false;
++            }
++
++            field = "temp.lane.parking.structure";
++            if (nativeLiveOnly) stage.m_Flags |= live.m_Flags & resolved;
++            if (!BuildingParkingLaneFlagsMatch(stage, live)) return false;
++            if (!nativeLiveOnly && (live.m_Flags & ParkingLaneFlags.AdditionalStart) != 0)
++            {
++                field = samePath == null ? "temp.lane.parking.additionalStart.unassessable" : "temp.lane.parking.additionalStart";
++                if (samePath == null || !samePath(stage.m_AdditionalStartNode, live.m_AdditionalStartNode)) return false;
++            }
++            RememberBuildingNetData<ParkingLane>(original, checks, BuildingParkingLaneReadbackMatches);
++            RememberBuildingNetData<LaneConnection>(original, checks, BuildingParkingConnectionMatches);
++            return true;
++        }
++
++        private bool CaptureBuildingParkingConnectionLane(Entity lane, bool cars, List<Func<bool>> checks, out Entity host)
++        {
++            host = Entity.Null;
++            if (!BuildingNetworkLive(lane, false) || !EM.HasComponent<Lane>(lane) || !EM.HasComponent<PrefabRef>(lane)
++                || !EM.TryGetComponent(lane, out Curve curve) || !BuildingNetworkCurveMatches(curve, curve)
++                || !EM.TryGetComponent(lane, out Owner owner) || !BuildingNetworkLive(owner.m_Owner, false)
++                || !ObserveBuildingNetBuffer<SubLane>(owner.m_Owner, checks, out var members, BuildingSubLaneMatches)
++                || members == null || (cars ? !EM.HasComponent<CarLane>(lane) : !EM.HasComponent<PedestrianLane>(lane)))
++                return false;
++            PathMethod method = cars ? PathMethod.Road : PathMethod.Pedestrian;
++            if (Array.FindAll(members, row => row.m_SubLane == lane).Length != 1
++                || !Array.Exists(members, row => row.m_SubLane == lane && (row.m_PathMethods & method) != 0)) return false;
++            host = owner.m_Owner;
++            RememberBuildingNetData<Lane>(lane, checks);
++            RememberBuildingNetData<Curve>(lane, checks);
++            RememberBuildingNetData<PrefabRef>(lane, checks);
++            RememberBuildingNetData<Owner>(lane, checks);
++            checks.Add(() => cars ? EM.HasComponent<CarLane>(lane) : EM.HasComponent<PedestrianLane>(lane));
++            return true;
++        }
++
++        private bool BuildingAdditionalStartHasOneLiveLane(Entity host, PathNode node)
++        {
++            if (!EM.HasBuffer<SubLane>(host) || !math.isfinite(node.GetCurvePos())
++                || node.GetCurvePos() < 0f || node.GetCurvePos() > 1f) return false;
++            int matches = 0;
++            foreach (SubLane row in EM.GetBuffer<SubLane>(host, true))
++            {
++                Entity lane = row.m_SubLane;
++                if (!BuildingNetworkLive(lane, false) || !EM.HasComponent<CarLane>(lane)
++                    || !EM.TryGetComponent(lane, out Lane live) || !EM.TryGetComponent(lane, out Owner owner) || owner.m_Owner != host)
++                    continue;
++                if (live.m_MiddleNode.GetOwnerIndex() == node.GetOwnerIndex() && live.m_MiddleNode.GetLaneIndex() == node.GetLaneIndex()
++                    && (row.m_PathMethods & PathMethod.Road) != 0) matches++;
++            }
++            return matches == 1;
++        }
++
++        private static bool BuildingParkingConnectionPositionsValid(LaneConnection value)
++            => math.isfinite(value.m_StartPosition) && value.m_StartPosition >= 0f && value.m_StartPosition <= 1f
++                && math.isfinite(value.m_EndPosition) && value.m_EndPosition >= 0f && value.m_EndPosition <= 1f;
++
++        internal static bool BuildingParkingConnectionMatches(LaneConnection actual, LaneConnection before)
++            => actual.m_StartLane == before.m_StartLane && actual.m_EndLane == before.m_EndLane
++                && actual.m_StartPosition == before.m_StartPosition && actual.m_EndPosition == before.m_EndPosition;
++
++        private bool CaptureBuildingParkingPrefab(Entity lane, List<Func<bool>> checks)
++        {
++            Entity prefab = EM.GetComponentData<PrefabRef>(lane).m_Prefab;
++            if (!BuildingNetworkLive(prefab, false) || !EM.TryGetComponent(prefab, out Game.Prefabs.ParkingLaneData before)
++                || !BuildingParkingPrefabFieldsMatch(before, before)) return false;
++            checks.Add(() => BuildingNetworkLive(prefab, false) && EM.TryGetComponent(prefab, out Game.Prefabs.ParkingLaneData actual)
++                && BuildingParkingPrefabFieldsMatch(actual, before));
++            return true;
++        }
++
++        internal static bool BuildingParkingPrefabFieldsMatch(Game.Prefabs.ParkingLaneData actual, Game.Prefabs.ParkingLaneData before)
++            => math.all(math.isfinite(actual.m_SlotSize)) && math.all(actual.m_SlotSize == before.m_SlotSize)
++                && math.isfinite(actual.m_SlotAngle) && actual.m_SlotAngle == before.m_SlotAngle
++                && math.isfinite(actual.m_SlotInterval) && actual.m_SlotInterval == before.m_SlotInterval
++                && math.isfinite(actual.m_MaxCarLength) && actual.m_MaxCarLength == before.m_MaxCarLength
++                && actual.m_RoadTypes == before.m_RoadTypes;
++
++        private bool CertifyBuildingLaneOccupants(Entity temporary, Entity original, List<Func<bool>> checks)
++        {
++            if (!ReadBuildingLaneObjects(original, out LaneObject[] occupants)
++                || !ReadBuildingLaneObjects(temporary, out LaneObject[] staged)
++                || staged?.Length > 0 && !BuildingLaneObjectsSame(staged, occupants)) return false;
++            checks.Add(() => BuildingNetworkLive(original, false) && ReadBuildingLaneObjects(original, out var current)
++                && BuildingLaneObjectsSame(current, occupants));
++            if (occupants == null) return true;
++            var checkedVehicles = new HashSet<Entity>();
++            foreach (LaneObject occupant in occupants)
++            {
++                Entity vehicle = occupant.m_LaneObject;
++                if (!BuildingNetworkLive(vehicle, false) || !EM.HasComponent<Game.Vehicles.Vehicle>(vehicle)
++                    || !math.all(math.isfinite(occupant.m_CurvePosition))) return false;
++                if (!checkedVehicles.Add(vehicle)) continue;
++                bool parked = EM.TryGetComponent(vehicle, out Game.Vehicles.ParkedCar parkedCar);
++                if (parked && (!math.isfinite(parkedCar.m_CurvePosition) || parkedCar.m_Lane != original)) return false;
++                bool unspawned = EM.HasComponent<Game.Objects.Unspawned>(vehicle);
++                bool moving = EM.HasComponent<Game.Objects.Moving>(vehicle);
++                checks.Add(() => BuildingNetworkLive(vehicle, false) && EM.HasComponent<Game.Vehicles.Vehicle>(vehicle)
++                    && EM.HasComponent<Game.Objects.Unspawned>(vehicle) == unspawned && EM.HasComponent<Game.Objects.Moving>(vehicle) == moving
++                    && EM.TryGetComponent(vehicle, out Game.Vehicles.ParkedCar actual) == parked
++                    && (!parked || actual.m_Lane == original && actual.m_CurvePosition.Equals(parkedCar.m_CurvePosition)));
++            }
++            return true;
++        }
++
++        private bool ReadBuildingLaneObjects(Entity lane, out LaneObject[] rows)
++        {
++            rows = null;
++            if (!EM.HasBuffer<LaneObject>(lane)) return true;
++            DynamicBuffer<LaneObject> buffer = EM.GetBuffer<LaneObject>(lane, true);
++            if (buffer.Length > BuildingNetworkBufferLimit) return false;
++            rows = new LaneObject[buffer.Length];
++            for (int i = 0; i < rows.Length; i++) rows[i] = buffer[i];
++            return true;
++        }
++
++        internal static bool BuildingLaneObjectsSame(LaneObject[] actual, LaneObject[] before)
++        {
++            if (actual == null || before == null) return actual == null && before == null;
++            if (actual.Length != before.Length) return false;
++            static IOrderedEnumerable<LaneObject> Ordered(LaneObject[] rows) => rows.OrderBy(item => item.m_LaneObject.Index)
++                .ThenBy(item => item.m_LaneObject.Version).ThenBy(item => item.m_CurvePosition.x).ThenBy(item => item.m_CurvePosition.y);
++            using (var left = Ordered(actual).GetEnumerator())
++            using (var right = Ordered(before).GetEnumerator())
++                while (left.MoveNext() && right.MoveNext())
++                    if (!BuildingLaneObjectMatches(left.Current, right.Current)) return false;
++            return true;
++        }
++
++        internal static bool BuildingLaneObjectMatches(LaneObject trial, LaneObject live)
++            => trial.m_LaneObject == live.m_LaneObject && math.all(trial.m_CurvePosition == live.m_CurvePosition);
++
++        private bool CertifyBuildingLaneOverlap(Entity temporary, Entity original, IReadOnlyDictionary<Entity, Entity> remap,
++            List<Func<bool>> checks)
++        {
++            if (!ObserveBuildingNetBuffer<LaneOverlap>(original, checks, out var before, BuildingLaneOverlapExact)
++                || (before != null) != EM.HasBuffer<LaneOverlap>(temporary)) return false;
++            // MasterLane aggregates its children's overlaps, not just its own buffer.
++            if ((before == null || before.Length == 0 || EM.HasComponent<MasterLane>(original))
++                && !CompareBuildingNetData<CarLane>(temporary, original, checks, BuildingLaneCrossCountMatches, BuildingLaneCrossCountMatches))
+                 return false;
+-            checks.Add(() => !BuildingLaneUnsupportedAssociations(original));
+-            field = "temp.lane.overlap";
+-            return CompareBuildingNetBuffer<LaneOverlap>(temporary, original, checks);
++            if (before == null) return true;
++            var staged = EM.GetBuffer<LaneOverlap>(temporary, true);
++            if (staged.Length != before.Length) return false;
++            for (int i = 0; i < before.Length; i++)
++                if (!BuildingNetReference(staged[i].m_Other, before[i].m_Other, remap)
++                    || !BuildingLaneOverlapShapeMatches(staged[i], before[i])) return false;
++            return true;
+         }
+ 
++        private static bool BuildingLaneCrossCountMatches(CarLane actual, CarLane before)
++            => actual.m_LaneCrossCount == before.m_LaneCrossCount;
++
++        private static bool BuildingLaneOverlapExact(LaneOverlap left, LaneOverlap right)
++            => left.m_Other == right.m_Other && BuildingLaneOverlapShapeMatches(left, right);
++
++        internal static bool BuildingLaneOverlapShapeMatches(LaneOverlap left, LaneOverlap right)
++            => left.m_Flags == right.m_Flags && left.m_ThisStart == right.m_ThisStart && left.m_ThisEnd == right.m_ThisEnd
++                && left.m_OtherStart == right.m_OtherStart && left.m_OtherEnd == right.m_OtherEnd
++                && left.m_Parallelism == right.m_Parallelism && left.m_PriorityDelta == right.m_PriorityDelta;
++
+         private bool BuildingLaneUnsupportedAssociations(Entity entity)
+             => EM.HasComponent<AreaLane>(entity) || EM.HasComponent<GarageLane>(entity)
+-                || EM.HasComponent<LaneConnection>(entity) || EM.HasComponent<ConnectionLane>(entity)
+-                || EM.HasComponent<HangingLane>(entity)
+-                || EM.HasBuffer<LaneObject>(entity) && EM.GetBuffer<LaneObject>(entity, true).Length != 0;
++                || EM.HasComponent<HangingLane>(entity);
+ 
+         internal static bool BuildingPathWithOwner(PathNode trial, PathNode live, Entity source, Entity destination)
+         {
+@@ -281,13 +645,13 @@ namespace CS2MCP
+         }
+ 
+         private bool CompareBuildingNetData<T>(Entity temporary, Entity original, List<Func<bool>> checks,
+-            Func<T, T, bool> compare = null) where T : unmanaged, IComponentData
++            Func<T, T, bool> compare = null, Func<T, T, bool> readback = null) where T : unmanaged, IComponentData
+         {
+             bool has = EM.HasComponent<T>(original);
+             if (EM.HasComponent<T>(temporary) != has) return false;
+             Func<T, T, bool> same = compare ?? EqualityComparer<T>.Default.Equals;
+             if (has && !same(EM.GetComponentData<T>(temporary), EM.GetComponentData<T>(original))) return false;
+-            RememberBuildingNetData<T>(original, checks);
++            RememberBuildingNetData<T>(original, checks, readback);
+             return true;
+         }
+ 
+@@ -301,12 +665,14 @@ namespace CS2MCP
+             return true;
+         }
+ 
+-        private void RememberBuildingNetData<T>(Entity original, List<Func<bool>> checks) where T : unmanaged, IComponentData
++        private void RememberBuildingNetData<T>(Entity original, List<Func<bool>> checks, Func<T, T, bool> compare = null)
++            where T : unmanaged, IComponentData
+         {
+             bool has = EM.HasComponent<T>(original);
+             T value = has ? EM.GetComponentData<T>(original) : default;
++            Func<T, T, bool> same = compare ?? EqualityComparer<T>.Default.Equals;
+             checks.Add(() => BuildingNetworkLive(original, false) && EM.HasComponent<T>(original) == has
+-                && (!has || EqualityComparer<T>.Default.Equals(EM.GetComponentData<T>(original), value)));
++                && (!has || same(EM.GetComponentData<T>(original), value)));
+         }
+ 
+         private bool ObserveBuildingNetBuffer<T>(Entity original, List<Func<bool>> checks, out T[] snapshot,
 diff --git a/CS2MCP.Bridge/BridgePreview.NodeApply.cs b/CS2MCP.Bridge/BridgePreview.NodeApply.cs
-index 9ba02b5864692a034d01e94c9e037e120dd4a111..dffe77c4ff0b64d723a0764e702a259a17b313a1 100644
+index 9ba02b5864692a034d01e94c9e037e120dd4a111..8cf461bae0d971610d0ab43c5cf4eaf87d8a81d5 100644
 --- a/CS2MCP.Bridge/BridgePreview.NodeApply.cs
 +++ b/CS2MCP.Bridge/BridgePreview.NodeApply.cs
 @@ -31,7 +31,8 @@ namespace CS2MCP
@@ -1928,7 +3534,43 @@ index 9ba02b5864692a034d01e94c9e037e120dd4a111..dffe77c4ff0b64d723a0764e702a259a
          internal static bool SameBuildingNodePose(Node candidate, Node original)
              => math.all(math.isfinite(candidate.m_Position)) && math.all(math.isfinite(candidate.m_Rotation.value))
                  && math.abs(math.lengthsq(candidate.m_Rotation.value) - 1f) <= 0.0001f
-@@ -214,8 +218,10 @@ namespace CS2MCP
+@@ -130,7 +134,7 @@ namespace CS2MCP
+                 || !BuildingRoadField<Upgraded>(temporary, original, checks)
+                 || !BuildingRoadField<EditorContainer>(temporary, original, checks)
+                 || !BuildingRoadField<LocalConnect>(temporary, original, checks, comparesPreviewValue: false)
+-                || !BuildingRoadField<TrafficLights>(temporary, original, checks, comparesPreviewValue: false)
++                || !BuildingRoadField<TrafficLights>(temporary, original, checks, comparesPreviewValue: false, equal: BuildingTrafficLightConfigurationMatches)
+                 || !BuildingRoadField<Orphan>(temporary, original, checks, comparesPreviewValue: false)
+                 || !BuildingRoadField<Native>(temporary, original, checks, comparesPreviewValue: false)
+                 || !BuildingRoadField<Standalone>(temporary, original, checks, comparesPreviewValue: false)) return false;
+@@ -178,20 +182,23 @@ namespace CS2MCP
+                 if (!BuildingRoadField<Node>(node, node, checks)) return false;
+             }
+ 
++            ConstructionAccessProof access = ConstructionAccessDuringAssessment;
++            bool frontageAttachment = access != null && access.Frontage == arm;
+             if (stagedEdges.TryGetValue(arm, out Entity temporary))
+             {
+                 if (!EM.TryGetComponent(temporary, out Edge candidate)
+                     || !BuildingNodeReference(candidate.m_Start, current.m_Start, remap)
+                     || !BuildingNodeReference(candidate.m_End, current.m_End, remap)
+                     || !TryReadBuildingConnectedNodes(temporary, out ConnectedNode[] stagedNodes)
+-                    || !SameBuildingConnectedNodes(stagedNodes, attachments, remap)
++                    || (frontageAttachment ? !access.ValidateStagedFrontage(temporary, arm, out _)
++                        : !SameBuildingConnectedNodes(stagedNodes, attachments, remap))
+                     || !TryCertifyBuildingEdgeLaneApply(temporary, arm, remap, out Func<bool> edgeReadback, out _))
+                     return false;
+                 checks.Add(edgeReadback);
+             }
+             checks.Add(() => EM.TryGetComponent(arm, out Edge edge) && edge.m_Start == current.m_Start
+-                && edge.m_End == current.m_End && TryReadBuildingConnectedNodes(arm, out ConnectedNode[] later)
+-                && SameBuildingConnectedNodes(later, attachments, null));
++                && edge.m_End == current.m_End && (frontageAttachment || TryReadBuildingConnectedNodes(arm, out ConnectedNode[] later)
++                    && SameBuildingConnectedNodes(later, attachments, null)));
+ 
+             return BuildingRoadField<Curve>(arm, arm, checks)
+                 && BuildingRoadField<PrefabRef>(arm, arm, checks)
+@@ -214,8 +221,10 @@ namespace CS2MCP
          {
              if (!EM.HasBuffer<SubLane>(owner) || !EM.HasBuffer<SubLane>(stagedOwner)) return false;
              DynamicBuffer<SubLane> old = EM.GetBuffer<SubLane>(owner, true);
@@ -1941,6 +3583,30 @@ index 9ba02b5864692a034d01e94c9e037e120dd4a111..dffe77c4ff0b64d723a0764e702a259a
              var lanes = new SubLane[old.Length];
              var seen = new HashSet<Entity>();
              for (int i = 0; i < lanes.Length; i++)
+@@ -237,18 +246,20 @@ namespace CS2MCP
+                     || !BuildingRoadField<PrefabRef>(lane, lane, checks)
+                     || !BuildingRoadField<Owner>(lane, lane, checks)
+                     || !BuildingRoadField<Curve>(lane, lane, checks)
+-                    || !BuildingRoadField<CarLane>(lane, lane, checks)
++                    || !BuildingRoadField<CarLane>(lane, lane, checks, equal: BuildingCarLaneReadbackMatches)
+                     || !BuildingRoadField<TrackLane>(lane, lane, checks)
+                     || !BuildingRoadField<PedestrianLane>(lane, lane, checks)
+                     || !BuildingRoadField<UtilityLane>(lane, lane, checks)
+                     || !BuildingRoadField<ConnectionLane>(lane, lane, checks, equal: SameBuildingConnectionLane)
+-                    || !BuildingRoadField<ParkingLane>(lane, lane, checks)
++                    || !BuildingRoadField<ParkingLane>(lane, lane, checks, equal: BuildingParkingLaneReadbackMatches)
+                     || !BuildingRoadField<EdgeLane>(lane, lane, checks)
+                     || !BuildingRoadField<NodeLane>(lane, lane, checks)
+                     || !BuildingRoadField<MasterLane>(lane, lane, checks)
+                     || !BuildingRoadField<SlaveLane>(lane, lane, checks)
+                     || !BuildingRoadField<SecondaryLane>(lane, lane, checks)
+-                    || !BuildingRoadField<LaneSignal>(lane, lane, checks)) return false;
++                    || !BuildingRoadField<LaneSignal>(lane, lane, checks, equal: BuildingLaneSignalConfigurationMatches)) return false;
++                if (staged == lane && !BuildingRoadField<CarLane>(lane, lane, checks, equal: BuildingLaneCrossCountMatches))
++                    return false;
+                 if (staged != lane)
+                 {
+                     if (!TryCertifyBuildingEdgeLaneApply(staged, lane, remap, out Func<bool> laneReadback, out _))
 diff --git a/CS2MCP.Bridge/BridgePreview.cs b/CS2MCP.Bridge/BridgePreview.cs
 index 97d9cfcae9d33adb3bb24a44831dab07f99cad94..57602f6bba843aefeb775bc7497038c165a136cc 100644
 --- a/CS2MCP.Bridge/BridgePreview.cs
@@ -1982,7 +3648,7 @@ index 97d9cfcae9d33adb3bb24a44831dab07f99cad94..57602f6bba843aefeb775bc7497038c1
              if (request.DefinitionRecovery != null) payload["definitionRecovery"] = request.DefinitionRecovery;
              return BridgeResponse.Json(payload, verdict == "failed" ? 500 : 200);
 diff --git a/CS2MCP.Bridge/BridgeToolSystem.cs b/CS2MCP.Bridge/BridgeToolSystem.cs
-index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b62291b7c31f 100644
+index 376b81159eec0e9d284823e0572fb998616e0b0a..632c1682da57ffa16742f5069c2badf09ca63444 100644
 --- a/CS2MCP.Bridge/BridgeToolSystem.cs
 +++ b/CS2MCP.Bridge/BridgeToolSystem.cs
 @@ -293,6 +293,10 @@ namespace CS2MCP
@@ -2048,7 +3714,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
                  CompletePending(response);
                  Deactivate();
              }
-@@ -649,10 +677,107 @@ namespace CS2MCP
+@@ -649,10 +677,112 @@ namespace CS2MCP
          private bool ScopedOrdinaryBuilding => m_PendingRequest?.OwnedDefinitionBaseline != null
              && !HubPreviewBusy && m_PendingKind == OperationKind.Object && !IsBuildingWork;
  
@@ -2129,9 +3795,14 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
 +        {
 +            try
 +            {
-+                return !m_ScopedApplyIssued && !m_PendingRequest.Abandoned && m_Preview.ConstructionNativeApplyReady
-+                    && m_Preview.ConstructionApplyStillExact(GetAllowApply()) && m_Preview.BuildingRegenerationStillEquivalent()
-+                    && GetAllowApply();
++                if (m_ScopedApplyIssued || m_PendingRequest.Abandoned || !m_Preview.ConstructionNativeApplyReady) return false;
++                bool assessment = m_Preview.ConstructionApplyStillExact(GetAllowApply());
++                if (!assessment) return false;
++                bool retained = m_Preview.BuildingRegenerationStillEquivalent();
++                if (!retained) m_Preview.RecordConstructionLateRefusal("dispatch.original", "NATIVE_CONSTRUCTION_ORIGINAL_EFFECT_CHANGED");
++                bool native = GetAllowApply();
++                if (!native) m_Preview.RecordConstructionLateRefusal("dispatch.native.validation", "NATIVE_CONSTRUCTION_APPLY_VALIDATION_REFUSED");
++                return retained && native;
 +            }
 +            catch (Exception e)
 +            {
@@ -2158,7 +3829,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
          }
  
          private string ValidateOwnedNativeMaterial()
-@@ -676,7 +801,8 @@ namespace CS2MCP
+@@ -676,7 +806,8 @@ namespace CS2MCP
              switch (m_PendingKind)
              {
                  case OperationKind.Object when !IsBuildingWork:
@@ -2168,7 +3839,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
                  case OperationKind.Zone:
                      return m_Preview.ScopedZoneApplied(m_ScopedZoneCells);
                  default:
-@@ -732,6 +858,7 @@ namespace CS2MCP
+@@ -732,6 +863,7 @@ namespace CS2MCP
                                  HaltOwnedDefinitionScope("SCOPED_BUILDING_PRE_GENERATION_BASELINE_UNVERIFIED");
                                  break;
                              }
@@ -2176,7 +3847,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
                          }
                          if (m_Preview.Active)
                          {
-@@ -790,8 +917,9 @@ namespace CS2MCP
+@@ -790,8 +922,9 @@ namespace CS2MCP
                          {
                              string formalRefusal = null;
                              string unknown = ScopedOrdinaryBuilding
@@ -2188,7 +3859,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
                                  : ValidateOwnedNativeMaterial();
                              if (unknown != null)
                              {
-@@ -812,7 +940,7 @@ namespace CS2MCP
+@@ -812,7 +945,7 @@ namespace CS2MCP
                                      nativeCause = m_PendingRequest.NativeCause,
                                      nativeMaterialReport = m_PendingRequest.NativeMaterialReport,
                                  }, 409);
@@ -2197,7 +3868,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
                                  m_Stage = Stage.ScopedApplyVerify;
                                  break;
                              }
-@@ -824,7 +952,7 @@ namespace CS2MCP
+@@ -824,7 +957,7 @@ namespace CS2MCP
                              {
                                  error = "scoped_creation_definitions_refused", reason = "scoped_request_abandoned_before_apply", applied = false,
                              }, 409);
@@ -2206,7 +3877,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
                              m_Stage = Stage.ScopedApplyVerify;
                              break;
                          }
-@@ -832,7 +960,7 @@ namespace CS2MCP
+@@ -832,7 +965,7 @@ namespace CS2MCP
                          {
                              // 先定下 Clear：就算读取时抛异常，这一帧也会丢弃预演。
                              applyMode = ApplyMode.Clear;
@@ -2215,7 +3886,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
                              m_Preview.DemolishTarget = m_PendingKind == OperationKind.Demolish ? m_PendingTarget : Entity.Null;
                              if (m_PendingKind == OperationKind.Upgrade)
                              {
-@@ -844,7 +972,13 @@ namespace CS2MCP
+@@ -844,7 +977,13 @@ namespace CS2MCP
                                  m_Preview.Subjects.UnionWith(m_PendingEdits.Select(e => e.Edge));
                                  m_Preview.Subjects.Add(m_PendingTarget);
                              }
@@ -2230,7 +3901,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
                              m_Stage = Stage.PreviewVerify;
                              break;
                          }
-@@ -854,7 +988,9 @@ namespace CS2MCP
+@@ -854,7 +993,9 @@ namespace CS2MCP
                                  m_PendingKind == OperationKind.Object ? m_PendingPrefabEntity : Entity.Null, m_PendingPosition, m_PendingRotation)
                                  ?? RefuseEmptyBuildingWork();
                              if (refusal == null && m_PendingRequest.OwnedDefinitionBaseline != null
@@ -2241,7 +3912,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
                                  refusal = BridgeResponse.Json(new
                                  {
                                      error = "scoped_creation_definitions_refused", reason = "UNAPPROVED_NATIVE_ISSUE", applied = false,
-@@ -873,7 +1009,7 @@ namespace CS2MCP
+@@ -873,7 +1014,7 @@ namespace CS2MCP
                                  if (m_PendingRequest.OwnedDefinitionBaseline != null)
                                  {
                                      m_ScopedApplyReceipt = refusal.With("applied", false);
@@ -2250,7 +3921,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
                                      m_Stage = Stage.ScopedApplyVerify;
                                      break;
                                  }
-@@ -885,7 +1021,7 @@ namespace CS2MCP
+@@ -885,7 +1026,7 @@ namespace CS2MCP
                                  if (m_PendingRequest.OwnedDefinitionBaseline != null)
                                  {
                                      m_ScopedApplyReceipt = receipt;
@@ -2259,7 +3930,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
                                      applyMode = ApplyMode.Apply;
                                      m_Stage = Stage.ScopedApplyVerify;
                                      break;
-@@ -912,7 +1048,7 @@ namespace CS2MCP
+@@ -912,7 +1053,7 @@ namespace CS2MCP
                              if (m_PendingRequest.OwnedDefinitionBaseline != null)
                              {
                                  m_ScopedApplyReceipt = blocked.With("applied", false);
@@ -2268,7 +3939,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
                                  m_Stage = Stage.ScopedApplyVerify;
                                  break;
                              }
-@@ -935,7 +1071,7 @@ namespace CS2MCP
+@@ -935,7 +1076,7 @@ namespace CS2MCP
                          if (m_Preview.NeedsAnotherClear(HubPreviewBusy && m_PendingRequest.OwnedDefinitionBaseline == null && HasHubResidue))
                          {
                              applyMode = ApplyMode.Clear;
@@ -2277,7 +3948,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
                              break;
                          }
                          applyMode = ApplyMode.None;
-@@ -963,7 +1099,7 @@ namespace CS2MCP
+@@ -963,7 +1104,7 @@ namespace CS2MCP
                          if (m_Preview.NeedsAnotherClear())
                          {
                              applyMode = ApplyMode.Clear;
@@ -2286,7 +3957,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
                              break;
                          }
                          applyMode = ApplyMode.None;
-@@ -999,6 +1135,8 @@ namespace CS2MCP
+@@ -999,6 +1140,8 @@ namespace CS2MCP
                          }
                          if (m_PendingRequest.DefinitionRecovery != null)
                              scopedResponse = scopedResponse.With("definitionRecovery", m_PendingRequest.DefinitionRecovery);
@@ -2296,7 +3967,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..d91b2403a13bcd1d416d67de3209b622
                          break;
  
 diff --git a/CS2MCP.Bridge/Mod.cs b/CS2MCP.Bridge/Mod.cs
-index 99f8543169377d4294328e1f2eaea81ae96dba92..064145158d5bcd7ce06d087ea8b69e19dcb3c386 100644
+index 99f8543169377d4294328e1f2eaea81ae96dba92..4d1d34b6fb119914cf73cef814c4a7ece5e6a35c 100644
 --- a/CS2MCP.Bridge/Mod.cs
 +++ b/CS2MCP.Bridge/Mod.cs
 @@ -7,7 +7,7 @@ namespace CS2MCP
@@ -2308,16 +3979,17 @@ index 99f8543169377d4294328e1f2eaea81ae96dba92..064145158d5bcd7ce06d087ea8b69e19
  
          /// <summary>脚本按这些名字探测新能力（/ping 回执）。</summary>
          public static readonly string[] Capabilities =
-@@ -22,7 +22,7 @@ namespace CS2MCP
+@@ -22,7 +22,8 @@ namespace CS2MCP
              "scopedAreaDefinitions", // Specialized area placement and reshape through the scoped native area tool.
              "scopedTransitDefinitions", // Stop/route creation through the scoped native transit tool.
              "scopedBuildingPreviewMaterial", // Native building preview proof independent of formal Apply.
 -            BridgePreview.BuildingRegenerationCapability, // Exact regenerated road originals and independent readback.
 +            BridgePreview.ConstructionScopeCapability, // Native preview isolation and exact permanent-impact authorization.
++            BridgePreview.ConstructionFrontageAttachmentCapability, // Versioned facility-access receipt, independent of the .20 version.
              "scopedBuildingDemolition",  // Optional exact native impact check at the ordinary building Apply boundary.
              "scopedBuildingGrowableProtection", // Excludes native placeable-zoned and unique prefabs/instances when scoped.
              "hubJointPreview",           // Dedicated preview-only facility and access definitions in one native scene.
-@@ -69,6 +69,8 @@ namespace CS2MCP
+@@ -69,6 +70,8 @@ namespace CS2MCP
              updateSystem.UpdateAfter<BridgeDefinitionCleanupObserver, Game.Common.CleanUpSystem>(SystemUpdatePhase.Cleanup);
              updateSystem.UpdateBefore<BridgeDefaultScopedDriver, Game.Tools.ToolOutputSystem>(SystemUpdatePhase.ToolUpdate);
              updateSystem.UpdateAfter<BridgeBuildingPreviewOriginSystem, Game.Tools.ToolOutputBarrier>(SystemUpdatePhase.ToolUpdate);
@@ -2351,6 +4023,142 @@ index 2d1b57f9cdcecc9e60536c39c7f7e3eb2a0faac6..daedb19b43e0a55e77457776d1b719fd
          internal static bool SupportsScopedDefinitionApply(string path)
              => IsPlaceOrZoneScope(path) || RequiresUninterruptedDefaultScope(path) || IsAdditionalSharedToolScope(path);
  
+diff --git a/tests/building-edge-lane-apply-regressions.ps1 b/tests/building-edge-lane-apply-regressions.ps1
+index 3ab008b65275753824553b8ca15083f742bb25d1..4137eaba5f12f57a9693284605a604c1d522cd1f 100644
+--- a/tests/building-edge-lane-apply-regressions.ps1
++++ b/tests/building-edge-lane-apply-regressions.ps1
+@@ -127,4 +127,131 @@ Accepts 'BuildingNetUpgradeDoesNotTrigger' @((Upgrade $true $false)) $false 'one
+ Accepts 'BuildingNetUpgradeDoesNotTrigger' @((Upgrade $false $true)) $false 'other one-sided upgrade enqueues'
+ Accepts 'BuildingNetUpgradeDoesNotTrigger' @((Upgrade $true $true)) $true 'unchanged two-sided flags do not enqueue'
+ 
++$car = $game.GetType('Game.Net.CarLane', $true)
++$signal = $game.GetType('Game.Net.LaneSignal', $true)
++$parking = $game.GetType('Game.Net.ParkingLane', $true)
++$laneObject = $game.GetType('Game.Net.LaneObject', $true)
++$float2 = $math.GetType('Unity.Mathematics.float2', $true)
++$overlap = $game.GetType('Game.Net.LaneOverlap', $true)
++
++function NativeRow([type] $type, [hashtable] $values) {
++    $entry = [Activator]::CreateInstance($type)
++    foreach ($name in $values.Keys) {
++        $member = $type.GetField($name)
++        if ($member.FieldType.IsEnum) {
++            $member.SetValue($entry, [Enum]::Parse($member.FieldType, [string]$values[$name]))
++        } else {
++            $member.SetValue($entry, $values[$name])
++        }
++    }
++    return $entry
++}
++
++$oldCar = @{m_DefaultSpeedLimit=[single]20; m_SpeedLimit=[single]15; m_Curviness=[single]0.25;
++    m_CarriagewayGroup=[uint16]2; m_Flags='Forward, TrafficLights'; m_AccessRestriction=$road;
++    m_FlowOffset=[byte]100; m_BlockageStart=[byte]20; m_BlockageEnd=[byte]30; m_CautionStart=[byte]40;
++    m_CautionEnd=[byte]50; m_LaneCrossCount=[byte]3}
++$projectedCar = $oldCar.Clone()
++foreach ($member in @('m_FlowOffset','m_BlockageStart','m_BlockageEnd','m_CautionStart','m_CautionEnd','m_LaneCrossCount')) {
++    $projectedCar[$member] = [byte]0
++}
++Accepts 'BuildingCarLaneStructureMatches' @((NativeRow $car $projectedCar), (NativeRow $car $oldCar)) $true 'staged runtime traffic fields need not mirror live lane'
++foreach ($change in @(
++    @{m_SpeedLimit=[single]16}, @{m_DefaultSpeedLimit=[single]21}, @{m_Curviness=[single]0.5},
++    @{m_Flags='Invert, TrafficLights'}, @{m_AccessRestriction=$oldRoadVersion}, @{m_CarriagewayGroup=[uint16]3}
++)) {
++    $different = $projectedCar.Clone()
++    $name = ($change.Keys | Select-Object -First 1)
++    $different[$name] = $change[$name]
++    Accepts 'BuildingCarLaneStructureMatches' @((NativeRow $car $different), (NativeRow $car $oldCar)) $false "real road structure difference $name"
++}
++$oldSignal = NativeRow $signal @{m_GroupMask=[uint16]3;m_Default=[sbyte]1;m_Flags='Physical';
++    m_Signal='Stop';m_Petitioner=$other;m_Blocker=$owner;m_Priority=[sbyte]7}
++$newSignal = NativeRow $signal @{m_GroupMask=[uint16]3;m_Default=[sbyte]1;m_Flags='Physical';m_Signal='Go'}
++Accepts 'BuildingLaneSignalConfigurationMatches' @($newSignal,$oldSignal) $true 'signal phase and current requester are runtime state'
++Accepts 'BuildingLaneSignalConfigurationMatches' @((NativeRow $signal @{m_GroupMask=[uint16]4;m_Default=[sbyte]1;m_Flags='Physical'}),$oldSignal) $false 'changed signal group'
++Accepts 'BuildingLaneSignalConfigurationMatches' @((NativeRow $signal @{m_GroupMask=[uint16]3;m_Default=[sbyte]2;m_Flags='Physical'}),$oldSignal) $false 'changed signal default'
++Accepts 'BuildingLaneSignalConfigurationMatches' @((NativeRow $signal @{m_GroupMask=[uint16]3;m_Default=[sbyte]1;m_Flags='CanExtend'}),$oldSignal) $false 'changed installed signal flags'
++
++$parkLive = NativeRow $parking @{m_Flags='FindConnections, AdditionalStart, AllowEnter, TaxiAvailabilityChanged'; m_ParkingFee=[uint16]90}
++$parkTemp = NativeRow $parking @{m_Flags='FindConnections, AdditionalStart'}
++Accepts 'BuildingParkingLaneFlagsMatch' @($parkTemp,$parkLive) $true 'staged lane does not duplicate live parking policy or taxi state'
++Accepts 'BuildingParkingLaneFlagsMatch' @((NativeRow $parking @{m_Flags='AdditionalStart'}),$parkLive) $false 'FindConnections still controls geometric slot projection'
++Accepts 'BuildingParkingLaneFlagsMatch' @((NativeRow $parking @{m_Flags='FindConnections'}),$parkLive) $false 'actual parking connection still required'
++
++$posA = [Activator]::CreateInstance($float2, @([single]0.3,[single]0.4))
++$posB = [Activator]::CreateInstance($float2, @([single]0.3,[single]0.41))
++$carA = NativeRow $laneObject @{m_LaneObject=$road;m_CurvePosition=$posA}
++Accepts 'BuildingLaneObjectMatches' @($carA,$carA) $true 'original lane occupant and position unchanged'
++Accepts 'BuildingLaneObjectMatches' @((NativeRow $laneObject @{m_LaneObject=$oldRoadVersion;m_CurvePosition=$posA}),$carA) $false 'same vehicle index with wrong version'
++Accepts 'BuildingLaneObjectMatches' @((NativeRow $laneObject @{m_LaneObject=$road;m_CurvePosition=$posB}),$carA) $false 'actual vehicle moved on the original lane'
++$overlapLive = NativeRow $overlap @{m_ThisStart=[byte]10;m_ThisEnd=[byte]30;m_PriorityDelta=[sbyte]2}
++$overlapChanged = NativeRow $overlap @{m_ThisStart=[byte]11;m_ThisEnd=[byte]30;m_PriorityDelta=[sbyte]2}
++Accepts 'BuildingLaneOverlapShapeMatches' @($overlapLive,$overlapLive) $true 'existing projected conflict interval'
++Accepts 'BuildingLaneOverlapShapeMatches' @($overlapChanged,$overlapLive) $false 'changed conflict interval remains a road effect'
++
++$postCar = $oldCar.Clone()
++$postCar['m_FlowOffset'] = [byte]44
++Accepts 'BuildingCarLaneReadbackMatches' @((NativeRow $car $postCar), (NativeRow $car $oldCar)) $true 'live flow changes without physical change'
++$postCar['m_BlockageEnd'] = [byte]31
++Accepts 'BuildingCarLaneReadbackMatches' @((NativeRow $car $postCar), (NativeRow $car $oldCar)) $false 'live obstruction interval must remain'
++$postCar['m_BlockageEnd'] = $oldCar['m_BlockageEnd']
++$postCar['m_CautionStart'] = [byte]51
++Accepts 'BuildingCarLaneReadbackMatches' @((NativeRow $car $postCar), (NativeRow $car $oldCar)) $false 'live caution interval must remain'
++$diagnostic = $projectedCar.Clone()
++$diagnostic['m_DefaultSpeedLimit'] = [single]21
++$diagnostic['m_SpeedLimit'] = [single]16
++$diagnostic['m_Flags'] = 'Invert'
++$differences = @($preview.GetMethod('BuildingCarLaneDifferenceFields',$flags).Invoke($null,@((NativeRow $car $diagnostic),(NativeRow $car $oldCar))))
++if ($differences.Count -ne 3 -or 'temp.lane.carLane.defaultSpeedLimit' -notin $differences -or
++    'temp.lane.carLane.effectiveSpeedLimit' -notin $differences -or 'temp.lane.carLane.directionOrControl' -notin $differences) {
++    throw 'The actual lane assessment must return all observed speed and direction refusals together'
++}
++$script:checks++
++$cars = [Array]::CreateInstance($laneObject,2)
++$cars.SetValue($carA,0)
++$cars.SetValue((NativeRow $laneObject @{m_LaneObject=$other;m_CurvePosition=$posB}),1)
++$reordered = $cars.Clone()
++[Array]::Reverse($reordered)
++Accepts 'BuildingLaneObjectsSame' @($reordered,$cars) $true 'native buffer sorting cannot impersonate a lost vehicle'
++$reordered.SetValue($carA,0)
++Accepts 'BuildingLaneObjectsSame' @($reordered,$cars) $false 'a duplicate still displaces the other real vehicle'
++$parkRuntime = NativeRow $parking @{m_Flags='FindConnections, AdditionalStart, AllowEnter';m_ParkingFee=[uint16]90;m_FreeSpace=[single]3}
++Accepts 'BuildingParkingLaneReadbackMatches' @($parkRuntime,$parkLive) $true 'live free spaces and taxi demand are runtime state'
++$parkPrice = NativeRow $parking @{m_Flags='FindConnections, AdditionalStart, AllowEnter';m_ParkingFee=[uint16]91}
++Accepts 'BuildingParkingLaneReadbackMatches' @($parkPrice,$parkLive) $false 'effective public parking policy still must remain'
++$parkNoEntry = NativeRow $parking @{m_Flags='FindConnections, AdditionalStart';m_ParkingFee=[uint16]90}
++Accepts 'BuildingParkingLaneReadbackMatches' @($parkNoEntry,$parkLive) $false 'denial of effective entry is a change'
++$parkingData = $game.GetType('Game.Prefabs.ParkingLaneData', $true)
++$slotsBefore = NativeRow $parkingData @{m_SlotSize=$posA;m_SlotAngle=[single]0;m_SlotInterval=[single]6;m_MaxCarLength=[single]5}
++$slotsChanged = NativeRow $parkingData @{m_SlotSize=$posA;m_SlotAngle=[single]0;m_SlotInterval=[single]7;m_MaxCarLength=[single]5}
++Accepts 'BuildingParkingPrefabFieldsMatch' @($slotsBefore,$slotsBefore) $true 'authority uses actual native slot source dimensions'
++Accepts 'BuildingParkingPrefabFieldsMatch' @($slotsChanged,$slotsBefore) $false 'same prefab identity with changed spacing does not preserve capacity'
++
++$frontageToken = [object[]]@('1712567:1',(Ref 0 0))
++Accepts 'TryReadApprovedAccessFrontage' $frontageToken $true 'exact approved frontage version format'
++Accepts 'TryReadApprovedAccessFrontage' @('1712567:0',(Ref 0 0)) $false 'unversioned frontage fails'
++Accepts 'TryReadApprovedAccessFrontage' @('1712567:1,1:1',(Ref 0 0)) $false 'cannot approve a second public road'
++$rotation = $math.GetType('Unity.Mathematics.quaternion',$true)
++$axis = [Activator]::CreateInstance($rotation,@([single]0,[single]1,[single]0,[single]0))
++$lot = [Activator]::CreateInstance($float2,@([single]24,[single]40))
++$center = Point -5548 410 1248
++$door = Point -5548 410 1214
++Accepts 'ConstructionAccessOnFront' @($center,$axis,$lot,$door,(Point -5548 410 1200),[single]15) $true '180 degree approved facade reaches its real front'
++Accepts 'ConstructionAccessOnFront' @($center,$axis,$lot,$door,(Point -5548 410 1296),[single]15) $false 'back wall cannot approve the opposite street'
++Accepts 'ConstructionAccessOnFront' @($center,$axis,$lot,$door,(Point -5480 410 1200),[single]15) $false 'other frontage segment outside original lot width is not approved'
++
++# Do not initialize the Unity logger when checking the emitted capability table.
++$modType = $bridge.GetType('CS2MCP.Mod', $true)
++$il = $modType.TypeInitializer.GetMethodBody().GetILAsByteArray()
++$capabilities = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
++for ($i = 0; $i + 4 -lt $il.Length; $i++) {
++    if ($il[$i] -ne 0x72 -or $il[$i + 4] -ne 0x70) { continue }
++    try { $null = $capabilities.Add($modType.Module.ResolveString([BitConverter]::ToInt32($il, $i + 1))) } catch [ArgumentException] {}
++}
++if (-not $capabilities.Contains('nativeConstructionScope') -or -not $capabilities.Contains('nativeConstructionFrontageAttachment')) {
++    throw 'The revised .20 must independently announce its native frontage attachment capability'
++}
++$script:checks++
++
+ Write-Output "Building Edge/Lane Apply regressions passed ($script:checks checks)."
 diff --git a/tests/construction-cover-regressions.ps1 b/tests/construction-cover-regressions.ps1
 new file mode 100644
 index 0000000000000000000000000000000000000000..241d587c6b8997c3eb15a569c14a444b02f91bbb
