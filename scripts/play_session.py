@@ -309,7 +309,7 @@ def _live_scripts(command: str, cwd: str | None) -> Iterator[str]:
                 flat.append(word.strip("\"'(){}"))
         if any(word.lower() in ("start-process", "saps") for word in flat):
             parts = re.split(r"""[\s,"']+""", " ".join(flat))
-            base = next((b for a, b in zip(parts, parts[1:]) if re.fullmatch(r"(?i)-work\w*", a)), ".")
+            base = next((b for a, b in zip(flat, flat[1:]) if re.fullmatch(r"(?i)-work\w*", a)), ".")
             match = _live(parts)
             if match and _ours(expand(parts[match[0]], env), absolute(expand(base, env), cwd)):
                 yield match[1]

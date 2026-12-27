@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -75,7 +76,7 @@ class PlaySessionTests(unittest.TestCase):
             self.assertTrue(play_session.locked(builder["session_id"], self.state))
 
     def test_which_commands_count_as_running_a_live_script(self):
-        for command in ("python scripts/capture_snapshot.py --out x", f"cd {play_session.ROOT} && nice -n 19 timeout 590 python -u -B scripts/plan_executor.py run --wo w",
+        for command in ("python scripts/capture_snapshot.py --out x", f'cd "{play_session.ROOT}" && nice -n 19 timeout 590 python -u -B scripts/plan_executor.py run --wo w',
                         "py scripts/rollback_slots.py save", ".\\scripts\\capture_snapshot.py", "uv run scripts/junction_review.py sample",
                         "PYTHONUTF8=1 python \\\n scripts/plan_executor.py observe", "python scripts/capture_snapshot.py; python x.py --help",
                         "python scripts/plan_executor.py preview --plan p --phase 1 --out f",
@@ -92,18 +93,38 @@ class PlaySessionTests(unittest.TestCase):
     def test_only_scripts_of_this_repository_count(self):
         root, copy, run = play_session.ROOT.as_posix(), "C:/x/tmp/CS2-SeaRoc", "python scripts/plan_executor.py observe --wo a.json"
         child = "import subprocess\nW='{}'\nsubprocess.run(['python','scripts/plan_executor.py','run'],cwd=W)"
-        for command in (f"cd {copy}; {run}", f"W={copy}; cd $W && {run}", f"python {copy}/scripts/plan_executor.py observe", f"(cd {copy} && {run})",
-                        f"T=$(mktemp -d); cp -r scripts $T; cd $T; {run}", f"bash -c 'cd {copy} && {run}'", f"cd {copy}; python -m scripts.capture_snapshot",
+        for command in (f'cd "{copy}"; {run}', f'W="{copy}"; cd "$W" && {run}', f'python "{copy}/scripts/plan_executor.py" observe', f'(cd "{copy}" && {run})',
+                        f"T=$(mktemp -d); cp -r scripts $T; cd $T; {run}", f"bash -c 'cd \"{copy}\" && {run}'", f'cd "{copy}"; python -m scripts.capture_snapshot',
                         f"python - <<'E'\n{child.format(copy)}\nE", f"$W = '{copy}'; Set-Location $W; {run}",
-                        f'Start-Process python -ArgumentList "scripts/plan_executor.py","run" -WorkingDirectory {copy}'):
+                        f'Start-Process python -ArgumentList "scripts/plan_executor.py","run" -WorkingDirectory "{copy}"'):
             self.assertFalse(play_session.runs_live({"command": command}, root), command)
         # 回到本仓库、绝对路径指着本仓库，或认不出在哪个目录，都照样算
-        for command in (f"cd {copy}; cd {root}; {run}", f"(cd {copy}; ls); {run}", f"X=$(cd {copy} && pwd); {run}", f"pushd {copy}; popd; {run}",
-                        f"cd {copy} && python {root}/scripts/plan_executor.py run", "cd scripts && python plan_executor.py run", f"cd $UNKNOWN; {run}",
-                        f"W=$(git rev-parse --show-toplevel); cd $W; {run}", f"python - <<'E'\n{child.format(root)}\nE"):
+        for command in (f'cd "{copy}"; cd "{root}"; {run}', f'(cd "{copy}"; ls); {run}', f'X=$(cd "{copy}" && pwd); {run}', f'pushd "{copy}"; popd; {run}',
+                        f'cd "{copy}" && python "{root}/scripts/plan_executor.py" run', "cd scripts && python plan_executor.py run", f'cd "$UNKNOWN"; {run}',
+                        f'W=$(git rev-parse --show-toplevel); cd "$W"; {run}', f"python - <<'E'\n{child.format(root)}\nE"):
             self.assertTrue(play_session.runs_live({"command": command}, root), command)
         self.assertFalse(play_session.runs_live({"command": run}, copy))
         self.assertTrue(play_session.runs_live({"command": run, "workdir": root}, copy))
+
+    def test_checkout_paths_with_spaces_are_resolved_by_the_hook(self):
+        checkout = self.dir / "SeaRoc 换机验收 1228"
+        other = self.dir / "Other checkout"
+        checkout.mkdir()
+        other.mkdir()
+        checkout_path, other_path = checkout.as_posix(), other.as_posix()
+        z3 = "scripts/release-tools/z3/run.py"
+        commands = (
+            f'cd "{other_path}"; cd "{checkout_path}"; python scripts/plan_executor.py run --wo a.json',
+            f'cd "{other_path}"; python "{checkout_path}/{z3}" 104 PK-W1',
+            f'Start-Process python -ArgumentList "{z3}","104","PK-W1" -WorkingDirectory "{checkout_path}"',
+        )
+        with patch.object(play_session, "ROOT", checkout):
+            for index, command in enumerate(commands):
+                with self.subTest(command=command):
+                    session = f"live-{index}"
+                    self.assertIsNone(self.hook(session, tool_name="Bash", tool_input={"command": command}, agent_type="builder-ops"))
+                    self.assertTrue(play_session.locked(session, self.state))
+                    self.assertFalse(play_session.runs_live({"command": command.replace(checkout_path, other_path)}))
 
     def test_wrapped_and_quoted_launches_still_count(self):
         for command in ("python -X utf8 scripts/capture_snapshot.py", "python -W ignore scripts/capture_snapshot.py",
