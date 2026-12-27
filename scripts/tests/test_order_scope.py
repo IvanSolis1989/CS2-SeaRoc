@@ -1,4 +1,5 @@
 import copy
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -80,6 +81,46 @@ class ScopedAuditTests(unittest.TestCase):
         args[0]["traffic"]["bottlenecks"]["count"] = 2
         with self.assertRaisesRegex(scope.ScopeRejected, "不完整"):
             scope._separate_traffic(summary, *args)
+
+    def test_parking_samples_one_more_native_junction_without_inventing_two_arm_moves(self):
+        locations = {1: (-84, 0), 2: (84, 0), 3: (-176, 0), 4: (176, 0), 5: (-84, 88), 6: (84, 88),
+                     7: (-264, 0), 8: (-176, 88), 9: (264, 0), 10: (176, 88), 11: (-84, 176), 12: (84, 176)}
+        links = [(1, 2), (1, 3), (2, 4), (1, 5), (2, 6), (3, 7), (3, 8), (4, 9), (4, 10), (5, 11), (6, 12)]
+        positions = {i: {"x": x, "y": 0, "z": z} for i, (x, z) in locations.items()}
+        roads = [{**road(100 + n, a, b), "start": positions[a], "end": positions[b],
+                  "length": math.dist(locations[a], locations[b]), "volume": 8} for n, (a, b) in enumerate(links)]
+        junctions = []
+        for i, (x, z) in locations.items():
+            arms = []
+            for n, (a, b) in enumerate(links):
+                if i not in (a, b):
+                    continue
+                dx, dz = locations[b if i == a else a]
+                arms.append({"road": entity(100 + n), "end": "start" if i == a else "end",
+                             "bearing": math.degrees(math.atan2(dx - x, dz - z)) % 360,
+                             "lanesIn": 1, "lanesOut": 1, "turns": ["straight", "left", "right"], "ban": []})
+            junctions.append({"node": entity(i), "position": positions[i], "partOfBuilding": False,
+                              "roadsConnected": len(arms), "outsideConnection": False, "approaches": arms})
+        graph = {"roads": roads, "junctions": junctions}
+        site = SimpleNamespace(cells=[(-8, 8), (8, 24)], front=(0, 8))
+        proof = scope._parking_traffic_scope(graph, site, (100, 1))
+        self.assertEqual(proof["route_nodes"], [1, 2, 3, 4])
+        self.assertEqual(set(proof["intersections"].values()), {1, 2, 3, 4})
+        nodes, edges = scope.jr._index_graph(graph)
+
+        def review(routed):
+            return {"junctions": [{"node": nodes[i]["node"], "intersection_id": scope.jr.junction_id(positions[i]),
+                                   "readings": [{"approaches": [{"road": arm["road"], "inbound_lanes": arm["lanesIn"]}
+                                                                for arm in nodes[i]["approaches"]]}]} for i in routed]}
+
+        with self.assertRaises(scope.pilot.PilotEvidenceError):
+            scope.pilot._access(review([1, 2]), nodes, edges, {(100, 1)})
+        scope.pilot._access(review(proof["route_nodes"]), nodes, edges, {(100, 1)})
+        for index in (3, 4):
+            for arm in nodes[index]["approaches"]:
+                arm["ban"] = ["straight", "left", "right"]
+        with self.assertRaises(scope.pilot.PilotEvidenceError):
+            scope.pilot._access(review(proof["route_nodes"]), nodes, edges, {(100, 1)})
 
     def test_existing_remote_bottleneck_cannot_hide_a_missing_or_local_low_flow_queue(self):
         summary = full()

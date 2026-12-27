@@ -559,6 +559,28 @@ def parking_building(step: dict, read, *, after: bool = False) -> dict | None:
     return valid[0]
 
 
+def _parking_traffic_scope(graph: dict, site, frontage: tuple[int, int]) -> dict:
+    x0, z0, x1, z1 = city_plan._bbox([*site.cells, site.front])
+    route = set()
+    intersections, _, ends = jr.affected_junctions(graph,
+        {"polygon": [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]}, route_nodes=route)
+    _require(not ends, "ORDER_SCOPE_ACCESS", {"unverified_network_ends": ends})
+    nodes, edges = jr._index_graph(graph)
+    road = jr._native_rows(graph["roads"], "road", "停车场路网")[frontage]
+    terminals = (road["startNode"], road["endNode"])
+    # A loaded junction ends the ordinary impact sweep. The access check also
+    # needs the far endpoint of the next edge, in each direction.
+    access_nodes = set(terminals)
+    for terminal in terminals:
+        access_nodes.update(other for link in edges[terminal].values()
+                            for other in (link["startNode"], link["endNode"]))
+    names = {jr.junction_id(nodes[index]["position"]) for index in access_nodes
+             if index in nodes and jr._is_junction(nodes[index])}
+    intersections.update(jr._locate(nodes, names))
+    return {"route_nodes": sorted(route | set(intersections.values())), "intersections": intersections,
+            "frontage_roads": [f"{frontage[0]}:{frontage[1]}"]}
+
+
 def parking_evidence(summary: dict, order: dict, step: dict, plan: dict, read, receipt: dict | None = None) -> dict:
     try:
         assessment = _assessment(summary, order, allow_green=True)
@@ -582,13 +604,7 @@ def parking_evidence(summary: dict, order: dict, step: dict, plan: dict, read, r
                  "ORDER_SCOPE_WATER", "停车场须有当前暂停帧、原审批、工单及设施对应的三网接续回执")
         _park_water(receipt.get("native"), snapshot, scene, frontage, facts, PARKING_NETWORKS)
         parking_building(step, read)
-        x0, z0, x1, z1 = city_plan._bbox([*site.cells, site.front])
-        route = set()
-        intersections, _, ends = jr.affected_junctions(snapshot["road_graph"],
-            {"polygon": [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]}, route_nodes=route)
-        _require(not ends, "ORDER_SCOPE_ACCESS", {"unverified_network_ends": ends})
-        proof = {"route_nodes": sorted(route | set(intersections.values())), "intersections": intersections,
-                 "frontage_roads": [f"{frontage[0]}:{frontage[1]}"]}
+        proof = _parking_traffic_scope(snapshot["road_graph"], site, frontage)
         outside = _separate_traffic(summary, snapshot, proof, scene)
         pilot.revalidate_live(_traffic_reader(read), proof, snapshot)
         _finish(read, scene)
