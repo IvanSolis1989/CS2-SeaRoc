@@ -1108,6 +1108,19 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
                               or explicit_geometry_review)
     road_geometry_not_applicable = False
     road_geometry_input = data
+    normalized_input: dict[str, Any] | None = None
+
+    def shared_specialty_input() -> dict[str, Any]:
+        # Only the specialties that normalize before reading any snapshot fields use this view.
+        nonlocal normalized_input
+        if not source_aligned:
+            return data
+        if normalized_input is None:
+            normalized_input = source_contract.normalize_snapshot(data)
+        return normalized_input
+
+    def road_specialty_input() -> dict[str, Any]:
+        return shared_specialty_input() if road_geometry_input is data else road_geometry_input
 
     def maybe_manual_clear(e: dict[str, Any]) -> dict[str, Any]:
         metric = e.get("metric")
@@ -1186,7 +1199,7 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
                     geometry_manual_review = False
                     # The normalized view labels source geometry as endpoints-only by default.
                     # With no existing edges these two defaults do not describe any geometry.
-                    road_geometry_input = source_contract.normalize_snapshot(data)
+                    road_geometry_input = dict(shared_specialty_input())
                     road_geometry_input.pop("geometry_fidelity", None)
                     road_geometry_input.pop("road_centerline_geometry", None)
                 entry.update({"ok": schema_ok, "pipeline_ok": True,
@@ -1244,14 +1257,14 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
                 return
 
             if step == "buildable":
-                res = find_buildable_zone.find_buildable(data)
+                res = find_buildable_zone.find_buildable(shared_specialty_input())
                 if res.get("status") == "NO_DATA":  # 没有地形就没有选址依据，按流水线错误处理
                     entry.update({"ok": False, "pipeline_ok": False, "status": "ERROR", "error": res["error"]})
                     finish(res)
                     return
             elif step == "road_hierarchy":
                 # 治堵单要逐处点名，默认只留 40 条会漏掉位置。
-                res = audit_road_hierarchy.audit(road_geometry_input, max_issues=400)
+                res = audit_road_hierarchy.audit(road_specialty_input(), max_issues=400)
             elif step == "service_coverage":
                 res = check_service_coverage.check(data)
                 policy_warnings.extend({"code": "SERVICE_COVERAGE_DOWNGRADED", "source": step, "message": note}
@@ -1261,7 +1274,7 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
             elif step == "multimodal_transit":
                 load = record_metrics.line_load_now(data, timeseries, save_id=eff_save_id, synthetic=syn)
                 res = audit_multimodal_transit.audit(
-                    road_geometry_input, empty_lines=audit_multimodal_transit.empty_lines(data, load),
+                    road_specialty_input(), empty_lines=audit_multimodal_transit.empty_lines(data, load),
                     idle_lines=audit_multimodal_transit.lines_without_vehicles(data, load))
             elif step == "city_systems":
                 growth = steps.get("city_growth", {})

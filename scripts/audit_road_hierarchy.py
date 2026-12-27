@@ -291,15 +291,17 @@ def _front_edges(g: dict, sites: list[dict]) -> list[int | None]:
     for k, e in enumerate(g["edges"]):
         if e["class"] == "expressway" or e["u"] not in coords or e["v"] not in coords:
             continue
-        streets.append((k, coords[e["u"]], coords[e["v"]]))
+        ax, az = coords[e["u"]]
+        bx, bz = coords[e["v"]]
+        dx, dz = bx - ax, bz - az
+        streets.append((k, ax, az, dx, dz, dx * dx + dz * dz,
+                        min(ax, bx), max(ax, bx), min(az, bz), max(az, bz)))
     out: list[int | None] = []
     for site in sites:
         x, z, best, found = site["x"], site["z"], site["reach_m"], None
-        for k, (ax, az), (bx, bz) in streets:
-            if (min(ax, bx) - x > best or x - max(ax, bx) > best or min(az, bz) - z > best or z - max(az, bz) > best):
+        for k, ax, az, dx, dz, span, min_x, max_x, min_z, max_z in streets:
+            if min_x - x > best or x - max_x > best or min_z - z > best or z - max_z > best:
                 continue
-            dx, dz = bx - ax, bz - az
-            span = dx * dx + dz * dz
             t = 0.0 if span == 0 else max(0.0, min(1.0, ((x - ax) * dx + (z - az) * dz) / span))
             distance = math.hypot(x - ax - t * dx, z - az - t * dz)
             if distance <= best:
