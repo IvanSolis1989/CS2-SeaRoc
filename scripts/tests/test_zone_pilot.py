@@ -45,10 +45,15 @@ class PilotCity(ZoneCity):
         elif path == "/city/facts":
             if not self.facts_readable:
                 return 404, {"error": "facts missing"}
+            def empty_water_assets():
+                return {"count": 0, "items": {"items": [], "truncated": False, "totalMatches": 0, "returned": 0}}
+
             reply = {"schemaVersion": 1, "gameVersion": "fixture", "bridgeVersion": "0.10", "frameIndex": self.frame,
                      "cityName": "新港", "simulationPaused": True, "stalenessWarning": None,
-                     "sections": {"water": {"ok": True, "data": {"buildingsWithoutWater": 0, "buildingsWithSewageBackup": 0}},
-                                  "electricity": {"ok": True, "data": {"buildingsWithoutPower": 0}}}}
+                     "sections": {"water": {"ok": True, "data": {
+                         "buildingsWithoutWater": 0, "buildingsWithSewageBackup": 0,
+                         "pumps": empty_water_assets(), "outlets": empty_water_assets()}},
+                         "electricity": {"ok": True, "data": {"buildingsWithoutPower": 0}}}}
         elif path == "/city/zoning/cells":
             reply["cellSize"] = 8
         return reply
@@ -248,7 +253,6 @@ class ZonePilotTests(ZoneCase):
         self.assertEqual(self.city.posts, [])
 
     def test_prior_stopped_reading_at_either_former_limit_or_missing_does_not_block(self):
-        self.add_snapshot_verdicts(self.current)
         for stopped in (75, 80, None):
             with self.subTest(stopped=stopped):
                 if stopped is None:
@@ -256,8 +260,25 @@ class ZonePilotTests(ZoneCase):
                 else:
                     self.previous["vehicles"]["stoppedVehicles"] = stopped
                 self.write(self.prior_path, self.previous)
-                checked = self.pilot_job().check(self.raw)
+                job = self.pilot_job()
+                checked = job.check(self.raw)
+                self.assertTrue(job.gate_open, checked["problems"])
                 self.assertTrue(checked["ok"], checked["problems"])
+                self.assertEqual(checked["batches"][0]["can_send"], 1)
+        self.assertEqual(self.city.posts, [])
+
+    def test_passing_traffic_does_not_clear_unread_water_geometry(self):
+        snapshot = copy.deepcopy(self.current)
+        water = snapshot[zr.city_facts.BLOCK]["sections"]["water"]["data"]
+        del water["pumps"], water["outlets"]
+        self.write(self.raw, snapshot)
+        job = self.pilot_job()
+        checked = job.check(self.raw)
+        self.assertTrue(job.gate_open, checked["problems"])
+        self.assertFalse(checked["ok"], checked["problems"])
+        self.assertEqual(checked["batches"][0]["can_send"], 0)
+        self.assertTrue(any(note["code"] == "NEEDS_MANUAL_CHECK" and "water_intake_sewage_flow" in note["what"]
+                            for note in checked["problems"]))
         self.assertEqual(self.city.posts, [])
 
     def test_retest_requires_new_frame_readback_and_releases_only_ordinary_list(self):
