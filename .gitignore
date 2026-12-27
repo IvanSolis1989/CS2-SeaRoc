@@ -26,6 +26,7 @@ logs/*.log
 logs/metrics/timeseries.jsonl.tmp*
 logs/metrics/archive/
 logs/city-facts-verification.json
+logs/city-facts-source-approval.json
 logs/plans/
 logs/work-orders/
 logs/rollback/
