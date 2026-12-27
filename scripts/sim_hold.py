@@ -23,7 +23,7 @@ CLEANUP_WINDOW_CAPABILITY = "nativeCleanupPreviewWindow"
 def tools_clear(status: dict[str, Any], *, require_hub_fields: bool = True, bridge_version: str | None = None,
                 state: Any = None, baseline: Any = None, handshake: Any = None) -> bool:
     if bridge_version in definition_evidence.BRIDGE_VERSIONS:
-        if ((handshake is not None or bridge_version == definition_evidence.UI_HANDOFF_BRIDGE_VERSION)
+        if ((handshake is not None or bridge_version in definition_evidence.UI_HANDOFF_BRIDGE_VERSIONS)
                 and (not definition_evidence.supports_definitions(handshake) or handshake["version"] != bridge_version)):
             return False
         observed = definition_evidence.tool_baseline(status, state=state, handshake=handshake) if state is not None else None

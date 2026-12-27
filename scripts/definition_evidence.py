@@ -7,11 +7,15 @@ from typing import Any
 
 BRIDGE_VERSION = "0.9.0-searoc.15"
 UI_HANDOFF_BRIDGE_VERSION = "0.9.0-searoc.16"
-BRIDGE_VERSIONS = (BRIDGE_VERSION, UI_HANDOFF_BRIDGE_VERSION)
+NATIVE_WINDOW_BRIDGE_VERSION = "0.9.0-searoc.17"
+UI_HANDOFF_BRIDGE_VERSIONS = (UI_HANDOFF_BRIDGE_VERSION, NATIVE_WINDOW_BRIDGE_VERSION)
+BRIDGE_VERSIONS = (BRIDGE_VERSION, *UI_HANDOFF_BRIDGE_VERSIONS)
 CAPABILITY = "scopedCreationDefinitions"
 STABLE_CAPABILITY = "scopedStableForeignDefinitions"
 UI_HANDOFF_CAPABILITY = "scopedNativeUiClearHandoff"
-CAPABILITIES = (CAPABILITY, STABLE_CAPABILITY, UI_HANDOFF_CAPABILITY)
+NATIVE_WINDOW_CAPABILITY = "nativeDefinitionWindowProof"
+UI_HANDOFF_CAPABILITIES = (CAPABILITY, STABLE_CAPABILITY, UI_HANDOFF_CAPABILITY)
+CAPABILITIES = (*UI_HANDOFF_CAPABILITIES, NATIVE_WINDOW_CAPABILITY)
 STABLE_ISOLATION = "STABLE_NATIVE_DEFINITION_BASELINE_V1"
 UI_HANDOFF_VARIANT = "NATIVE_UI_CLEAR_HANDOFF_V1"
 UI_HANDOFF_CANDIDATE = "NATIVE_UI_CLEAR_HANDOFF_CANDIDATE"
@@ -41,8 +45,10 @@ def supports_definitions(handshake: Any) -> bool:
     if ping.get("ok") is not True or not isinstance(capabilities, list) or CAPABILITY not in capabilities:
         return False
     if version == BRIDGE_VERSION:
-        return UI_HANDOFF_CAPABILITY not in capabilities
-    return version == UI_HANDOFF_BRIDGE_VERSION and all(capability in capabilities for capability in CAPABILITIES)
+        return all(capability not in capabilities for capability in (UI_HANDOFF_CAPABILITY, NATIVE_WINDOW_CAPABILITY))
+    if version == UI_HANDOFF_BRIDGE_VERSION:
+        return NATIVE_WINDOW_CAPABILITY not in capabilities and all(capability in capabilities for capability in UI_HANDOFF_CAPABILITIES)
+    return version == NATIVE_WINDOW_BRIDGE_VERSION and all(capability in capabilities for capability in CAPABILITIES)
 
 
 def supports_stable_isolation(handshake: Any) -> bool:
@@ -50,7 +56,38 @@ def supports_stable_isolation(handshake: Any) -> bool:
 
 
 def supports_ui_handoff(handshake: Any) -> bool:
-    return supports_definitions(handshake) and handshake["version"] == UI_HANDOFF_BRIDGE_VERSION
+    return supports_definitions(handshake) and handshake["version"] in UI_HANDOFF_BRIDGE_VERSIONS
+
+
+def supports_native_window(handshake: Any) -> bool:
+    return supports_ui_handoff(handshake) and handshake["version"] == NATIVE_WINDOW_BRIDGE_VERSION
+
+
+def window_proof(value: Any, *, phase: str | None = None) -> dict[str, Any] | None:
+    """Project the bounded native verdict without treating diagnostic details as authorization."""
+    raw = _obj(value)
+    keys = ("schemaVersion", "phase", "status", "field", "reason", "component")
+    if (type(raw.get("schemaVersion")) is not int or raw["schemaVersion"] != 1
+            or raw.get("phase") not in ("running", "stopped", "acquire", "handback")
+            or phase is not None and raw["phase"] != phase or raw.get("status") not in ("PASS", "BLOCKED")):
+        return None
+    for key, limit in (("field", 128), ("reason", 128), ("component", 256)):
+        text = raw.get(key)
+        if text is not None and (not isinstance(text, str) or not text.strip() or len(text) > limit or not text.isprintable()):
+            return None
+    if raw["status"] == "PASS" and any(raw.get(key) is not None for key in ("field", "reason", "component")):
+        return None
+    if raw["status"] == "BLOCKED" and not raw.get("reason"):
+        return None
+    return {key: raw.get(key) for key in keys}
+
+
+def tool_window_proof(status: Any) -> dict[str, Any] | None:
+    raw = _obj(status)
+    baseline = window_proof(_obj(raw.get("definitionBaseline")).get("windowProof"), phase="stopped")
+    if baseline is not None and baseline["status"] == "BLOCKED":
+        return baseline
+    return window_proof(_obj(raw.get("definitionObservation")).get("windowProof"))
 
 
 def ui_clear_observed(observation: Any) -> bool:
@@ -64,8 +101,13 @@ def ui_clear_observed(observation: Any) -> bool:
             and default.get("controlOverWorld") is False and default.get("clearOrigin") == "UI_DISABLED")
 
 
-def ui_clear_candidate(observation: Any) -> bool:
-    return _obj(observation).get("scopePrecheck") == UI_HANDOFF_CANDIDATE and ui_clear_observed(observation)
+def ui_clear_candidate(observation: Any, *, handshake: Any = None, phase: str | None = None) -> bool:
+    raw = _obj(observation)
+    if raw.get("scopePrecheck") != UI_HANDOFF_CANDIDATE or not ui_clear_observed(raw):
+        return False
+    if supports_native_window(handshake):
+        return _obj(window_proof(raw.get("windowProof"), phase=phase)).get("status") == "PASS"
+    return True
 
 
 def scene_stamp(state: Any) -> dict[str, Any] | None:
@@ -102,16 +144,25 @@ def _baseline(value: Any) -> dict[str, Any] | None:
         if raw["isolationVariant"] != UI_HANDOFF_VARIANT or result.get("isolation") != STABLE_ISOLATION:
             return None
         result["isolationVariant"] = UI_HANDOFF_VARIANT
+    if "windowProofSchemaVersion" in raw:
+        if type(raw["windowProofSchemaVersion"]) is not int or raw["windowProofSchemaVersion"] != 1 or "isolationVariant" not in result:
+            return None
+        result["windowProofSchemaVersion"] = 1
     return result
 
 
-def _scoped_baseline(value: Any, isolation: str | None, variant: str | None = None) -> dict[str, Any] | None:
+def _scoped_baseline(value: Any, isolation: str | None, variant: str | None = None,
+                     window_version: int | None = None) -> dict[str, Any] | None:
     raw = _obj(value)
     if not raw or ("isolation" in raw and raw["isolation"] != isolation) or (
-            "isolationVariant" in raw and raw["isolationVariant"] != variant):
+            "isolationVariant" in raw and raw["isolationVariant"] != variant) or (
+            "windowProofSchemaVersion" in raw and (type(raw["windowProofSchemaVersion"]) is not int
+                                                   or raw["windowProofSchemaVersion"] != window_version)):
         return None
     if isolation == STABLE_ISOLATION:
-        return _baseline({**raw, "isolation": isolation, **({"isolationVariant": variant} if variant is not None else {})})
+        return _baseline({**raw, "isolation": isolation,
+                          **({"isolationVariant": variant} if variant is not None else {}),
+                          **({"windowProofSchemaVersion": window_version} if window_version is not None else {})})
     baseline = _baseline(raw)
     return baseline if isolation is None and variant is None and baseline and baseline["count"] == 0 else None
 
@@ -122,6 +173,7 @@ def same_baseline(before: Any, after: Any, *, edit_delta: int = 0) -> bool:
     return (first is not None and last is not None and type(edit_delta) is int and edit_delta in (0, 1)
             and first.get("isolation") == last.get("isolation")
             and first.get("isolationVariant") == last.get("isolationVariant")
+            and first.get("windowProofSchemaVersion") == last.get("windowProofSchemaVersion")
             and (first.get("isolation") == STABLE_ISOLATION or first["count"] == last["count"] == 0)
             and last["editsSinceCheckpoint"] == first["editsSinceCheckpoint"] + edit_delta
             and all(first[key] == last[key] for key in ("sessionGuid", "loadGeneration", "frameIndex", "count", "definitionsSha256"))
@@ -167,6 +219,13 @@ def tool_baseline(status: Any, *, state: Any = None, handshake: Any = None) -> d
         variant = proof.get("isolationVariant")
         observation = _obj(_obj(status).get("definitionObservation"))
         default = _obj(observation.get("defaultTool"))
+        window_variant = variant == UI_HANDOFF_VARIANT and supports_native_window(handshake)
+        if window_variant:
+            stamp = scene_stamp(baseline)
+            if (observation.get("sameFrame") is not True or observation.get("paused") is not True
+                    or scene_stamp(observation.get("before")) != stamp or scene_stamp(observation.get("after")) != stamp
+                    or _obj(window_proof(proof.get("windowProof"), phase="stopped")).get("status") != "PASS"):
+                return None
         classic = (default.get("state") == "Default" and
                    (default.get("applyMode") == "None" or default.get("applyMode") == "Clear" and baseline["count"] == 0
                     and observation.get("scopePrecheck") == "NATIVE_EMPTY_BASELINE_CLASSIC_WINDOW"))
@@ -174,11 +233,12 @@ def tool_baseline(status: Any, *, state: Any = None, handshake: Any = None) -> d
                 or isolated and (state is None or proof.get("isolation") != STABLE_ISOLATION)
                 or not isolated and "isolation" in proof
                 or "isolationVariant" in proof and (variant != UI_HANDOFF_VARIANT or not supports_ui_handoff(handshake)
-                                                       or not ui_clear_candidate(observation))
+                    or not ui_clear_candidate(observation, handshake=handshake, phase="stopped"))
                 or supports_ui_handoff(handshake) and variant is None
                 and (not classic or observation.get("scopePrecheck") == UI_HANDOFF_CANDIDATE)):
             return None
-        baseline = _scoped_baseline(baseline, STABLE_ISOLATION if isolated else None, variant)
+        window_version = 1 if window_variant else None
+        baseline = _scoped_baseline(baseline, STABLE_ISOLATION if isolated else None, variant, window_version)
         if baseline is not None and _recovery_matches(_obj(status), baseline):
             return baseline
     return None
@@ -213,12 +273,13 @@ def preserved_scope(value: Any, *, before: Any = None, state: Any = None) -> dic
     expected = _baseline(before)
     isolation = expected.get("isolation") if expected is not None else None
     variant = expected.get("isolationVariant") if expected is not None else None
+    window_version = expected.get("windowProofSchemaVersion") if expected is not None else None
     if (isolation is not None and scope.get("isolation") != isolation
             or isolation is None and "isolation" in scope
             or variant is not None and scope.get("isolationVariant") != variant
             or variant is None and "isolationVariant" in scope):
         return None
-    baseline, after = (_scoped_baseline(scope.get(key), isolation, variant) for key in ("before", "after"))
+    baseline, after = (_scoped_baseline(scope.get(key), isolation, variant, window_version) for key in ("before", "after"))
     if (baseline is None or not same_baseline(baseline, after)
             or before is not None and not same_baseline(before, baseline)
             or state is not None and scene_stamp(baseline) != scene_stamp(state)):
@@ -231,7 +292,8 @@ def _recovery_matches(reply: dict[str, Any], baseline: dict[str, Any]) -> bool:
         return True  # The game may have retired the candidates before the POST started.
     recovery = _obj(reply["definitionRecovery"])
     prior = _baseline(recovery.get("before"))
-    after = _scoped_baseline(recovery.get("after"), baseline.get("isolation"), baseline.get("isolationVariant"))
+    after = _scoped_baseline(recovery.get("after"), baseline.get("isolation"), baseline.get("isolationVariant"),
+                             baseline.get("windowProofSchemaVersion"))
     retired = recovery.get("retiredCount")
     return ((baseline["count"] == 0 or baseline.get("isolation") == STABLE_ISOLATION)
             and recovery.get("source") == "NATIVE_CLEANUP_PASSIVE_ONLY"
@@ -243,6 +305,9 @@ def _recovery_matches(reply: dict[str, Any], baseline: dict[str, Any]) -> bool:
 
 def _receipt_handoff_matches(reply: dict[str, Any], baseline: dict[str, Any]) -> bool:
     if baseline.get("isolationVariant") == UI_HANDOFF_VARIANT:
+        if baseline.get("windowProofSchemaVersion") == 1:
+            if _obj(window_proof(reply.get("windowProof"), phase="handback")).get("status") != "PASS":
+                return False
         return (reply.get("isolationVariant") == UI_HANDOFF_VARIANT
                 and reply.get("nativeToolHandoffVerified") is True and reply.get("nativeDefaultContinuity") is False)
     return "isolationVariant" not in reply and "nativeToolHandoffVerified" not in reply

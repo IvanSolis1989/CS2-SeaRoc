@@ -263,6 +263,9 @@ class ParkingShortWindowTests(unittest.TestCase):
     def test_pk_w1_37_step_order_dispatches_once_with_19_definitions_and_ui_handoff(self):
         self.exercise_named_parking_window(stable_count=19, ui_handoff=True)
 
+    def test_pk_w1_37_step_order_requires_and_preserves_the_17_native_window(self):
+        self.exercise_named_parking_window(stable_count=68, ui_handoff=True, window=True)
+
     def test_pk_w1_ui_handoff_retains_the_unrelated_deadlock_and_original_pause(self):
         self.exercise_named_parking_window(stable_count=19, ui_handoff=True, incident=True)
 
@@ -272,7 +275,7 @@ class ParkingShortWindowTests(unittest.TestCase):
     def test_pk_w1_refuses_a_deadlock_that_reaches_its_frontage_after_verify(self):
         self.exercise_named_parking_window(stable_count=2088, incident=True, changes_to_frontage=True)
 
-    def exercise_named_parking_window(self, *, stable_count=0, incident=False, changes_to_frontage=False, ui_handoff=False):
+    def exercise_named_parking_window(self, *, stable_count=0, incident=False, changes_to_frontage=False, ui_handoff=False, window=False):
         class LargeParkingPhase(existing.ParkingRunTests):
             parking_target = "PK-W1"
 
@@ -300,6 +303,8 @@ class ParkingShortWindowTests(unittest.TestCase):
                 frame_state["session"].update(sessionGuid=native_utility.SESSION_GUID, instigatorGuid=native_utility.INSTIGATOR_GUID)
         slot = "pre_wo_slot_1"
         version = definition_evidence.UI_HANDOFF_BRIDGE_VERSION if ui_handoff else definition_evidence.BRIDGE_VERSION
+        if window:
+            version = definition_evidence.NATIVE_WINDOW_BRIDGE_VERSION
         current["session"]["lastSave"]["name"] = slot
         raw = {**snapshot(), "state": old_state, "road_graph": {"roads": [{"road": existing.entity(42)}]},
                "terrain": {"resolution": 256}, scope.sc.CITY_FACTS_BLOCK: {}}
@@ -369,7 +374,8 @@ class ParkingShortWindowTests(unittest.TestCase):
         native_samples = []
         traffic_reads = []
         capabilities = [definition_evidence.CAPABILITY] + ([definition_evidence.STABLE_CAPABILITY] if stable_count else [])
-        handshake = native_definition.handoff_handshake() if ui_handoff else {"ok": True, "version": version, "capabilities": capabilities}
+        handshake = (native_definition.handoff_handshake(window=window) if ui_handoff
+                     else {"ok": True, "version": version, "capabilities": capabilities})
 
         def tools():
             stamp = definition_evidence.scene_stamp(current)
@@ -377,7 +383,8 @@ class ParkingShortWindowTests(unittest.TestCase):
             sequence = len(native_samples) + 1
             if stable_count:
                 read_tools = native_definition.ui_tool_status if ui_handoff else native_definition.tool_status
-                sample = read_tools(stamp, count=remaining, sha=("b" if edits else "a") * 64, set_sha="d" * 64, sequence=sequence)
+                sample = read_tools(stamp, count=remaining, sha=("b" if edits else "a") * 64, set_sha="d" * 64, sequence=sequence,
+                                    **({"window": window} if ui_handoff else {}))
                 probe = sample["definitionBaseline"]
                 for key in ("passiveNativeCleanupOnly", "terminalRecoverableCount"):
                     probe.pop(key, None)
@@ -388,6 +395,9 @@ class ParkingShortWindowTests(unittest.TestCase):
                     probe["ownedRemaining"] = 1
                 if scenario == "unverified_clear":
                     del sample["definitionObservation"]["defaultTool"]["controlOverWorld"]
+                if scenario == "blocked_window":
+                    sample["definitionObservation"]["windowProof"].update(status="BLOCKED", field="selected",
+                                                                           reason="NATIVE_DEFAULT_SELECTED_ENTITY_PRESENT")
                 return sample
             if remaining:
                 return native_definition.tool_status(stamp, count=remaining, sha="c" * 64, terminal=True, sequence=sequence)
@@ -405,6 +415,8 @@ class ParkingShortWindowTests(unittest.TestCase):
         fixture.city.preview["unchanged"]["residue"] = clean["residue"]
         handoff = {"isolationVariant": definition_evidence.UI_HANDOFF_VARIANT, "nativeToolHandoffVerified": True,
                    "nativeDefaultContinuity": False} if ui_handoff else {}
+        if window:
+            handoff["windowProof"] = native_definition.native_window("handback")
         fixture.city.preview.update(handoff)
         prior_get, prior_post = fixture.city.get, fixture.city.post
 
@@ -440,7 +452,9 @@ class ParkingShortWindowTests(unittest.TestCase):
             result = prior_post(path, query)
             if path == "/build/preview/place" and scenario == "mixed_preview":
                 result = copy.deepcopy(result)
-                if ui_handoff:
+                if window:
+                    result["windowProof"]["phase"] = "acquire"
+                elif ui_handoff:
                     result["nativeToolHandoffVerified"] = False
                 else:
                     result["definitionScope"].pop("isolation")
@@ -476,6 +490,8 @@ class ParkingShortWindowTests(unittest.TestCase):
                 variants = ("old_capabilities", "mixed_tool", "owned_foreign")
                 if ui_handoff:
                     variants += ("unverified_clear",)
+                if window:
+                    variants += ("blocked_window",)
                 for scenario in variants:
                     with self.subTest(scenario=scenario), self.assertRaises(pe.Halt) as rejected:
                         verify()
@@ -551,6 +567,8 @@ class ParkingShortWindowTests(unittest.TestCase):
                 self.assertIn(("/city/road-graph", {"continuityNodeIndex": "2", "continuityNodeVersion": "1"}), traffic_reads)
             if ui_handoff:
                 self.assertEqual(observed["isolationVariant"], definition_evidence.UI_HANDOFF_VARIANT)
+            if window:
+                self.assertEqual(observed["windowProofSchemaVersion"], 1)
             if incident:
                 readback = result["parking_readback"]
                 self.assertEqual(readback["stop_lines"]["deadlocks"], 1)

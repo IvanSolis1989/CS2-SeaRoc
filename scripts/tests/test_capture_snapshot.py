@@ -801,6 +801,31 @@ class BriefCaptureTests(unittest.TestCase):
         self.assertTrue(receipt["simulation"]["paused"])
         self.assertNotIn("paused_seconds", receipt["simulation"])
 
+    def test_bridge_17_missing_window_capability_refuses_pause_but_can_read_an_already_paused_game(self):
+        definitions = cap.definition_evidence
+        fetch = self.bridge.fetch
+
+        def missing_capability(path, params):
+            if path == "/ping":
+                return {"ok": True, "version": definitions.NATIVE_WINDOW_BRIDGE_VERSION,
+                        "capabilities": list(definitions.UI_HANDOFF_CAPABILITIES)}
+            result = fetch(path, params)
+            if path == "/state":
+                result.update(session=SESSION)
+                result["simulation"].update(effectiveSpeed=self.bridge.speed, forcedPauseKnown=True, autoPauseTargetFrame=0)
+            return result
+
+        with patch.object(self.bridge, "fetch", side_effect=missing_capability):
+            code, receipt = self.brief()
+            self.assertEqual((code, receipt["status"], self.bridge.speed), (2, "BRIDGE_VERSION_UNVERIFIED", 2.0), receipt)
+            self.assertEqual(self.posts, [])
+            self.assertFalse(self.out.exists())
+            self.bridge.speed = 0.0
+            code, receipt = self.brief()
+        self.assertEqual((code, receipt["status"], self.bridge.speed), (0, "CAPTURED_FULL", 0.0), receipt)
+        self.assertEqual(self.posts, [])
+        self.assertTrue(self.out.exists())
+
     def test_a_forced_pause_is_not_reported_as_the_game_having_been_stopped(self):
         # 弹窗按住时暂停是游戏自己的；采到一半弹窗解除，界面恢复原速度。
         self.bridge.speed, self.bridge.forced = 0.0, "popup"

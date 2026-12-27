@@ -148,9 +148,10 @@ def _definition_observation(raw: Any) -> dict:
     if isinstance(evidence.get("groups"), dict):
         evidence_fields["groups"] = {name: count for name, count in evidence["groups"].items()
                                      if name in _DEFINITION_GROUPS and _natural(count)}
+    window = definition_evidence.window_proof(observation.get("windowProof"))
     return {"diagnostic_only": True, **fields(observation, {
                 **dict.fromkeys(("status", "reason", "scopePrecheck"), str), "sameFrame": bool, "paused": bool}),
-            "defaultTool": default_fields, "evidence": evidence_fields}
+            "defaultTool": default_fields, "evidence": evidence_fields, **({"windowProof": window} if window else {})}
 
 
 _RUNNING_DEFINITION_REFUSALS = frozenset({
@@ -170,6 +171,14 @@ def _running_definition_refusal(observation: dict, count: int, handshake: dict |
         return "NATIVE_DEFAULT_STATE_NOT_IDLE"
     if _text(mode) and mode not in ("None", "Clear"):
         return "NATIVE_DEFAULT_OUTPUT_NOT_IDLE"
+    if mode == "Clear" and definition_evidence.supports_native_window(handshake):
+        if count == 0 and native == "NATIVE_EMPTY_BASELINE_CLASSIC_WINDOW":
+            return None
+        window = definition_evidence.window_proof(observation.get("windowProof"), phase="running")
+        if window is None:
+            return "NATIVE_DEFINITION_WINDOW_UNVERIFIED"
+        if window["status"] == "BLOCKED":
+            return window["reason"]
     if isinstance(native, str) and native in _RUNNING_DEFINITION_REFUSALS:
         return native
     complete = (observation.get("status") == "OBSERVED_NATIVE_DEFINITION_COMPONENTS"
@@ -184,7 +193,7 @@ def _running_definition_refusal(observation: dict, count: int, handshake: dict |
         if count == 0 and native == "NATIVE_EMPTY_BASELINE_CLASSIC_WINDOW":
             return None
         if (complete and definition_evidence.supports_ui_handoff(handshake)
-                and definition_evidence.ui_clear_candidate(observation)):
+                and definition_evidence.ui_clear_candidate(observation, handshake=handshake, phase="running")):
             return None
         return "NATIVE_DEFAULT_CLEAR_OUTPUT_ACTIVE"
     if not (complete and state == "Default" and mode == "None" and default.get("lastRaycastFieldKnown") is True
@@ -235,6 +244,9 @@ def _tools_evidence(raw: dict, add, *, scoped_definitions: bool = False, require
         running_refusal = None
         count = residue["definitions"]
         observation = result.get("definition_observation", {})
+        window = (definition_evidence.tool_window_proof(raw) if require_paused else observation.get("windowProof")) if (
+            definition_evidence.supports_native_window(handshake)) else None
+        window_detail = {"native_window_proof": window} if window is not None else {}
         known_clear = _object(observation.get("defaultTool")).get("applyMode") == "Clear"
         if not require_paused and _natural(count) and (count > 0 or known_clear):
             running_refusal = _running_definition_refusal(observation, count, handshake)
@@ -243,10 +255,11 @@ def _tools_evidence(raw: dict, add, *, scoped_definitions: bool = False, require
                 add(running_refusal, route, definition_count=count, default_state=default.get("state"),
                     apply_mode=default.get("applyMode"), updated=evidence.get("updated"), temporary=evidence.get("temporary"),
                     native_scope_precheck=observation.get("scopePrecheck"),
-                    advice="当前不要为这张单暂停。保持原速，等原生工具与定义读数证实可安排短停后再复核，无需等定义总数归零。")
+                    advice="当前不要为这张单暂停。保持原速，等原生工具与定义读数证实可安排短停后再复核，无需等定义总数归零。",
+                    **window_detail)
         if require_paused and baseline is None:
             add("DEFINITION_RECOVERY_INCOMPLETE" if pending is not None else "DEFINITION_BASELINE_UNVERIFIED", route,
-                native_status=proof.get("status"), reason=proof.get("reason"))
+                native_status=proof.get("status"), reason=proof.get("reason"), **window_detail)
         result["definition_baseline"] = {
             "status": ("OBSERVED" if baseline is not None else "UNVERIFIED" if require_paused else
                        "RUNNING_PREREQUISITE_BLOCKED" if running_refusal is not None else "REQUIRES_PAUSED_BASELINE"),
@@ -295,6 +308,9 @@ def check(lock_token: str, *, require_paused: bool = False, lock_path: Path | No
                     except (TypeError, ValueError):
                         failed = {}
                     detail = {f"native_{key}": failed[key] for key in ("error", "reason") if isinstance(failed.get(key), str)}
+                    window = definition_evidence.window_proof(failed.get("windowProof"))
+                    if window is not None:
+                        detail["native_window_proof"] = window
                     if isinstance(failed.get("definitionObservation"), dict):
                         detail["definition_observation"] = _definition_observation(failed["definitionObservation"])
                 add("BRIDGE_HTTP_ERROR", path, http_status=reply["status"], **detail)

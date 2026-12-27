@@ -867,7 +867,9 @@ class ZoneRelease(bc.Campaign):
         evidence = definitions.tool_baseline(tools, state=state, handshake=self.pilot_handshake)
         if zp.approved_definition_baseline(evidence):
             return {**evidence, "updateSequence": tools["updateSequence"]}
-        raise pe.Halt("PILOT_DEFINITION_SCOPE", "原生定义基线未证可用、空闲或同场")
+        reason = "原生定义基线未证可用、空闲或同场"
+        window = definitions.tool_window_proof(tools)
+        raise pe.Halt("PILOT_DEFINITION_SCOPE", {"reason": reason, "native_window_proof": window} if window else reason)
 
     def pilot_sample(self, *, after_send: bool = False) -> None:
         head = self.pilot_scene(after_send=after_send)

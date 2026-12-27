@@ -592,6 +592,7 @@ _DIAGNOSTIC_MAX_BYTES = 256 * 1024
 _DIAGNOSTIC_FIELDS = (
     "preview", "applied", "ok", "verdict", "operation", "error", "coverage", "input", "unchanged", "errorCount", "warningCount",
     "errors", "warnings", "result", "willDemolish", "demolition", "willHide", "ignoreErrorsEnabled", "zoning", "cost",
+    "reason", "windowProof", "definitionObservation", "definitionScope",
 )
 
 

@@ -13,7 +13,7 @@ import bridge_guard
 import construction_precheck as precheck
 import rollback_slots
 import work_order_lock
-from test_definition_evidence import UI_CLEAR, handoff_handshake, recovered_tool_status, stable_handshake, tool_status, ui_tool_status
+from test_definition_evidence import UI_CLEAR, handoff_handshake, native_window, recovered_tool_status, stable_handshake, tool_status, ui_tool_status
 
 
 class ConstructionPrecheckTests(unittest.TestCase):
@@ -202,6 +202,42 @@ class ConstructionPrecheckTests(unittest.TestCase):
         self.assertIn("DEFINITION_BASELINE_UNVERIFIED", self.codes(self.check(paused=True)))
         self.ping["capabilities"].remove(definitions.UI_HANDOFF_CAPABILITY)
         self.assertEqual(self.codes(self.check(paused=True)), {"BRIDGE_VERSION_UNVERIFIED"})
+
+    def test_17_reports_the_exact_window_field_and_requires_real_stopped_proof(self):
+        definitions = precheck.definition_evidence
+        observation = self.running_definitions(count=68, mode="Clear", scope="NATIVE_DEFAULT_CLEAR_OUTPUT_ACTIVE")
+        observation["defaultTool"].update(UI_CLEAR)
+        observation["evidence"]["groups"] = {"PERMANENT_FLAG_WITHOUT_UPDATED": 68}
+        self.ping.update(handoff_handshake())
+        self.assertEqual(self.codes(self.check()), {"NATIVE_DEFAULT_CLEAR_OUTPUT_ACTIVE"})
+        self.ping.update(handoff_handshake(window=True))
+        report = self.check()
+        self.assertEqual(self.codes(report), {"NATIVE_DEFINITION_WINDOW_UNVERIFIED"})
+        observation["windowProof"] = native_window("running", status="BLOCKED", field="creationDefinition.componentTypes",
+                                                   reason="FOREIGN_DEFINITION_UNKNOWN_COMPONENT", component="Fixture.UnknownComponent")
+        report = self.check()
+        self.assertEqual(self.codes(report), {"FOREIGN_DEFINITION_UNKNOWN_COMPONENT"})
+        self.assertEqual(report["checks"][0]["native_window_proof"], observation["windowProof"])
+        observation["windowProof"] = native_window("running")
+        self.assertEqual(self.codes(self.check()), {"NATIVE_DEFAULT_CLEAR_OUTPUT_ACTIVE"})
+        observation["scopePrecheck"] = definitions.UI_HANDOFF_CANDIDATE
+        running = self.check()
+        self.assertEqual(running["status"], "CHECKS_CLEAR_DIAGNOSTIC_ONLY")
+        self.assertFalse(running["authorization"])
+        self.state["simulation"].update(paused=True, selectedSpeed=0, effectiveSpeed=0)
+        self.tools = ui_tool_status(definitions.scene_stamp(self.state), count=68, window=True)
+        verified = self.check(paused=True)
+        self.assertEqual(verified["status"], "CHECKS_CLEAR_DIAGNOSTIC_ONLY", verified)
+        self.assertEqual(verified["tools"]["definition_baseline"]["scene"]["windowProofSchemaVersion"], 1)
+        stopped_window = native_window("stopped", status="BLOCKED", field="definitions.stableWindow",
+                                       reason="FOREIGN_DEFINITION_UNKNOWN_COMPONENT", component="Fixture.UnknownComponent")
+        self.tools["definitionBaseline"].update(status="UNVERIFIED", windowProof=stopped_window)
+        stopped = self.check(paused=True)
+        self.assertEqual(stopped["checks"][0]["native_window_proof"], stopped_window)
+        self.assertEqual(stopped["tools"]["definition_observation"]["windowProof"]["status"], "PASS")
+        self.tools["definitionBaseline"].update(status="OBSERVED", windowProof=native_window("stopped"))
+        self.tools["definitionObservation"]["windowProof"]["phase"] = "running"
+        self.assertIn("DEFINITION_BASELINE_UNVERIFIED", self.codes(self.check(paused=True)))
 
     def test_15_only_new_attested_2088_definition_set_passes_paused_precheck(self):
         definitions = precheck.definition_evidence

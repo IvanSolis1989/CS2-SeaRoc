@@ -237,9 +237,11 @@ def _read_definition_baseline(bridge: pe._Bridge, order: dict, accepted: dict, e
     if sampled is None or sampled.get("isolation") != definitions.STABLE_ISOLATION:
         proof = status.get("definitionBaseline")
         native_status = proof.get("status") if isinstance(proof, dict) else None
+        window = definitions.tool_window_proof(status)
         raise pe.Halt("LOCAL_DEFINITION_BASELINE_UNVERIFIED", {
             "reason": "当前暂停场景没有经稳定隔离认证的原生定义基线",
             "native_status": native_status if native_status in ("OBSERVED", definitions.PASSIVE_STATUS) else None,
+            **({"native_window_proof": window} if window else {}),
         })
     _state(bridge, order, accepted, edits=edits)
     return sampled

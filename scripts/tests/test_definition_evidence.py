@@ -18,8 +18,14 @@ def stable_handshake():
     return {"ok": True, "version": evidence.BRIDGE_VERSION, "capabilities": [evidence.CAPABILITY, evidence.STABLE_CAPABILITY]}
 
 
-def handoff_handshake():
-    return {"ok": True, "version": evidence.UI_HANDOFF_BRIDGE_VERSION, "capabilities": list(evidence.CAPABILITIES)}
+def handoff_handshake(*, window=False):
+    version = evidence.NATIVE_WINDOW_BRIDGE_VERSION if window else evidence.UI_HANDOFF_BRIDGE_VERSION
+    capabilities = evidence.CAPABILITIES if window else evidence.UI_HANDOFF_CAPABILITIES
+    return {"ok": True, "version": version, "capabilities": list(capabilities)}
+
+
+def native_window(phase, **kwargs):
+    return {"schemaVersion": 1, "phase": phase, "status": "PASS", "field": None, "reason": None, "component": None, **kwargs}
 
 
 UI_CLEAR = {"state": "Default", "applyMode": "Clear", "raycastFlags": 514, "raycastDisableFlags": 2,
@@ -49,15 +55,19 @@ def recovered_tool_status(stamp=STAMP, *, retired=874, sequence=1, sha="a" * 64)
     return status
 
 
-def ui_tool_status(stamp=STAMP, **kwargs):
+def ui_tool_status(stamp=STAMP, *, window=False, **kwargs):
     status = tool_status(stamp, isolated=True, **kwargs)
     status["definitionBaseline"]["isolationVariant"] = evidence.UI_HANDOFF_VARIANT
     status["definitionObservation"] = {"scopePrecheck": evidence.UI_HANDOFF_CANDIDATE, "defaultTool": dict(UI_CLEAR)}
+    if window:
+        status["definitionBaseline"]["windowProof"] = native_window("stopped")
+        status["definitionObservation"].update(windowProof=native_window("stopped"), sameFrame=True, paused=True,
+                                               before=dict(stamp), after=dict(stamp))
     return status
 
 
 def preserved(baseline):
-    native = {key: value for key, value in baseline.items() if key not in ("isolation", "isolationVariant")}
+    native = {key: value for key, value in baseline.items() if key not in ("isolation", "isolationVariant", "windowProofSchemaVersion")}
     result = {"schemaVersion": 1, "status": "PRESERVED", "before": dict(native), "after": dict(native),
               "activeUpdatedBefore": 0, "activeUpdatedAfter": 0, "ownedRemaining": 0, "baselineUnchanged": True}
     for key in ("isolation", "isolationVariant"):
@@ -85,7 +95,8 @@ class DefinitionEvidenceTests(unittest.TestCase):
         self.assertIsNone(evidence.tool_baseline(recovered, state=STAMP))
         self.assertTrue(pilot_continuity.native_version({"bridgeVersion": evidence.BRIDGE_VERSION}))
         self.assertTrue(pilot_continuity.native_version({"bridgeVersion": evidence.UI_HANDOFF_BRIDGE_VERSION}))
-        self.assertFalse(pilot_continuity.native_version({"bridgeVersion": "0.9.0-searoc.17"}))
+        self.assertTrue(pilot_continuity.native_version({"bridgeVersion": evidence.NATIVE_WINDOW_BRIDGE_VERSION}))
+        self.assertFalse(pilot_continuity.native_version({"bridgeVersion": "0.9.0-searoc.18"}))
 
     def test_ui_clear_baseline_requires_exact_version_flags_and_same_scene(self):
         ping = handoff_handshake()
@@ -97,7 +108,8 @@ class DefinitionEvidenceTests(unittest.TestCase):
                 self.assertTrue(sim_hold.tools_clear(status, bridge_version=ping["version"], state=STAMP, handshake=ping))
                 self.assertFalse(sim_hold.tools_clear(status, bridge_version=evidence.BRIDGE_VERSION, state=STAMP, handshake=ping))
                 for unsupported in (None, stable_handshake(), {**ping, "version": evidence.BRIDGE_VERSION},
-                                    {**ping, "version": "0.9.0-searoc.17"},
+                                    {**ping, "version": evidence.NATIVE_WINDOW_BRIDGE_VERSION},
+                                    {**ping, "version": "0.9.0-searoc.18"},
                                     {**ping, "capabilities": ping["capabilities"][:-1]}):
                     self.assertIsNone(evidence.tool_baseline(status, state=STAMP, handshake=unsupported))
         for key, value in (("raycastFlags", 515), ("raycastFlags", True), ("raycastDisableFlags", 3),
@@ -141,6 +153,35 @@ class DefinitionEvidenceTests(unittest.TestCase):
         self.assertTrue(evidence.same_baseline(baseline, after, edit_delta=1))
         del after["isolationVariant"]
         self.assertFalse(evidence.same_baseline(baseline, after, edit_delta=1))
+
+    def test_17_window_proof_binds_observed_stop_and_native_handback(self):
+        ping = handoff_handshake(window=True)
+        sample = ui_tool_status(count=68, window=True)
+        baseline = evidence.tool_baseline(sample, state=STAMP, handshake=ping)
+        self.assertEqual(baseline["windowProofSchemaVersion"], 1)
+        self.assertIsNone(evidence.tool_baseline(ui_tool_status(count=68), state=STAMP, handshake=ping))
+        invalid = deepcopy(sample)
+        del invalid["definitionBaseline"]["windowProof"]
+        self.assertIsNone(evidence.tool_baseline(invalid, state=STAMP, handshake=ping))
+        invalid = deepcopy(sample)
+        invalid["definitionObservation"]["after"]["frameIndex"] += 1
+        self.assertIsNone(evidence.tool_baseline(invalid, state=STAMP, handshake=ping))
+        invalid = deepcopy(sample)
+        invalid["definitionObservation"]["windowProof"]["phase"] = "running"
+        self.assertIsNone(evidence.tool_baseline(invalid, state=STAMP, handshake=ping))
+        old = evidence.tool_baseline(ui_tool_status(count=68), state=STAMP, handshake=handoff_handshake())
+        self.assertFalse(evidence.same_baseline(old, baseline))
+        self.assertFalse(evidence.supports_definitions({**ping, "version": evidence.UI_HANDOFF_BRIDGE_VERSION}))
+        reply = {"definitionScope": preserved(baseline), "unchanged": {"status": "PASS", "residue": sample["residue"]},
+                 "isolationVariant": evidence.UI_HANDOFF_VARIANT, "nativeToolHandoffVerified": True, "nativeDefaultContinuity": False}
+        self.assertIsNone(evidence.preview_scope(reply, before=baseline))
+        self.assertIsNone(evidence.operation_scope({**reply, "windowProof": native_window("acquire")}, before=baseline))
+        handback = {"schemaVersion": 1, "phase": "handback", "status": "PASS"}
+        reply["windowProof"] = handback
+        self.assertEqual(evidence.preview_scope(reply, before=baseline), baseline)
+        self.assertEqual(evidence.operation_scope(reply, before=baseline), baseline)
+        handback.update(status="BLOCKED", field="lastTool", reason="NATIVE_DEFAULT_LAST_TOOL_MISMATCH")
+        self.assertIsNone(evidence.operation_scope(reply, before=baseline))
 
     def test_new_isolation_certifies_large_stable_sets_without_changing_legacy_zero_rules(self):
         ping = stable_handshake()

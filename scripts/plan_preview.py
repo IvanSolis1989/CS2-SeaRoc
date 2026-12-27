@@ -119,9 +119,10 @@ _ACCESS_REQUEST = _allow(params=_ACCESS_PARAMS, body=_allow(segments=[_allow("id
                                                                            controls=[_POSITION])]))
 _DEFINITION_STAMP = _allow(*definition_evidence.CLOCK, "count", "sha256", "definitionsSha256")
 _ACCESS_REPLY = _allow(
-    "preview", "applied", "ok", "verdict", "operation", "error", "errorCount", "warningCount", "ignoreErrorsEnabled",
+    "preview", "applied", "ok", "verdict", "operation", "error", "reason", "errorCount", "warningCount", "ignoreErrorsEnabled",
     "isolationVariant", "nativeToolHandoffVerified", "nativeDefaultContinuity",
     "willHide", "gameValidated", "dryRun", "note", position=_POSITION,
+    windowProof=_allow("schemaVersion", "phase", "status", "field", "reason", "component"),
     coverage=_allow("gameValidated", "scope", notChecked=[None]),
     input=_allow("prefab", "rotationDegrees", "length", "segments", "pieces", "junctions",
                  position=_POSITION, start=_POSITION, end=_POSITION, startSnappedTo=_SNAPPED, endSnappedTo=_SNAPPED,
@@ -638,9 +639,10 @@ class _Look:
         if self.preview_handshake is None:
             self.preview_handshake = self.bridge.read("/ping")
         ping = self.preview_handshake
-        scoped_version = ping.get("version") == definition_evidence.UI_HANDOFF_BRIDGE_VERSION
+        scoped_version = ping.get("version") in definition_evidence.UI_HANDOFF_BRIDGE_VERSIONS
         caps = ping.get("capabilities")
-        if scoped_version or isinstance(caps, list) and definition_evidence.UI_HANDOFF_CAPABILITY in caps:
+        if scoped_version or isinstance(caps, list) and any(cap in caps for cap in
+                (definition_evidence.UI_HANDOFF_CAPABILITY, definition_evidence.NATIVE_WINDOW_CAPABILITY)):
             if not definition_evidence.supports_ui_handoff(ping):
                 raise pe.Halt("PREVIEW_BRIDGE_UNVERIFIED", "桥版本与原生工具交还能力声明不一致")
             route = path.replace("/build/preview", "" if path.startswith("/build/preview/transit/") else "/build", 1)

@@ -438,6 +438,9 @@ class ShortPause:
                     collector = Collector(self.fetch)
                     ping = self.bridge_handshake = collector.get("/ping")
                     self.bridge_version = ping.get("version")
+                    if (self.bridge_version == definition_evidence.NATIVE_WINDOW_BRIDGE_VERSION
+                            and not definition_evidence.supports_native_window(ping)):
+                        raise sim_hold.HoldError("BRIDGE_VERSION_UNVERIFIED", "当前 .17 桥未完整声明原生定义窗口能力，未发送暂停")
                     self.scoped_definitions = self.bridge_version in definition_evidence.BRIDGE_VERSIONS
                     if not self.scoped_definitions:
                         self.original_definitions = self._idle_definitions(collector.get("/build/tools/status"))
@@ -594,6 +597,10 @@ class ShortPause:
             if self.stops.get("bridge_version") in definition_evidence.BRIDGE_VERSIONS:
                 report["definition_baseline"] = self.definition_baseline
                 report["definition_baseline_after"] = self.definition_baseline_after
+                if definition_evidence.supports_native_window(self.bridge_handshake):
+                    for key, sample in (("definition_window_before", self.initial_tools), ("definition_window_after", self.tools)):
+                        if window := definition_evidence.tool_window_proof(sample):
+                            report[key] = window
             if self.last_state is not None:
                 simulation = self.last_state.get("simulation") or {}
                 report["last_state"] = {**_observation_clock(self.last_state), **{

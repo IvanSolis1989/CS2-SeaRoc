@@ -201,6 +201,8 @@ def _per_call_definition_baseline(call: dict, reply: dict) -> dict | None:
             if not definition_evidence.supports_ui_handoff(ping) or scope["isolationVariant"] != definition_evidence.UI_HANDOFF_VARIANT:
                 return None
             baseline["isolationVariant"] = definition_evidence.UI_HANDOFF_VARIANT
+            if definition_evidence.supports_native_window(ping):
+                baseline["windowProofSchemaVersion"] = 1
         return definition_evidence.preview_scope(reply, before=baseline, state=stamp)
     return definition_evidence.preview_scope(reply, state=stamp)
 
