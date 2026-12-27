@@ -592,7 +592,8 @@ _DIAGNOSTIC_MAX_BYTES = 256 * 1024
 _DIAGNOSTIC_FIELDS = (
     "preview", "applied", "ok", "verdict", "operation", "error", "coverage", "input", "unchanged", "errorCount", "warningCount",
     "errors", "warnings", "result", "willDemolish", "demolition", "willHide", "ignoreErrorsEnabled", "zoning", "cost",
-    "reason", "windowProof", "definitionObservation", "definitionScope",
+    "reason", "windowProof", "nativeCause", "buildingPreviewScope", "definitionObservation", "definitionScope",
+    "definitionCleanupRecovery", "nativeUiClearHandoff", "nativeDefinitionFences", "nativeApplyMarkerCount", "residue",
 )
 
 
@@ -638,6 +639,56 @@ def park_preview_received(diagnostic: dict, status: int, body) -> None:
     diagnostic.update(http_status=status, response=_bounded_diagnostic(body), state="RECEIVED")
 
 
+def native_building_failure(response, tools, scene, *, cleanup_verified: bool = False) -> dict:
+    """Keep the native cause separate from cleanup and only attribute a legacy recovery to the same scene."""
+    response = response if isinstance(response, dict) else {}
+    tools = tools if isinstance(tools, dict) else {}
+    trigger = response.get("nativeCause")
+    recovery = tools.get("definitionCleanupRecovery")
+    recovery = recovery if isinstance(recovery, dict) else {}
+    handback = tools.get("nativeUiClearHandoff")
+    handback = handback if isinstance(handback, dict) else {}
+    scene_stamp = definition_evidence.scene_stamp(scene)
+
+    def code(value):
+        return value if isinstance(value, str) and value.isprintable() and len(value) <= 256 else None
+
+    cause = None
+    if isinstance(trigger, dict) and code(trigger.get("reason")):
+        cause = {"source": "response.nativeCause", "reason": trigger["reason"], "detail": _bounded_diagnostic(trigger)}
+    elif (scene_stamp is not None and definition_evidence.scene_stamp(recovery.get("scene")) == scene_stamp
+          and code(recovery.get("reason"))):
+        cause = {"source": "/build/tools/status.definitionCleanupRecovery", "reason": recovery["reason"]}
+    elif reason := code(response.get("reason")):
+        cause = {"source": "response.reason", "reason": reason}
+
+    window = definition_evidence.window_proof(response.get("windowProof"))
+    if window is None and handback.get("pending") is True:
+        window = definition_evidence.window_proof(handback.get("windowProof"), phase="handback")
+    fenced = (response.get("nativeHandbackPending") is True or tools.get("hubPreviewCleanupPending") is True or tools.get("hubPreviewCleanupNeedsReload") is True
+              or handback.get("pending") is True or recovery.get("bridgeHoldingTool") is True)
+    reload_needed = (tools.get("hubPreviewCleanupNeedsReload") is True or recovery.get("status") == "REVIEW_OR_SAFE_RELOAD_REQUIRED"
+                     or fenced and handback.get("passiveHandbackPossible") is False)
+    applied = response.get("applied") if type(response.get("applied")) is bool else None
+    if cleanup_verified and applied is False:
+        action, note = "PAUSE_OWNERSHIP_RECHECK", "原生清场已独立核实；交还模拟前仍须按原暂停归属和四条停手线复核"
+    elif reload_needed:
+        action, note = ("REGISTERED_BASELINE_REVIEW",
+                        "保留暂停；按回滚流程只读核对本单基准档和影响。原生围栏未解时，须经市长批准，由市长载入已核基准档并重采")
+    elif applied is not False:
+        action, note = "RECONCILE_APPLY", "保留暂停；只读核实正式请求的实际结果和清场，结果未定不得恢复或重发"
+    else:
+        action, note = "READ_PAUSED_CLEANUP", "保留暂停；只读复核原生清场和四条停手线，未证实前不得恢复或重发"
+    residue = tools.get("residue")
+    return {"cause": cause, "native_error": code(response.get("error")), "native_response_reason": code(response.get("reason")),
+            "window_proof": window, "applied": applied,
+            "recovery": {"action": action, "note": note, "cleanup_verified": cleanup_verified,
+                         "fenced": fenced, "native_status": code(recovery.get("status")), "active_tool": code(tools.get("activeTool")),
+                         "apply_markers": tools.get("nativeApplyMarkerCount") if type(tools.get("nativeApplyMarkerCount")) is int else None,
+                         "residue": {key: residue[key] for key in definition_evidence.RESIDUE
+                                     if type(residue.get(key)) is int} if isinstance(residue, dict) else None}}
+
+
 def placement_has_existing_effects(body) -> bool:
     if not isinstance(body, dict):
         return False
@@ -681,15 +732,57 @@ def placement_definition_baseline(read, scene: dict, *, handshake: dict | None =
     return baseline
 
 
+_SCOPED_BUILDING_OPERATIONS = {"/build/place": "place_building", "/build/place/roadside": "place_roadside",
+                               "/build/place/shoreline": "place_shoreline"}
+_BUILDING_MATERIAL_ROLES = {"building", "edge", "node", "lane", "aggregate", "area", "zoneBlock", "object"}
+
+
+def _building_preview_material(body: dict, operation: str) -> dict:
+    material = body.get("buildingPreviewScope")
+    valid = isinstance(material, dict) and type(material.get("schemaVersion")) is int and material["schemaVersion"] == 1
+    _require(valid and body.get("operation") == operation and material.get("status") == "OWNED_PREVIEW_MATERIAL"
+             and material.get("safeCleanup") is True and type(material.get("formalCreationEligible")) is bool
+             and "formalRefusal" in material and sc.voltage_edge_key(material.get("root")) is not None,
+             "ORDER_SCOPE_NATIVE_IMPACT", "本次原生放置预演缺可撤销材料与正式写入范围的证明")
+    eligible, refusal = material["formalCreationEligible"], material["formalRefusal"]
+    counts, samples = material.get("counts"), material.get("samples")
+    total, originals, truncated = (material.get(key) for key in ("total", "originalCount", "truncated"))
+    _require((refusal is None if eligible else isinstance(refusal, str) and bool(refusal))
+             and type(total) is int and type(originals) is int and 0 <= originals <= total and 0 < total <= 8192
+             and isinstance(counts, dict) and set(counts) <= _BUILDING_MATERIAL_ROLES and "building" in counts
+             and all(type(n) is int and n > 0 for n in counts.values()) and sum(counts.values()) == total
+             and isinstance(samples, list) and len(samples) == min(20, total)
+             and all(isinstance(row, dict) and isinstance(row.get("role"), str) and row["role"] in counts
+                     and "original" in row for row in samples)
+             and type(truncated) is bool and truncated == (total > 20),
+             "ORDER_SCOPE_NATIVE_IMPACT", "原生放置预演的材料计数、范围或正式拒绝原因不完整")
+    # Native prioritizes rows with existing objects. An explicit null means a new entity.
+    sample_entities = {sc.voltage_edge_key(row.get("entity")) for row in samples}
+    sample_originals = {sc.voltage_edge_key(row["original"]) for row in samples if row["original"] is not None}
+    all_originals_sampled = not truncated or any(row["original"] is None for row in samples)
+    _require(None not in (sample_entities | sample_originals) and len(sample_entities) == len(samples)
+             and (len(sample_originals) == originals if all_originals_sampled else 0 < len(sample_originals) <= originals)
+             and (not eligible or originals == 0), "ORDER_SCOPE_NATIVE_IMPACT", "原生放置预演的既有实体验证或版本化样例不一致")
+    return material
+
+
 def confirm_definition_preview(body, stage: dict) -> dict:
     confirmed = definition_evidence.preview_scope(body, before=stage["baseline"])
     _require(confirmed is not None, "ORDER_SCOPE_DEFINITIONS", "预演没有原生证据证明本单定义全清且原基线完整保留")
+    operation = _SCOPED_BUILDING_OPERATIONS.get(stage.get("route"))
+    if operation and definition_evidence.supports_building_preview(stage.get("handshake")):
+        stage["building_preview_material"] = _building_preview_material(body, operation)
     stage["preview_verified"] = confirmed
     return confirmed
 
 
 def definition_apply_param(stage: dict, read) -> dict[str, str]:
     before = stage.get("preview_verified")
+    material = stage.get("building_preview_material")
+    if (definition_evidence.supports_building_preview(stage.get("handshake"))
+            and stage.get("route") in _SCOPED_BUILDING_OPERATIONS):
+        _require(isinstance(material, dict) and material.get("formalCreationEligible") is True,
+                 "ORDER_SCOPE_APPLY_EVIDENCE", {"reason": "原生已证可撤销预演，正式放置影响尚未获证", "native_material": _bounded_diagnostic(material)})
     current = placement_definition_baseline(read, stage["scene"], handshake=stage.get("handshake"))
     _require(before is not None and definition_evidence.same_baseline(before, current, edit_delta=0),
              "ORDER_SCOPE_DEFINITIONS", "正式发送前的原生定义基线已变或没有取得本单预演证明")

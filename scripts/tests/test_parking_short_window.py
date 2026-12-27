@@ -266,6 +266,12 @@ class ParkingShortWindowTests(unittest.TestCase):
     def test_pk_w1_37_step_order_requires_and_preserves_the_17_native_window(self):
         self.exercise_named_parking_window(stable_count=68, ui_handoff=True, window=True)
 
+    def test_pk_w1_18_requires_formal_placement_evidence_and_only_dispatches_one_step(self):
+        self.exercise_named_parking_window(stable_count=15, ui_handoff=True, window=True, building_preview=True)
+
+    def test_pk_w1_18_never_resends_a_dispatched_native_refusal_with_cleanup_pending(self):
+        self.exercise_named_parking_window(stable_count=15, ui_handoff=True, window=True, building_preview=True, fenced_apply=True)
+
     def test_pk_w1_ui_handoff_retains_the_unrelated_deadlock_and_original_pause(self):
         self.exercise_named_parking_window(stable_count=19, ui_handoff=True, incident=True)
 
@@ -275,7 +281,8 @@ class ParkingShortWindowTests(unittest.TestCase):
     def test_pk_w1_refuses_a_deadlock_that_reaches_its_frontage_after_verify(self):
         self.exercise_named_parking_window(stable_count=2088, incident=True, changes_to_frontage=True)
 
-    def exercise_named_parking_window(self, *, stable_count=0, incident=False, changes_to_frontage=False, ui_handoff=False, window=False):
+    def exercise_named_parking_window(self, *, stable_count=0, incident=False, changes_to_frontage=False, ui_handoff=False,
+                                      window=False, building_preview=False, fenced_apply=False):
         class LargeParkingPhase(existing.ParkingRunTests):
             parking_target = "PK-W1"
 
@@ -305,6 +312,8 @@ class ParkingShortWindowTests(unittest.TestCase):
         version = definition_evidence.UI_HANDOFF_BRIDGE_VERSION if ui_handoff else definition_evidence.BRIDGE_VERSION
         if window:
             version = definition_evidence.NATIVE_WINDOW_BRIDGE_VERSION
+        if building_preview:
+            version = definition_evidence.BUILDING_PREVIEW_BRIDGE_VERSION
         current["session"]["lastSave"]["name"] = slot
         raw = {**snapshot(), "state": old_state, "road_graph": {"roads": [{"road": existing.entity(42)}]},
                "terrain": {"resolution": 256}, scope.sc.CITY_FACTS_BLOCK: {}}
@@ -374,8 +383,9 @@ class ParkingShortWindowTests(unittest.TestCase):
         native_samples = []
         traffic_reads = []
         capabilities = [definition_evidence.CAPABILITY] + ([definition_evidence.STABLE_CAPABILITY] if stable_count else [])
-        handshake = (native_definition.handoff_handshake(window=window) if ui_handoff
+        handshake = (native_definition.handoff_handshake(window=window, building_preview=building_preview) if ui_handoff
                      else {"ok": True, "version": version, "capabilities": capabilities})
+        sent_refusal = False
 
         def tools():
             stamp = definition_evidence.scene_stamp(current)
@@ -398,6 +408,10 @@ class ParkingShortWindowTests(unittest.TestCase):
                 if scenario == "blocked_window":
                     sample["definitionObservation"]["windowProof"].update(status="BLOCKED", field="selected",
                                                                            reason="NATIVE_DEFAULT_SELECTED_ENTITY_PRESENT")
+                if sent_refusal:
+                    sample.update(activeTool="BridgeToolSystem", hubPreviewCleanupPending=True, hubPreviewCleanupNeedsReload=True,
+                                  nativeUiClearHandoff={"pending": True, "passiveHandbackPossible": False},
+                                  residue={**sample["residue"], "temp": 1, "errorMarkers": 1})
                 return sample
             if remaining:
                 return native_definition.tool_status(stamp, count=remaining, sha="c" * 64, terminal=True, sequence=sequence)
@@ -418,6 +432,15 @@ class ParkingShortWindowTests(unittest.TestCase):
         if window:
             handoff["windowProof"] = native_definition.native_window("handback")
         fixture.city.preview.update(handoff)
+        if building_preview:
+            root = existing.entity(7000)
+            fixture.city.preview.update(operation="place_building", buildingPreviewScope={
+                "schemaVersion": 1, "status": "OWNED_PREVIEW_MATERIAL", "safeCleanup": True,
+                "formalCreationEligible": True, "formalRefusal": None, "root": root, "total": 842,
+                "originalCount": 0, "counts": {"building": 1, "lane": 841}, "truncated": True,
+                "samples": [{"entity": root, "role": "building", "original": None, "flags": "Create"}] + [
+                    {"entity": existing.entity(i), "role": "lane", "original": None, "owner": root, "flags": "None", "flagsMask": 0}
+                    for i in range(7001, 7020)]})
         prior_get, prior_post = fixture.city.get, fixture.city.post
 
         def get(path, query):
@@ -449,6 +472,13 @@ class ParkingShortWindowTests(unittest.TestCase):
             return copy.deepcopy(responses[path]) if path in responses else prior_get(path, query)
 
         def post(path, query):
+            nonlocal sent_refusal
+            if path == "/build/place" and fenced_apply:
+                fixture.city.posts.append((path, query))
+                sent_refusal = True
+                cause = {"phase": "apply-material", "field": "temporary.original", "reason": "UNAPPROVED_TEMP_IMPACT"}
+                return 409, {"applied": False, "nativeCause": cause, "error": "scoped_creation_definitions_refused",
+                             "reason": "NATIVE_APPLY_MARKERS_PRESENT", "nativeToolHandoffVerified": False}
             result = prior_post(path, query)
             if path == "/build/preview/place" and scenario == "mixed_preview":
                 result = copy.deepcopy(result)
@@ -542,6 +572,20 @@ class ParkingShortWindowTests(unittest.TestCase):
                 self.assertEqual([p for p, _ in fixture.city.posts], ["/build/preview/place"])
                 fixture.city.posts.clear()
                 scenario = "complete"
+                if building_preview:
+                    material = fixture.city.preview.pop("buildingPreviewScope")
+                    self.assertEqual(dispatch()["code"], "ORDER_SCOPE_NATIVE_IMPACT")
+                    fixture.city.preview["buildingPreviewScope"] = {**material, "formalCreationEligible": False,
+                                                                   "formalRefusal": "UNAPPROVED_TEMP_IMPACT"}
+                    self.assertEqual(dispatch()["code"], "ORDER_SCOPE_APPLY_EVIDENCE")
+                    fixture.city.preview["buildingPreviewScope"] = material
+                    fixture.city.preview["result"]["modified"] = 1
+                    self.assertEqual(dispatch()["code"], "ORDER_SCOPE_PREVIEW")
+                    fixture.city.preview["result"]["modified"] = 0
+                    self.assertEqual([p for p, _ in fixture.city.posts], ["/build/preview/place"] * 3)
+                    still_pending = scope.parking_pending(fixture.order(2), target)
+                    self.assertEqual((still_pending["state"], still_pending["attempts"]), ("pending", 0))
+                    fixture.city.posts.clear()
             elif not stable_count:
                 remaining = 37
                 self.assertEqual(dispatch()["code"], "ORDER_SCOPE_DEFINITIONS")
@@ -552,6 +596,17 @@ class ParkingShortWindowTests(unittest.TestCase):
             self.assertEqual(fixture.city.posts, [])
             current["session"]["loadGeneration"] -= 1
             result = dispatch()
+            if fenced_apply:
+                self.assertEqual((result["code"], result["sent"]), ("STEP_UNKNOWN", 1), result)
+                self.assertEqual(result["reason"]["native_failure"]["cause"]["reason"], "UNAPPROVED_TEMP_IMPACT")
+                self.assertEqual(result["reason"]["native_failure"]["recovery"]["action"], "REGISTERED_BASELINE_REVIEW")
+                actual = fixture.order(2)["steps"]
+                placed = next(s for s in actual if s["op_id"] == target)
+                self.assertEqual((placed["state"], placed["attempts"], placed["was_sent"]), ("unknown", 1, True))
+                self.assertEqual([s for s in actual if s["op_id"] != target], [s for s in order["steps"] if s["op_id"] != target])
+                self.assertEqual(dispatch()["code"], "ORDER_SCOPE_WORK")
+                self.assertEqual([p for p, _ in fixture.city.posts], ["/build/preview/place", "/build/place"])
+                return
             self.assertEqual(result["code"], "PARKING_STEP_DONE", result)
             self.assertEqual(result["sent"], 1)
             self.assertEqual([p for p, _ in fixture.city.posts], ["/build/preview/place", "/build/place"])

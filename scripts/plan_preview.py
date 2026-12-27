@@ -118,11 +118,17 @@ _ACCESS_PARAMS = _allow("prefab", "x", "y", "z", "rotation", "x1", "z1", "x2", "
 _ACCESS_REQUEST = _allow(params=_ACCESS_PARAMS, body=_allow(segments=[_allow("id", "prefab", "snap", start=_POSITION, end=_POSITION,
                                                                            controls=[_POSITION])]))
 _DEFINITION_STAMP = _allow(*definition_evidence.CLOCK, "count", "sha256", "definitionsSha256")
+_BUILDING_MATERIAL_SAMPLE = _allow("flags", "flagsMask", "role", entity=_ENTITY, original=_ENTITY, owner=_ENTITY, prefab=_ENTITY)
 _ACCESS_REPLY = _allow(
     "preview", "applied", "ok", "verdict", "operation", "error", "reason", "errorCount", "warningCount", "ignoreErrorsEnabled",
     "isolationVariant", "nativeToolHandoffVerified", "nativeDefaultContinuity",
     "willHide", "gameValidated", "dryRun", "note", position=_POSITION,
     windowProof=_allow("schemaVersion", "phase", "status", "field", "reason", "component"),
+    nativeCause=_allow("phase", "field", "reason", "flags", "flagsMask", "role",
+                       entity=_ENTITY, original=_ENTITY, owner=_ENTITY, prefab=_ENTITY, detail=_allow("issue", target=_ENTITY)),
+    buildingPreviewScope=_allow("schemaVersion", "status", "safeCleanup", "formalCreationEligible", "formalRefusal", "total",
+                               "originalCount", "truncated", root=_ENTITY, samples=[_BUILDING_MATERIAL_SAMPLE],
+                               counts=_allow("building", "edge", "node", "lane", "aggregate", "area", "zoneBlock", "object")),
     coverage=_allow("gameValidated", "scope", notChecked=[None]),
     input=_allow("prefab", "rotationDegrees", "length", "segments", "pieces", "junctions",
                  position=_POSITION, start=_POSITION, end=_POSITION, startSnappedTo=_SNAPPED, endSnappedTo=_SNAPPED,
@@ -642,7 +648,8 @@ class _Look:
         scoped_version = ping.get("version") in definition_evidence.UI_HANDOFF_BRIDGE_VERSIONS
         caps = ping.get("capabilities")
         if scoped_version or isinstance(caps, list) and any(cap in caps for cap in
-                (definition_evidence.UI_HANDOFF_CAPABILITY, definition_evidence.NATIVE_WINDOW_CAPABILITY)):
+                (definition_evidence.UI_HANDOFF_CAPABILITY, definition_evidence.NATIVE_WINDOW_CAPABILITY,
+                 definition_evidence.BUILDING_PREVIEW_CAPABILITY)):
             if not definition_evidence.supports_ui_handoff(ping):
                 raise pe.Halt("PREVIEW_BRIDGE_UNVERIFIED", "桥版本与原生工具交还能力声明不一致")
             route = path.replace("/build/preview", "" if path.startswith("/build/preview/transit/") else "/build", 1)

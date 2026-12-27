@@ -438,9 +438,9 @@ class ShortPause:
                     collector = Collector(self.fetch)
                     ping = self.bridge_handshake = collector.get("/ping")
                     self.bridge_version = ping.get("version")
-                    if (self.bridge_version == definition_evidence.NATIVE_WINDOW_BRIDGE_VERSION
+                    if (self.bridge_version in definition_evidence.NATIVE_WINDOW_BRIDGE_VERSIONS
                             and not definition_evidence.supports_native_window(ping)):
-                        raise sim_hold.HoldError("BRIDGE_VERSION_UNVERIFIED", "当前 .17 桥未完整声明原生定义窗口能力，未发送暂停")
+                        raise sim_hold.HoldError("BRIDGE_VERSION_UNVERIFIED", "当前桥未完整声明本版原生定义窗口能力，未发送暂停")
                     self.scoped_definitions = self.bridge_version in definition_evidence.BRIDGE_VERSIONS
                     if not self.scoped_definitions:
                         self.original_definitions = self._idle_definitions(collector.get("/build/tools/status"))

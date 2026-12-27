@@ -1,0 +1,1136 @@
+diff --git a/CS2MCP.Bridge/BridgeDefaultScopedDriver.cs b/CS2MCP.Bridge/BridgeDefaultScopedDriver.cs
+index 39d74b553810cce77cd91be4ef47a75a11f497ef..dfe80686768a4e8dd733b9dbe6fc89f502bb0bf5 100644
+--- a/CS2MCP.Bridge/BridgeDefaultScopedDriver.cs
++++ b/CS2MCP.Bridge/BridgeDefaultScopedDriver.cs
+@@ -59,11 +59,11 @@ namespace CS2MCP
+             if ((object)world.GetExistingSystemManaged<BridgeTransitToolSystem>() is IBridgeDefaultDefinitionParticipant transit) yield return transit;
+         }
+ 
+-        internal static bool BlocksWrites(World world)
++        internal static bool BlocksWrites(World world, IBridgeDefaultDefinitionParticipant ignore = null)
+         {
+             if (world.GetExistingSystemManaged<BridgeUiClearHandoffSystem>()?.BlocksWrites == true) return true;
+             foreach (IBridgeDefaultDefinitionParticipant participant in In(world))
+-                if (participant.DefinitionScopeBlockingWrites) return true;
++                if (!ReferenceEquals(participant, ignore) && participant.DefinitionScopeBlockingWrites) return true;
+             return false;
+         }
+ 
+diff --git a/CS2MCP.Bridge/BridgePreview.BuildingMaterial.cs b/CS2MCP.Bridge/BridgePreview.BuildingMaterial.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..45d80f93bbcf78eb280d5c1554054819a33e3e8e
+--- /dev/null
++++ b/CS2MCP.Bridge/BridgePreview.BuildingMaterial.cs
+@@ -0,0 +1,459 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using Game.Common;
++using Game.Net;
++using Game.Prefabs;
++using Game.Tools;
++using Unity.Collections;
++using Unity.Entities;
++using Unity.Mathematics;
++using Building = Game.Buildings.Building;
++using Transform = Game.Objects.Transform;
++
++namespace CS2MCP
++{
++    internal sealed partial class BridgePreview
++    {
++        private const int MaxExistingBuildingMaterial = 1000000;
++        private EntityQuery m_BuildingExisting, m_BuildingDisplay, m_BuildingAuthored;
++        private HashSet<Entity> m_BuildingExistingVersions, m_BuildingInitiallyHidden, m_BuildingInitiallyHighlighted;
++        private readonly HashSet<Entity> m_BuildingCheckHighlight = new HashSet<Entity>();
++        private readonly HashSet<Entity> m_BuildingAuthoredAnchors = new HashSet<Entity>();
++        private readonly HashSet<Entity> m_BuildingCheckOriginal = new HashSet<Entity>();
++        private Dictionary<Entity, BuildingTemp> m_CapturedBuildingTemps;
++        private bool m_BuildingAuthorshipRead;
++        private object m_BuildingScope;
++        private string m_BuildingFormalRefusal;
++        private bool m_BuildingMaterialCertified;
++        private bool m_BuildingDisplayBounded;
++        private int m_BuildingDisplayCount;
++        private int m_BuildingOriginalCount;
++        internal bool BuildingAuthorshipRead => m_BuildingAuthorshipRead;
++
++        private readonly struct BuildingTemp
++        {
++            internal readonly Entity Id, Owner, Original, Prefab;
++            internal readonly TempFlags Flags;
++            internal readonly string Role;
++
++            internal BuildingTemp(Entity id, Entity owner, Entity original, Entity prefab, TempFlags flags, string role)
++            {
++                Id = id;
++                Owner = owner;
++                Original = original;
++                Prefab = prefab;
++                Flags = flags;
++                Role = role;
++            }
++
++            internal object Report => new
++            {
++                entity = ImpactRef(Id), original = ImpactRef(Original), owner = ImpactRef(Owner), prefab = ImpactRef(Prefab),
++                flags = Flags.ToString(), flagsMask = (int)Flags, role = Role,
++            };
++        }
++
++        private void ResetBuildingMaterial()
++        {
++            m_BuildingExistingVersions = null;
++            m_BuildingInitiallyHidden = null;
++            m_BuildingInitiallyHighlighted = null;
++            m_BuildingCheckHighlight.Clear();
++            m_BuildingCheckOriginal.Clear();
++            m_CapturedBuildingTemps = null;
++            m_BuildingAuthoredAnchors.Clear();
++            m_BuildingAuthorshipRead = false;
++            m_BuildingScope = null;
++            m_BuildingFormalRefusal = null;
++            m_BuildingMaterialCertified = false;
++            m_BuildingDisplayBounded = false;
++            m_BuildingOriginalCount = 0;
++            m_BuildingDisplayCount = 0;
++        }
++
++        internal bool BeginBuildingMaterial()
++        {
++            if (HasMaterialResidue || OwnedDefinitionCount != 0) return false;
++            if (m_BuildingExisting == default)
++            {
++                m_BuildingExisting = EM.CreateEntityQuery(new EntityQueryDesc
++                {
++                    Any = new[] { RO<Building>(), RO<Game.Objects.Object>(), RO<Edge>(), RO<Node>(), RO<Lane>(),
++                        RO<Game.Areas.Area>(), RO<Game.Zones.Block>(), RO<Aggregate>() },
++                    None = new[] { RO<Temp>(), RO<Deleted>() },
++                });
++                m_BuildingDisplay = EM.CreateEntityQuery(new EntityQueryDesc
++                {
++                    Any = new[] { RO<Hidden>(), RO<Highlighted>() },
++                    None = new[] { RO<Temp>(), RO<Deleted>() },
++                });
++                m_BuildingAuthored = Query(new[] { RO<CreationDefinition>(), RO<BridgeOwnedPreviewDefinition>(), RO<Updated>() });
++            }
++            m_BuildingOriginalCount = m_BuildingExisting.CalculateEntityCount();
++            if (m_BuildingOriginalCount <= MaxExistingBuildingMaterial)
++            {
++                using (NativeArray<Entity> entities = m_BuildingExisting.ToEntityArray(Allocator.Temp))
++                {
++                    m_BuildingExistingVersions = new HashSet<Entity>();
++                    foreach (Entity entity in entities) m_BuildingExistingVersions.Add(entity);
++                }
++            }
++            m_BuildingDisplayCount = m_BuildingDisplay.CalculateEntityCount();
++            m_BuildingDisplayBounded = m_BuildingDisplayCount <= HubTempPorts.TempLimit;
++            m_BuildingInitiallyHidden = new HashSet<Entity>();
++            m_BuildingInitiallyHighlighted = new HashSet<Entity>();
++            if (!m_BuildingDisplayBounded) return true;
++            using (NativeArray<Entity> entities = m_BuildingDisplay.ToEntityArray(Allocator.Temp))
++                foreach (Entity entity in entities)
++                {
++                    if (EM.HasComponent<Hidden>(entity)) m_BuildingInitiallyHidden.Add(entity);
++                    if (EM.HasComponent<Highlighted>(entity)) m_BuildingInitiallyHighlighted.Add(entity);
++                }
++            return true;
++        }
++
++        // Called after the native ToolOutputBarrier, before native generation consumes Updated.
++        internal bool ObserveBuildingAuthorship(BridgeRequest request, Entity prefab)
++        {
++            string phase = Active ? "preview-material" : "apply-material";
++            if (HasMaterialResidue)
++            {
++                BuildingMaterialRefusal(request, phase, "definitions.beforeGeneration.material", "SCOPED_BUILDING_MATERIAL_BEFORE_AUTHORED_OUTPUT");
++                return false;
++            }
++            string baselineError = ValidateDefinitionBaseline(request.OwnedDefinitionBaseline, out _, out int owned);
++            if (baselineError != null)
++            {
++                BuildingMaterialRefusal(request, phase, "definitions.beforeGeneration.foreign", baselineError);
++                return false;
++            }
++            int authored = m_BuildingAuthored.CalculateEntityCount();
++            if (owned == 0 || owned > HubTempPorts.TempLimit || authored != owned)
++            {
++                BuildingMaterialRefusal(request, phase, "definitions.beforeGeneration.owned", "SCOPED_BUILDING_AUTHORED_DEFINITION_SET_UNVERIFIED",
++                    detail: new { owned, authored, limit = HubTempPorts.TempLimit });
++                return false;
++            }
++            using (NativeArray<Entity> definitions = m_BuildingAuthored.ToEntityArray(Allocator.Temp))
++            {
++                int subjectCount = 0;
++                foreach (Entity entity in definitions)
++                {
++                    var definition = EM.GetComponentData<CreationDefinition>(entity);
++                    if (definition.m_Original == Entity.Null && definition.m_Prefab == prefab
++                        && EM.HasComponent<ObjectDefinition>(entity)) subjectCount++;
++                    foreach (Entity reference in new[] { definition.m_Original, definition.m_Owner, definition.m_Attached })
++                    {
++                        if (reference == Entity.Null || (EM.HasComponent<BridgeOwnedPreviewDefinition>(reference) && EM.HasComponent<Updated>(reference))) continue;
++                        if (!KnownOriginal(reference, compareHidden: false))
++                        {
++                            BuildingMaterialRefusal(request, phase, "definitions.beforeGeneration.reference",
++                                m_BuildingExistingVersions == null ? "SCOPED_BUILDING_REFERENCE_BUDGET_EXCEEDED"
++                                    : "SCOPED_BUILDING_AUTHORED_REFERENCE_UNVERIFIED",
++                                detail: new { definition = ImpactRef(entity), reference = ImpactRef(reference),
++                                    originals = m_BuildingOriginalCount, originalLimit = MaxExistingBuildingMaterial });
++                            return false;
++                        }
++                        m_BuildingAuthoredAnchors.Add(reference);
++                    }
++                }
++                m_BuildingAuthorshipRead = subjectCount == 1;
++                if (!m_BuildingAuthorshipRead)
++                    BuildingMaterialRefusal(request, phase, "definitions.beforeGeneration.root",
++                        "SCOPED_BUILDING_AUTHORED_ROOT_UNVERIFIED", detail: new { subjectCount, prefab = ImpactRef(prefab) });
++            }
++            return m_BuildingAuthorshipRead;
++        }
++
++        private string BuildingRole(Entity entity)
++        {
++            if (EM.HasComponent<Building>(entity)) return "building";
++            if (EM.HasComponent<Edge>(entity)) return "edge";
++            if (EM.HasComponent<Node>(entity)) return "node";
++            if (EM.HasComponent<Lane>(entity)) return "lane";
++            if (EM.HasComponent<Aggregate>(entity)) return "aggregate";
++            if (EM.HasComponent<Game.Areas.Area>(entity)) return "area";
++            if (EM.HasComponent<Game.Zones.Block>(entity)) return "zoneBlock";
++            if (EM.HasComponent<Game.Objects.Object>(entity)) return "object";
++            return null;
++        }
++
++        private void AddBuildingEdgeAnchors(Entity edge, HashSet<Entity> result)
++        {
++            if (!KnownOriginal(edge, compareHidden: false) || !EM.HasComponent<Edge>(edge)) return;
++            result.Add(edge);
++            var data = EM.GetComponentData<Edge>(edge);
++            foreach (Entity node in new[] { data.m_Start, data.m_End })
++                if (KnownOriginal(node, compareHidden: false) && EM.HasComponent<Node>(node))
++                    result.Add(node);
++        }
++
++        private bool HasNativeEndpointDuplication(BuildingTemp item, Dictionary<Entity, BuildingTemp> material,
++            HashSet<Entity> anchors)
++        {
++            if (item.Role != "edge" || item.Owner != Entity.Null || !KnownOriginal(item.Original, compareHidden: true)
++                || !EM.HasComponent<Edge>(item.Original) || !EM.HasComponent<Edge>(item.Id)) return false;
++            Edge previous = EM.GetComponentData<Edge>(item.Original);
++            Edge duplicate = EM.GetComponentData<Edge>(item.Id);
++            return RemapsNativeEndpoint(duplicate.m_Start, previous.m_Start, item.Original, material, anchors)
++                    && (duplicate.m_End == previous.m_End
++                        || RemapsNativeEndpoint(duplicate.m_End, previous.m_End, item.Original, material, anchors))
++                || duplicate.m_Start == previous.m_Start
++                    && RemapsNativeEndpoint(duplicate.m_End, previous.m_End, item.Original, material, anchors);
++        }
++
++        private bool RemapsNativeEndpoint(Entity temporary, Entity original, Entity edge, Dictionary<Entity, BuildingTemp> material,
++            HashSet<Entity> anchors)
++        {
++            if (!anchors.Contains(original) || !material.TryGetValue(temporary, out BuildingTemp node)
++                || node.Role != "node" || node.Original != original || !EM.HasBuffer<ConnectedEdge>(original)) return false;
++            DynamicBuffer<ConnectedEdge> edges = EM.GetBuffer<ConnectedEdge>(original, true);
++            if (edges.Length > HubTempPorts.TempLimit) return false;
++            foreach (ConnectedEdge connected in edges)
++                if (connected.m_Edge == edge) return true;
++            return false;
++        }
++
++        private bool KnownOriginal(Entity original, bool compareHidden)
++            => m_BuildingExistingVersions?.Contains(original) == true && EM.Exists(original)
++                && !EM.HasComponent<Deleted>(original) && !EM.HasComponent<Temp>(original)
++                && (!compareHidden || m_BuildingDisplayBounded && !m_BuildingInitiallyHidden.Contains(original));
++
++        internal string ReadBuildingMaterial(BridgeRequest request, Entity prefab, float3 position, quaternion rotation,
++            out Entity root, out string formalRefusal)
++        {
++            root = Entity.Null;
++            formalRefusal = null;
++            string phase = Active ? "preview-material" : "apply-material";
++            if (!m_BuildingAuthorshipRead)
++                return BuildingMaterialRefusal(request, phase, "definitions.authorship", "SCOPED_BUILDING_AUTHORSHIP_UNVERIFIED");
++            if (m_RoadReplaceTemps.CalculateEntityCount() > HubTempPorts.TempLimit)
++                return BuildingMaterialRefusal(request, phase, "material.count", "SCOPED_BUILDING_TEMP_LIMIT_EXCEEDED");
++
++            var material = new Dictionary<Entity, BuildingTemp>();
++            var owners = new Dictionary<Entity, Entity>();
++            using (NativeArray<Entity> temps = m_RoadReplaceTemps.ToEntityArray(Allocator.Temp))
++                foreach (Entity entity in temps)
++                {
++                    Temp temp = EM.GetComponentData<Temp>(entity);
++                    var item = new BuildingTemp(entity, ImpactOwner(entity), temp.m_Original,
++                        EM.HasComponent<PrefabRef>(entity) ? EM.GetComponentData<PrefabRef>(entity).m_Prefab : Entity.Null,
++                        temp.m_Flags, BuildingRole(entity));
++                    material.Add(entity, item);
++                    owners.Add(entity, item.Owner);
++                    if (!KnownBuildingTempFlags(item.Flags))
++                        return BuildingMaterialRefusal(request, phase, "temp.flags", "SCOPED_BUILDING_TEMP_FLAGS_UNKNOWN", item);
++                    if (item.Role == null)
++                        return BuildingMaterialRefusal(request, phase, "temp.role", "SCOPED_BUILDING_TEMP_ROLE_UNVERIFIED", item);
++                    if (item.Role != "building" || item.Prefab != prefab || item.Original != Entity.Null
++                        || !EM.HasComponent<Transform>(entity) || !ScopedBuildingApply.AllowedCreation(temp)
++                        || EM.HasComponent<Deleted>(entity)) continue;
++                    var pose = EM.GetComponentData<Transform>(entity);
++                    if (!HubTempPorts.SamePose(pose.m_Position, pose.m_Rotation, position, rotation)) continue;
++                    if (root != Entity.Null)
++                        return BuildingMaterialRefusal(request, phase, "temp.root", "SCOPED_BUILDING_SUBJECT_NOT_UNIQUE", item);
++                    root = entity;
++                }
++            if (root == Entity.Null)
++                return BuildingMaterialRefusal(request, phase, "temp.root", "SCOPED_BUILDING_SUBJECT_UNVERIFIED");
++
++            var originalAnchors = new HashSet<Entity>(m_BuildingAuthoredAnchors);
++            Entity entrance = EM.GetComponentData<Building>(root).m_RoadEdge;
++            if (material.TryGetValue(entrance, out BuildingTemp temporaryEntrance))
++                entrance = temporaryEntrance.Original;
++            AddBuildingEdgeAnchors(entrance, originalAnchors);
++            foreach (Entity authoredAnchor in m_BuildingAuthoredAnchors)
++                AddBuildingEdgeAnchors(authoredAnchor, originalAnchors);
++            var linkedEdgeOriginals = new HashSet<Entity>();
++            var temporaryAnchors = new HashSet<Entity> { root };
++            var copiedDirectAnchors = new HashSet<Entity>();
++            foreach (BuildingTemp item in material.Values)
++            {
++                if (item.Original != Entity.Null && originalAnchors.Contains(item.Original)
++                    && (item.Role == "edge" || item.Role == "node") && BuildingRole(item.Original) == item.Role)
++                {
++                    if (!copiedDirectAnchors.Add(item.Original))
++                        return BuildingMaterialRefusal(request, phase, "temp.original", "SCOPED_BUILDING_DUPLICATE_ANCHOR_COPY", item);
++                    temporaryAnchors.Add(item.Id);
++                }
++                else if (HasNativeEndpointDuplication(item, material, originalAnchors))
++                {
++                    if (!linkedEdgeOriginals.Add(item.Original))
++                        return BuildingMaterialRefusal(request, phase, "temp.original", "SCOPED_BUILDING_DUPLICATE_ENDPOINT_COPY", item);
++                    temporaryAnchors.Add(item.Id);
++                }
++            }
++            originalAnchors.UnionWith(linkedEdgeOriginals);
++
++            var references = new HashSet<Entity>();
++            foreach (BuildingTemp item in material.Values.OrderBy(value => value.Id.Index).ThenBy(value => value.Id.Version))
++            {
++                bool owned = temporaryAnchors.Contains(item.Id) || temporaryAnchors.Any(anchor =>
++                    ScopedBuildingApply.IsOwnedBy(anchor, item.Owner, owners));
++                bool oldOwned = originalAnchors.Contains(item.Original) || originalAnchors.Contains(ImpactOwnerSafe(item.Original));
++                bool rootOwned = item.Id == root || ScopedBuildingApply.IsOwnedBy(root, item.Owner, owners);
++                if (!owned && !(oldOwned && (item.Role == "lane" || item.Role == "object")))
++                    return BuildingMaterialRefusal(request, phase, "temp.owner", "SCOPED_BUILDING_TEMP_OWNERSHIP_UNVERIFIED", item);
++                if (item.Original != Entity.Null)
++                {
++                    if (m_BuildingExistingVersions == null || !m_BuildingDisplayBounded)
++                        return BuildingMaterialRefusal(request, phase, "temp.original.snapshot", "SCOPED_BUILDING_REFERENCE_BUDGET_EXCEEDED",
++                            item, new { originals = m_BuildingOriginalCount, originalLimit = MaxExistingBuildingMaterial,
++                                display = m_BuildingDisplayCount, displayLimit = HubTempPorts.TempLimit });
++                    if (!KnownOriginal(item.Original, compareHidden: true)
++                        || BuildingRole(item.Original) != item.Role
++                        || !oldOwned && !(rootOwned && item.Role != "building"
++                            && material.TryGetValue(item.Owner, out BuildingTemp owner)
++                            && owner.Original != Entity.Null && ImpactOwnerSafe(item.Original) == owner.Original))
++                        return BuildingMaterialRefusal(request, phase, "temp.original", "SCOPED_BUILDING_EXISTING_REFERENCE_UNVERIFIED", item);
++                    references.Add(item.Original);
++                }
++                if (EM.HasBuffer<AggregateElement>(item.Id))
++                {
++                    DynamicBuffer<AggregateElement> elements = EM.GetBuffer<AggregateElement>(item.Id, true);
++                    if (elements.Length > HubTempPorts.TempLimit)
++                        return BuildingMaterialRefusal(request, phase, "temp.aggregate", "SCOPED_BUILDING_AGGREGATE_LIMIT_EXCEEDED", item);
++                    foreach (AggregateElement element in elements)
++                    {
++                        Entity existing = element.m_Edge;
++                        if (material.ContainsKey(existing)) continue;
++                        if (!originalAnchors.Contains(existing) || !KnownOriginal(existing, compareHidden: false)
++                            || !m_BuildingDisplayBounded || m_BuildingInitiallyHighlighted.Contains(existing))
++                            return BuildingMaterialRefusal(request, phase, "temp.aggregate", "SCOPED_BUILDING_AGGREGATE_REFERENCE_UNVERIFIED", item);
++                        m_BuildingCheckHighlight.Add(existing);
++                    }
++                }
++            }
++            foreach (Issue issue in Issues())
++            {
++                if (issue.Target == Entity.Null || material.ContainsKey(issue.Target)) continue;
++                if (!KnownOriginal(issue.Target, compareHidden: true))
++                    return BuildingMaterialRefusal(request, phase, "issues.target", "SCOPED_BUILDING_ISSUE_REFERENCE_UNVERIFIED",
++                        material.TryGetValue(issue.Owner, out BuildingTemp issueOwner) ? issueOwner : default,
++                        new { target = ImpactRef(issue.Target), issue = issue.Type });
++                m_BuildingCheckOriginal.Add(issue.Target);
++            }
++            if (!CaptureDefaultScopeMaterial(allowDeletedOwnedTemps: true, previewOriginals: references, onUnknown: (unknown, field) =>
++                    BuildingMaterialRefusal(request, phase, field, "SCOPED_BUILDING_MARKER_OWNERSHIP_UNVERIFIED",
++                        material.TryGetValue(unknown, out BuildingTemp marker) ? marker : default,
++                        new { marker = ImpactRef(unknown), nativeApplyMarkerCount = NativeApplyMarkerCount })))
++                return BuildingMaterialRefusal(request, phase, "material.markers", "SCOPED_BUILDING_MARKER_OWNERSHIP_UNVERIFIED");
++            foreach (Entity reference in references)
++            {
++                TrackOriginal(reference);
++                m_BuildingCheckOriginal.Add(reference);
++            }
++            m_CapturedBuildingTemps = material;
++
++            foreach (BuildingTemp item in material.Values.OrderBy(value => value.Id.Index).ThenBy(value => value.Id.Version))
++            {
++                bool rootOwned = item.Id == root || ScopedBuildingApply.IsOwnedBy(root, item.Owner, owners);
++                Temp temp = EM.GetComponentData<Temp>(item.Id);
++                string issue = BuildingFormalMaterialRefusal(item.Role, temp, rootOwned, item.Id == root,
++                    EM.HasComponent<Deleted>(item.Id), material.TryGetValue(item.Owner, out BuildingTemp parent)
++                        && parent.Original == Entity.Null && !EM.HasComponent<Deleted>(parent.Id));
++                if (issue == null) continue;
++                formalRefusal = issue;
++                request.NativeCause ??= BuildingCause("apply-material", item.Original != Entity.Null ? "temp.original" : "temp.flags",
++                    issue, item);
++                break;
++            }
++            m_BuildingFormalRefusal = formalRefusal;
++            m_BuildingMaterialCertified = true;
++            m_BuildingScope = BuildingMaterialReport(root, material.Values, references.Count, formalRefusal);
++            return null;
++        }
++
++        private static object BuildingMaterialReport(Entity root, ICollection<BuildingTemp> material, int originalCount,
++            string formalRefusal) => new
++        {
++            schemaVersion = 1, status = "OWNED_PREVIEW_MATERIAL", safeCleanup = true,
++            formalCreationEligible = formalRefusal == null, formalRefusal, root = ImpactRef(root),
++            total = material.Count, originalCount,
++            counts = material.GroupBy(item => item.Role).ToDictionary(group => group.Key, group => group.Count()),
++            samples = material.OrderByDescending(item => item.Original != Entity.Null).ThenBy(item => item.Id.Index)
++                .Take(kMaxItems).Select(item => item.Report).ToArray(),
++            truncated = material.Count > kMaxItems,
++        };
++
++        private static bool KnownBuildingTempFlags(TempFlags flags)
++        {
++            const TempFlags known = TempFlags.Create | TempFlags.Delete | TempFlags.IsLast | TempFlags.Essential | TempFlags.Dragging
++                | TempFlags.Select | TempFlags.Modify | TempFlags.Regenerate | TempFlags.Replace | TempFlags.Upgrade | TempFlags.Hidden
++                | TempFlags.Parent | TempFlags.Combine | TempFlags.RemoveCost | TempFlags.Optional | TempFlags.Cancel
++                | TempFlags.SubDetail | TempFlags.Duplicate;
++            return (flags & ~known) == 0;
++        }
++
++        internal void ReleaseBuildingBeforeSnapshot()
++        {
++            m_BuildingExistingVersions = null;
++            m_BuildingInitiallyHidden = null;
++            m_BuildingInitiallyHighlighted = null;
++        }
++
++        internal bool BuildingMaterialCleanupIntact => m_BuildingCheckOriginal.All(entity =>
++                EM.Exists(entity) && !EM.HasComponent<Deleted>(entity) && !EM.HasComponent<Hidden>(entity))
++            && m_BuildingCheckHighlight.All(entity =>
++                EM.Exists(entity) && !EM.HasComponent<Deleted>(entity) && !EM.HasComponent<Highlighted>(entity));
++
++        private bool CapturedBuildingTempKnown(Entity entity)
++        {
++            if (m_CapturedBuildingTemps == null) return true;
++            if (!m_CapturedBuildingTemps.TryGetValue(entity, out BuildingTemp captured)) return false;
++            Temp temp = EM.GetComponentData<Temp>(entity);
++            if (temp.m_Original != captured.Original || ImpactOwner(entity) != captured.Owner || temp.m_Flags != captured.Flags)
++                return false;
++            if (!EM.HasBuffer<AggregateElement>(entity)) return true;
++            DynamicBuffer<AggregateElement> elements = EM.GetBuffer<AggregateElement>(entity, true);
++            if (elements.Length > HubTempPorts.TempLimit) return false;
++            foreach (AggregateElement element in elements)
++                if (!m_CapturedBuildingTemps.ContainsKey(element.m_Edge) && !m_BuildingCheckHighlight.Contains(element.m_Edge))
++                    return false;
++            return true;
++        }
++
++        private string ScopedBuildingFormalRefusal(Entity prefab, float3 position, quaternion rotation)
++            => m_BuildingMaterialCertified ? m_BuildingFormalRefusal : CheckScopedBuildingCreation(prefab, position, rotation, out _);
++
++        internal static string BuildingFormalMaterialRefusal(string role, Temp temp, bool rootOwned, bool isRoot, bool deleted, bool newParent)
++        {
++            // Native ApplyNet/ApplyObjects generally update existing originals, even with no Modify flag.
++            if (temp.m_Original != Entity.Null) return "SCOPED_BUILDING_EXISTING_APPLY_UNVERIFIED";
++            if (!rootOwned || deleted) return "SCOPED_BUILDING_NONCREATION_APPLY_UNVERIFIED";
++            if (ScopedBuildingApply.AllowedCreation(temp)) return null;
++            // Native ApplyNet's Lane branch with no original and a new Temp owner reaches Create
++            // even if LaneSystem did not emit the Create flag. No other role inherits this exception.
++            const TempFlags inertLaneFlags = TempFlags.IsLast | TempFlags.Essential | TempFlags.Select
++                | TempFlags.Parent | TempFlags.Optional | TempFlags.SubDetail;
++            if (!isRoot && newParent && role == "lane" && (temp.m_Flags & ~inertLaneFlags) == 0) return null;
++            return "SCOPED_BUILDING_TEMP_FLAGS_UNVERIFIED";
++        }
++
++        private Entity ImpactOwnerSafe(Entity entity) => entity != Entity.Null && EM.Exists(entity) ? ImpactOwner(entity) : Entity.Null;
++
++        private static object BuildingCause(string phase, string field, string reason, BuildingTemp item, object detail = null) => new
++        {
++            phase, field, reason, entity = ImpactRef(item.Id), original = ImpactRef(item.Original),
++            owner = ImpactRef(item.Owner), prefab = ImpactRef(item.Prefab),
++            flags = item.Id == Entity.Null ? null : item.Flags.ToString(),
++            flagsMask = item.Id == Entity.Null ? (int?)null : (int)item.Flags, role = item.Role, detail,
++        };
++
++        private static string BuildingMaterialRefusal(BridgeRequest request, string phase, string field, string reason,
++            BuildingTemp item = default, object detail = null)
++        {
++            request.NativeCause ??= BuildingCause(phase, field, reason, item, detail);
++            return reason;
++        }
++    }
++
++    public sealed partial class BridgeBuildingPreviewOriginSystem : Game.GameSystemBase
++    {
++        protected override void OnUpdate()
++        {
++            World.GetExistingSystemManaged<BridgeToolSystem>()?.ObserveOwnBuildingAuthorship();
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/BridgePreview.cs b/CS2MCP.Bridge/BridgePreview.cs
+index 5ee7864c825f3e2736397e59cbbb80fd4571f98f..ffa5d019bd3789ccb9661a8e7eb1d9bea87a1ecf 100644
+--- a/CS2MCP.Bridge/BridgePreview.cs
++++ b/CS2MCP.Bridge/BridgePreview.cs
+@@ -19,7 +19,7 @@ namespace CS2MCP
+     /// 读取游戏为当前操作生成的 Temp 实体和校验结果。两种用途：真预演读完即丢弃并核对城市没变；
+     /// 正式建造在应用前拦下会被静默拆掉的建筑，并把警告带进回执。本类从不应用任何改动。
+     /// </summary>
+-    internal sealed class BridgePreview
++    internal sealed partial class BridgePreview
+     {
+         private const int kMaxItems = 20;
+ 
+@@ -37,6 +37,7 @@ namespace CS2MCP
+         private PreviewDefinitionBaseline m_OwnedBaseline;
+         private HashSet<Entity> m_DefaultScopeTemps;
+         private Dictionary<Entity, int> m_DefaultScopeMarkers;
++        private bool m_AllowDeletedOwnedTemps;
+         private List<Entity> m_ApprovedScopedDemolition;
+         private PreviewVerdict.Facts m_Facts;
+         private Dictionary<string, object> m_Payload;
+@@ -105,6 +106,8 @@ namespace CS2MCP
+             m_DefaultScopeMarkers = null;
+             m_ApprovedScopedDemolition = null;
+             m_Touched.Clear();
++            ResetBuildingMaterial();
++            m_AllowDeletedOwnedTemps = false;
+             m_Before = null;
+             m_Clears = 0;
+             m_Failure = null;
+@@ -635,7 +638,7 @@ namespace CS2MCP
+             if (mismatch != null) return mismatch;
+             foreach (Entity entity in demolish)
+                 if (!IsScopedZonedBuilding(entity)) return "APPROVED_BUILDING_NATIVE_PROTECTION_UNVERIFIED";
+-            string sceneIssue = CheckScopedBuildingCreation(prefab, position, rotation, out _);
++            string sceneIssue = ScopedBuildingFormalRefusal(prefab, position, rotation);
+             if (sceneIssue != null) return sceneIssue;
+             if (!ScopedBuildingSceneMatches(request, expected.Scene)) return "SCOPED_BUILDING_SCENE_CHANGED";
+             m_ApprovedScopedDemolition = demolish;
+@@ -858,7 +861,8 @@ namespace CS2MCP
+         private int ScopeMarkerBits(Entity entity) => (EM.HasComponent<Error>(entity) ? 1 : 0)
+             | (EM.HasComponent<Warning>(entity) ? 2 : 0) | (EM.HasComponent<Override>(entity) ? 4 : 0);
+ 
+-        internal bool CaptureDefaultScopeMaterial()
++        internal bool CaptureDefaultScopeMaterial(bool allowDeletedOwnedTemps = false, HashSet<Entity> previewOriginals = null,
++            Action<Entity, string> onUnknown = null)
+         {
+             if (m_RoadReplaceTemps.CalculateEntityCount() > HubTempPorts.TempLimit
+                 || m_NativeApplyMarkers.CalculateEntityCount() > HubTempPorts.TempLimit) return false;
+@@ -868,18 +872,30 @@ namespace CS2MCP
+             var directTargets = new HashSet<Entity>();
+             foreach (Issue issue in Issues())
+             {
+-                if (!temps.Contains(issue.Owner)) return false;
++                if (!temps.Contains(issue.Owner))
++                {
++                    onUnknown?.Invoke(issue.Owner, "issues.owner");
++                    return false;
++                }
+                 if (issue.Target != Entity.Null && EM.Exists(issue.Target)) directTargets.Add(issue.Target);
+             }
++            if (previewOriginals != null) directTargets.UnionWith(previewOriginals);
+             var markers = new Dictionary<Entity, int>();
+             using (NativeArray<Entity> entities = m_NativeApplyMarkers.ToEntityArray(Allocator.Temp))
+                 foreach (Entity entity in entities)
+                 {
+-                    if (EM.HasComponent<Deleted>(entity) || !temps.Contains(entity) && !directTargets.Contains(entity)) return false;
++                    bool ownedTemp = temps.Contains(entity);
++                    if (EM.HasComponent<Deleted>(entity) && (!allowDeletedOwnedTemps || !ownedTemp)
++                        || !ownedTemp && !directTargets.Contains(entity))
++                    {
++                        onUnknown?.Invoke(entity, "material.markers.entity");
++                        return false;
++                    }
+                     markers.Add(entity, ScopeMarkerBits(entity));
+                 }
+             m_DefaultScopeTemps = temps;
+             m_DefaultScopeMarkers = markers;
++            m_AllowDeletedOwnedTemps = allowDeletedOwnedTemps;
+             return true;
+         }
+ 
+@@ -891,10 +907,12 @@ namespace CS2MCP
+                 || m_NativeApplyMarkers.CalculateEntityCount() > m_DefaultScopeMarkers.Count) return false;
+             using (NativeArray<Entity> entities = m_RoadReplaceTemps.ToEntityArray(Allocator.Temp))
+                 foreach (Entity entity in entities)
+-                    if (!m_DefaultScopeTemps.Contains(entity)) return false;
++                    if (!m_DefaultScopeTemps.Contains(entity) || !CapturedBuildingTempKnown(entity)) return false;
+             using (NativeArray<Entity> entities = m_NativeApplyMarkers.ToEntityArray(Allocator.Temp))
+                 foreach (Entity entity in entities)
+-                    if (EM.HasComponent<Deleted>(entity) || !m_DefaultScopeMarkers.TryGetValue(entity, out int old)
++                    if (EM.HasComponent<Deleted>(entity)
++                            && (!m_AllowDeletedOwnedTemps || !m_DefaultScopeTemps.Contains(entity) || !EM.HasComponent<Temp>(entity))
++                        || !m_DefaultScopeMarkers.TryGetValue(entity, out int old)
+                         || (ScopeMarkerBits(entity) & ~old) != 0)
+                         return false;
+             return true;
+@@ -968,6 +986,9 @@ namespace CS2MCP
+             {
+                 if (!EM.Exists(entity) || EM.HasComponent<Deleted>(entity) || EM.HasComponent<Hidden>(entity)) changed.Add($"entity {entity.Index}:{entity.Version}");
+             }
++            foreach (Entity entity in m_BuildingCheckHighlight)
++                if (!EM.Exists(entity) || EM.HasComponent<Deleted>(entity) || EM.HasComponent<Highlighted>(entity))
++                    changed.Add($"aggregate display {entity.Index}:{entity.Version}");
+             bool ticked = m_World.GetOrCreateSystemManaged<SimulationSystem>().frameIndex != m_Frame;
+             return new Dictionary<string, object>
+             {
+@@ -1010,6 +1031,8 @@ namespace CS2MCP
+             };
+             payload["unchanged"] = unchanged;
+             payload["input"] = request.PreviewNotes;
++            if (m_BuildingScope != null) payload["buildingPreviewScope"] = m_BuildingScope;
++            if (request.NativeCause != null) payload["nativeCause"] = request.NativeCause;
+             if (definitionScope != null) payload["definitionScope"] = definitionScope;
+             if (request.DefinitionRecovery != null) payload["definitionRecovery"] = request.DefinitionRecovery;
+             return BridgeResponse.Json(payload, verdict == "failed" ? 500 : 200);
+diff --git a/CS2MCP.Bridge/BridgeRequest.cs b/CS2MCP.Bridge/BridgeRequest.cs
+index 421f1bd15a203929144185d5d598d2e0ada5bd98..fb36e1a29587aa4804608b7f13428325ecf6b7db 100644
+--- a/CS2MCP.Bridge/BridgeRequest.cs
++++ b/CS2MCP.Bridge/BridgeRequest.cs
+@@ -29,6 +29,7 @@ namespace CS2MCP
+         internal NativeDefaultDefinitionStamp DefaultDefinitionStamp;
+         internal BridgeUiClearHandoffSystem.Lease UiClearHandoff;
+         internal object DefinitionRecovery;
++        internal object NativeCause;
+         /// <summary>处理函数算出的吸附端点、岸线位置等，原样放进预演回执的 input。</summary>
+         public object PreviewNotes;
+         /// <summary>入队时的城市代次；换城后与当前代次不同，写请求作废。</summary>
+diff --git a/CS2MCP.Bridge/BridgeSystem.cs b/CS2MCP.Bridge/BridgeSystem.cs
+index e974afee3eb481d01859b521fac8c5c056cc3d29..53b5f4d3e4ed844ef66477f622791eaa164e7d1f 100644
+--- a/CS2MCP.Bridge/BridgeSystem.cs
++++ b/CS2MCP.Bridge/BridgeSystem.cs
+@@ -39,6 +39,7 @@ namespace CS2MCP
+         internal int LoadGeneration => Volatile.Read(ref m_LoadGeneration);
+ 
+         internal uint LoadedFrameIndex => m_FrameIndexAtLoad;
++        internal string CompletedCheckpointGuid(string session, uint frame) => m_Handlers?.CompletedCheckpointGuid(session, frame);
+ 
+         /// <summary>自上次桥接存档完成或任何加载完成以来，桥接受理的写操作数。玩家手工改动不在内。</summary>
+         internal int EditsSinceCheckpoint { get; private set; }
+diff --git a/CS2MCP.Bridge/BridgeToolSystem.cs b/CS2MCP.Bridge/BridgeToolSystem.cs
+index 7a43fb0b9003e0247ce0f35fa15b4d948166bd93..c330e152584784e0715ac419dd46fa5efef537a2 100644
+--- a/CS2MCP.Bridge/BridgeToolSystem.cs
++++ b/CS2MCP.Bridge/BridgeToolSystem.cs
+@@ -88,6 +88,10 @@ namespace CS2MCP
+             internal HubPreviewIdentity? SameScene;
+             internal bool ApplyUnverified;
+             internal string Reason;
++            internal HubPreviewIdentity? FirstEmptyNewLoad;
++            internal int FirstEmptySequence;
++            internal string ExpectedCheckpointGuid;
++            internal bool ReadOnlyPreview;
+         }
+ 
+         private DefinitionHandback m_DefinitionHandback;
+@@ -183,40 +187,99 @@ namespace CS2MCP
+         internal void TryCompleteDefinitionHandback()
+         {
+             DefinitionHandback recovery = m_DefinitionHandback;
+-            if (recovery == null || m_Stage != Stage.Idle) return;
+-            if (BridgeUiClearHandoffSystem.Carries(World, this)) return;
+-            ToolBaseSystem tool = m_ToolSystem.activeTool;
+-            bool held = tool == this;
+-            if (held && m_DefaultToolSystem == null) return;
+-            bool defaultIdle = false;
+-            if (tool is DefaultToolSystem defaultTool)
++            if (recovery == null) return;
++            if (m_Stage != Stage.Idle || BridgeUiClearHandoffSystem.Carries(World, this))
+             {
+-                var native = CreationDefinitionEvidence.ReadDefault(defaultTool);
+-                defaultIdle = native.state == "Default" && native.applyMode == "None";
++                recovery.FirstEmptyNewLoad = null;
++                return;
+             }
+-            if (!held && !defaultIdle) return; // Never take the tool back from another operator.
++            ToolBaseSystem tool = m_ToolSystem.activeTool;
++            bool held = tool == this;
+             var watchdog = World.GetExistingSystemManaged<BridgeToolWatchdogSystem>();
+             var bridge = World.GetExistingSystemManaged<BridgeSystem>();
+             HubPreviewIdentity? scene = BridgeDefinitionCleanupObserver.CurrentScene(World, out bool? paused);
+             if (!scene.HasValue || paused != true || watchdog?.AllIdle != true || bridge == null || bridge.AutoPauseTargetFrame != 0)
++            {
++                recovery.FirstEmptyNewLoad = null;
+                 return;
+-            bool reloaded = scene.Value.LoadGeneration > recovery.Baseline.LoadGeneration;
+-            if (!reloaded && recovery.SameScene.HasValue && !recovery.SameScene.Value.Matches(scene.Value))
++            }
++            var native = tool is DefaultToolSystem defaultTool ? CreationDefinitionEvidence.ReadDefault(defaultTool) : default;
++            bool defaultIdle = native.state == "Default" && native.applyMode == "None";
++            bool defaultUiClear = native.state == "Default" && native.applyMode == "Clear";
++            if (scene.Value.LoadGeneration != recovery.Baseline.LoadGeneration)
++            {
++                if (defaultIdle || defaultUiClear)
++                    TryRetirePriorReadOnlyHandback(recovery, scene.Value, bridge, defaultUiClear);
++                else
++                    recovery.FirstEmptyNewLoad = null;
++                return;
++            }
++            recovery.FirstEmptyNewLoad = null;
++            if (held && m_DefaultToolSystem == null || !held && !defaultIdle) return;
++            if (recovery.SameScene.HasValue && !recovery.SameScene.Value.Matches(scene.Value))
+                 recovery.SameScene = null;
+             bool sameVerifiedScene = recovery.SameScene.HasValue && recovery.SameScene.Value.Matches(scene.Value)
+                 && recovery.Integrity.HandbackIntegrityIntact;
+             bool materialEmpty = !HasMaterialDefinitionResidue && m_Preview.OwnedDefinitionCount == 0;
+-            bool nativeCleanupVerified = materialEmpty && (reloaded || recovery.NativeBaseline.Count == 0
++            bool nativeCleanupVerified = materialEmpty && (recovery.NativeBaseline.Count == 0
+                 ? !HasHubResidue
+                 : !held && recovery.DefaultStamp?.Matches(m_ToolSystem) == true
+                     && ReadDefinitionBaseline(scene.Value, out PreviewDefinitionBaseline current, out int owned) == null
+                     && owned == 0 && recovery.NativeBaseline.SameContents(current));
+-            if (!DefinitionHandbackSafe(recovery.ApplyUnverified, reloaded, sameVerifiedScene, nativeCleanupVerified)) return;
++            if (!DefinitionHandbackSafe(recovery.ApplyUnverified, false, sameVerifiedScene, nativeCleanupVerified)) return;
+             m_DefinitionHandback = null;
+             if (held) m_ToolSystem.activeTool = m_DefaultToolSystem;
+             Mod.Log.Info("Native definition handback completed at an empty Cleanup window");
+         }
+ 
++        private void TryRetirePriorReadOnlyHandback(DefinitionHandback recovery, HubPreviewIdentity live, BridgeSystem runtime,
++            bool defaultUiClear)
++        {
++            if (!recovery.ReadOnlyPreview || recovery.ApplyUnverified || HasHubResidue || HasMaterialDefinitionResidue
++                || m_Preview.OwnedDefinitionCount != 0 || DefaultDefinitionParticipants.BlocksWrites(World, this)
++                || HubCleanupPending || HubCleanupNeedsReload
++                || !MatchesPriorReadOnlyLoad(recovery.Baseline, live, runtime.LoadedFrameIndex, recovery.ExpectedCheckpointGuid,
++                    runtime.LastInstigatorGuid)
++                || !PriorReadOnlyEmptyNativeWindow(live, defaultUiClear))
++            {
++                recovery.FirstEmptyNewLoad = null;
++                return;
++            }
++            int sequence = UnityEngine.Time.frameCount;
++            if (!CanRetirePriorReadOnlyFence(recovery.Baseline, recovery.ReadOnlyPreview, recovery.ApplyUnverified,
++                recovery.FirstEmptyNewLoad, recovery.FirstEmptySequence, live, sequence))
++            {
++                recovery.FirstEmptyNewLoad = live;
++                recovery.FirstEmptySequence = sequence;
++                return;
++            }
++            m_DefinitionHandback = null;
++            Mod.Log.Info("Prior-load read-only definition fence released after verified empty native Cleanup");
++        }
++
++        private bool PriorReadOnlyEmptyNativeWindow(HubPreviewIdentity live, bool defaultUiClear)
++        {
++            if (defaultUiClear)
++                return NativeDefinitionWindowProof.ObserveIdleUiClear(World, "handback", requirePaused: true, out _, out var ui,
++                    verifiedPriorReadOnlyFence: this).Passed && ui.Count == 0;
++            NativeDefaultDefinitionStamp actor = NativeDefaultDefinitionStamp.Read(m_ToolSystem);
++            if (actor == null || !NativeDefinitionWindowProof.ObserveMaterial(World, this, live, "handback", out var normal).Passed
++                || normal.Count != 0) return false;
++            HubPreviewIdentity? after = BridgeDefinitionCleanupObserver.CurrentScene(World, out bool? paused);
++            return after.HasValue && live.Matches(after.Value) && paused == true && actor.Matches(m_ToolSystem);
++        }
++
++        internal static bool CanRetirePriorReadOnlyFence(HubPreviewIdentity original, bool readOnlyPreview, bool applyUnverified,
++            HubPreviewIdentity? firstEmpty, int firstSequence, HubPreviewIdentity current, int currentSequence)
++            => readOnlyPreview && !applyUnverified && current.LoadGeneration == (long)original.LoadGeneration + 1
++                && firstEmpty.HasValue && firstEmpty.Value.Matches(current) && (long)currentSequence == (long)firstSequence + 1;
++
++        internal static bool MatchesPriorReadOnlyLoad(HubPreviewIdentity original, HubPreviewIdentity current, uint loadedFrame,
++            string expectedCheckpointGuid, string loadedGuid)
++            => (long)original.LoadGeneration + 1 == current.LoadGeneration && original.SessionGuid == current.SessionGuid
++                && loadedFrame == original.FrameIndex && current.FrameIndex >= loadedFrame && !string.IsNullOrWhiteSpace(expectedCheckpointGuid)
++                && string.Equals(expectedCheckpointGuid, loadedGuid, StringComparison.OrdinalIgnoreCase);
++
+         internal static bool DefinitionHandbackSafe(bool applyUnverified, bool reloaded, bool sameVerifiedScene, bool allResidueEmpty)
+             => allResidueEmpty && (reloaded || sameVerifiedScene && !applyUnverified);
+ 
+@@ -249,13 +312,18 @@ namespace CS2MCP
+             {
+                 Baseline = baseline, NativeBaseline = request.OwnedDefinitionBaseline,
+                 DefaultStamp = request.DefaultDefinitionStamp, Integrity = integrity, ApplyUnverified = applyUnverified, Reason = reason,
++                ReadOnlyPreview = request.PreviewOperation != null,
+             };
+             m_DefinitionHandback = recovery;
++            if (recovery.ReadOnlyPreview && !applyUnverified)
++                recovery.ExpectedCheckpointGuid = World.GetExistingSystemManaged<BridgeSystem>()
++                    ?.CompletedCheckpointGuid(baseline.SessionGuid, baseline.FrameIndex);
+             HubPreviewIdentity? before = RecoveryScene(out bool? pausedBefore);
+             request.Complete(BridgeResponse.Json(new
+             {
+                 applied = recovery.ApplyUnverified ? (bool?)null : false,
+                 error = "scoped_creation_definitions_refused", reason, resultVerified = false, nativeHandbackPending = true,
++                nativeCause = request.NativeCause,
+             }, 409));
+             HubPreviewIdentity? after = RecoveryScene(out bool? pausedAfter);
+             if (pausedBefore == true && pausedAfter == true && before.HasValue && after.HasValue
+@@ -570,6 +638,15 @@ namespace CS2MCP
+             }
+         }
+ 
++        private bool ScopedOrdinaryBuilding => m_PendingRequest?.OwnedDefinitionBaseline != null
++            && !HubPreviewBusy && m_PendingKind == OperationKind.Object && !IsBuildingWork;
++
++        internal void ObserveOwnBuildingAuthorship()
++        {
++            if (!ScopedOrdinaryBuilding || m_Stage != Stage.Apply || m_Preview.BuildingAuthorshipRead) return;
++            m_Preview.ObserveBuildingAuthorship(m_PendingRequest, m_PendingPrefabEntity);
++        }
++
+         private string ValidateOwnedNativeMaterial()
+         {
+             switch (m_PendingKind)
+@@ -639,6 +716,15 @@ namespace CS2MCP
+                             Deactivate();
+                             break;
+                         }
++                        if (ScopedOrdinaryBuilding)
++                        {
++                            applyMode = ApplyMode.None;
++                            if (!m_Preview.BeginBuildingMaterial())
++                            {
++                                HaltOwnedDefinitionScope("SCOPED_BUILDING_PRE_GENERATION_BASELINE_UNVERIFIED");
++                                break;
++                            }
++                        }
+                         if (m_Preview.Active)
+                         {
+                             m_Preview.Begin();
+@@ -694,17 +780,34 @@ namespace CS2MCP
+                         }
+                         if (m_PendingRequest.OwnedDefinitionBaseline != null)
+                         {
+-                            string unknown = ValidateOwnedNativeMaterial();
++                            string formalRefusal = null;
++                            string unknown = ScopedOrdinaryBuilding
++                                ? m_Preview.ReadBuildingMaterial(m_PendingRequest, m_PendingPrefabEntity, m_PendingPosition,
++                                    m_PendingRotation, out m_ScopedPlacementRoot, out formalRefusal)
++                                : ValidateOwnedNativeMaterial();
++                            if (ScopedOrdinaryBuilding) m_Preview.ReleaseBuildingBeforeSnapshot();
+                             if (unknown != null)
+                             {
+                                 HaltOwnedDefinitionScope(unknown);
+                                 break;
+                             }
+-                            if (DefaultDefinitionScopeBusy && !m_Preview.CaptureDefaultScopeMaterial())
++                            if (!ScopedOrdinaryBuilding && DefaultDefinitionScopeBusy && !m_Preview.CaptureDefaultScopeMaterial())
+                             {
+                                 HaltOwnedDefinitionScope("uninterrupted_default_foreign_native_material");
+                                 break;
+                             }
++                            if (!m_Preview.Active && formalRefusal != null)
++                            {
++                                applyMode = ApplyMode.Clear;
++                                m_ScopedApplyReceipt = BridgeResponse.Json(new
++                                {
++                                    error = "scoped_creation_definitions_refused", reason = formalRefusal, applied = false,
++                                    nativeCause = m_PendingRequest.NativeCause,
++                                }, 409);
++                                inputDeps = ClearCurrentDefinitions(inputDeps);
++                                m_Stage = Stage.ScopedApplyVerify;
++                                break;
++                            }
+                         }
+                         if (!m_Preview.Active && m_PendingRequest.OwnedDefinitionBaseline != null && m_PendingRequest.Abandoned)
+                         {
+@@ -808,6 +911,11 @@ namespace CS2MCP
+                             HaltOwnedDefinitionScope("foreign_definition_baseline_changed_during_preview_cleanup");
+                             break;
+                         }
++                        if (ScopedOrdinaryBuilding && !m_Preview.DefaultScopeMaterialKnown())
++                        {
++                            HaltOwnedDefinitionScope("SCOPED_BUILDING_CLEANUP_MATERIAL_CHANGED");
++                            break;
++                        }
+                         if (m_Preview.NeedsAnotherClear(HubPreviewBusy && m_PendingRequest.OwnedDefinitionBaseline == null && HasHubResidue))
+                         {
+                             applyMode = ApplyMode.Clear;
+@@ -831,6 +939,11 @@ namespace CS2MCP
+                             HaltOwnedDefinitionScope("foreign_definition_baseline_changed_after_scoped_attempt");
+                             break;
+                         }
++                        if (ScopedOrdinaryBuilding && !m_Preview.DefaultScopeMaterialKnown())
++                        {
++                            HaltOwnedDefinitionScope("SCOPED_BUILDING_CLEANUP_MATERIAL_CHANGED");
++                            break;
++                        }
+                         if (m_Preview.NeedsAnotherClear())
+                         {
+                             applyMode = ApplyMode.Clear;
+@@ -839,7 +952,7 @@ namespace CS2MCP
+                         }
+                         applyMode = ApplyMode.None;
+                         object definitionScope = m_Preview.DescribeDefinitionScope(out bool verified);
+-                        if (!verified)
++                        if (!verified || ScopedOrdinaryBuilding && !m_ScopedApplyIssued && !m_Preview.BuildingMaterialCleanupIntact)
+                         {
+                             HaltOwnedDefinitionScope("owned_definition_cleanup_unverified_after_scoped_attempt");
+                             break;
+diff --git a/CS2MCP.Bridge/BridgeUiClearHandoffSystem.cs b/CS2MCP.Bridge/BridgeUiClearHandoffSystem.cs
+index 467f54d1e18a7df74c250cb8b35c488c861472ab..521a986f48650cf0be05c004e6e27bbb9616b3ef 100644
+--- a/CS2MCP.Bridge/BridgeUiClearHandoffSystem.cs
++++ b/CS2MCP.Bridge/BridgeUiClearHandoffSystem.cs
+@@ -355,7 +355,9 @@ namespace CS2MCP
+             bool preview = lease.Request.PreviewOperation != null;
+             bool knownNoApply = noApply || preview || ReadExplicitUnapplied(lease.Pending);
+             lease.Delivering = true;
+-            lease.Request.Complete(Refusal(reason, knownNoApply ? (bool?)false : null, lease.FailureProof));
++            BridgeResponse response = Refusal(reason, knownNoApply ? (bool?)false : null, lease.FailureProof);
++            if (lease.Request.NativeCause != null) response = response.With("nativeCause", lease.Request.NativeCause);
++            lease.Request.Complete(response);
+             if (knownNoApply && allowPassiveRecovery)
+             {
+                 HubPreviewIdentity? after = BridgeDefinitionCleanupObserver.CurrentScene(World, out bool? paused);
+diff --git a/CS2MCP.Bridge/Mod.cs b/CS2MCP.Bridge/Mod.cs
+index f83701f3010342ecc837388e0d6946667c2f5ec3..1e188712a3b4fc6f5b3deed67ca12706bf7ec4df 100644
+--- a/CS2MCP.Bridge/Mod.cs
++++ b/CS2MCP.Bridge/Mod.cs
+@@ -7,7 +7,7 @@ namespace CS2MCP
+     public sealed class Mod : IMod
+     {
+         public const string Name = "CS2MCP";
+-        public const string Version = "0.9.0-searoc.17";
++        public const string Version = "0.9.0-searoc.18";
+ 
+         /// <summary>脚本按这些名字探测新能力（/ping 回执）。</summary>
+         public static readonly string[] Capabilities =
+@@ -21,6 +21,7 @@ namespace CS2MCP
+             "scopedRoadDefinitions", // Connect/network/replace through the scoped native road tool.
+             "scopedAreaDefinitions", // Specialized area placement and reshape through the scoped native area tool.
+             "scopedTransitDefinitions", // Stop/route creation through the scoped native transit tool.
++            "scopedBuildingPreviewMaterial", // Native building preview proof independent of formal Apply.
+             "scopedBuildingDemolition",  // Optional exact native impact check at the ordinary building Apply boundary.
+             "scopedBuildingGrowableProtection", // Excludes native placeable-zoned and unique prefabs/instances when scoped.
+             "hubJointPreview",           // Dedicated preview-only facility and access definitions in one native scene.
+@@ -66,6 +67,7 @@ namespace CS2MCP
+             updateSystem.UpdateAt<BridgeToolWatchdogSystem>(SystemUpdatePhase.ToolUpdate);
+             updateSystem.UpdateAfter<BridgeDefinitionCleanupObserver, Game.Common.CleanUpSystem>(SystemUpdatePhase.Cleanup);
+             updateSystem.UpdateBefore<BridgeDefaultScopedDriver, Game.Tools.ToolOutputSystem>(SystemUpdatePhase.ToolUpdate);
++            updateSystem.UpdateAfter<BridgeBuildingPreviewOriginSystem, Game.Tools.ToolOutputBarrier>(SystemUpdatePhase.ToolUpdate);
+             updateSystem.UpdateAfter<BridgeUiClearHandoffSystem, Game.Tools.OriginalDeletedSystem>(SystemUpdatePhase.PreTool);
+         }
+ 
+diff --git a/CS2MCP.Bridge/NativeDefinitionWindowProof.cs b/CS2MCP.Bridge/NativeDefinitionWindowProof.cs
+index bdbd97ab538d793d15fe7e3216efb9214e595c30..fb8e5d8f9f3b20441ed9cec614e6e30c975f2cf9 100644
+--- a/CS2MCP.Bridge/NativeDefinitionWindowProof.cs
++++ b/CS2MCP.Bridge/NativeDefinitionWindowProof.cs
+@@ -38,7 +38,8 @@ namespace CS2MCP
+ 
+         /// <summary>One live read shared by the running advisory and paused UI-Clear admission.</summary>
+         internal static NativeDefinitionWindowProof ObserveIdleUiClear(World world, string phase, bool requirePaused,
+-            out NativeDefaultDefinitionStamp stamp, out PreviewDefinitionBaseline baseline)
++            out NativeDefaultDefinitionStamp stamp, out PreviewDefinitionBaseline baseline,
++            IBridgeDefaultDefinitionParticipant verifiedPriorReadOnlyFence = null)
+         {
+             stamp = null;
+             baseline = null;
+@@ -50,7 +51,7 @@ namespace CS2MCP
+             var tools = world.GetExistingSystemManaged<ToolSystem>();
+             NativeDefinitionWindowProof actor = NativeDefaultDefinitionStamp.CheckUiClear(world, tools, phase, out stamp);
+             if (!actor.Passed) return actor;
+-            if (DefaultDefinitionParticipants.BlocksWrites(world))
++            if (DefaultDefinitionParticipants.BlocksWrites(world, verifiedPriorReadOnlyFence))
+                 return Block(phase, "tools.definitionScope", "NATIVE_DEFINITION_SCOPE_PENDING");
+             var bridge = world.GetExistingSystemManaged<BridgeToolSystem>();
+             if (bridge == null) return Block(phase, "tools.bridge", "NATIVE_BRIDGE_TOOL_UNAVAILABLE");
+diff --git a/CS2MCP.Bridge/RequestHandlers.Meta.cs b/CS2MCP.Bridge/RequestHandlers.Meta.cs
+index b33b3fc3ca0d01dd74e904660915f04ffac56b54..8126acfebd8e613de94585730ebff70e9c089126 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Meta.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Meta.cs
+@@ -223,6 +223,21 @@ namespace CS2MCP
+                 }
+                 m_System.CheckpointSaved(captured, city);
+                 record.status = "completed";
++                try
++                {
++                    // The menu passes SaveGameMetadata.id to native Load, independently of the serialized data id.
++                    // The native save worker publishes this exact metadata only after the local package exists.
++                    SaveGameMetadata metadata = GameManager.instance.settings.userState.lastSaveGameMetadata;
++                    if (metadata != null && ReferenceEquals(metadata.target, saveInfo) && LocalSaveExists(record.name))
++                    {
++                        record.sessionGuid = saveInfo.sessionGuid.ToString();
++                        record.nativeCheckpointGuid = metadata.id.guid.ToString();
++                    }
++                }
++                catch (Exception e)
++                {
++                    Mod.Log.Warn($"Completed save identity unavailable: {e.Message}");
++                }
+             }
+             catch (Exception e)
+             {
+diff --git a/CS2MCP.Bridge/RequestHandlers.Session.cs b/CS2MCP.Bridge/RequestHandlers.Session.cs
+index 11fc42bcfca1a997d95a06d1810b0d9a96e60d7b..834080d7e6ea9e6ac6c89a70e319be393873ca22 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Session.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Session.cs
+@@ -31,11 +31,17 @@ namespace CS2MCP
+             public uint? frameIndex;
+             public string startedAt;
+             public string error;
++            public string sessionGuid;
++            public string nativeCheckpointGuid;
+         }
+ 
+         private SaveRecord m_LastSave;
+         private object m_LastLoad;
+ 
++        internal string CompletedCheckpointGuid(string session, uint frame)
++            => m_LastSave?.status == "completed" && m_LastSave.frameIndex == frame && m_LastSave.sessionGuid == session
++                ? m_LastSave.nativeCheckpointGuid : null;
++
+         private MenuUISystem Menu => World.GetExistingSystemManaged<MenuUISystem>();
+ 
+         private static T ReadBinding<T>(object owner, string field) where T : class
+diff --git a/CS2MCP.Bridge/RequestHandlers.cs b/CS2MCP.Bridge/RequestHandlers.cs
+index 65dc5da9a05551d97bcee1cf6ec66b9f3de956ac..2d1b57f9cdcecc9e60536c39c7f7e3eb2a0faac6 100644
+--- a/CS2MCP.Bridge/RequestHandlers.cs
++++ b/CS2MCP.Bridge/RequestHandlers.cs
+@@ -115,6 +115,13 @@ namespace CS2MCP
+                 return observer.PreparePreview(request, () => Handle(request), ownedScope: true);
+             }
+ 
++            if (mutating && request.OwnedDefinitionBaseline == null && request.PreviewOperation == null
++                && (request.Path == "/build/place" || request.Path == "/build/place/roadside" || request.Path == "/build/place/shoreline"))
++                return BridgeResponse.Json(new
++                {
++                    error = "scoped_creation_definitions_refused", reason = "APPROVED_DEFINITION_BASELINE_REQUIRED", applied = false,
++                }, 409);
++
+             if (mutating && request.OwnedDefinitionBaseline == null && IsPlaceOrZoneScope(request.Path))
+             {
+                 var tool = World.GetExistingSystemManaged<BridgeToolSystem>();
+diff --git a/tests/building-preview-material-regressions.ps1 b/tests/building-preview-material-regressions.ps1
+new file mode 100644
+index 0000000000000000000000000000000000000000..461f610e9c920e5d62aead8c132afe08fa221353
+--- /dev/null
++++ b/tests/building-preview-material-regressions.ps1
+@@ -0,0 +1,124 @@
++param(
++    [Parameter(Mandatory)] [string] $BridgeDll,
++    [Parameter(Mandatory)] [string] $GamePath,
++    [string] $SmokeDirectory
++)
++
++$ErrorActionPreference = 'Stop'
++$managed = Join-Path $GamePath 'Cities2_Data/Managed'
++$entities = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Unity.Entities.dll'))
++$null = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Unity.Mathematics.dll'))
++$null = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Unity.Collections.dll'))
++$game = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Game.dll'))
++$bridge = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $BridgeDll).Path)
++$static = [Reflection.BindingFlags]'Static, NonPublic'
++$instance = [Reflection.BindingFlags]'Instance, NonPublic'
++$entityType = $entities.GetType('Unity.Entities.Entity', $true)
++$tempType = $game.GetType('Game.Tools.Temp', $true)
++$flagType = $game.GetType('Game.Tools.TempFlags', $true)
++$preview = $bridge.GetType('CS2MCP.BridgePreview', $true)
++$tool = $bridge.GetType('CS2MCP.BridgeToolSystem', $true)
++$handoff = $bridge.GetType('CS2MCP.BridgeUiClearHandoffSystem', $true)
++$identity = $bridge.GetType('CS2MCP.HubPreviewIdentity', $true)
++$script:checks = 0
++
++function Assert-Equal($expected, $actual, [string] $case) {
++    if (-not [object]::Equals($expected, $actual)) { throw "$case expected '$expected', got '$actual'" }
++    $script:checks++
++}
++
++function Ref([int] $index, [int] $version) {
++    $item = [Activator]::CreateInstance($entityType)
++    $entityType.GetField('Index').SetValue($item, $index)
++    $entityType.GetField('Version').SetValue($item, $version)
++    return $item
++}
++
++function Temp($original, [string] $flags, [int] $cost = 0) {
++    $item = [Activator]::CreateInstance($tempType)
++    $tempType.GetField('m_Original').SetValue($item, $original)
++    $tempType.GetField('m_Flags').SetValue($item, [Enum]::Parse($flagType, $flags))
++    $tempType.GetField('m_Cost').SetValue($item, $cost)
++    return $item
++}
++
++$none = Ref 0 0
++$existing = Ref 483725 1
++$apply = $preview.GetMethod('BuildingFormalMaterialRefusal', $static)
++Assert-Equal $null ($apply.Invoke($null, @('building', (Temp $none 'Create'), $true, $true, $false, $false))) 'ordinary new building'
++Assert-Equal $null ($apply.Invoke($null, @('lane', (Temp $none '0'), $true, $false, $false, $true))) 'native new lane no Create flag'
++Assert-Equal $null ($apply.Invoke($null, @('lane', (Temp $none 'Essential, Select'), $true, $false, $false, $true))) 'native derived new lane carries flags'
++Assert-Equal 'SCOPED_BUILDING_TEMP_FLAGS_UNVERIFIED' ($apply.Invoke($null, @('lane', (Temp $none '0'), $true, $false, $false, $false))) 'lane owner not proved new'
++Assert-Equal 'SCOPED_BUILDING_TEMP_FLAGS_UNVERIFIED' ($apply.Invoke($null, @('edge', (Temp $none '0'), $true, $false, $false, $true))) 'new edge never inherits lane exception'
++Assert-Equal 'SCOPED_BUILDING_TEMP_FLAGS_UNVERIFIED' ($apply.Invoke($null, @('lane', (Temp $none 'Delete'), $true, $false, $false, $true))) 'new lane delete flag remains blocked'
++Assert-Equal 'SCOPED_BUILDING_NONCREATION_APPLY_UNVERIFIED' ($apply.Invoke($null, @('lane', (Temp $none 'Create'), $false, $false, $false, $true))) 'unowned material'
++Assert-Equal 'SCOPED_BUILDING_NONCREATION_APPLY_UNVERIFIED' ($apply.Invoke($null, @('lane', (Temp $none 'Create'), $true, $false, $true, $true))) 'native Deleted scoped to Clear only'
++Assert-Equal 'SCOPED_BUILDING_EXISTING_APPLY_UNVERIFIED' ($apply.Invoke($null, @('edge', (Temp $existing '0'), $true, $false, $false, $true))) 'existing edge can be rewritten at flags zero'
++Assert-Equal 'SCOPED_BUILDING_EXISTING_APPLY_UNVERIFIED' ($apply.Invoke($null, @('node', (Temp $existing '0'), $true, $false, $false, $true))) 'existing node can be rewritten at flags zero'
++Assert-Equal 'SCOPED_BUILDING_EXISTING_APPLY_UNVERIFIED' ($apply.Invoke($null, @('object', (Temp $existing 'Create'), $true, $false, $false, $true))) 'existing object can be rewritten despite Create bit'
++
++$constructor = $identity.GetConstructors([Reflection.BindingFlags]'Public, NonPublic, Instance')[0]
++$city = '06453b74-3fa2-497f-8ec1-b1bd41fb430d'
++$loadedGuid = '498c9d11ff8c751a52c91f50a61de1a8'
++$originFrame = [uint32]27279571
++$settledFrame = [uint32]27279648
++function Scene($session, [int] $generation, [uint32] $frame, [int] $edits = 0) {
++    $constructor.Invoke(@($session, $generation, $frame, $edits))
++}
++$original = Scene $city 2 $originFrame
++$correct = Scene $city 3 $settledFrame
++$load = $tool.GetMethod('MatchesPriorReadOnlyLoad', $static)
++$sample = $tool.GetMethod('CanRetirePriorReadOnlyFence', $static)
++Assert-Equal $true ($load.Invoke($null, @($original, $correct, $originFrame, $loadedGuid, $loadedGuid))) 'observed slot-3 reload shape'
++Assert-Equal $false ($load.Invoke($null, @($original, $correct, $settledFrame, $loadedGuid, $loadedGuid))) 'do not substitute later stopped frame for loaded frame'
++Assert-Equal $false ($load.Invoke($null, @($original, $correct, $originFrame, $null, $loadedGuid))) 'unknown fresh save id'
++Assert-Equal $false ($load.Invoke($null, @($original, $correct, $originFrame, ('f' * 32), $loadedGuid))) 'wrong slot with same city, frame and generation'
++Assert-Equal $false ($load.Invoke($null, @($original, (Scene $city 4 $settledFrame), $originFrame, $loadedGuid, $loadedGuid))) 'more than one load'
++Assert-Equal $false ($load.Invoke($null, @($original, (Scene ('f' * 32) 3 $settledFrame), $originFrame, $loadedGuid, $loadedGuid))) 'foreign city'
++Assert-Equal $false ($load.Invoke($null, @($original, (Scene $city 2 $settledFrame), $originFrame, $loadedGuid, $loadedGuid))) 'same load'
++Assert-Equal $true ($sample.Invoke($null, @($original, $true, $false, $correct, 40, $correct, 41))) 'two consecutive actual Cleanup samples'
++Assert-Equal $false ($sample.Invoke($null, @($original, $false, $false, $correct, 40, $correct, 41))) 'formal refusal does not qualify as read-only'
++Assert-Equal $false ($sample.Invoke($null, @($original, $true, $true, $correct, 40, $correct, 41))) 'possible Apply remains fenced'
++Assert-Equal $false ($sample.Invoke($null, @($original, $true, $false, $correct, 40, $correct, 40))) 'same update repeated'
++Assert-Equal $false ($sample.Invoke($null, @($original, $true, $false, $correct, 40, $correct, 42))) 'interrupted Cleanup evidence'
++Assert-Equal $false ($sample.Invoke($null, @($original, $true, $false, $correct, 40, (Scene $city 3 $settledFrame 1), 41))) 'scene edit changed'
++Assert-Equal $false ($sample.Invoke($null, @($original, $true, $false, $null, 40, $correct, 41))) 'no first empty evidence'
++$rowType = $preview.GetNestedType('BuildingTemp', [Reflection.BindingFlags]'NonPublic')
++$materialType = [System.Collections.Generic.List[object]].GetGenericTypeDefinition().MakeGenericType($rowType)
++$material = [Activator]::CreateInstance($materialType)
++$row = $rowType.GetConstructors($instance)[0]
++$report = $preview.GetMethod('BuildingMaterialReport', $static)
++$root = Ref 5000 7
++$asset = Ref 15348 1
++$material.Add($row.Invoke(@($root, $none, $none, $asset, [Enum]::Parse($flagType, 'Create'), 'building')))
++$material.Add($row.Invoke(@((Ref 5001 9), $root, $none, $asset, [Enum]::Parse($flagType, '0'), 'lane')))
++$bridgeResponse = $bridge.GetType('CS2MCP.BridgeResponse', $true)
++$json = $bridgeResponse.GetMethod('Json')
++$allowedReport = $report.Invoke($null, @($root, $material, [int]0, $null))
++$allowed = $json.Invoke($null, @(@{ buildingPreviewScope = $allowedReport }, [int]200))
++$unpackedAllow = ([Text.Encoding]::UTF8.GetString($allowed.Body) | ConvertFrom-Json).buildingPreviewScope
++Assert-Equal 'OWNED_PREVIEW_MATERIAL' $unpackedAllow.status 'actual serializer status'
++Assert-Equal $true $unpackedAllow.safeCleanup 'actual serializer safeCleanup'
++Assert-Equal $true $unpackedAllow.formalCreationEligible 'actual serializer formal true'
++Assert-Equal 7 ([int]$unpackedAllow.root.version) 'actual serializer root version'
++Assert-Equal 2 $unpackedAllow.samples.Count 'includes new items with null originals'
++Assert-Equal $null $unpackedAllow.samples[1].original 'no synthetic original'
++for ($i = 0; $i -lt 21; $i++) {
++    $material.Add($row.Invoke(@((Ref (5500 + $i) 9), $root, $existing, $asset, [Enum]::Parse($flagType, '0'), 'lane')))
++}
++$blockedReport = $report.Invoke($null, @($root, $material, [int]1, 'SCOPED_BUILDING_EXISTING_APPLY_UNVERIFIED'))
++$blocked = $json.Invoke($null, @(@{ buildingPreviewScope = $blockedReport }, [int]200))
++$unpackedBlock = ([Text.Encoding]::UTF8.GetString($blocked.Body) | ConvertFrom-Json).buildingPreviewScope
++Assert-Equal 23 ([int]$unpackedBlock.total) 'complete native count'
++Assert-Equal 1 ([int]$unpackedBlock.originalCount) 'unique original count'
++Assert-Equal 22 ([int]$unpackedBlock.counts.lane) 'complete role count'
++Assert-Equal 20 $unpackedBlock.samples.Count 'bounded material preview'
++Assert-Equal $true $unpackedBlock.truncated 'sample truncation distinguished'
++Assert-Equal $false $unpackedBlock.formalCreationEligible 'cleanup proof does not permit Apply'
++Assert-Equal 483725 ([int]$unpackedBlock.samples[0].original.index) 'versioned original is prioritized'
++if ($SmokeDirectory) {
++    $directory = (Resolve-Path -LiteralPath $SmokeDirectory).Path
++    [IO.File]::WriteAllBytes((Join-Path $directory 'building-preview-material-eligible.json'), $allowed.Body)
++    [IO.File]::WriteAllBytes((Join-Path $directory 'building-preview-material-clear-only.json'), $blocked.Body)
++}
++Write-Output "Building preview material checks passed ($script:checks)"

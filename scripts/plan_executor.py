@@ -270,7 +270,9 @@ FAULT_ICONS = re.compile(r"Not Connected$|^No (Road|Car|Pedestrian|Train|Track) 
 BASELINE_SLOT = re.compile(r"pre_wo_slot_[1-5]")
 LIFELINE_WORK = {"road", "path", "power", "pipe", *city_plan.UTILITY_SERVICES}
 PLACE_ROUTES = ("/build/place", "/build/place/shoreline", "/transit/stops/place")
-HINTS = ("ends", "placed_at", "sent_frame", "sent_at", "sent_revision", "zone_anyway", "before", "removed", "done", "zoned_over", "installed_before", "aim", "carry", "gone", "parking_dispatched", "parking_readback")  # 重编时保留发送记录和现场回读线索
+HINTS = ("ends", "placed_at", "sent_frame", "sent_at", "sent_revision", "zone_anyway", "before", "removed", "done", "zoned_over",
+         "installed_before", "aim", "carry", "gone", "parking_dispatched", "parking_readback",
+         "order_scope_preview_diagnostic", "order_scope_preview_diagnostic_first_failure")  # 诊断只随未变步骤留档，不作新验收
 # 买地、删除、改现有行政区和建成后设置：不修东西，发送前读现值，回读相等才算完成。
 CHANGE_KINDS = ("tiles", "line_removed", "district_removed", "district_shape", "district_renamed", "line_setting", "setting",
                 *plan_buildings.DRY_KINDS)
@@ -4985,6 +4987,9 @@ class _Run:
             status, body = self.dry_call(path, params) if received is None else received
             order_scope.park_preview_received(diagnostic, status, body)
             self.save()  # Keep the only native response before making further evidence reads.
+            if status == 409 and isinstance(body, dict) and body.get("error") in (
+                    "scoped_creation_definitions_refused", "scoped_building_impact_refused"):
+                raise Halt("ORDER_SCOPE_PREVIEW", {"http_status": status, "diagnostic": f"step.result.{key}"})
             if _no_preview(status, body):
                 raise Halt("PREVIEW_UNAVAILABLE", "当前桥未返回原生公园预演；没有施工")
             self.verify_placement_definition(status, body)
@@ -4993,9 +4998,13 @@ class _Run:
             return allowed_demolition
         except (Halt, bridge_guard.BridgeGuardError) as exc:
             diagnostic["state"] = "REJECTED"
-            diagnostic["failure"] = order_scope._bounded_diagnostic({"code": exc.code, "reason": getattr(exc, "reason", str(exc))})
+            reason = getattr(exc, "reason", str(exc))
+            diagnostic["failure"] = order_scope._bounded_diagnostic({"code": exc.code, "reason": reason})
             self.save()
-            self.park_preview_failure_readback(diagnostic)
+            failure = self.park_preview_failure_readback(diagnostic)
+            if isinstance(exc, Halt) and failure is not None:
+                exc.reason = {"native_failure": failure, "reason": reason}
+                diagnostic["failure"] = order_scope._bounded_diagnostic({"code": exc.code, "reason": exc.reason})
             raise
         except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError) as exc:
             diagnostic["state"] = "REJECTED"
@@ -5011,7 +5020,7 @@ class _Run:
                 diagnostic["state"] = "INTERRUPTED"
             self.save()
 
-    def park_preview_failure_readback(self, diagnostic: dict) -> None:
+    def park_preview_failure_readback(self, diagnostic: dict) -> dict | None:
         import order_scope
 
         after = diagnostic["failure_readback"] = {"reads": {}, "errors": []}
@@ -5030,8 +5039,15 @@ class _Run:
                     IndexError, OSError, ValueError, KeyError, TypeError) as exc:
                 after["errors"].append(order_scope._bounded_diagnostic({"read": label, "code": getattr(exc, "code", type(exc).__name__),
                                        "reason": getattr(exc, "reason", str(exc))}))
+        response = (diagnostic.get("response") or {}).get("body")
+        tools = (after["reads"].get("/build/tools/status") or {}).get("body")
+        failure = order_scope.native_building_failure(response, tools, diagnostic.get("expected_scene"))
+        if failure["cause"] is not None or failure["recovery"]["fenced"]:
+            diagnostic["native_failure"] = failure
+            return failure
+        return None
 
-    def park_apply_refusal_readback(self, definition: dict | None = None) -> dict[str, Any]:
+    def park_apply_refusal_readback(self, definition: dict | None = None, *, response=None) -> dict[str, Any]:
         import order_scope
 
         report: dict[str, Any] = {"cleanup_verified": False, "tools_idle": None, "reads": {}, "errors": []}
@@ -5070,6 +5086,8 @@ class _Run:
 
         before = check("scene_before", verify_scene)
         status = check("tools", idle_status)
+        diagnostic_status = (check("tools_diagnostic", lambda: retain("/build/tools/status"))
+                             if status is None and definition is not None and response is not None else status)
         report["scene_before"] = before
         report["native_residue"] = status.get("residue") if status is not None else None
         if definition and before is not None and status is not None:
@@ -5091,6 +5109,9 @@ class _Run:
             report["cleanup_verified"] = bool(report["tools_clear"] and stops is not None and before == after)
             if after is not None and before != after:
                 report["errors"].append({"code": "ORDER_SCOPE_SCENE", "reason": "拒绝后的独立读取期间场景或编辑计数变化"})
+        if response is not None:
+            report["native_failure"] = order_scope.native_building_failure(response, diagnostic_status, before,
+                                                                          cleanup_verified=report["cleanup_verified"])
         return report
 
     def park_preview_only(self) -> None:
@@ -5448,8 +5469,15 @@ class _Run:
                     undo_park_accounting()
                 attempted = step["attempts"]
                 sent_fields = {key: result[key] for key in ("sent_at", "sent_revision", "sent_frame") if key in result}
+                building_attempt = definition is not None and step["expect"]["kind"] == "building"
+                result["scope_apply_readback"] = self.park_apply_refusal_readback(definition, **({"response": body} if building_attempt else {}))
+                if building_attempt and not result["scope_apply_readback"]["cleanup_verified"]:
+                    self.sent += 1
+                    step.update(state="unknown", was_sent=True)
+                    self.save()
+                    raise Halt("STEP_UNKNOWN", {"native_failure": result["scope_apply_readback"]["native_failure"],
+                                                "readback": "step.result.scope_apply_readback", "response": result["response"]})
                 self.not_sent(step)
-                result["scope_apply_readback"] = self.park_apply_refusal_readback(definition)
                 self.save()
                 if isolated_zone:
                     try:
@@ -5491,9 +5519,15 @@ class _Run:
                     definition, body, self.bridge.read, **({"incident": incident} if incident is not None else {}))
             except (Halt, order_scope.ScopeRejected) as exc:
                 step["state"] = "unknown"
+                response = result.get("response") or {}
+                native_failure = {}
+                if step["expect"]["kind"] == "building":
+                    readback = self.park_apply_refusal_readback(definition, response=response.get("body") or {})
+                    result["scope_apply_readback"] = readback
+                    native_failure["native_failure"] = readback["native_failure"]
                 self.save()
                 raise Halt("STEP_UNKNOWN", {"readback": {"code": exc.code, "reason": exc.reason},
-                                            "response": result.get("response")}) from exc
+                                            "response": result.get("response"), **native_failure}) from exc
         if park_apply is not None:
             import order_scope
 
@@ -6632,7 +6666,12 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
                         f"跳过 {sum(codes.values())} 步{dict(codes) if codes else ''}，这次不做 {len(left) - sum(codes.values())} 步"}
     except Halt as halt:
         stop = {"code": halt.code, "reason": halt.reason}
-        if halt.code in ("STEP_FAILED", "READBACK_MISMATCH", "RETRY_LIMIT") and ready.registered:
+        native_failure = halt.reason.get("native_failure") if isinstance(halt.reason, dict) else None
+        recovery = native_failure.get("recovery", {}) if isinstance(native_failure, dict) else {}
+        if recovery.get("action") == "REGISTERED_BASELINE_REVIEW" and job and ready.registered:
+            stop["rollback"] = (f"以 rollback_slots.py restore --slot {baseline} --lock-token … 只读预览回滚影响。"
+                                "原生写入围栏未解时，桥也拒绝读档；经市长批准后由市长载入已核的登记基准，再用新载入重采和编单。")
+        elif halt.code in ("STEP_FAILED", "READBACK_MISMATCH", "RETRY_LIMIT") and ready.registered:
             stop["rollback"] = (f"现场不能补救时，可回到本工单的基准档：rollback_slots.py restore --slot {baseline} --lock-token …，"
                                 "先看它列出会丢弃什么，再加 --execute。执行器不会自己读档；读回后按它给的新 revision 重新采集并 compile")
     except sim_hold.HoldError as exc:

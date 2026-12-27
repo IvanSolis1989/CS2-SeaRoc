@@ -528,6 +528,71 @@ class ScopedAuditTests(unittest.TestCase):
         self.assertEqual(len(report["failure_readback"]["errors"]), 2)
         self.assertEqual(job.dry_call.call_count, 1)
 
+    def test_parking_preview_keeps_the_original_native_failure_and_registered_recovery(self):
+        job = pe._Run.__new__(pe._Run)
+        job.parking_step = "PK-W1"
+        clock = {"frameIndex": 27279571, "sessionGuid": "01234567-89ab-cdef-0123-456789abcdef",
+                 "loadGeneration": 2, "editsSinceCheckpoint": 0}
+        scene = {"frame": clock["frameIndex"], "identity": {k: v for k, v in clock.items() if k != "frameIndex"}}
+        job.park_scope = {"binding": {"wo_id": "accept02-a-p104"}, "report": {"step": "PK-W1"}, "scene": scene}
+        window = {"schemaVersion": 1, "phase": "handback", "status": "BLOCKED", "field": "residue.nativeApplyMarkers",
+                  "reason": "NATIVE_APPLY_MARKERS_PRESENT", "component": None}
+        reply = {"error": "scoped_creation_definitions_refused", "reason": "NATIVE_APPLY_MARKERS_PRESENT",
+                 "applied": False, "nativeToolHandoffVerified": False, "windowProof": window}
+        status = {"activeTool": "BridgeToolSystem", "residue": {"temp": 842, "errorMarkers": 6, "definitions": 15},
+                  "nativeApplyMarkerCount": 6, "hubPreviewCleanupPending": True, "hubPreviewCleanupNeedsReload": False,
+                  "nativeUiClearHandoff": {"pending": True, "passiveHandbackPossible": False},
+                  "definitionCleanupRecovery": {"status": "WAITING_FOR_NATIVE_EMPTY_SCENE", "reason": "UNAPPROVED_TEMP_IMPACT",
+                                                 "bridgeHoldingTool": True, "scene": clock}}
+        job.save, job.bridge, job.judge = Mock(), Mock(), Mock()
+        job.dry_call = Mock(return_value=(409, reply))
+        job.bridge.read.return_value = status
+        step = {"op_id": "PK-W1", "state": "pending", "attempts": 0, "was_sent": False, "result": {}}
+        with patch.object(scope, "confirm_park_scene"), self.assertRaises(pe.Halt) as stopped:
+            job.preview_scoped_park(step, "/build/preview/place", {})
+        failure = stopped.exception.reason["native_failure"]
+        self.assertEqual(failure["cause"]["reason"], "UNAPPROVED_TEMP_IMPACT")
+        self.assertEqual(failure["window_proof"], window)
+        self.assertEqual(failure["recovery"]["action"], "REGISTERED_BASELINE_REVIEW")
+        self.assertEqual(failure["recovery"]["residue"], status["residue"])
+        self.assertEqual((step["state"], step["attempts"], step["was_sent"]), ("pending", 0, False))
+        diagnostic = step["result"][scope.PARK_PREVIEW_DIAGNOSTIC]
+        self.assertEqual(diagnostic["native_failure"], failure)
+        self.assertEqual(diagnostic["response"]["body"], reply)
+        job.judge.assert_not_called()
+        job.bridge.call.assert_not_called()
+        self.assertEqual(job.dry_call.call_count, 1)
+
+        stale = copy.deepcopy(status)
+        stale["definitionCleanupRecovery"]["scene"]["frameIndex"] -= 1
+        without_current_source = scope.native_building_failure(reply, stale, scene)
+        self.assertEqual(without_current_source["cause"]["reason"], "NATIVE_APPLY_MARKERS_PRESENT")
+        first = {"phase": "preview-material", "field": "temporary.owner", "reason": "UNAPPROVED_TEMP_OWNER"}
+        from_new_receipt = scope.native_building_failure({**reply, "nativeCause": first}, status, scene)
+        self.assertEqual(from_new_receipt["cause"]["detail"]["body"], first)
+        self.assertEqual(from_new_receipt["window_proof"]["reason"], "NATIVE_APPLY_MARKERS_PRESENT")
+
+    def test_building_material_accepts_native_route_names_and_counts_distinct_existing_references(self):
+        root, original = entity(700), entity(701)
+        samples = [{"role": "lane", "entity": entity(i), "original": original if i < 802 else None} for i in range(800, 820)]
+        material = {"schemaVersion": 1, "status": "OWNED_PREVIEW_MATERIAL", "safeCleanup": True,
+                    "formalCreationEligible": False, "formalRefusal": "UNAPPROVED_TEMP_IMPACT", "root": root,
+                    "total": 842, "originalCount": 1, "counts": {"building": 1, "lane": 841},
+                    "samples": samples, "truncated": True}
+        for route, operation in scope._SCOPED_BUILDING_OPERATIONS.items():
+            with self.subTest(route=route):
+                self.assertEqual(scope._building_preview_material({"operation": operation, "buildingPreviewScope": material},
+                                                                  operation), material)
+                fresh = {**material, "formalCreationEligible": True, "formalRefusal": None, "total": 1, "originalCount": 0,
+                         "counts": {"building": 1}, "truncated": False, "samples": [{"role": "building", "entity": root, "original": None}]}
+                self.assertEqual(scope._building_preview_material({"operation": operation, "buildingPreviewScope": fresh}, operation), fresh)
+        for invalid in ({"originalCount": 2}, {"formalCreationEligible": True, "formalRefusal": None},
+                        {"counts": {"building": 1}}, {"samples": [samples[0]] * 20},
+                        {"samples": [{"role": "lane", "entity": entity(800)}, *samples[1:]]}):
+            with self.subTest(invalid=invalid), self.assertRaises(scope.ScopeRejected):
+                scope._building_preview_material({"operation": "place_building", "buildingPreviewScope": {**material, **invalid}},
+                                                 "place_building")
+
     def test_park_water_refuses_non_analyst_before_bridge(self):
         for kwargs in ({"role": "builder-ops"}, {"role": "snapshot-analyst", "lock_token": "unneeded"}):
             with self.subTest(kwargs=kwargs), self.assertRaises(pe.Halt) as exc:
@@ -778,6 +843,23 @@ class ParkingRunTests(ExecutorCase):
         self.assertTrue(result["reason"]["result"]["deletedTruncated"])
         self.assertEqual(result["sent"], 0)
         self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place"])
+
+    def test_recompile_retains_preview_failure_as_diagnostic_without_recording_dispatch(self):
+        old = self.order(2)
+        old["synthetic"] = True
+        step = next(s for s in old["steps"] if s["op_id"] == self.parking_target)
+        diagnostic = {"kind": scope.PARK_PREVIEW_DIAGNOSTIC, "state": "REJECTED", "usable_for_admission": False,
+                      "binding": {"revision": old["revision"], "step": step["op_id"]},
+                      "native_failure": {"cause": {"reason": "UNAPPROVED_TEMP_IMPACT"}}}
+        step["result"][scope.PARK_PREVIEW_DIAGNOSTIC] = diagnostic
+        pe._save(self.wo, old)
+        self.next_revision(2)
+        compiled = self.order(2)
+        kept = scope.parking_pending(compiled, self.parking_target)
+        self.assertGreater(compiled["revision"], old["revision"])
+        self.assertEqual(kept["result"][scope.PARK_PREVIEW_DIAGNOSTIC], diagnostic)
+        self.assertEqual((kept["state"], kept["attempts"], kept["was_sent"]), ("pending", 0, False))
+        self.assertEqual(self.city.posts, [])
 
     @contextmanager
     def configure_growable_placement(self, manual=False, version="0.9.0-searoc.14", *, removal_proof=True):
