@@ -28,6 +28,7 @@ Builder-ops must check human T0 approval and scope in the work order before call
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import http.client
 import ipaddress
@@ -39,7 +40,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -512,6 +513,54 @@ def _zones(route: str, target: str, body: Any) -> bool:
             or route == "/build/grid" and (bool(painted) or body not in (None, "", b"")))
 
 
+def _job_zone(name: str) -> bool:
+    folded = name.casefold()
+    words = set(re.findall(r"[a-z]+", folded))
+    return bool(words & {"industrial", "commercial"}) and not any(
+        kind in folded for kind in ("residential", "housing", "office", "mixed"))
+
+
+class _PlanZoneScope(NamedTuple):
+    lock: tuple[tuple[str, Any], ...]
+    token_fingerprint: bytes
+    steps: tuple[tuple[str, tuple[tuple[str, str], ...]], ...]
+
+
+class _PlanZoneRequest(NamedTuple):
+    scope: _PlanZoneScope
+    op_id: str
+    target: str
+
+
+def _token_fingerprint(lock_token: str | None) -> bytes:
+    return hashlib.sha256((lock_token or "").encode("utf-8")).digest()
+
+
+def _plan_zone_scope(lock: dict[str, Any], fixed: list[dict[str, Any]], op_ids: frozenset[str],
+                     lock_token: str | None) -> _PlanZoneScope:
+    """只从计划执行器已经核过批准和写锁的原始步骤生成进程内绑定。"""
+    return _PlanZoneScope(tuple(sorted(lock.items())), _token_fingerprint(lock_token), tuple(
+        (step["op_id"], tuple(sorted((key, str(value)) for key, value in step["params"].items())))
+        for step in fixed if step["op_id"] in op_ids and step["route"] == "/build/zone"
+        and step["expect"]["kind"] == "zone" and _job_zone(step["expect"]["zone"])))
+
+
+def _matches_plan_zone(request: _PlanZoneRequest | None, route: str, target: str, body: Any, lock: dict[str, Any],
+                       lock_token: str | None) -> bool:
+    if (type(request) is not _PlanZoneRequest or type(request.scope) is not _PlanZoneScope
+            or route != "/build/zone" or body is not None or request.target != target
+            or request.scope.lock != tuple(sorted(lock.items()))
+            or not hmac.compare_digest(request.scope.token_fingerprint, _token_fingerprint(lock_token))):
+        return False
+    expected = [query for op_id, query in request.scope.steps if op_id == request.op_id]
+    actual = urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query, keep_blank_values=True)
+    # 正常预演判定可以在这一笔放置上加入 allowDemolish；实际要发的完整 URL 仍须与请求绑定相同。
+    if ("allowDemolish", "true") in actual:
+        actual.remove(("allowDemolish", "true"))
+    return len(expected) == 1 and tuple(sorted(actual)) == expected[0] and any(
+        key == "zone" and _job_zone(value) for key, value in actual)
+
+
 def _is_slot_save(target: str) -> bool:
     """存档名是否为回滚脚本管理的槽位。桥不分查询键大小写；重复的键只要有一个命中就算。"""
     query = urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query)
@@ -545,6 +594,7 @@ def authorize_request(
     audit_summary: str | os.PathLike[str] | None = None,
     body: Any = None,
     rollback: bool = False,
+    plan_zone: _PlanZoneRequest | None = None,
 ) -> dict[str, Any]:
     """Validate and authorize a bridge request without performing network I/O.
 
@@ -590,7 +640,9 @@ def authorize_request(
             raise BridgePathError("BRIDGE_PATH_DENIED", f"path {route!r} is not in the known mutating POST whitelist")
         lock_summary = validate_work_order_lock(lock_token, lock_path=lock_path)
         _rollback_check(route, path, lock_summary, rollback)
-        blocked = work_order_lock.zoning_block(lock_summary, audit_summary) if _zones(route, path, body) else None
+        blocked = (work_order_lock.zoning_block(lock_summary, audit_summary)
+                   if _zones(route, path, body) and not _matches_plan_zone(plan_zone, route, path, body, lock_summary, lock_token)
+                   else None)
         if blocked:
             raise BridgeLockError("BRIDGE_BUILD_SCOPE", blocked)
         if terraform_candidate and lock_summary["synthetic"]:
@@ -684,6 +736,7 @@ def guarded_request(
     terraform_candidate: bool = False,
     return_http_error: bool = False,
     rollback: bool = False,
+    plan_zone: _PlanZoneRequest | None = None,
 ) -> dict[str, Any]:
     """Authorize and optionally execute a bridge request via the given transport.
 
@@ -706,6 +759,7 @@ def guarded_request(
         terraform_candidate=terraform_candidate,
         body=body,
         rollback=rollback,
+        plan_zone=plan_zone,
     )
     if transport is None and auth["route"] in ("/game/save", "/game/load") and auth["lock"]["synthetic"]:
         raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "a synthetic work order must not save or load the real game")

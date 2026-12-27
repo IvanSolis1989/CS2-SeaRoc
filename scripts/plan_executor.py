@@ -1406,13 +1406,17 @@ def _joined(end: dict[str, Any], targets: list[str], batch: set[str]) -> bool:
 class _Bridge:
     def __init__(self, role: str, token: str | None, transport: Callable[..., Any] | None) -> None:
         self.role, self.token, self.transport = role, token, transport
+        self.plan_zone_scope: bridge_guard._PlanZoneScope | None = None
 
     def call(self, method: str, path: str, params: dict[str, Any], *, body: Any = None,
-             timeout: float = TIMEOUT_S) -> tuple[int, Any]:
+             timeout: float = TIMEOUT_S, zone_step: str | None = None) -> tuple[int, Any]:
         query = urlencode({k: str(v).lower() if isinstance(v, bool) else v for k, v in params.items()})
+        target = f"{path}?{query}" if query else path
+        plan_zone = (bridge_guard._PlanZoneRequest(self.plan_zone_scope, zone_step, target)
+                     if self.plan_zone_scope is not None and zone_step is not None else None)
         reply = bridge_guard.guarded_request(
-            method, f"{path}?{query}" if query else path, role=self.role, lock_token=self.token, body=body, timeout=timeout,
-            transport=self.transport, return_http_error=True)
+            method, target, role=self.role, lock_token=self.token, body=body, timeout=timeout,
+            transport=self.transport, return_http_error=True, plan_zone=plan_zone)
         body = reply.get("body")
         try:
             body = json.loads(body)
@@ -3517,7 +3521,10 @@ class _Run:
         self.save()
         confirmed = False
         try:
-            status, body = self.bridge.call("POST", step["route"], params)
+            if step["route"] == "/build/zone" and self.bridge.plan_zone_scope is not None:
+                status, body = self.bridge.call("POST", step["route"], params, zone_step=step["op_id"])
+            else:
+                status, body = self.bridge.call("POST", step["route"], params)
         except bridge_guard.BridgeTransportError as exc:
             result["response"] = {"error": exc.code, "detail": str(exc)}
         except bridge_guard.BridgeGuardError:
@@ -4182,7 +4189,8 @@ def _check_snapshot_age(order: dict[str, Any], frame: int) -> None:
 
 
 def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str, skip: set[str] = frozenset(),
-               hold: sim_hold.Hold | None = None, *, single_facility: bool = False) -> _Ready:
+               hold: sim_hold.Hold | None = None, *, single_facility: bool = False,
+               zone_steps: frozenset[str] = frozenset()) -> _Ready:
     """开工前逐项核对，缺一即停。先查离线项，都通过才访问游戏；给了 hold（短暂停）就在这时自己停下。"""
     plan = city_plan.load_plan(order["plan"])
     approval = Path(order["approval"])
@@ -4221,6 +4229,8 @@ def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str, skip: set[
         _check_registered(order, baseline, saves, lock["lock_path"], state["session"])
     if hold:
         _check_snapshot_age(order, sim["frameIndex"])
+    if zone_steps:
+        bridge.plan_zone_scope = bridge_guard._plan_zone_scope(lock, fixed, zone_steps, bridge.token)
     return _Ready(summary, sim["frameIndex"], plan, bool(state.get("session")), held)
 
 
@@ -4245,17 +4255,26 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
             raise Halt("SYNTHETIC_WORK_ORDER", "演练工单不能对着真实游戏施工")
         skip = set(skip)
         single_facility = False
-        if wanted is not None and max_ops == 1 and not keep_going:
+        zone_steps: frozenset[str] = frozenset()
+        if wanted is not None and not keep_going:
             chosen = [step for step in order["steps"] if wanted(step)]
-            single_facility = len(chosen) == 1 and chosen[0]["route"] == "/build/place" and chosen[0]["expect"]["kind"] == "building"
-        ready = _preflight(order, bridge, baseline, skip, hold, single_facility=single_facility)
+            single_facility = (max_ops == 1 and len(chosen) == 1
+                               and chosen[0]["route"] in ("/build/place", "/build/place/shoreline")
+                               and chosen[0]["expect"]["kind"] == "building")
+            if chosen and all(step["route"] == "/build/zone" and step["expect"]["kind"] == "zone"
+                              and bridge_guard._job_zone(step["expect"]["zone"]) for step in chosen):
+                zone_steps = frozenset(step["op_id"] for step in chosen)
+            if single_facility or zone_steps:
+                chosen_ids = frozenset(step["op_id"] for step in chosen)
+                wanted = lambda step: step["op_id"] in chosen_ids
+        ready = _preflight(order, bridge, baseline, skip, hold, single_facility=single_facility or bool(zone_steps), zone_steps=zone_steps)
         _check_skip(order, ready.plan, skip, skip_reason)
         job = _Run(path, order, bridge, ready, max_ops=max_ops, max_seconds=max_seconds,
                    without_preview=without_preview if _text(without_preview) else None, receipt=tia_receipt,
                    gap_approval=gap_fill_approval, no_batch=no_batch, skip=skip, skip_reason=skip_reason, hold=hold,
                    zone_anyway=zone_anyway if _text(zone_anyway) else None, bottlenecks_max=bottlenecks_max,
                    keep_going=keep_going, wanted=wanted,
-                   sim_params=sim_params, settle=settle, single_facility=single_facility)
+                   sim_params=sim_params, settle=settle, single_facility=single_facility or bool(zone_steps))
         job.go()
         stop = {"code": "PHASE_DONE",
                 "reason": "除点名跳过的步骤外，本期步骤全部完成" if job.skipped else "本期步骤全部完成"}
