@@ -73,6 +73,70 @@ class ZoneSnapshotCellTests(ZoneCase):
         self.assertFalse((job.home / "state.json").exists())
         self.assertFalse((job.shared / "cells.json").exists())
 
+    def test_snapshot_readback_excludes_partially_occupied_frame_from_completed_and_sendable(self):
+        snapshot = self.prepare([[10, 10, 0, 0], [18, 10, 1, 1]], count=1)
+        job = self.job(self.zones)
+        order_path = job.order_path(1)
+        before = order_path.read_bytes()
+        out = self.check_snapshot(snapshot)
+        readback = out["zone_readback"]
+        self.assertEqual(readback["counts"], {"BUILT": 0, "MISSING": 0, "PARTIAL": 1, "UNKNOWN": 0})
+        frame, = readback["frames"]
+        self.assertEqual((frame["status"], frame["reason"], frame["needs_reconciliation"]),
+                         ("PARTIAL", "TARGET_AND_OTHER_OCCUPIED", True))
+        self.assertEqual((frame["cells"]["target"], frame["cells"]["other_occupied"]), (1, 1))
+        self.assertEqual(out["batches"][0]["can_send"], 0)
+        self.assertIn("ZONE_OCCUPIED_PARTIAL", [note["code"] for note in out["problems"]])
+        self.assertNotIn("ALREADY_ZONED", [note["code"] for note in out["problems"]])
+        self.assertEqual(order_path.read_bytes(), before)
+
+    def test_post_apply_readback_reports_non_target_occupied_without_retrying_or_rewriting_history(self):
+        self.build_city(frames=2)
+        zones = self.zone_list(["A000", "A001"])
+        self.city.zone_names = ["Commercial Low", "Residential Low"]
+        self.city.cells = [[10, 10, -1, 0], [18, 10, 1, 1]]
+
+        def preserve_occupied_cell():
+            # The fake bridge would apply to all cells. Native zoning keeps an occupied cell.
+            self.city.cells[1][2] = 1
+
+        self.city.after_zone = preserve_occupied_cell
+        first = self.release(zones)
+        self.assertEqual((first["code"], first["sends"], first["retries"]), ("LIST_PARTIAL", 1, 0), first)
+        row, = first["zone_readback"]["frames"]
+        self.assertEqual((row["op"], row["zone_readback"]["status"]), ("A000", "PARTIAL"))
+        self.assertIn("已记账 1/2 框，其中 1 框未通过整框格面验收", first["reason"])
+        self.assertIn("NOTHING_GENERATED 1 框", first["reason"])
+        self.assertEqual(self.frame_rows()["A000"]["zone_readback"]["cells"]["other_occupied"], 1)
+        self.assertIn("未通过整框格面验收（A000）", (self.dir / "city-log.md").read_text(encoding="utf-8"))
+        step = next(step for step in self.order()["steps"] if step["op_id"] == "A000")
+        self.assertEqual((step["state"], step["attempts"]), ("ok", 1))
+        self.assertEqual(self.city.cells[1], [18, 10, 1, 1])
+        again = self.release(zones)
+        self.assertEqual((again["sends"], again["retries"], again["zone_readback"]["status"]), (0, 0, "PARTIAL"))
+        self.assertEqual(next(s for s in self.order()["steps"] if s["op_id"] == "A000"), step)
+
+    def test_occupied_other_zone_at_rounded_boundary_is_unverified_and_never_resent(self):
+        zone = {"id": "A000", "phase": 1, "zone": "Commercial Low", "density": "low", "rect": [0, 0, 24, 16]}
+        cells = [[10, 10, 0, 0], [4, 10, 1, 1]]
+        snapshot = self.prepare(cells, count=1, zones=[zone])
+        out = self.check_snapshot(snapshot)
+        row, = out["zone_readback"]["frames"]
+        self.assertEqual((row["status"], row["reason"], row["cells"]["boundary_other_occupied"]),
+                         ("UNKNOWN", "ROUNDED_RECT_BOUNDARY", 1))
+        self.assertEqual((out["zone_readback"]["counts"]["BUILT"], out["batches"][0]["can_send"]), (0, 0))
+        self.assertEqual([note["ops"] for note in out["problems"] if note["code"] == "ZONE_CELLS_UNVERIFIED"], [["A000"]])
+
+        # Use the normal mocked game path independently from the offline snapshot artifact.
+        self.build_city(frames=1, zones=[zone])
+        self.city.zone_names = ["Commercial Low", "Residential Low"]
+        self.city.cells = copy.deepcopy(cells)
+        run = self.release(self.zones)
+        self.assertEqual((run["code"], run["sends"], run["retries"]), ("LIST_DONE", 0, 0), run)
+        self.assertEqual(run["zone_readback"]["status"], "UNKNOWN")
+        self.assertIn("未通过整框格面验收", run["reason"])
+        self.assertEqual(self.city.cells, cells)
+
     def test_invalid_embedded_cells_do_not_fall_back_to_cache(self):
         good = self.prepare([[10, 10, 0, 0], [50, 10, -1, 0]], count=2)
         for name, change in (

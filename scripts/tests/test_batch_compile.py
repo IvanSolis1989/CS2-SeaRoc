@@ -363,8 +363,10 @@ class ListTests(BatchCase):
 
         batch = pe.compile_orders(self.plan_path, None, [1], shot)
         [row] = pe.rows(batch)
-        [hit] = [p for p in row["problems"] if p["code"] == "ROAD_TYPE_CHANGED"]
-        self.assertEqual((row["ready"], hit["ids"]), ("不能开工", ["L2#1"]))
+        [hit] = [p for p in row["problems"] if p["code"] == "ROAD_OVERLAP_UNVERIFIED"]
+        self.assertEqual(batch.done, [1])
+        self.assertNotEqual(row["ready"], "不能开工")
+        self.assertEqual((hit["ids"], hit["level"]), (["L2#1"], "warning"))
         self.assertIn("过半线位", hit["what"])
 
     def test_declared_road_type_is_accepted_by_both_compiler_and_list(self):

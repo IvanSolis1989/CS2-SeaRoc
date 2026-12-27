@@ -139,6 +139,17 @@ _ACCESS_REPLY = _allow(
     nativeCause=_allow("phase", "field", "reason", "flags", "flagsMask", "role",
                        entity=_ENTITY, original=_ENTITY, owner=_ENTITY, prefab=_ENTITY, detail=_allow("issue", target=_ENTITY)),
     nativeMaterialReport=_BUILDING_MATERIAL_REPORT,
+    constructionScope=_allow("schemaVersion", "status", "phase", "sceneSha256", "ownedCleanupVerified", "formalStatus",
+                             actualImpact=_allow("complete", "temporaryMarkerCount", "nativeValidationPassed",
+                                                 originals=[_allow("role", "effect", "reportedModified", entity=_ENTITY)],
+                                                 growableDemolitionCandidates=[_ENTITY],
+                                                 existingMarkers=[_allow("mask", "effect", entity=_ENTITY,
+                                                                         cover=_allow("status", "category", "unknownComponent",
+                                                                                      entity=_ENTITY, prefab=_ENTITY,
+                                                                                      bounds=_allow("minX", "minZ", "maxX", "maxZ")))]),
+                             lotRect=[None], coverRect=[None],
+                             frontage=_allow(edge=_ENTITY, start=_ENTITY, end=_ENTITY),
+                             formalBlockers=[_allow("role", "reason", "field", entity=_ENTITY)]),
     buildingPreviewScope=_allow("schemaVersion", "status", "safeCleanup", "formalCreationEligible", "formalRefusal", "total",
                                "originalCount", "truncated", root=_ENTITY, samples=[_BUILDING_MATERIAL_SAMPLE],
                                regeneration=_allow("schemaVersion", "status", "sceneSha256", "reportedModified", "complete",
@@ -629,7 +640,18 @@ class _Look:
             from order_scope import _material_report_excerpt
 
             projected_reply = {**projected_reply, "nativeMaterialReport": _material_report_excerpt(material_report, 48 * 1024)}
+        packed_report = (projected_reply.get("nativeMaterialReport") if isinstance(material_report, dict)
+                         and isinstance(material_report.get("referenceColumns"), list) else None)
+        if packed_report is not None:
+            projected_reply = {key: value for key, value in projected_reply.items() if key != "nativeMaterialReport"}
         captured, reply_incomplete = _access_projection(projected_reply, _ACCESS_REPLY)
+        if isinstance(captured, dict) and packed_report is not None:
+            with_report = {**captured, "nativeMaterialReport": packed_report}
+            if len(json.dumps(with_report).encode("ascii")) <= ACCESS_MAX_BYTES:
+                captured = with_report
+            else:
+                captured["nativeMaterialReportOmitted"] = True
+                reply_incomplete = True
         reply_incomplete |= report_excerpt
         if (not self.access_handshake_read and isinstance(captured, dict)
                 and ("definitionScope" in captured or "definitionRecovery" in captured)):
@@ -673,7 +695,8 @@ class _Look:
         caps = ping.get("capabilities")
         if scoped_version or isinstance(caps, list) and any(cap in caps for cap in
                 (definition_evidence.UI_HANDOFF_CAPABILITY, definition_evidence.NATIVE_WINDOW_CAPABILITY,
-                 definition_evidence.BUILDING_PREVIEW_CAPABILITY, definition_evidence.BUILDING_REGENERATION_CAPABILITY)):
+                 definition_evidence.BUILDING_PREVIEW_CAPABILITY, definition_evidence.BUILDING_REGENERATION_CAPABILITY,
+                 definition_evidence.CONSTRUCTION_SCOPE_CAPABILITY)):
             if not definition_evidence.supports_ui_handoff(ping):
                 raise pe.Halt("PREVIEW_BRIDGE_UNVERIFIED", "桥版本与原生工具交还能力声明不一致")
             route = path.replace("/build/preview", "" if path.startswith("/build/preview/transit/") else "/build", 1)
@@ -689,6 +712,17 @@ class _Look:
                 status, reply = 0, {"error": f"没等到桥的回执：{exc}"}
             if batch is not None:
                 self.keep_access(path, params, body, batch, status, reply, attempt)
+            clean_refusal = False
+            if scoped_version and status == 409 and isinstance(reply, dict) and reply.get("applied") is False:
+                unchanged = reply.get("unchanged")
+                report = reply.get("constructionScope")
+                cleanup_verified = reply.get("cleanupVerified") is True or (
+                    definition_evidence.supports_construction_scope(ping) and isinstance(report, dict)
+                    and report.get("status") == "CLEARED" and report.get("phase") == "preview" and report.get("ownedCleanupVerified") is True)
+                clean_refusal = (cleanup_verified and isinstance(unchanged, dict) and unchanged.get("status") == "PASS"
+                                 and unchanged.get("changed") == [])
+                if clean_refusal:
+                    break  # The same request has been refused. Only independently inspect its cleanup.
             busy = status == 409 and BUSY.search(str(reply.get("error") if isinstance(reply, dict) else reply))
             if not (status == 0 or busy):
                 break
@@ -718,8 +752,18 @@ class _Look:
             if (not definition_evidence.same_baseline(baseline, after)
                     or not definition_evidence.newer_sample(before_tools, after_tools)
                     or has_scope and status == 200 and definition_evidence.preview_scope(info, before=baseline) is None
-                    or baseline.get("isolationVariant") is not None and status != 200):
+                    or baseline.get("isolationVariant") is not None and status != 200 and not clean_refusal):
                 raise pe.Halt("PREVIEW_CLEANUP_UNKNOWN", {"path": path, "status": status, "reply": reply})
+            if status == 200 and definition_evidence.supports_construction_scope(ping):
+                import order_scope
+
+                operation = order_scope._SCOPED_BUILDING_OPERATIONS.get(route)
+                if operation:
+                    try:
+                        order_scope._construction_scope(info, operation=operation)
+                    except order_scope.ScopeRejected as exc:
+                        self.cleanup_pending = False  # The independent baseline and native cleanup already passed above.
+                        raise pe.Halt("PREVIEW_SCOPE_UNVERIFIED", {"path": path, "reason": exc.reason}) from exc
         self.cleanup_pending = False
         return status, reply
 
@@ -762,6 +806,12 @@ class _Look:
                 self.put(step, UNKNOWN if halt.code in NOT_YET else FAIL, _say(halt))
                 return
             status, body = self.dry_call(path, params, batch=[step])
+            scope = body.get("constructionScope") if isinstance(body, dict) else None
+            if isinstance(scope, dict) and definition_evidence.supports_construction_scope(self.preview_handshake):
+                if scope.get("formalStatus") == "BLOCKED":
+                    blockers = [row.get("reason") for row in scope["formalBlockers"]]
+                    self.put(step, FAIL, "；".join(dict.fromkeys(blockers)) or "原生施工范围未获正式放行")
+                    return
             if step["expect"]["kind"] == "removal":
                 return self.tear(step, status, body)
             self.assess([step], status, body, {})

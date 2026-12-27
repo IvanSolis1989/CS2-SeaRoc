@@ -506,6 +506,9 @@ class ZonePilotTests(ZoneCase):
         self.assertIsNone(zp.read_attempt(job.pilot_path()))
 
     def test_one_send_readback_and_ordinary_executor_fence(self):
+        approval = json.loads(self.approval.read_bytes())
+        approval["zoning_release"].pop("stopped_per_1000")
+        self.write(self.approval, approval)
         self.previous["vehicles"]["stoppedVehicles"] = 5000
         self.write(self.prior_path, self.previous)
         job = self.pilot_job()
@@ -614,6 +617,15 @@ class ZonePilotTests(ZoneCase):
                 self.assertTrue(job.gate_open, checked["problems"])
                 self.assertTrue(checked["ok"], checked["problems"])
                 self.assertEqual(checked["batches"][0]["can_send"], 1)
+        self.assertEqual(self.city.posts, [])
+
+    def test_pilot_check_uses_the_grant_with_a_different_historical_stopped_threshold(self):
+        approval = json.loads(self.approval.read_bytes())
+        approval["zoning_release"]["stopped_per_1000"] = 5
+        self.write(self.approval, approval)
+        checked = self.pilot_job().check(self.raw)
+        self.assertTrue(checked["ok"], checked["problems"])
+        self.assertEqual(checked["batches"][0]["can_send"], 1)
         self.assertEqual(self.city.posts, [])
 
     def test_passing_traffic_does_not_clear_unread_water_geometry(self):

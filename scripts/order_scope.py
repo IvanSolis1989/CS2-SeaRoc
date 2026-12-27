@@ -25,7 +25,7 @@ import sim_hold
 import source_contract as sc
 import work_order_lock
 import zoning_pilot as zp
-from _common import identity_of, load_json
+from _common import identity_of, load_json, polyline_intersects_polygon, raw_identity_values
 
 
 TRAFFIC = "traffic_v_c_queue_lanes_speed"
@@ -593,14 +593,15 @@ _DIAGNOSTIC_MAX_BYTES = 256 * 1024
 _DIAGNOSTIC_FIELDS = (
     "preview", "applied", "ok", "verdict", "operation", "error", "coverage", "input", "unchanged", "errorCount", "warningCount",
     "errors", "warnings", "result", "willDemolish", "demolition", "willHide", "ignoreErrorsEnabled", "zoning", "cost",
-    "reason", "windowProof", "nativeCause", "nativeMaterialReport", "regeneration", "buildingPreviewScope", "definitionObservation", "definitionScope",
+    "reason", "windowProof", "nativeCause", "nativeMaterialReport", "constructionScope", "regeneration", "buildingPreviewScope",
+    "definitionObservation", "definitionScope",
     "definitionCleanupRecovery", "nativeUiClearHandoff", "nativeDefinitionFences", "nativeApplyMarkerCount", "residue",
 )
 
 
 def _material_report_excerpt(value: dict, limit: int) -> dict:
     """Prefer every native reason group and count to a long list of examples."""
-    keys = ("schemaVersion", "status", "total", "nativeApplyMarkerCount", "source", "nativeReferenceCount", "nativeReferenceError",
+    keys = ("schemaVersion", "status", "total", "nativeApplyMarkerCount", "source", "nativeReferenceCount", "nativeReferenceError", "referenceColumns",
             "entrance", "authoredAreaCount", "attributedAreaCount", "displayBeforeCount", "displayBeforeComplete", "unknownCount")
     summary = {key: value[key] for key in keys if key in value and len(_freeze(value[key]).encode("utf-8")) <= 1024}
     used = len(_freeze(summary).encode("utf-8")) + 1024  # Reserve room for list labels and omission counts.
@@ -612,7 +613,7 @@ def _material_report_excerpt(value: dict, limit: int) -> dict:
         retained = []
         summary[key] = retained
         for row in rows:
-            if not isinstance(row, dict):
+            if not isinstance(row, dict) and not (key == "unknownReferences" and isinstance(row, list)):
                 continue
             item = row if key != "groupsUnknown" else {name: row[name] for name in ("Key", "count", "first") if name in row}
             size = len(_freeze(item).encode("utf-8")) + 1
@@ -735,7 +736,9 @@ def native_building_failure(response, tools, scene, *, cleanup_verified: bool = 
                                      if type(residue.get(key)) is int} if isinstance(residue, dict) else None}}
 
 
-def placement_has_existing_effects(body) -> bool:
+def placement_has_existing_effects(body, *, construction: dict | None = None) -> bool:
+    if construction is not None:
+        return bool(_construction_impact(construction)[2])
     if not isinstance(body, dict):
         return False
     result = body.get("result") or {}
@@ -782,6 +785,106 @@ _SCOPED_BUILDING_OPERATIONS = {"/build/place": "place_building", "/build/place/r
                                "/build/place/shoreline": "place_shoreline"}
 _BUILDING_MATERIAL_ROLES = {"building", "edge", "node", "lane", "aggregate", "area", "zoneBlock", "object"}
 _REGENERATION_ROLES = {"edge", "node", "lane"}
+_GREEN_DISTRICT_ROLES = {"green", "greenspace", "park", "reserve", "protected", "ecology", "绿地", "公园", "保护区", "保留绿地", "生态"}
+
+
+def construction_cover_context(plan: dict, order: dict, step: dict, get_layout) -> dict | None:
+    facilities = [item for item in plan.get("facilities", ()) if item.get("id") == step["source"]
+                  and item.get("phase") == order["phase"] and item.get("prefab") == step["expect"].get("prefab")]
+    if len(facilities) != 1 or facilities[0].get("place") not in ("free", "roadside"):
+        return None  # A shoreline placeholder has no independently approved heading.
+    site = get_layout()[3].get(step["source"])
+    if site is None or not all(sc._finite_num(side) and side > 0 for side in site.size):
+        return None
+    angle = math.radians(site.rotation)
+    outline = city_plan._corners((site.at, (math.cos(angle), -math.sin(angle)), site.size[0] / 2, site.size[1] / 2))
+    return {"site": site, "outline": outline, "rect": city_plan._bbox(outline), "plan": plan, "order": order}
+
+
+def _cover_protected_boundaries(context: dict) -> list[tuple[str, list[tuple[float, float]]]]:
+    plan, order = context["plan"], context["order"]
+    records = [(row["id"], row.get("z_layer") or "0m", row["polygon"]) for row in plan.get("reserves", ())]
+    code = "ORDER_SCOPE_COVER"
+    plan_path = order.get("plan")
+    _require(isinstance(plan_path, str) and bool(plan_path), code, "缺审批方案位置，无法定位空间保护登记")
+    path = Path(plan_path).parent.parent / "spatial-registry.json"
+    try:
+        registry = load_json(str(path))
+    except (OSError, ValueError) as exc:
+        raise ScopeRejected(code, {"reason": "空间保护登记缺失或不可读", "file": str(path), "error": str(exc)}) from exc
+    _require(isinstance(registry, dict) and ("identity" not in registry or isinstance(registry["identity"], dict))
+             and all(isinstance(registry.get(key), list) for key in ("districts", "reserved_corridors")),
+             code, {"reason": "空间登记缺显式保护清单或身份结构", "file": str(path)})
+    for field, kind in (("save_id", str), ("synthetic", bool)):
+        identities = raw_identity_values(registry, field)
+        expected = order.get(field)
+        _require(type(expected) is kind and identities and all(type(value) is kind and value == expected for _, value in identities),
+                 code, {"reason": "空间登记与本工单存档身份不符或登记身份冲突", "file": str(path), "field": field})
+    # Older same-save geometries still exclude coverage. Only the current signed plan authorizes the lot.
+    for key, label in (("reserved_corridors", "name"), ("districts", "id")):
+        for row in registry[key]:
+            valid = isinstance(row, dict) and isinstance(row.get(label), str) and bool(row[label].strip())
+            layer = row.get("z_layer") if isinstance(row, dict) else None
+            _require(valid and isinstance(layer, str) and layer in sc.Z_LAYER_OFFSETS_M,
+                     code, {"reason": "空间登记对象缺名称、有效层位或几何结构", "file": str(path), "section": key})
+            rect = row.get("rect")
+            _require(isinstance(rect, list) and len(rect) == 4 and all(sc._finite_num(point) for point in rect),
+                     code, {"reason": "空间登记对象缺有效矩形", "file": str(path), "protected": row[label]})
+            x0, z0, x1, z1 = rect
+            bounds = _construction_rect((min(x0, x1), min(z0, z1), max(x0, x1), max(z0, z1)))
+            name = row[label]
+            if key == "districts":
+                raw_role = row.get("role")
+                role = raw_role.strip().casefold() if isinstance(raw_role, str) else ""
+                if role in city_plan.GROWABLE_KINDS:
+                    continue  # The registry labels a known ordinary land use; plan and corridor protections still apply.
+                if role not in _GREEN_DISTRICT_ROLES:
+                    name = f"{name}（保护属性未证）"
+            records.append((name, layer, _rect_corners(bounds)))
+    return [(name, [city_plan._xz(point) for point in polygon]) for name, layer, polygon in records
+            if abs(sc.Z_LAYER_OFFSETS_M[layer]) < city_plan.LEVEL_GAP_M]
+
+
+def _construction_rect(value) -> tuple:
+    _require(isinstance(value, (list, tuple)) and len(value) == 4 and all(sc._finite_num(point) for point in value)
+             and value[0] < value[2] and value[1] < value[3], "ORDER_SCOPE_COVER", "缺有界且有效的原生占地矩形")
+    return tuple(value)
+
+
+def _construction_rect_param(rect: tuple) -> str:
+    return ",".join(str(point) for point in rect)
+
+
+def _rect_corners(rect: tuple) -> list[tuple[float, float]]:
+    x0, z0, x1, z1 = rect
+    return [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
+
+
+def _contains_rect(outer: tuple, inner: tuple) -> bool:
+    return outer[0] <= inner[0] < inner[2] <= outer[2] and outer[1] <= inner[1] < inner[3] <= outer[3]
+
+
+def _cover_rectangle(context: dict, value, *, footprints: list[list[tuple[float, float]]] | None = None) -> tuple:
+    lot = _construction_rect(value)
+    _require(_contains_rect(context["rect"], lot),
+             "ORDER_SCOPE_COVER", {"reason": "原生预演Lot超出批准占地，须用交集重新取得预演摘要", "approved": context["rect"], "native": lot})
+    corners = _rect_corners(lot)
+    if site := context.get("site"):
+        yaw = math.radians(site.rotation)
+        sine, cosine = math.sin(yaw), math.cos(yaw)
+        # Numerical tolerance only for the approved double-precision transform, not a site margin.
+        epsilon = 8 * math.ulp(max(1.0, *map(abs, site.at), *site.size))
+        for x, z in corners:
+            dx, dz = x - site.at[0], z - site.at[1]
+            _require(abs(dx * cosine - dz * sine) <= site.size[0] / 2 + epsilon
+                     and abs(dx * sine + dz * cosine) <= site.size[1] / 2 + epsilon,
+                     "ORDER_SCOPE_COVER", "原生矩形角点超出原批准的有向Lot边界")
+    for name, boundary in _cover_protected_boundaries(context):
+        for polygon in footprints if footprints is not None else (corners,):
+            _require(not (polyline_intersects_polygon([*polygon, polygon[0]], boundary)
+                          or polyline_intersects_polygon([*boundary, boundary[0]], polygon)),
+                     "ORDER_SCOPE_COVER", {"reason": "实际覆盖对象与有据的保留绿地或保护走廊相交", "protected": name})
+    return lot
 
 
 def _regeneration_originals(rows) -> dict:
@@ -861,10 +964,120 @@ def _building_preview_material(body: dict, operation: str, *, allow_regeneration
     return material
 
 
+def _construction_impact(scope: dict) -> tuple[dict, dict, set]:
+    impact = scope.get("actualImpact")
+    code = "ORDER_SCOPE_NATIVE_IMPACT"
+    _require(isinstance(impact, dict) and impact.get("complete") is True and isinstance(impact.get("originals"), list)
+             and isinstance(impact.get("existingMarkers"), list) and isinstance(impact.get("growableDemolitionCandidates"), list)
+             and type(impact.get("nativeValidationPassed")) is bool
+             and type(impact.get("temporaryMarkerCount")) is int and impact["temporaryMarkerCount"] >= 0,
+             code, "缺原生有效范围内的完整既有对象和标记")
+    originals, markers = {}, {}
+    for row in impact["originals"]:
+        ref = sc.voltage_edge_key(row.get("entity")) if isinstance(row, dict) else None
+        _require(ref is not None and ref not in originals and all(isinstance(row.get(key), str) and row[key]
+                 for key in ("role", "effect")) and type(row.get("reportedModified")) is bool,
+                 code, "既有实体影响缺版本、分类、效果或存在重复")
+        originals[ref] = (row["role"], row["effect"], row["reportedModified"])
+    for row in impact["existingMarkers"]:
+        ref = sc.voltage_edge_key(row.get("entity")) if isinstance(row, dict) else None
+        _require(ref is not None and ref not in markers and type(row.get("mask")) is int and row["mask"] > 0,
+                 code, "既有实体标记缺原生身份、实际遮盖记录或存在重复")
+        markers[ref] = row["mask"]
+    candidates = [sc.voltage_edge_key(row) for row in impact["growableDemolitionCandidates"]]
+    _require(None not in candidates and len(set(candidates)) == len(candidates), code, "自长拆除候选缺唯一的原生实体版本")
+    return originals, markers, set(candidates)
+
+
+def _construction_covers(scope: dict) -> dict:
+    covers = {}
+    code = "ORDER_SCOPE_COVER"
+    for mark in scope["actualImpact"]["existingMarkers"]:
+        if mark.get("effect") != "AUTHORIZED_ORDINARY_COVER":
+            continue
+        ref, cover, target = sc.voltage_edge_key(mark.get("entity")), mark.get("cover"), mark.get("target")
+        _require(ref is not None and ref not in covers and mark.get("mask") == 4 and isinstance(cover, dict)
+                 and cover.get("status") == "VERIFIED_NATIVE_COVER_TARGET" and cover.get("unknownComponent") is None
+                 and cover.get("category") in ("ORDINARY_TREE", "ORDINARY_PLANT") and sc.voltage_edge_key(cover.get("entity")) == ref
+                 and isinstance(target, dict) and sc.voltage_edge_key(target.get("entity")) == ref and target.get("state") == "EXISTING"
+                 and target.get("building") is False and target.get("ownerComponent") is False and "owner" in target and target["owner"] is None,
+                 code, "覆盖对象缺当前原生版本、普通植被分类或无附属关系的证据")
+        prefab, flags, protection = (target.get(key) for key in ("prefab", "nativeFlags", "protection"))
+        _require(all(isinstance(block, dict) for block in (prefab, flags, protection))
+                 and prefab.get("status") == "OBSERVED" and isinstance(prefab.get("name"), str) and prefab["name"]
+                 and sc.voltage_edge_key(prefab.get("entity")) is not None
+                 and sc.voltage_edge_key(prefab.get("entity")) == sc.voltage_edge_key(cover.get("prefab"))
+                 and not city_plan.is_protected(prefab["name"]) and flags.get("override") is True
+                 and all(flags.get(key) is False for key in ("temporary", "deleted", "warning", "error", "overridden"))
+                 and protection.get("historicalBuilding") is not True
+                 and all(protection.get(key) is False for key in ("signaturePrefab", "placeableZonedBuildingPrefab",
+                         "placeableZonedInstance", "uniquePrefab", "uniqueInstance", "nativeComponent")),
+                 code, "覆盖对象可能是受保护、历史、附属或具功能的资产")
+        bounds = cover.get("bounds")
+        _require(isinstance(bounds, dict), code, "缺覆盖对象的原生绝对边界")
+        rect = _construction_rect([bounds.get(key) for key in ("minX", "minZ", "maxX", "maxZ")])
+        covers[ref] = (sc.voltage_edge_key(cover["prefab"]), cover["category"], rect)
+    return covers
+
+
+def _approved_construction_cover(scope: dict, context: dict | None) -> tuple:
+    covers = _construction_covers(scope)
+    _require(context is not None and covers, "ORDER_SCOPE_COVER", "覆盖须逐件有证，且建筑须有原批准有向Lot")
+    approved = _construction_rect(scope.get("coverRect"))
+    lot = _construction_rect(scope.get("lotRect"))
+    _require(_contains_rect(lot, approved) and all(_contains_rect(approved, rect) for _, _, rect in covers.values()),
+             "ORDER_SCOPE_COVER", "覆盖范围或实际目标超出原生Lot或本次有界预演")
+    return _cover_rectangle(context, approved, footprints=[_rect_corners(rect) for _, _, rect in covers.values()])
+
+
+def _construction_scope(body: dict, *, operation: str | None = None, applied: bool = False) -> dict:
+    value = body.get("constructionScope")
+    phase, status = ("apply", "APPLIED_VERIFIED") if applied else ("preview", "CLEARED")
+    code = "ORDER_SCOPE_NATIVE_IMPACT"
+    _require(isinstance(value, dict) and type(value.get("schemaVersion")) is int and value["schemaVersion"] == 1
+             and value.get("status") == status and value.get("phase") == phase and value.get("ownedCleanupVerified") is True,
+             code, "缺本次原生施工范围和事务清场证明")
+    digest = value.get("sceneSha256")
+    _require(isinstance(digest, str) and len(digest) == 64 and all(char in "0123456789abcdef" for char in digest),
+             code, "原生施工范围摘要不可用")
+    originals, markers, candidates = _construction_impact(value)
+    blockers = value.get("formalBlockers")
+    _require(value.get("formalStatus") in ("ELIGIBLE", "BLOCKED") and isinstance(blockers, list)
+             and all(isinstance(row, dict) and all(isinstance(row.get(key), str) and row[key] for key in ("reason", "field"))
+                     and (row.get("role") is None or isinstance(row.get("role"), str))
+                     and (row.get("entity") is None or sc.voltage_edge_key(row["entity"]) is not None) for row in blockers),
+             code, "原生正式准入状态及拒绝原因不完整")
+    if value["formalStatus"] == "ELIGIBLE":
+        covers = _construction_covers(value)
+        _require(not blockers and value["actualImpact"]["nativeValidationPassed"] is True
+                 and all(effect == "UNCHANGED" for _, effect, _ in originals.values())
+                 and not candidates.intersection(covers) and markers.keys() == candidates.union(covers)
+                 and all(markers[ref] in (2, 6) for ref in candidates),
+                 code, "具有原生阻断或未通过游戏校验的预演不能标记为可施工")
+    if applied:
+        _require(body.get("applied") is True and value["formalStatus"] == "ELIGIBLE" and sc.voltage_edge_key(value.get("root")) is not None,
+                 code, "原生正式回执缺实际新建设施和应用结果")
+    else:
+        coverage = body.get("coverage")
+        _require(body.get("operation") == operation and body.get("preview") is True and body.get("applied") is False
+                 and isinstance(coverage, dict) and coverage.get("gameValidated") is True,
+                 code, "正式授权只认当前操作经过游戏校验的真预演")
+    _require("frontage" in value, code, "原生施工回执未报告接路适用性")
+    if value["frontage"] is not None:
+        _regeneration_frontage(value["frontage"])
+    return value
+
+
 def confirm_definition_preview(body, stage: dict) -> dict:
     confirmed = definition_evidence.preview_scope(body, before=stage["baseline"])
     _require(confirmed is not None, "ORDER_SCOPE_DEFINITIONS", "预演没有原生证据证明本单定义全清且原基线完整保留")
     operation = _SCOPED_BUILDING_OPERATIONS.get(stage.get("route"))
+    if operation and definition_evidence.supports_construction_scope(stage.get("handshake")):
+        construction = _construction_scope(body, operation=operation)
+        if construction["formalStatus"] == "ELIGIBLE" and _construction_covers(construction):
+            context = stage.get("construction_cover_context")
+            stage["construction_cover_rect"] = _approved_construction_cover(construction, context() if callable(context) else None)
+        stage["construction_scope"] = construction
     if operation and definition_evidence.supports_building_preview(stage.get("handshake")):
         material = _building_preview_material(body, operation,
                                               allow_regeneration=definition_evidence.supports_building_regeneration(stage.get("handshake")))
@@ -884,16 +1097,28 @@ def definition_apply_param(stage: dict, read) -> dict[str, str]:
                  "ORDER_SCOPE_APPLY_EVIDENCE", {"reason": "原生已证可撤销预演，正式放置影响尚未获证", "native_material": _bounded_diagnostic(material)})
     regeneration = stage.get("building_regeneration")
     handshake = stage.get("handshake")
-    if regeneration is not None:
+    construction = stage.get("construction_scope")
+    if stage.get("route") in _SCOPED_BUILDING_OPERATIONS and definition_evidence.supports_construction_scope(handshake):
+        _require(isinstance(construction, dict) and construction.get("formalStatus") == "ELIGIBLE", "ORDER_SCOPE_APPLY_EVIDENCE",
+                 {"reason": "原生施工范围未获正式放行", "construction_scope": _bounded_diagnostic(construction)})
+    cover_rect = None
+    if construction is not None and _construction_covers(construction):
+        context = stage.get("construction_cover_context")
+        cover_rect = _approved_construction_cover(construction, context() if callable(context) else None)
+        _require(cover_rect == stage.get("construction_cover_rect"), "ORDER_SCOPE_COVER", "正式覆盖未对回本次预演的同一原批范围")
+    if regeneration is not None or construction is not None:
         live = read("/ping")
-        _require(definition_evidence.supports_building_regeneration(live) and live.get("version") == (handshake or {}).get("version"),
-                 "ORDER_SCOPE_DEFINITIONS", "正式发送时桥版本或原生再生成能力与预演不同")
+        supports = definition_evidence.supports_construction_scope if construction is not None else definition_evidence.supports_building_regeneration
+        _require(supports(live) and live.get("version") == (handshake or {}).get("version"),
+                 "ORDER_SCOPE_DEFINITIONS", "正式发送时桥版本或原生施工能力与预演不同")
         handshake = live
     current = placement_definition_baseline(read, stage["scene"], handshake=handshake)
     _require(before is not None and definition_evidence.same_baseline(before, current, edit_delta=0),
              "ORDER_SCOPE_DEFINITIONS", "正式发送前的原生定义基线已变或没有取得本单预演证明")
     return {"approvedDefinitionBaseline": before["sha256"],
-            **({"approvedBuildingRegeneration": regeneration["sceneSha256"]} if regeneration is not None else {})}
+            **({"approvedBuildingRegeneration": regeneration["sceneSha256"]} if regeneration is not None else {}),
+            **({"approvedConstructionScope": construction["sceneSha256"]} if construction is not None else {}),
+            **({"approvedConstructionRect": _construction_rect_param(cover_rect)} if cover_rect is not None else {})}
 
 
 def _regeneration_readback(body: dict, expected: dict) -> dict:
@@ -928,6 +1153,38 @@ def _owned_internal_roads(readback: dict) -> dict:
     return result
 
 
+def _construction_readback(body: dict, expected: dict) -> dict:
+    scope = _construction_scope(body, applied=True)
+    _require(scope["sceneSha256"] == expected["sceneSha256"] and _construction_impact(scope) == _construction_impact(expected)
+             and scope["frontage"] == expected["frontage"], "ORDER_SCOPE_APPLY_EVIDENCE",
+             "正式应用的原生范围、既有实体影响或接路与本次预演不相符")
+    covers = _construction_covers(expected)
+    applied = scope.get("coverReadback")
+    rows = applied.get("items") if isinstance(applied, dict) and applied.get("complete") is True else None
+    refs = [sc.voltage_edge_key(row.get("entity")) if isinstance(row, dict) and row.get("state") == "OVERRIDDEN_PRESENT" else None
+            for row in rows] if isinstance(rows, list) else None
+    _require(refs is not None and None not in refs and len(refs) == len(covers) and set(refs) == covers.keys()
+             and _construction_covers(scope) == covers
+             and (not covers or scope.get("coverRect") == expected.get("coverRect") and scope.get("lotRect") == expected.get("lotRect")),
+             "ORDER_SCOPE_COVER", "正式应用后缺同版本的覆盖清单、原批范围或仍在场证明，禁止重发")
+    return scope
+
+
+def _construction_frontage_readback(body: dict, construction: dict) -> dict | None:
+    frontage = construction["frontage"]
+    readback = body.get("buildingRegenerationReadback")
+    if frontage is None:
+        _require(readback is None, "ORDER_SCOPE_ACCESS", "实际接路回执与本次原生范围不符")
+        return None
+    _require(isinstance(readback, dict) and type(readback.get("schemaVersion")) is int and readback["schemaVersion"] == 1
+             and readback.get("status") == "PRESERVED" and readback.get("sceneSha256") == construction["sceneSha256"]
+             and sc.voltage_edge_key(readback.get("root")) == sc.voltage_edge_key(construction["root"])
+             and _regeneration_frontage(readback.get("frontage")) == _regeneration_frontage(frontage),
+             "ORDER_SCOPE_ACCESS", "正式施工后的原生接路实物没有对回本次建筑和批准范围")
+    _owned_internal_roads(readback)
+    return readback
+
+
 def retest_definition_apply(stage: dict, body, read, *, incident=None, access_proof: dict | None = None) -> dict:
     """Confirm the native Apply receipt and independently re-read the carried baseline."""
     before = stage["preview_verified"]
@@ -935,10 +1192,18 @@ def retest_definition_apply(stage: dict, body, read, *, incident=None, access_pr
     _require(isinstance(body, dict) and body.get("applied") is True and applied is not None,
              "ORDER_SCOPE_DEFINITIONS", "正式结果未完整证实同一笔应用与原生定义保留，不能补发")
     regeneration = stage.get("building_regeneration")
+    construction = stage.get("construction_scope")
     readback = {}
+    if construction is not None:
+        readback["construction"] = _construction_readback(body, construction)
+        access = _construction_frontage_readback(body, readback["construction"])
+        if access is not None:
+            readback["construction_frontage"] = access
+    else:
+        _require(body.get("constructionScope") is None, "ORDER_SCOPE_APPLY_EVIDENCE", "正式回执声称了本次预演未批准的施工范围")
     if regeneration is not None:
         readback["regeneration"] = _regeneration_readback(body, regeneration)
-    else:
+    elif construction is None:
         _require(body.get("buildingRegenerationReadback") is None, "ORDER_SCOPE_APPLY_EVIDENCE",
                  "正式放置返回了未取得预演批准的再生成原件")
     original = stage["scene"]
@@ -950,6 +1215,9 @@ def retest_definition_apply(stage: dict, body, read, *, incident=None, access_pr
     stops = _finish(read, expected, **({"incident": incident} if incident is not None else {}))
     if access_proof is not None and regeneration is not None:
         readback["frontage_access"] = retest_regeneration_access(access_proof, regeneration, readback["regeneration"], expected, read)
+    if access_proof is not None and construction is not None:
+        _require("construction_frontage" in readback, "ORDER_SCOPE_ACCESS", "本工单缺施工后的临街和三网原生回执")
+        readback["frontage_access"] = retest_regeneration_access(access_proof, construction, readback["construction_frontage"], expected, read)
     return {"definition_scope": applied, "tools_baseline": current, "scene": expected, **readback,
             **({"stop_lines": stops["stop_lines"]} if incident is not None else {})}
 
@@ -1010,7 +1278,7 @@ def _regeneration_modified_rows(body: dict, regeneration: dict) -> None:
 
 
 def _park_native_impact(proof: dict, body: dict, records: list[dict], will_demolish_refs: set,
-                        regeneration: dict | None = None) -> dict:
+                        regeneration: dict | None = None, construction: dict | None = None) -> dict:
     """Reconcile positive native temp counts with the exact approved demolition set."""
     impact = body.get("buildingPreviewImpact")
     code = "ORDER_SCOPE_NATIVE_IMPACT"
@@ -1023,8 +1291,8 @@ def _park_native_impact(proof: dict, body: dict, records: list[dict], will_demol
              "获准自长建筑必须全部属于原生 willDemolish，不能另加修改对象")
     demolition = body["willDemolish"]
     _require(demolition.get("buildings") == demolition.get("count") == len(classified), code, "桥的整栋拆除计数和逐栋核验不符")
-    hidden_rows = _park_impact_rows(impact, "willHide", body.get("willHide"))
-    modified_rows = [] if regeneration is not None else _park_impact_rows(impact, "modified", body["result"].get("modified"))
+    hidden_rows = [] if construction is not None else _park_impact_rows(impact, "willHide", body.get("willHide"))
+    modified_rows = [] if regeneration is not None or construction is not None else _park_impact_rows(impact, "modified", body["result"].get("modified"))
     links = _park_impact_rows(impact, "willDemolishBuildings", demolition.get("buildings"))
     hidden = Counter()
     for row in hidden_rows:
@@ -1033,6 +1301,11 @@ def _park_native_impact(proof: dict, body: dict, records: list[dict], will_demol
                  "隐藏记录须唯一且来自本次原生 Override 标记")
         hidden[ref] += 1
     modified, temporary = Counter(), set()
+    if construction is not None:
+        originals, markers, candidates = _construction_impact(construction)
+        _require(candidates == set(classified), code, "获准自长拆除未逐实体对回真实原生范围")
+        hidden.update(ref for ref in candidates if markers[ref] & 4)
+        modified.update({ref: int(originals[ref][2]) for ref in classified if ref in originals})
     for row in modified_rows:
         ref = _park_native_original(row.get("original"), classified)
         temp = row.get("temporary")
@@ -1079,11 +1352,12 @@ def _park_native_impact(proof: dict, body: dict, records: list[dict], will_demol
     return {"demolition": tuple(sorted(classified)), "will_hide": tuple(sorted(hidden)),
             "overlaps": tuple((*ref, overlap_counts[ref]) for ref in sorted(classified)),
             "reported_modified": body["result"]["modified"], "temp_deleted": body["result"]["deletedCount"],
-            **({"certified_regeneration_modified": regeneration["reportedModified"]} if regeneration is not None else {})}
+            **({"certified_regeneration_modified": regeneration["reportedModified"]} if regeneration is not None else {}),
+            **({"construction_scope_sha256": construction["sceneSha256"]} if construction is not None else {})}
 
 
 def _park_preview_failures(proof: dict, status: int, body: dict, records: list,
-                           regeneration: dict | None = None) -> tuple[list[dict], bool, dict | None]:
+                           regeneration: dict | None = None, construction: dict | None = None) -> tuple[list[dict], bool, dict | None]:
     def block(key):
         value = body.get(key)
         return value if isinstance(value, dict) else {}
@@ -1128,6 +1402,12 @@ def _park_preview_failures(proof: dict, status: int, body: dict, records: list,
         else:
             complete = False
     actual = {sc.voltage_edge_key(record.get("entity")) for record in records}
+    if construction is not None:
+        _, existing_markers, candidates = _construction_impact(construction)
+        check(candidates == actual and candidates == will_demolish_refs, "constructionScope.demolition", sorted(candidates),
+              "真实自长候选须与原生警告及既有批准逐实体相符")
+        check(type(body.get("willHide")) is int and body["willHide"] == sum(bool(mask & 4) for mask in existing_markers.values()),
+              "willHide", body.get("willHide"), "所有隐藏都须由经核实的旧实体标记解释")
     growable = complete and bool(expected) and expected == actual and all(r.get("kind") == "growable" for r in records)
     verdict = body.get("verdict")
     if verdict == "pass":
@@ -1147,10 +1427,10 @@ def _park_preview_failures(proof: dict, status: int, body: dict, records: list,
     reconciled = None
     if verdict == "needs_approval" and growable and body.get("buildingPreviewImpact") is not None:
         try:
-            reconciled = _park_native_impact(proof, body, records, will_demolish_refs, regeneration)
+            reconciled = _park_native_impact(proof, body, records, will_demolish_refs, regeneration, construction)
         except ScopeRejected as exc:
             check(False, "buildingPreviewImpact", exc.reason, "完备同版逐对象证据")
-    if reconciled is None:
+    if reconciled is None and construction is None:
         check(type(body.get("willHide")) is int and body["willHide"] == 0, "willHide", body.get("willHide"), 0)
         accounted = regeneration["reportedModified"] if regeneration is not None else 0
         check(type(result.get("modified")) is int and result["modified"] == accounted, "result.modified", result.get("modified"), accounted)
@@ -1158,11 +1438,11 @@ def _park_preview_failures(proof: dict, status: int, body: dict, records: list,
 
 
 def finish_park(proof: dict, status: int, preview: dict, read, records: list, diagnostic: dict | None = None,
-                *, regeneration: dict | None = None) -> bool:
+                *, regeneration: dict | None = None, construction: dict | None = None) -> bool:
     """Check complete native impact and allow only identified self-grown removals."""
     body = preview if isinstance(preview, dict) else {}
     proof.pop("apply_impact", None)
-    failures, growable, impact = _park_preview_failures(proof, status, body, records, regeneration)
+    failures, growable, impact = _park_preview_failures(proof, status, body, records, regeneration, construction)
     if diagnostic is not None:
         diagnostic["checks_failed"] = _bounded_diagnostic(failures)
         diagnostic["native_impact_reconciled"] = impact is not None
@@ -1191,7 +1471,9 @@ def park_apply_params(proof: dict, pending: list[dict]) -> dict[str, str]:
              and 0 < len(refs) <= 20 and tuple(sorted(refs)) == impact.get("demolition")
              and all(row.get("kind") == "growable" and row.get("removed") is True for row in pending),
              code, "正式写前缺本次同身份预演完整的版本化自长拆除名单")
-    _require(impact.get("reported_modified") == impact.get("certified_regeneration_modified", 0) and impact.get("temp_deleted") == 0, code,
+    _require((impact.get("construction_scope_sha256") is not None
+              or impact.get("reported_modified") == impact.get("certified_regeneration_modified", 0))
+             and impact.get("temp_deleted") == 0, code,
              {"reason": "公园原生复核只允许批准的自长清除和隐藏，不允许其它临时修改或删除",
               "reported_modified": impact.get("reported_modified"), "temp_deleted": impact.get("temp_deleted")})
     scene = proof["scene"]
@@ -1296,7 +1578,8 @@ def retest_regeneration_access(proof: dict, regeneration: dict, readback: dict, 
     options = {"incident": incident} if incident is not None else {}
     try:
         edge, start, end = confirm_regeneration_frontage(proof, regeneration)
-        _confirm_park_traffic(proof, read, scene, after_placement=True, internal_roads=_owned_internal_roads(readback))
+        internal = _owned_internal_roads(readback) if "ownedNewRoads" in readback or "ownedNewRoadsComplete" in readback else {}
+        _confirm_park_traffic(proof, read, scene, after_placement=True, internal_roads=internal)
         facts = _read_checked(read, scene, **options)
         report = proof["report"]
         _require(all(facts.get(key) == report.get(key) and facts.get(key) is not None for key in ("bridge_version", "game_version")),
@@ -1933,14 +2216,15 @@ def parking_evidence(summary: dict, order: dict, step: dict, plan: dict, read, r
 
 
 def finish_parking(proof: dict, status: int, preview: dict, read, records: list[dict], trace: dict | None = None,
-                   *, regeneration: dict | None = None) -> bool:
+                   *, regeneration: dict | None = None, construction: dict | None = None) -> bool:
     result = preview.get("result") or {}
     diagnostic = {"http_status": status, "binding": proof["binding"], "scene": proof["scene"],
                   **{k: preview[k] for k in ("verdict", "coverage", "unchanged", "errorCount", "errors", "warningCount",
                                              "warnings", "willHide", "willDemolish", "ignoreErrorsEnabled") if k in preview},
                   "result": {k: result[k] for k in ("deleted", "deletedCount", "deletedTruncated", "modified") if k in result}}
     try:
-        demolition = finish_park(proof, status, preview, read, records, trace, **({"regeneration": regeneration} if regeneration else {}))
+        selected = {key: value for key, value in (("regeneration", regeneration), ("construction", construction)) if value is not None}
+        demolition = finish_park(proof, status, preview, read, records, trace, **selected)
         _require((preview.get("verdict") == "pass" and preview.get("warnings") == [] and preview.get("warningCount") == 0)
                  or demolition and proof.get("apply_impact") is not None, "ORDER_SCOPE_PREVIEW",
                  "停车场须无预演警告，或全部警告和影响均逐栋对回已核可清的自长建筑")

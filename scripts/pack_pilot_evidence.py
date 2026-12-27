@@ -41,8 +41,6 @@ def _prepare(job: zone_release.ZoneRelease, snapshot: dict, approval_raw: bytes,
     zp.scope(job.approval, approval_path=job.approval_path, proposal=job.proposal,
              first=next(iter(job.listed.items())), phase=phase, plan_sha=job.sha, list_sha=job.list_sha)
     job.rules = build_campaign.release_rules(job.approval.get("zoning_release"))
-    if job.rules.get("stopped_per_1000") != 4:
-        raise zp.Rejected("PILOT_AUTHORITY", "正式批准未使用每千含迁入停驶 4 的口径")
 
     stamp = zp.native_snapshot(snapshot)
     who = identity_of(snapshot)

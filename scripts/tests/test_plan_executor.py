@@ -143,6 +143,7 @@ class FakeCity:
 
     def edges(self) -> list[dict]:
         """游戏里的路段：在路口处切开，同一个路口编号相同。"""
+        node_index_base = 1_000_000  # Native node and road entities never share an index in the same graph.
         nodes: list[dict] = []
         for n in self.nets:
             nodes += [n[end] for end in ("start", "end") if not any(math.dist(n[end].values(), p.values()) < 0.5 for p in nodes)]
@@ -152,7 +153,7 @@ class FakeCity:
             for part, (i, j) in enumerate(zip(on, on[1:])):
                 cut = {"start": nodes[i], "end": nodes[j], "curve": [v for k in (i, j) for v in (nodes[k]["x"], 100, nodes[k]["z"])],
                        "road": {"index": 1000 * n["road"]["index"] + part, "version": 1}} if len(on) > 2 else {}
-                found.append({**n, **cut, "startNode": i, "endNode": j})
+                found.append({**n, **cut, "startNode": node_index_base + i, "endNode": node_index_base + j})
         return found
 
     @staticmethod

@@ -108,13 +108,28 @@ class RegisterPilotTests(unittest.TestCase):
                 self.delegation.write_text(text.replace(before, after), encoding="utf-8")
                 self.assert_rejected("PILOT_DELEGATION")
 
-    def test_reject_approval_identity_phase_threshold_and_conflicting_grant(self) -> None:
+    def test_stopped_threshold_is_not_required_to_register_the_named_grant(self) -> None:
+        for historical in ({}, {"stopped_per_1000": 5}):
+            with self.subTest(historical=historical):
+                rules = {"driving_per_1000": 30, "basis": "历史量控", **historical}
+                approval = {**self.doc, "zoning_release": rules}
+                self.approval.write_text(json.dumps(approval), encoding="utf-8")
+                self.args.confirm = True
+                result = registration.register(self.args)
+                self.assertEqual(result["status"], "REGISTERED")
+                saved = json.loads(self.approval.read_bytes())
+                self.assertEqual(saved.pop(zp.APPROVAL_FIELD)["exception"], "stopped_per_1000:4")
+                self.assertEqual(saved, approval)
+
+    def test_reject_approval_identity_phase_invalid_rules_and_conflicting_grant(self) -> None:
         for wrong in ({"plan_sha256": "a" * 64}, {"synthetic": True}, {"save_id": "foreign"}, {"phases": [2]},
-                      {"zoning_release": {"stopped_per_1000": 5, "basis": "历史"}},
                       {"proposal_id": "foreign"}):
             with self.subTest(wrong=wrong):
                 self.approval.write_text(json.dumps({**self.doc, **wrong}), encoding="utf-8")
                 self.assert_rejected("PILOT_AUTHORITY")
+        invalid = {**self.doc, "zoning_release": {"driving_per_1000": False, "basis": "历史"}}
+        self.approval.write_text(json.dumps(invalid), encoding="utf-8")
+        self.assert_rejected("ZONING_RELEASE_INVALID")
         self.approval.write_text(json.dumps({**self.doc, zp.APPROVAL_FIELD: None}), encoding="utf-8")
         self.assert_rejected("PILOT_GRANT_CONFLICT")
 

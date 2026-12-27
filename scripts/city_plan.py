@@ -2508,7 +2508,7 @@ class Changed:
     """没认成已建，但整条线位上已有同层现有道路、只是路型不同的方案路段。前三项是 路段序号 → 现有路段序号。"""
     built: dict[int, set[int]]  # 各项检查按已建看的：同是快速路或同是普通路，以及 roadworks 已登记的
     loose: dict[int, set[int]]  # 没登记的（只列路型不同的那几段），编本期工单时停
-    maybe: dict[int, set[int]]  # 高差要算上地形误差才对得上的，只提醒
+    maybe: dict[int, set[int]]  # 高差或原生节点接续未证实，只提醒
     existing: list[dict[str, Any]]
 
 
@@ -2521,22 +2521,42 @@ def changed_roads(plan: dict[str, Any], pieces: list[Piece], existing: list[dict
     works = [(work, _polyline(_segment_path(seg))) for work in plan.get("roadworks") or []
              if work["action"] == "replace" and work.get("net", "road") == "road" for seg in work["segments"]]
     out, index = Changed({}, {}, {}, existing), _Nearby()
-    for k, road in enumerate(existing):
-        index.add(k, _road_points(road))
+    geometry = [_road_points(road) for road in existing]
+    for k, line in enumerate(geometry):
+        index.add(k, line)
 
     def beyond(piece: Piece, own: set[int]) -> dict[int, str]:
-        """顺着方案线叠了 16 m 以上、又伸出线外的同层现有路段：游戏会把同名共线的几段合成一段，中点就不在这条线上了。"""
+        """在方案线位上重合一段、又伸出线外的候选。合段后的中点有时不在方案线上。"""
         length: dict[int, float] = defaultdict(float)
         step = 4.0
         for p, f in _samples(piece.points, step):
             for k, gap, at in index.close(p):
-                if k in own or gap > BUILT_OFFSET_M or existing[k].get("partOfBuilding") or not _aligned(piece.points, _road_points(existing[k]), f, at):
-                    continue
-                deck, y = _deck(terrain, piece, f, p), _road_height(existing[k], at)
-                if deck is None or y is None or abs(y - deck) < LEVEL_GAP_M + _relief(terrain, p):
+                if k not in own and gap <= BUILT_OFFSET_M and not existing[k].get("partOfBuilding") and _aligned(piece.points, geometry[k], f, at):
                     length[k] += step
         return {k: name for k, size in length.items() if size > 2 * SNAP_M
-                and not turned_back(piece.points, _road_points(existing[k]), name := str(existing[k].get("prefab")), piece.prefab)}
+                and not turned_back(piece.points, geometry[k], name := str(existing[k].get("prefab")), piece.prefab)}
+
+    @functools.cache
+    def readback() -> Any:
+        # 与放地对账共用原生曲线、高度和唯一通路核验，只在确有候选换型时建立索引。
+        from zoning_road_readback import Readback
+
+        return Readback(pieces, existing, terrain, lambda _: False)
+
+    def continuous(piece: Piece, own: dict[int, str]) -> set[int]:
+        if terrain is None:
+            return set()
+        reader = readback()
+        aliases = set(own)
+        matches = [reader.find(piece, aliases)]
+        if not _one_way(piece.prefab) and not piece.toward and any(map(_one_way, own.values())):
+            start, controls, end = piece.path
+            reverse = (end, controls[::-1] if controls and isinstance(controls[0], tuple) else controls, start)
+            matches.append(reader.find(replace(piece, path=reverse, e1=piece.e2, e2=piece.e1), aliases))
+        if any(match.reason == "AMBIGUOUS_CURRENT_PATH" for match in matches):
+            return set()
+        routes = {frozenset(match.roads) for match in matches if match.roads and set(match.roads) <= aliases}
+        return set(routes.pop()) if len(routes) == 1 else set()
     wide = [replace(piece, alt=names) if i in here else piece for i, piece in enumerate(pieces)]
     known = {i: roads for i, roads in built.items() if pieces[i].net == "road"}
     for tight in (True, False):
@@ -2550,19 +2570,20 @@ def changed_roads(plan: dict[str, Any], pieces: list[Piece], existing: list[dict
                 own.update(beyond(piece, set(own)))
             own = {k: name for k, name in own.items() if name.casefold() in piece.prefabs or k not in taken}
             other = {k for k, name in own.items() if name.casefold() not in piece.prefabs}
-            if not other or not covers_line(piece.points, [_road_points(existing[k]) for k in own], reach):
+            if not other or not covers_line(piece.points, [geometry[k] for k in own], reach):
                 continue
-            left = {k for k in other if not any(
+            matched = continuous(piece, own) if tight else set()
+            left = {k for k in other & (matched or other) if not any(
                 work["phase"] >= piece.phase and work["prefab"].casefold() == own[k].casefold()
-                and road_along(line, _road_points(existing[k])) for work, line in works)}
-            if not tight:
+                and road_along(line, geometry[k]) for work, line in works)}
+            if not tight or not matched:
                 if left:
                     out.maybe[i] = left
                 continue
             if left:
                 out.loose[i] = left
             if all(_fast(piece) == _is_expressway(own[k]) for k in left):
-                out.built[i] = set(own) & roads
+                out.built[i] = matched & roads
     return out
 
 
@@ -2611,7 +2632,7 @@ def changed_notes(pieces: list[Piece], changed: Changed) -> list[dict[str, Any]]
             sure = code == "ROAD_TYPE_CHANGED"
             how = "；".join(text for why, text in CHANGED_HOW.items() if any(spot["why"] == why for spot in spots))
             out.append({"code": code, "phase": phase, "ids": [base.split("/")[0] for base in rows], "message": (
-                f"第 {phase} 期 {len(rows)} 条路的线位上" + ("已有路，只是路型不同：" if sure else "可能已有路、只是路型不同（高差在地形误差内，说不准）：")
+                f"第 {phase} 期 {len(rows)} 条路的线位上" + ("已有路，只是路型不同：" if sure else "可能已有路、只是路型不同（同层或原生节点接续尚未证实）：")
                 + f"{_spots_text(rows)}。{how}。本来就打算把旧路换成新路型的，改写 roadworks 的 replace，不再画这条线；要另建的先拆旧路或改线。"
                 + (f"处理前第 {phase} 期工单编不出来，免得在原路上再铺一遍" if sure else "先到现场核对；不处理，施工到这里可能停在 DEVIATED")),
                 "changed": spots})
@@ -7771,6 +7792,13 @@ def approve(plan: dict[str, Any], phases: list[int], approved_by: str, evidence:
             out.update(carried)
         else:
             print(f"原批准文件是别的方案或存档的，{'、'.join(carried)} 没有带过来，市长要用须重新登记", file=sys.stderr)
+    pilot = earlier.get("zoning_pilot")
+    if (same and all(earlier.get(key) == out[key] for key in ("proposal_id", "save_id", "synthetic"))
+            and earlier.get("synthetic") is out["synthetic"] is False
+            and isinstance(pilot, dict) and _is_int(pilot.get("phase")) and pilot["phase"] in kept
+            and pilot.get("plan_sha256") == sha):
+        # 同版加批保留原授权原件。使用时仍由 zoning_pilot.scope 按实际清单确认全部范围。
+        out["zoning_pilot"] = pilot
     return out
 
 

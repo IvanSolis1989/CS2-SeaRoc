@@ -739,6 +739,17 @@ class Campaign:
             return result
         raise pe.Halt(result["code"], result["reason"])
 
+    def recover_half_open(self, order: dict[str, Any], slot: str) -> dict[str, Any]:
+        sources = set(rework_run.half_open(order))
+        if not sources:
+            return order
+        self.run_steps(order, slot, lambda step: step["source"] in sources and _kind(step) != "rework_closed")
+        current = load_json(str(self.order_path(order["phase"])))
+        if remaining := rework_run.half_open(current):
+            raise pe.Halt("RESTORE_PENDING", {"missing": [{"op": op, "kind": "swap"} for op in remaining],
+                                              "message": "点名恢复后仍有半途搬迁，保持暂停"})
+        return current
+
     @staticmethod
     def unheld(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         """游戏被弹窗或失焦按住时过一会儿再接着做。"""
@@ -894,7 +905,8 @@ class Campaign:
             self.progress(f"第 {phase} 期：建道路和设施")
             with self.locked(order) as token:
                 self.still()
-                self.run_steps(order, self.baseline(token, order), _skeleton)
+                slot = self.baseline(token, order)
+                self.run_steps(self.recover_half_open(order, slot), slot, _skeleton)
             self.check_skips()
         self.settle(revision)
 
@@ -1215,12 +1227,15 @@ class Campaign:
         self.check_blind(revision, summary)
         order = self.compile(phase, snapshot, revision)
         left = list(filter(self.wanted(lambda s: s["state"] != "ok"), order["steps"]))
-        if not left:
+        restoring = bool(rework_run.half_open(order))
+        if not left and not restoring:
             return
         with self.locked(order) as token:
-            if rework_run.half_open(order):  # 上次停在旧的已拆、新的没建成：体检和推进之前先建完
-                self.run_steps(order, self.baseline(token, order), lambda s: False)
-                order = load_json(str(self.order_path(phase)))
+            if restoring:  # 上次停在旧的已拆、新的没建成：体检和推进之前先建完
+                order = self.recover_half_open(order, self.baseline(token, order))
+                left = list(filter(self.wanted(lambda s: s["state"] != "ok"), order["steps"]))
+                if not left:
+                    return
             if any(_kind(s) in (*ZONING, "sim", "checkpoint") for s in left):
                 self.wait_healthy(order, revision, summary)
             slot = self.baseline(token, order)

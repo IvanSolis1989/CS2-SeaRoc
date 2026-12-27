@@ -3662,13 +3662,28 @@ class _Run:
             raise Halt("SAVE_ROLLED_BACK", f"上次完成的 {lost} 现场已不存在，可能读回了旧档；"
                                            "请先用 verify 核对，再 revision 加一、重新采集并 compile")
         rework_run.check_rebuilt(self)
+        self.urgent = set(rework_run.half_open(self.order))  # 已经拆除、尚未恢复的搬迁先做。
+        if self.urgent:
+            destinations = {step["op_id"] for step in self.order["steps"] if step["expect"]["kind"] == "building"
+                            and step["op_id"] == step["source"]}
+            if unresolved := sorted(self.urgent - destinations):
+                raise Halt("RESTORE_PENDING", {"missing": [{"op": op, "kind": "swap"} for op in unresolved],
+                                              "unresolved_restoration": unresolved,
+                                              "message": "当前工单缺半途搬迁的新址恢复步骤，保持暂停"})
+        if self.wanted is not None or self.skip:
+            unselected = [step["op_id"] for step in self.order["steps"] if step["source"] in self.urgent
+                          and step["expect"]["kind"] != "rework_closed" and step["state"] != "ok"
+                          and (step["op_id"] in self.skip or self.wanted is not None and not self.wanted(step))]
+            if unselected:
+                raise Halt("RESTORE_PENDING", {"missing": [{"op": op, "kind": "swap"} for op in unselected],
+                                              "unselected_restoration": unselected,
+                                              "message": "本次点名未包含半途搬迁的待恢复步骤，保持暂停，未发送其它步骤"})
         if self.settling:
             settle_growth(self.bridge, self.order)
             self.save()
         if self.hold and not self.red:
             self.check_lines()
         self.keep_for_mayor()
-        self.urgent = set(rework_run.half_open(self.order))  # 上次停在旧的已拆、新的没建成：先把它建完，别的都等着
         for step in sorted(self.order["steps"], key=lambda s: s["source"] not in self.urgent or s["expect"]["kind"] == "rework_closed"):
             if step["state"] == "ok" and step["result"].get("isolated_zone_dispatch"):
                 self.at = step["op_id"]
@@ -3741,10 +3756,11 @@ class _Run:
 
     def passed(self, step: dict[str, Any]) -> bool:
         """这一遍不做的步骤：调用方没点它，或连续施工时已经记下跳过。"""
+        if self.wanted is not None and not self.wanted(step):
+            return True
         if step["source"] in self.urgent and step["expect"]["kind"] != "rework_closed":
             return step["op_id"] in self.unsupported
-        return (step["op_id"] in self.unsupported or self.wanted is not None and not self.wanted(step)
-                or self.keep_going and "blocked" in step["result"])
+        return step["op_id"] in self.unsupported or self.keep_going and "blocked" in step["result"]
 
     def advance_step(self, step: dict[str, Any]) -> None:
         self.check_hubs()
@@ -4824,7 +4840,8 @@ class _Run:
                 import order_scope
 
                 # A separately approved demolition keeps its established path.
-                existing_effects = order_scope.placement_has_existing_effects(body)
+                construction = (self.placement_definition or {}).get("construction_scope")
+                existing_effects = order_scope.placement_has_existing_effects(body, construction=construction)
                 protected_scope = existing_effects and not _demolition_approved(step, body)
                 if protected_scope:
                     if body.get("verdict") == "blocked":
@@ -4946,20 +4963,25 @@ class _Run:
             self.placement_definition = {"step": step["op_id"], "scene": scene, "baseline": initial, "handshake": self.placement_bridge,
                                          "route": route, "request_body": copy.deepcopy(request_body),
                                          "binding": order_scope._park_binding(self.order, step), "params": dict(params)}
+            if order_scope.definition_evidence.supports_construction_scope(self.placement_bridge) and route in order_scope._SCOPED_BUILDING_OPERATIONS:
+                self.placement_definition["construction_cover_context"] = lambda: order_scope.construction_cover_context(
+                    self.plan, self.order, step, lambda: _layout(self.plan))
         except order_scope.ScopeRejected as exc:
             raise Halt(exc.code, exc.reason) from exc
 
     def verify_placement_definition(self, status: int, body: Any) -> None:
         stage = getattr(self, "placement_definition", None)
         if stage is None and isinstance(body, dict) and any(key in body for key in
-                ("definitionScope", "isolationVariant", "nativeToolHandoffVerified")):
+                ("definitionScope", "isolationVariant", "nativeToolHandoffVerified", "constructionScope")):
             raise Halt("ORDER_SCOPE_DEFINITIONS", "原生回执声称定义隔离，但本路由没有同一桥握手和本单基线")
         if stage is None or status != 200 or not isinstance(body, dict):
             return
-        if not stage["baseline"].get("isolationVariant") and body.get("verdict") not in ("pass", "needs_approval"):
-            return
         import order_scope
 
+        if (not stage["baseline"].get("isolationVariant") and body.get("verdict") not in ("pass", "needs_approval")
+                and not (stage.get("route") in order_scope._SCOPED_BUILDING_OPERATIONS
+                         and order_scope.definition_evidence.supports_construction_scope(stage.get("handshake")))):
+            return
         try:
             order_scope.confirm_definition_preview(body, stage)
         except order_scope.ScopeRejected as exc:
@@ -5153,6 +5175,13 @@ class _Run:
         step["result"]["preview"] = {"verdict": verdict, **{
             key: retained[key] for key in ("warnings", "willDemolish", "cost", "line", "stop") if retained.get(key)}}
         step["result"].pop("zoned_over", None)
+        definition = getattr(self, "placement_definition", None) or {}
+        construction = definition.get("construction_scope") if definition.get("step") == step["op_id"] else None
+        if construction is not None and construction.get("formalStatus") == "BLOCKED":
+            import order_scope
+
+            raise Halt("ORDER_SCOPE_APPLY_EVIDENCE", {"reason": "原生预演已清场，正式影响未获放行",
+                                                      "native_scope": order_scope._bounded_diagnostic(construction)})
         painting = step["expect"]["kind"] == "zone" and step["expect"]["zone"].casefold() not in UNZONED_NAMES
         taken = _only_occupied(info) if status == 200 and painting else 0
         if step["expect"]["kind"] == "upgrade" and verdict in ("pass", "needs_approval"):
@@ -5170,9 +5199,8 @@ class _Run:
 
             # Classify through the ordinary reader first and stop before any
             # clearing operation if the result contains other changes.
-            definition = getattr(self, "placement_definition", None) or {}
             regeneration = definition.get("building_regeneration") if definition.get("step") == step["op_id"] else None
-            scoped_options = {"regeneration": regeneration} if regeneration is not None else {}
+            scoped_options = {key: value for key, value in (("regeneration", regeneration), ("construction", construction)) if value is not None}
             try:
                 if self.parking_step:
                     authorized_growables = order_scope.finish_parking(self.park_scope, status, info, self.bridge.read, records, diagnostic, **scoped_options)
@@ -5394,8 +5422,13 @@ class _Run:
                 self.resolved_dezone(step)
             try:
                 regeneration = definition.get("building_regeneration")
-                if regeneration is not None and scoped and (self.parking_step or self.park_scope["report"].get("frontage_roads")):
-                    order_scope.confirm_regeneration_frontage(self.park_scope, regeneration)
+                construction = definition.get("construction_scope")
+                if park_apply is not None and construction is not None and self.park_scope["apply_impact"].get(
+                        "construction_scope_sha256") != construction["sceneSha256"]:
+                    raise Halt("ORDER_SCOPE_APPLY_EVIDENCE", "原批准自长拆除未绑定当前原生施工范围")
+                frontage_proof = construction if construction is not None else regeneration
+                if frontage_proof is not None and scoped and (self.parking_step or self.park_scope["report"].get("frontage_roads")):
+                    order_scope.confirm_regeneration_frontage(self.park_scope, frontage_proof)
                     access_proof = self.park_scope
                 params = {**params, **order_scope.definition_apply_param(definition, self.bridge.read)}
             except order_scope.ScopeRejected as exc:
@@ -5405,6 +5438,10 @@ class _Run:
                 result["placement_regeneration"] = regeneration
             else:
                 result.pop("placement_regeneration", None)
+            if construction is not None:
+                result["placement_construction"] = construction
+            else:
+                result.pop("placement_construction", None)
             result.pop("placement_definition_readback", None)
             if isolated_zone:
                 result["isolated_zone_dispatch"] = True
@@ -5529,7 +5566,7 @@ class _Run:
 
             self.save()
             try:
-                if not confirmed or not self.tools_idle():
+                if not confirmed or (definition.get("construction_scope") is None and not self.tools_idle()):
                     raise Halt("ORDER_SCOPE_DEFINITIONS", "正式请求未得到原生成功结果或工具未空闲")
                 incident = self.park_scope.get("parking_incident") if self.parking_step and self.park_scope else None
                 result["placement_definition_readback"] = order_scope.retest_definition_apply(
@@ -5882,8 +5919,9 @@ class _Run:
             why: Any = "桥工具一直没有空闲，或回读认不出这一步"
         except Halt as halt:
             found, why = None, {"code": halt.code, "reason": halt.reason}
-        regeneration = (result.get("placement_definition_readback") or {}).get("regeneration")
-        if regeneration is not None and (found != "built" or sc.voltage_edge_key(regeneration.get("root")) != sc.voltage_edge_key(
+        placement_readback = result.get("placement_definition_readback") or {}
+        native_placement = placement_readback.get("construction") or placement_readback.get("regeneration")
+        if native_placement is not None and (found != "built" or sc.voltage_edge_key(native_placement.get("root")) != sc.voltage_edge_key(
                 self.site.facility_states.get(step["op_id"], {}).get("entity"))):
             step["state"] = "unknown"
             self.save()

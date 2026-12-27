@@ -72,7 +72,7 @@ def _issue_key(issue: dict[str, Any]) -> tuple[str, frozenset[str]]:
 
 
 def _changed_roads(plan: dict[str, Any], approval: Any, base: tuple[Any, ...], phases: set[int]) -> dict[int, dict[str, str]]:
-    """分期 → {方案路段: 现场现在的路型}：方案要修的位置上已经是另一种路，照旧工单会在上面重铺。过半取样点对上才算。"""
+    """分期 → {方案路段: 现场现在的路型}：过半取样点与异型路重合，仅供提示。确定换型由正式编单给出。"""
     pieces, existing, terrain, twins = base
     registered = {link["id"]: {str(name).casefold() for name in link.get("changed_to") or []}
                   for link in plan.get("links") or []}
@@ -217,14 +217,16 @@ def build(plan: dict[str, Any], plan_file: Path, approval: Any, snapshot: dict[s
         for why, ids in _grouped({item: held[item] for item in sorted(sources & held.keys())}):
             found.append(_problem("MAYOR_HOLD", ids, f"扣着等市长：{why}", "市长", "市长答复写进会诊记录后续跑，其余步骤照做",
                                   f"python scripts/consultation.py pending --plan {shown}"))
-        sure = {str(item) for error in mine if error["code"] == "ROAD_TYPE_CHANGED" for item in error["ids"]}
-        swapped = {op: name for op, name in relaid.get(no, {}).items()
-                   if op not in finished.get(no, ()) and op.split("#", 1)[0].split("/", 1)[0] not in sure}
-        if swapped:
-            found.append(_problem("ROAD_TYPE_CHANGED", swapped,
-                                  f"现场这些方案路段过半线位是别的路型（{'、'.join(dict.fromkeys(swapped.values()))}），开工前须核实重合段",
-                                  owner(next(iter(swapped))), "确认换型后补登记并重新报批；确需另建的先核对是否压着旧路"))
-            stuck = True
+        change_codes = {"ROAD_TYPE_CHANGED", "ROAD_TYPE_MAYBE_CHANGED"}
+        classified = {str(item) for entry in (*mine, *review)
+                      if entry["code"] in change_codes and entry["phase"] == no for item in entry["ids"]}
+        overlap = {op: name for op, name in relaid.get(no, {}).items()
+                   if op not in finished.get(no, ()) and op.split("#", 1)[0].split("/", 1)[0] not in classified}
+        if overlap:
+            found.append({**_problem("ROAD_OVERLAP_UNVERIFIED", overlap,
+                                    f"现场这些方案路段过半线位与其他路型重合（{'、'.join(dict.fromkeys(overlap.values()))}），尚未证实整段同层接续",
+                                    owner(next(iter(overlap))), "先核对原生路段及接续；确需改建的走原审批和预演"),
+                          "level": "warning"})
         for row in review:
             code, ids = row["code"], row["ids"]
             if row["phase"] != no or row["level"] != "warning" or code.startswith("TIA_") or (ids and set(ids) <= there):
@@ -241,13 +243,17 @@ def build(plan: dict[str, Any], plan_file: Path, approval: Any, snapshot: dict[s
                 continue
             who, do = next(((who, do) for ends, who, do in WARNED if code.endswith(ends)), (
                 owner(ids[0]) if ids else DIRECTOR, "改方案重新报批；不改就开工的，这几步会停下，或建成不能用"))
-            found.append(_problem(code, ids, _short(f"{row['why']}。{row['text']}"), who, do))
+            problem = _problem(code, ids, _short(f"{row['why']}。{row['text']}"), who, do)
+            if code == "ROAD_TYPE_MAYBE_CHANGED":
+                problem["level"] = "warning"
+            found.append(problem)
         return stuck, found
 
     out = []
     for no in phases:
         stuck, found = problems(no)
-        out.append({"phase": no, "ready": NOT_READY if stuck else PARTLY if found else READY, "problems": found})
+        blocked_step = any(problem.get("level") != "warning" for problem in found)
+        out.append({"phase": no, "ready": NOT_READY if stuck else PARTLY if blocked_step else READY, "problems": found})
     return out
 
 

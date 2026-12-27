@@ -16,6 +16,7 @@ from _common import identity_of, now_iso
 
 APPROVAL_FIELD = "zoning_pilot"
 HISTORY_FIELD = "completed_order_history"
+# Historical grant identifier. Current stopped-vehicle readings are monitoring data.
 EXCEPTION = "stopped_per_1000:4"
 STOP_KEYS = ("deadlocks", "no_water", "no_power", "sewage_backup")
 _DIAGNOSTICS = {"blocked", "last_blocked", "preview"}
@@ -42,7 +43,7 @@ def scope(approval: dict, *, approval_path: Path, proposal: str, first: tuple, p
             or type(grant.get("schema_version")) is not int or type(grant.get("phase")) is not int
             or grant.get("step_id") != next(iter(ops)) or any(grant.get(k) != v for k, v in expected.items())
             or not all(isinstance(grant.get(k), str) and grant[k].strip() for k in ("approved_by", "evidence"))):
-        raise Rejected("PILOT_AUTHORITY", "正式批准没有登记此版本原清单首批唯一框的停驶 4 局部试放授权")
+        raise Rejected("PILOT_AUTHORITY", "正式批准没有登记此版本原清单首批唯一框的局部试放授权")
     return grant
 
 

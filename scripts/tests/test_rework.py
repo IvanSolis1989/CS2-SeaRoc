@@ -6,7 +6,7 @@ import math
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -800,6 +800,41 @@ class RelocationRunTests(ReworkCase):
                 self.assertEqual((out["code"], self.city.sites(TOWER)), ("PHASE_DONE", [(-500, 100)]), out)
                 self.assertNotIn("relocation_open", out)
 
+    def test_named_run_does_not_send_an_unselected_half_done_swap(self) -> None:
+        self.tower()
+        self.run_order(max_ops=1)
+        self.assertEqual(self.city.sites(TOWER), [])
+        self.assertEqual(pe.status(self.order())["relocation_open"]["ids"], ["MV1"])
+        posts, frame = list(self.city.posts), self.city.frame
+        result = self.run_order(keep_going=True, wanted=lambda step: step["expect"]["kind"] == "checkpoint")
+        self.assertEqual((result["code"], result["sent"], self.city.posts, self.city.frame),
+                         ("RESTORE_PENDING", 0, posts, frame), result)
+        self.assertEqual(result["reason"]["unselected_restoration"], ["MV1"])
+        self.assertEqual(self.city.speed, 0)
+        # The public skip validation already rejects this relocation. Exercise the execution fence independently.
+        with patch.object(pe, "_check_skip"):
+            result = self.run_order(wanted=lambda step: True, skip={"MV1"}, skip_reason="复验明确排除")
+        self.assertEqual((result["code"], result["sent"], self.city.posts, self.city.frame),
+                         ("RESTORE_PENDING", 0, posts, frame), result)
+        result = self.run_order(wanted=lambda step: step["source"] == "MV1" and step["expect"]["kind"] != "rework_closed")
+        self.assertEqual(self.city.sites(TOWER), [(-500, 100)], result)
+        self.assertEqual([path for path, _ in self.city.posts[len(posts):] if not path.startswith("/build/preview/")], ["/build/place"])
+
+    def test_recompiled_missing_relocation_destination_blocks_an_unrelated_send(self) -> None:
+        self.tower()
+        self.run_order(max_ops=1)
+        self.assertEqual(self.city.sites(TOWER), [])
+        self.write_plan(self.plan(facilities=[{"id": "F1", "phase": 1, "service": "education", "place": "free",
+                                              "prefab": SCHOOL, "x": -500, "z": 100, "rotation": 0}]))
+        self.next_revision()
+        order = self.order()
+        self.assertEqual(pe.status(order)["relocation_open"]["ids"], ["MV1"])
+        self.assertFalse(any(step["op_id"] == "MV1" for step in order["steps"]))
+        posts = list(self.city.posts)
+        result = self.run_order(wanted=lambda step: step["op_id"] == "F1")
+        self.assertEqual((result["code"], result["sent"], self.city.posts), ("RESTORE_PENDING", 0, posts), result)
+        self.assertEqual(result["reason"]["unresolved_restoration"], ["MV1"])
+
     def watch_city(self) -> dict:
         """拿着锁推进：半截时不许走。"""
         order = self.order()
@@ -977,6 +1012,30 @@ class CampaignReworkTests(CampaignCase):
         self.assertLess(paths.index("/build/place"), paths.index("/sim/run"))
         self.assertLess(paths.index("/sim/run"), paths.index("/build/demolish"))
         self.assertTrue(any(line.startswith("搬迁：MV1") for line in build_campaign.receipt(done)))
+
+    def test_zoning_resume_explicitly_selects_only_the_unfinished_relocation(self) -> None:
+        job = MagicMock(spec=build_campaign.Campaign)
+        order = {"phase": 1, "restore": [{"kind": "swap", "op": "MV1#old"}],
+                 "steps": [{"op_id": op, "source": source, "state": state, "expect": {"kind": kind}} for op, source, state, kind in (
+                     ("MV1#old", "MV1", "ok", "removal"), ("MV1", "MV1", "pending", "building"),
+                     ("MV1#closed", "MV1", "pending", "rework_closed"), ("Z1", "Z1", "pending", "zone"))]}
+        job.compile.return_value = order
+        job.recapture.return_value = ({}, {})
+        job.wanted.side_effect = lambda predicate: lambda s: predicate(s) and s["op_id"] == "MV1"
+        path = self.dir / "resumed-order.json"
+        job.order_path.return_value = path
+        finished = {**order, "steps": [{**step, "state": "ok"} if step["op_id"] == "MV1" else step for step in order["steps"]]}
+
+        def restore(_order, _slot, predicate):
+            self.assertEqual([s["op_id"] for s in order["steps"] if s["state"] != "ok" and predicate(s)], ["MV1"])
+            path.write_text(json.dumps(finished), encoding="utf-8")
+
+        job.run_steps.side_effect = restore
+        job.recover_half_open.side_effect = lambda current, slot: build_campaign.Campaign.recover_half_open(job, current, slot)
+        build_campaign.Campaign.phase_zoning(job, 1, 9)
+        job.run_steps.assert_called_once()
+        job.watch.assert_not_called()
+        job.zone.assert_not_called()
 
     def test_road_over_the_old_site_waits_for_the_move(self) -> None:
         self.city.add_net("Small Road", [(-700, 274), (-300, 274)])

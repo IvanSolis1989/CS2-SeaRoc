@@ -1042,16 +1042,23 @@ class GeometryTests(unittest.TestCase):
         self.assertNotIn("ramp: true", found["message"])  # 本来就是匝道，再标也没有用
 
     @staticmethod
+    def with_geometry(road: dict, controls: list | None = None) -> dict:
+        start, end = (road[key] for key in ("start", "end"))
+        if controls is None:
+            controls = [start[axis] + f * (end[axis] - start[axis]) for f in (1 / 3, 2 / 3) for axis in "xyz"]
+        return {**road, "partOfBuilding": False, "controls": controls}
+
+    @staticmethod
     def after(plan: dict, phase: int) -> dict:
         """某期的路按步骤建成后的快照：同名、同坐标，端点相同的共用节点。"""
         data = copy.deepcopy(FLAT)
         nodes = {(-600.0, 0.0): 2}
         for n, p in enumerate(s["params"] for s in city_plan.phase_steps(plan, phase) if s["route"] == "/build/road/connect"):
             a, b = (p["x1"], p["z1"]), (p["x2"], p["z2"])
-            data["road_graph"]["roads"].append(
+            data["road_graph"]["roads"].append(GeometryTests.with_geometry(
                 {"road": {"index": 40 + n, "version": 1}, "prefab": p["prefab"], "length": math.dist(a, b),
                  "startNode": nodes.setdefault(a, 200 + len(nodes)), "endNode": nodes.setdefault(b, 200 + len(nodes)),
-                 "start": {"x": a[0], "y": 100, "z": a[1]}, "end": {"x": b[0], "y": 100, "z": b[1]}})
+                 "start": {"x": a[0], "y": 100, "z": a[1]}, "end": {"x": b[0], "y": 100, "z": b[1]}}))
         return data
 
     def test_ramps_stay_ramps_once_built(self):
@@ -1100,9 +1107,9 @@ class GeometryTests(unittest.TestCase):
         def lay(*spans: tuple) -> dict:
             data = copy.deepcopy(FLAT)
             for n, (prefab, (x0, y0, z0), (x1, y1, z1)) in enumerate(spans):
-                data["road_graph"]["roads"].append(
+                data["road_graph"]["roads"].append(self.with_geometry(
                     {"road": {"index": 60 + n, "version": 1}, "prefab": prefab, "startNode": 60 + n, "endNode": 61 + n, "length": 1,
-                     "start": {"x": x0, "y": y0, "z": z0}, "end": {"x": x1, "y": y1, "z": z1}})
+                     "start": {"x": x0, "y": y0, "z": z0}, "end": {"x": x1, "y": y1, "z": z1}}))
             return data
         big, asym, small = "Large Road", "Large Road Asymmetric", "Medium Road"
         two, one = (big, (300, 700), (700, 700)), (self.CARRIAGEWAY, (300, 700), (700, 700))
@@ -1165,6 +1172,43 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual({c for c in codes(result, "warnings") if c.startswith("ROAD_TYPE")}, {"ROAD_TYPE_MAYBE_CHANGED"})
         self.assertIn("可能", str(result["review_first"]))
         self.assertEqual(city_plan.unregistered_changes(plan, city_plan._expand(plan), data, 1), [])
+
+    def test_an_unregistered_swap_needs_known_height_and_one_native_path(self):
+        plan = self.plan(("Large Road", (300, 700), (700, 700)))
+        pieces = [piece for piece in city_plan._expand(plan) if piece.source == "A"]
+        terrain = FLAT["terrain"]
+        first = self.with_geometry(_old_road(60, "Medium Road", (300, 700), (500, 700), (10, 11)))
+        last = self.with_geometry(_old_road(61, "Medium Road", (500, 700), (700, 700), (11, 13)))
+
+        def inspect(roads, heights=terrain):
+            return city_plan.changed_roads(plan, pieces, roads, heights, {})
+
+        self.assertEqual(inspect([first, last]).loose, {0: {0, 1}})
+        broken = inspect([first, {**last, "startNode": 12}])
+        self.assertEqual((broken.loose, broken.built, broken.maybe), ({}, {}, {0: {0, 1}}))
+        for unclear in (inspect([first, last], None),
+                        inspect([first, {**last, "controls": None}]),
+                        inspect([first, {**last, "end": {**last["end"], "y": None}}])):
+            self.assertFalse(unclear.loose)
+            self.assertFalse(unclear.built)
+        upper = self.with_geometry(_old_road(62, "Medium Road", (300, 700), (700, 700), (10, 13)),
+                                   [433.33, 124, 700, 566.67, 124, 700])
+        self.assertFalse(inspect([upper]).loose)
+        self.assertFalse(inspect([upper]).built)
+        parallel = [self.with_geometry(_old_road(i, "Medium Road", start, end, nodes))
+                    for i, start, end, nodes in (
+                        (64, (300, 700), (500, 698), (10, 11)), (65, (500, 698), (700, 700), (11, 13)),
+                        (66, (300, 700), (500, 702), (10, 12)), (67, (500, 702), (700, 700), (12, 13)),
+                    )]
+        self.assertFalse(inspect(parallel).loose)
+        self.assertFalse(inspect(parallel).built)
+
+    def test_opposing_one_way_is_not_an_unregistered_swap(self):
+        plan = self.plan((self.CARRIAGEWAY, (300, 700), (700, 700)))
+        roads = [self.with_geometry(_old_road(60, self.RAMP, (700, 700), (300, 700), (10, 11)))]
+        changed = city_plan.changed_roads(plan, city_plan._expand(plan), roads, FLAT["terrain"], {})
+        self.assertFalse(changed.loose)
+        self.assertFalse(changed.built)
 
     def test_changed_to_must_be_the_same_kind_of_road(self):
         for changed, text in ((["No Such Road"], "不在 prefabs 里"), ([self.TRAIN], "不是道路"), ([self.CARRIAGEWAY], "一个单行、一个双向"),
@@ -2214,6 +2258,23 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(city_plan.approve(moved, [2], "市长", "会议记录 5", approval)["phases"], [2])
         with self.assertRaisesRegex(ValueError, "APPROVAL_INCOMPLETE"):
             city_plan.approve(plan, [1], "市长", " ")
+
+    def test_same_plan_preserves_the_existing_pilot_grant(self):
+        plan = {**sample(), "synthetic": False}
+        approval = city_plan.approve(plan, [1], "市长", "会议记录")
+        grant = {"schema_version": 1, "batch_id": "b1", "step_id": "original-box",
+                 "list_sha256": "a" * 64, "plan_sha256": approval["plan_sha256"], "phase": 1,
+                 "approved_by": "市长", "evidence": "只准首框", "exception": "stopped_per_1000:4"}
+        approval["zoning_pilot"] = grant
+        amended = city_plan.approve({**plan, "revision": 2}, [2], "市长", "第 2 期", approval)
+        self.assertEqual(amended["phases"], [1, 2])
+        self.assertEqual(amended["zoning_pilot"], grant)
+        self.assertEqual(amended["records"][:-1], approval["records"])
+        for changed_plan, previous in (({**plan, "save_id": "different-save"}, approval),
+                                       ({**plan, "title": "新版本"}, approval),
+                                       (plan, {**approval, "save_id": "different-save"}),
+                                       (plan, {**approval, "zoning_pilot": {**grant, "phase": 2}})):
+            self.assertNotIn("zoning_pilot", city_plan.approve(changed_plan, [2], "市长", "第 2 期", previous))
 
 
 # ------------------------------------------------------------------ 现状道路改建与升级

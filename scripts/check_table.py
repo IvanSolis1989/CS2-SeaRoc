@@ -21,7 +21,7 @@ import hashlib
 import json
 import math
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple
 
@@ -76,18 +76,39 @@ def _digest(rows: Iterable[Any]) -> str:
 
 
 def roads_digest(snapshot: dict[str, Any]) -> str | None:
-    """道路和轨道的位置、路型、方向和连接（两端节点上各接几段）。不看实体编号，重建后编号会变。读不全返回 None。"""
+    """道路和轨道的位置、路型、方向和连接。节点全换号但接法相同，指纹仍相同。"""
     rows = []
     for block in ("road_graph", "rail_graph"):
-        roads = (snapshot.get(block) or {}).get("roads")
-        if not isinstance(roads, list):
+        graph = snapshot.get(block)
+        roads = graph.get("roads") if isinstance(graph, dict) else None
+        if (not isinstance(roads, list) or graph.get("truncated") is True
+                or graph.get("roadsMatched", len(roads)) != len(roads)):
             return None
         try:
             degree = Counter(road[end] for road in roads for end in ("startNode", "endNode"))
-            rows += [(block, road["prefab"], *(tuple(round(road[end][k], 1) for k in "xyz") for end in ("start", "end")),
-                      tuple(round(v, 1) for v in road.get("controls") or ()), degree[road["startNode"]], degree[road["endNode"]])
-                     for road in roads]
-        except (KeyError, TypeError):
+            incident: dict[int, list[tuple]] = defaultdict(list)
+            coincident: dict[tuple, set[int]] = defaultdict(set)
+            for road in roads:
+                nodes = road["startNode"], road["endNode"]
+                positions = tuple(tuple(road[end][k] for k in "xyz") for end in ("start", "end"))
+                controls = road.get("controls") or ()
+                if (not all(type(node) is int and node > 0 for node in nodes) or not road["prefab"]
+                        or not all(pe.city_plan._is_num(v) for point in positions for v in point)
+                        or not all(map(pe.city_plan._is_num, controls))):
+                    return None
+                positions = tuple(tuple(round(v, 1) for v in point) for point in positions)
+                edge = (block, road["prefab"], *positions, tuple(round(v, 1) for v in controls),
+                        *(degree[node] for node in nodes))
+                rows.append(edge)
+                for side, (node, position) in enumerate(zip(nodes, positions)):
+                    incident[node].append((side, edge))
+                    coincident[position].add(node)
+            # 同一坐标、相同度数的两座节点才可能在旧指纹中互换接法。只为这种情况补入完整分组。
+            for nodes in coincident.values():
+                counts = Counter(degree[node] for node in nodes)
+                rows.extend((block, "coincident_node", tuple(sorted(incident[node], key=repr)))
+                            for node in nodes if degree[node] > 1 and counts[degree[node]] > 1)
+        except (KeyError, TypeError, ValueError):
             return None
     return _digest(rows)
 
@@ -134,22 +155,40 @@ def _water_digest(snapshot: dict[str, Any]) -> str | None:
 
 
 def on_resources(snapshot: dict[str, Any], rects: dict[str, list[float]]) -> dict[str, list[str]] | None:
-    """这些框压到哪些资源：{含水层|沃土|渔场: [框]}。储量图上碰到一格不为 0 就算压到；读不到图返回 None。"""
+    """这些框压到哪些资源。图或任一框内的格读不全时返回 None。"""
     out: dict[str, list[str]] = {}
     try:
-        for name, sheet in (("含水层", snapshot["gridmaps"]["groundWater"]), ("沃土", snapshot["resource_maps"]["fertility"]),
-                            ("渔场", snapshot["resource_maps"]["fish"])):
+        sheets = (("含水层", snapshot["gridmaps"]["groundWater"], "textureSize"),
+                  ("沃土", snapshot["resource_maps"]["fertility"], "resolution"),
+                  ("渔场", snapshot["resource_maps"]["fish"], "resolution"))
+        for name, sheet, size_key in sheets:
             values, low, size = sheet["values"], sheet["worldMin"], sheet["cellSize"]
+            if not isinstance(values, list) or not all(map(pe.city_plan._is_num, (low, size))) or size <= 0:
+                return None
             side = math.isqrt(len(values))
-            if side * side != len(values) or not side:
+            if side * side != len(values) or not side or sheet.get(size_key, side) != side:
+                return None
+            grid_end = low + side * size
+            high = sheet.get("worldMax", grid_end)
+            if not pe.city_plan._is_num(high) or not math.isclose(high, grid_end, rel_tol=0.0, abs_tol=1e-3):
                 return None
 
             def span(a: float, b: float) -> range:
-                return range(max(0, math.floor((a - low) / size)), min(side, math.ceil((b - low) / size)))
-            hit = [op for op, (x0, z0, x1, z1) in rects.items() if any(values[row * side + col] > 0 for row in span(z0, z1) for col in span(x0, x1))]
+                return range(math.floor((a - low) / size), min(side, math.ceil((b - low) / size)))
+
+            hit = []
+            for op, (x0, z0, x1, z1) in rects.items():
+                if (not all(map(pe.city_plan._is_num, (x0, z0, x1, z1))) or not low <= x0 < x1 <= high
+                        or not low <= z0 < z1 <= high):
+                    return None
+                cells = [values[row * side + col] for row in span(z0, z1) for col in span(x0, x1)]
+                if not cells or any(not pe.city_plan._is_num(value) or value < 0 for value in cells):
+                    return None
+                if any(value > 0 for value in cells):
+                    hit.append(op)
             if hit:
                 out[name] = hit
-    except (KeyError, TypeError):
+    except (KeyError, TypeError, ValueError, IndexError, OverflowError):
         return None
     return out
 

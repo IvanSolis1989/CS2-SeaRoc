@@ -136,8 +136,7 @@ def register(args: argparse.Namespace) -> dict:
         raise zp.Rejected("PILOT_AUTHORITY", reason)
     if errors := jam_tolerance.read(approval)[1]:
         raise zp.Rejected("JAM_TOLERANCE_INVALID", "；".join(errors))
-    if build_campaign.release_rules(approval.get("zoning_release")).get("stopped_per_1000") != 4:
-        raise zp.Rejected("PILOT_AUTHORITY", "现行正式批准的每千含迁入停驶线须为 4")
+    build_campaign.release_rules(approval.get("zoning_release"))
     grant.update(approved_by=args.approved_by, evidence=_source_evidence(args, sources, grant, save_id))
     zp.scope({**approval, zp.APPROVAL_FIELD: grant}, approval_path=path, proposal=job.proposal,
              first=next(iter(job.listed.items())), phase=grant["phase"], plan_sha=job.sha, list_sha=job.list_sha)

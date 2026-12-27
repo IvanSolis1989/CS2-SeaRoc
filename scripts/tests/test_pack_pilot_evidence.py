@@ -88,6 +88,20 @@ class PackPilotEvidenceTests(unittest.TestCase):
         self.assertEqual(artifact, {"bindings": request["bindings"], "junction_review": self.review})
         self.assertEqual({p: p.read_bytes() for p in input_paths}, before)
 
+    def test_pack_uses_the_grant_without_requiring_a_stopped_threshold(self) -> None:
+        approval = json.loads(self.approval_path.read_bytes())
+        self.args.out = None
+        for historical in ({}, {"stopped_per_1000": 5}):
+            with self.subTest(historical=historical):
+                approval["zoning_release"] = {"driving_per_1000": 30, "basis": "历史放量", **historical}
+                self.save(self.approval_path, approval)
+                result = packer.pack(self.args)
+                self.assertEqual(result["status"], "PILOT_EVIDENCE_VERIFIED")
+                self.assertFalse(result["release_authorized"])
+        approval[zp.APPROVAL_FIELD]["exception"] = "stopped_per_1000:5"
+        self.save(self.approval_path, approval)
+        self.assert_denied("PILOT_AUTHORITY")
+
     def test_reject_snapshot_and_preflight_frame_mismatch(self) -> None:
         self.review["samples"][0]["observation"]["expected_frame"] += 1
         self.save(self.review_path, self.review)

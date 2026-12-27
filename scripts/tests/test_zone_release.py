@@ -1492,6 +1492,19 @@ class FingerprintTests(unittest.TestCase):
             self.assertNotEqual(before, self.digest(changed, next_road), changed)
         self.assertIsNone(check_table.roads_digest({"road_graph": {"roads": []}}))
 
+    def test_same_position_and_degrees_cannot_hide_rewired_nodes(self):
+        west = self.road(startNode=1, endNode=11, start=xz(-100, 0), end=xz(0, 0))
+        east = self.road(startNode=11, endNode=2, start=xz(0, 0), end=xz(100, 0))
+        south = self.road(startNode=3, endNode=12, start=xz(0, -100), end=xz(0, 0))
+        north = self.road(startNode=12, endNode=4, start=xz(0, 0), end=xz(0, 100))
+        before = self.digest(west, east, south, north)
+        self.assertEqual(before, self.digest(*[
+            {**road, "startNode": road["startNode"] + 30, "endNode": road["endNode"] + 30}
+            for road in (north, west, south, east)
+        ]))
+        self.assertNotEqual(before, self.digest(west, {**east, "startNode": 12}, south, {**north, "startNode": 11}))
+        self.assertIsNone(check_table.roads_digest({"road_graph": {"roads": [west], "roadsMatched": 2}, "rail_graph": {"roads": []}}))
+
     def test_a_hub_that_upgrades_itself_is_not_a_changed_facility(self):
         """真实快照 r99、r100：同一处主楼自己从 Hub03_L3 变成 Hub01_L4，没有人施工。"""
         digest = lambda *rows: check_table.facilities_digest({"buildings": {"buildings": [
@@ -1519,6 +1532,18 @@ class FingerprintTests(unittest.TestCase):
         data = {"gridmaps": {"groundWater": {**clean, "values": [0] * 5 + [9] + [0] * 10}}, "resource_maps": {"fertility": clean, "fish": clean}}
         self.assertEqual(check_table.on_resources(data, {"A": [100, 100, 180, 180], "B": [0, 0, 100, 100]}), {"含水层": ["A"]})
         self.assertIsNone(check_table.on_resources({"gridmaps": {}}, {"A": [0, 0, 1, 1]}))
+
+    def test_resource_map_must_cover_the_entire_plot_with_valid_cells(self):
+        solid = {"values": [1] * 4, "worldMin": 0, "worldMax": 16, "cellSize": 8}
+        data = {"gridmaps": {"groundWater": solid}, "resource_maps": {"fertility": solid, "fish": solid}}
+        self.assertEqual(check_table.on_resources(data, {"A": [8, 8, 16, 16]}),
+                         {"含水层": ["A"], "沃土": ["A"], "渔场": ["A"]})
+        for rect in ([16, 16, 24, 24], [8, 8, 24, 16], [-1, 0, 8, 8], [0, 0, float("inf"), 8]):
+            self.assertIsNone(check_table.on_resources(data, {"A": rect}))
+        for bad in ({"values": [1, 1, 1, None]}, {"values": [1, 1, 1, float("nan")]}, {"values": [1, 1, 1]},
+                    {"cellSize": 0}, {"worldMax": 24}, {"resolution": 8}):
+            data["resource_maps"]["fish"] = {**solid, **bad}
+            self.assertIsNone(check_table.on_resources(data, {"A": [0, 0, 16, 16]}))
 
 
 class FillTests(unittest.TestCase):

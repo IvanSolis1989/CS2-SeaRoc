@@ -356,7 +356,7 @@ class PilotEvidenceTests(unittest.TestCase):
         self.add_native_two_road_connector()
         facts = self.snapshot[city_facts.BLOCK]
         stop_lines = self.artifact["junction_review"]["samples"][0]["observation"]["stop_lines"]
-        for version in ("0.9.0-searoc.13", "0.9.0-searoc.14", "0.9.0-searoc.15", "0.9.0-searoc.16", "0.9.0-searoc.17", "0.9.0-searoc.18", "0.9.0-searoc.19"):
+        for version in ("0.9.0-searoc.13", "0.9.0-searoc.14", "0.9.0-searoc.15", "0.9.0-searoc.16", "0.9.0-searoc.17", "0.9.0-searoc.18", "0.9.0-searoc.19", "0.9.0-searoc.20"):
             with self.subTest(version=version):
                 facts["bridgeVersion"] = version
                 for sample in stop_lines.values():
@@ -364,7 +364,7 @@ class PilotEvidenceTests(unittest.TestCase):
                 proof = self.validate()
                 self.assertEqual(proof[pc.FIELD]["nodes"], [(2, 1)])
                 pilot.revalidate_live(self.native_read, proof, self.snapshot)
-        facts["bridgeVersion"] = "0.9.0-searoc.20"
+        facts["bridgeVersion"] = "0.9.0-searoc.21"
         for sample in stop_lines.values():
             sample["facts"]["bridgeVersion"] = facts["bridgeVersion"]
         self.denied(pc.ContinuityError.code)
