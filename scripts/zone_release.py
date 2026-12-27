@@ -30,7 +30,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -46,6 +46,7 @@ import consultation
 import deadlock_recheck
 import jam_tolerance
 import local_traffic_observe
+import order_scope
 import plan_executor as pe
 import plan_rework
 import rollback_slots
@@ -294,14 +295,22 @@ class _ListRun(pe._Run):
     """一期工单在这一批里的部分。桥回成功的先记着，整批发完只读一次分区格对账；没回音的当场读格子核对。"""
 
     def __init__(self, path: Path, order: dict[str, Any], bridge: pe._Bridge, ready: pe._Ready,
-                 *, dispatches: dict[str, dict[str, int]], pilot_claim: Callable[..., None] | None = None,
+                 *, dispatches: dict[str, dict[str, int]], pilot_claim: Callable[..., AbstractContextManager] | None = None,
+                 scoped_pilot: dict[str, Any] | None = None,
                  **options: Any) -> None:
         super().__init__(path, order, bridge, ready, max_ops=bc.NO_LIMIT, max_seconds=bc.NO_LIMIT, without_preview=None, receipt=None,
                          gap_approval=None, no_batch=True, keep_going=True, settle=False, **options)
         self.site: _ListSite = _ListSite(bridge, order, ready.plan)
         self.dispatches = dispatches
         self.pilot_claim = pilot_claim
+        self.scoped_pilot = scoped_pilot
         self.sending, self.quiet = False, False
+
+    def _local_audit_candidate(self, step: dict[str, Any]) -> bool:
+        target = self.scoped_pilot
+        return (self.pilot_claim is not None and target is not None
+                and step["op_id"] == target["op_id"] and step["route"] == "/build/zone"
+                and step["work"] == "zone" and step["expect"] == target["expect"])
 
     def save(self) -> None:
         if not self.quiet:
@@ -312,9 +321,9 @@ class _ListRun(pe._Run):
         attempted_before = step["attempts"] > 0
         self.sending = True
         try:
-            if self.pilot_claim:
-                self.pilot_claim(step, params)
-            sent = super().send(step, params)
+            dispatch = self.pilot_claim(step, params) if self.pilot_claim else nullcontext()
+            with dispatch:
+                sent = super().send(step, params)
             if self.pilot_claim and not sent:
                 step.update(state="unknown", was_sent=True)
                 self.save()
@@ -456,7 +465,10 @@ class ZoneRelease(bc.Campaign):
         self.pilot_world: dict[str, Any] = {}
         self.pilot_proof: dict[str, Any] | None = None
         self.pilot_proof_sha: str | None = None
+        self.pilot_history: dict | None = None
         self.pilot_audit: dict | None = None
+        self.pilot_attempt_was_scoped = False
+        self.pilot_retest_scope: dict | None = None
         self.pilot_binding: dict[str, Any] = {}
         self.pilot_live_edit: int | None = None
         self.pilot_slot: str | None = None
@@ -665,9 +677,16 @@ class ZoneRelease(bc.Campaign):
                 "run_id": run_id, "snapshot_run_id": who["run_id"], "wo_id": wo_id,
                 "plan_sha256": self.sha, "approval_sha256": hashlib.sha256(approval_raw).hexdigest(),
                 "list_sha256": self.list_sha, "batch_id": no, "step_id": op,
+                "snapshot_sha256": check_table.snapshot_id(snapshot),
             }
-            if not self.pilot_retest and (boxed := self.order_state(op)) is not None:
-                zp.require_unused(boxed)
+            if not self.pilot_retest:
+                artifact = load_json(str(self.pilot))
+                self.pilot_history = artifact.get(zp.HISTORY_FIELD) if isinstance(artifact, dict) else None
+                if (boxed := self.order_state(op)) is not None:
+                    zp.require_pilot_step(boxed, self.orders_of[phase], step, self.pilot_binding, approval,
+                                          self.pilot_history, archive_root=self.plan_path.parent.parent)
+                elif self.pilot_history is not None:
+                    raise zp.Rejected("PILOT_HISTORY_INVALID", "当前工单没有可对账的历史发送标记")
             self.pilot_proof_sha = zp.sha(self.pilot)
             self.pilot_proof = validate(self.pilot, self.pilot_binding, snapshot, step, plan=self.plan, after=self.pilot_retest)
             if self.pilot_proof.get("status") != "VERIFIED":
@@ -676,6 +695,26 @@ class ZoneRelease(bc.Campaign):
                 self.verify_pilot_retest(record, step)
         except (OSError, ValueError) as exc:
             raise pe.Halt(getattr(exc, "code", "PILOT_EVIDENCE"), str(exc)) from exc
+
+    def pilot_full_matches(self, summary: dict[str, Any]) -> bool:
+        bound = self.pilot_binding
+        required = {"save_id": bound["save_id"], "synthetic": False, "run_id": bound["snapshot_run_id"],
+                    "audit_scope": "full", "coverage_complete": True,
+                    "source_snapshot_sha256": bound["snapshot_sha256"]}
+        return (all(type(summary.get(k)) is type(v) and summary[k] == v for k, v in required.items())
+                and str(summary.get("revision")) == str(bound["revision"])
+                and isinstance(summary.get("input"), str) and Path(summary["input"]).resolve() == self.raw)
+
+    def pilot_scope_candidate(self, summary: dict[str, Any]) -> bool:
+        """市长本次点名的首框。这里只判能否取证，临发送才作专项裁决。"""
+        if (not self.pilot or self.pilot_proof is None
+                or self.pilot_retest and not self.pilot_attempt_was_scoped):
+            return False
+        bound = self.pilot_binding
+        step = self.batches[0][1][0]
+        return (step["op_id"] == bound["step_id"] and step["expect"]["zone"].casefold().endswith("residential low")
+                and self.pilot_full_matches(summary)
+                and order_scope.zone_candidate(summary, {**bound, "run_id": bound["snapshot_run_id"]}))
 
     def pilot_gate(self, current: dict[str, Any]) -> bc.ReleaseGate:
         """用可比前样与本次真实读数核同一组放量条件，仍需满足间隔及钟点。"""
@@ -800,6 +839,11 @@ class ZoneRelease(bc.Campaign):
                 or order.get("state") != "ok" or receipt.get("sent_frame") != old["frame"]
                 or receipt.get("sent_revision") != old["revision"] or not receipt.get("sent_at")):
             raise zp.Rejected("PILOT_REVIEW_REQUIRED", "复测缺同载入、原工单已回读及放地后至少两游戏小时的新证据")
+
+        scope = record.get("order_scope")
+        self.pilot_attempt_was_scoped = (isinstance(scope, dict) and scope.get("step") == old["step_id"]
+                                        and type(scope.get("frame")) is int and scope["frame"] == old["frame"]
+                                        and self.pilot_path().with_suffix(".sent").is_file())
 
     def judge_phases(self) -> None:
         """批准、会诊扣留和 TIA：不能放的框记进 held。每轮现读，市长补了原话下一轮就放。"""
@@ -1618,6 +1662,8 @@ class ZoneRelease(bc.Campaign):
             self.layout = layout
             if not self.pending_steps(chosen):
                 return summary, None
+            if not self.pilot_retest and self.pilot_scope_candidate(summary):
+                return summary, None
             if filler.missing:
                 return summary, _ManualReview(snapshot, now, filler.missing, held)
             red = [p for p in self.members if not self.healthy(jam_tolerance.narrow(summary, self.member_like(p)))]
@@ -1884,7 +1930,10 @@ class ZoneRelease(bc.Campaign):
         if json.dumps(current, sort_keys=True) != json.dumps(summary, sort_keys=True):
             raise pe.Halt("AUDIT_MISMATCH", "盘上的 full 体检摘要和本轮结果不一致")
         if self.pilot:
+            if not self.pilot_full_matches(current):
+                raise pe.Halt("AUDIT_MISMATCH", "体检与本次试放快照的来源指纹不符")
             self.pilot_audit = current
+        scoped_pilot = batch[0] if len(batch) == 1 and not self.pilot_retest and self.pilot_scope_candidate(current) else None
         for phase in phases:
             order = self.orders_of[phase]
             plan, held = self.checked[1][phase]
@@ -1893,13 +1942,14 @@ class ZoneRelease(bc.Campaign):
             job = self.jobs[phase] = _ListRun(self.order_path(phase), order, self.bridge, ready,
                                               dispatches=self.state["dispatches"],
                                               pilot_claim=partial(self.claim_pilot, token) if self.pilot else None,
+                                              scoped_pilot=scoped_pilot,
                                               bottlenecks_max=self.bottleneck_cap(order), housing_night=bc.night_basis(self.approval))
             job.site.sheet = self.sheet
             if lost := job.rolled_back():
                 raise pe.Halt("SAVE_ROLLED_BACK", f"第 {phase} 期上次完成的 {lost} 现场已不在，可能读回了旧档")
             job.traffic = self.frame, self.seen
 
-    def claim_pilot(self, token: str, step: dict[str, Any], params: dict[str, Any]) -> None:
+    def claim_pilot(self, token: str, step: dict[str, Any], params: dict[str, Any]) -> AbstractContextManager:
         from pilot_evidence import revalidate_live
 
         bound = self.pilot_binding
@@ -1914,7 +1964,8 @@ class ZoneRelease(bc.Campaign):
             return response
 
         try:
-            zp.require_unused(step)
+            if self.pilot_history is None:
+                zp.require_unused(step)
             if (step["op_id"] != bound["step_id"] or step["route"] != "/build/zone"
                     or step["expect"] != self.batches[0][1][0]["expect"] or params != step["params"]
                     or zp.sha(self.approval_path) != bound["approval_sha256"] or zp.sha(self.zones_path) != bound["list_sha256"]
@@ -1923,19 +1974,53 @@ class ZoneRelease(bc.Campaign):
                 raise zp.Rejected("PILOT_AUTHORITY", "发送对象、参数或批准原件已变化")
             self.pilot_sample()
             self.pilot_cells(step)
-            revalidate_live(read_scene, self.pilot_proof, self.pilot_world)
-            self.pilot_sample()
             full = pe._audit_summary(self.who)
-            if full != self.pilot_audit or not self.healthy(jam_tolerance.narrow(full, self.member_like(self.members[0]))):
-                raise zp.Rejected("AUDIT_BLOCKED", "发送前最新 full 未放行")
+            if full != self.pilot_audit or not self.pilot_full_matches(full):
+                raise zp.Rejected("AUDIT_MISMATCH", "发送前 full 与本单采集或准备时的体检不符")
+            phase = self.members[0]
+            admission = None
+            if self.healthy(jam_tolerance.narrow(full, self.member_like(phase))):
+                revalidate_live(read_scene, self.pilot_proof, self.pilot_world)
+            else:
+                if self.pilot_retest or not self.pilot_scope_candidate(full):
+                    raise zp.Rejected("AUDIT_BLOCKED", pe._why_blocked(full))
+                admission = order_scope.admit_zone(
+                    full, self.orders_of[phase], step, self.pilot_world, self.pilot_proof, read_scene,
+                    binding=bound, live_edit_count=self.pilot_live_edit, history=self.pilot_history,
+                    planned=self.batches[0][1][0], approval=self.approval)
+            self.pilot_sample()
+            if pe._audit_summary(self.who) != full:
+                raise zp.Rejected("AUDIT_MISMATCH", "局部核验期间 full 体检已变化")
             if found := self.breaches(self.seen):
                 raise pe.Halt("STOP_LINE", {"reasons": found, "last": self.brief(self.seen)})
             gate = self.pilot_gate(self.seen)
             if not self.gate_open:
                 raise zp.Rejected("RELEASE_WAIT", "临发送未达到原放量时窗或仍有其他交通超线：" + "、".join(gate.busy))
-            zp.claim(self.pilot_path(), bridge_guard.DEFAULT_LOCK_PATH, token, bound,
-                     {"baseline_slot": self.pilot_slot, "rect": step["expect"]["rect"], "zone": step["expect"]["zone"],
-                      "proof_sha256": self.pilot_proof_sha, "native_send_stamp": self.pilot_scene()})
+            historical = {}
+            if self.pilot_history is not None:
+                zp.require_pilot_step(step, self.orders_of[phase], self.batches[0][1][0], bound, self.approval,
+                                      self.pilot_history, archive_root=self.plan_path.parent.parent)
+                historical[zp.HISTORY_FIELD] = self.pilot_history
+            details = {"baseline_slot": self.pilot_slot, "rect": step["expect"]["rect"], "zone": step["expect"]["zone"],
+                       "proof_sha256": self.pilot_proof_sha, "native_send_stamp": self.pilot_scene(), **historical}
+            _, held = pe._check_order(self.orders_of[phase])
+            if why := held.get(step["source"]):
+                raise pe.Halt(pe.MAYOR_HOLD, why)
+            if admission is not None:
+                return bridge_guard._scoped_zoning_dispatch(
+                    token, bound, details, full, self.plan_path, self.approval_path, self.zones_path,
+                    admission=admission)
+            zp.claim(self.pilot_path(), bridge_guard.DEFAULT_LOCK_PATH, token, bound, details)
+            return nullcontext()
+        except work_order_lock.LockError as exc:
+            raise pe.Halt("PILOT_LOCK", str(exc)) from exc
+        except order_scope.ScopeRejected as exc:
+            if exc.code == "STOP_LINE" and isinstance(exc.reason, dict):
+                stops = exc.reason["stop_lines"]
+                sample = {"deadlocks": {"items": exc.reason.get("deadlock_sample")}}
+                self.immediate_stop({**stops, "frame": self.frame, "deadlock_places": pe._deadlock_places(sample)},
+                                    "首框局部核验原生四条停手线")
+            raise pe.Halt(exc.code, exc.reason) from exc
         except ValueError as exc:
             raise pe.Halt(getattr(exc, "code", "PILOT_EVIDENCE"), str(exc)) from exc
 
@@ -2337,6 +2422,7 @@ class ZoneRelease(bc.Campaign):
         每条：when（现在 | 第几批 | 提醒）、code、what、ops、ha、fix、who。推算只用本城这一轮的读数，都是估的。
         """
         self.found = []
+        self.pilot_retest_scope = None
         for text in self.list_errors:
             self.note("现在", "LIST_INVALID", text, fix="转用地局改清单", who="用地局")
         for text in self.list_notes:
@@ -2418,9 +2504,9 @@ class ZoneRelease(bc.Campaign):
             # 与现场回执保持同一工业分区指纹。某类型无法识别时不签发行业条件。
             people_cells = None if grid_evidence and any(name.startswith("<index ") for name in grid_evidence[0].names) else cells
             self.check_people(snapshot, people_cells, watching or snapshot_path is not None)
-            self.check_audit(snapshot)
             if self.pilot:
                 self.check_pilot(snapshot)
+            self.check_audit(snapshot)
             self.check_traffic()
             self.check_growth(snapshot)
             self.check_program(snapshot)
@@ -2449,13 +2535,20 @@ class ZoneRelease(bc.Campaign):
                 if not self.gate_open:
                     raise pe.Halt("RELEASE_WAIT", self.waiting_for())
             summary = load_json(str(self.audit_path)) if self.audit_path.is_file() else {}
-            required = {"save_id": self.who["save_id"], "synthetic": False, "run_id": self.pilot_binding["snapshot_run_id"],
-                        "audit_scope": "full", "coverage_complete": True}
-            if (any(summary.get(k) != v for k, v in required.items())
-                    or str(summary.get("revision")) != str(self.revision)
-                    or not isinstance(summary.get("input"), str) or Path(summary["input"]).resolve() != self.raw
-                    or not self.healthy(jam_tolerance.narrow(summary, self.member_like(self.phase_of(self.pilot_binding["step_id"]))))):
+            if not self.pilot_full_matches(summary):
+                raise pe.Halt("AUDIT_MISMATCH", "须用本份试放快照重跑 full 体检，并核对存档、覆盖和输入指纹")
+            if self.healthy(jam_tolerance.narrow(summary, self.member_like(self.phase_of(self.pilot_binding["step_id"])))):
+                return
+            if not self.pilot_scope_candidate(summary):
                 raise pe.Halt("AUDIT_BLOCKED", pe._why_blocked(summary))
+            if self.pilot_retest:
+                try:
+                    self.pilot_retest_scope = order_scope.retest_zone(summary, snapshot, self.pilot_proof)
+                except order_scope.ScopeRejected as exc:
+                    raise pe.Halt(exc.code, exc.reason) from exc
+                return
+            self.note("现在", "PILOT_SCOPED_LIVE_REQUIRED", "可进入首框局部核验，发送前仍须持锁读回局部接入、下游和四条停手线",
+                      ops=(self.pilot_binding["step_id"],), fix="用同一原帧证据走已批首框 run", who="施工员")
         except pe.Halt as halt:
             if self.pilot_retest:
                 self.pilot_proof = None
@@ -2712,7 +2805,10 @@ class ZoneRelease(bc.Campaign):
         why = [b for b in whole.get("build_blockers") or [] if not str(b).startswith(ignored)]
         if red and why:
             can = "、".join(name for name, ok in (("补缺口", summary.get("gap_fill_allowed")), ("治堵", summary.get("traffic_fix_allowed"))) if ok is True) or "补缺口和治堵也不行"
-            self.note("现在", "AUDIT_BLOCKED", f"上次体检有红灯：{'、'.join(map(str, why[:8]))}。现在能做的：{can}",
+            scoped_candidate = (self.pilot_retest_scope is not None
+                                or any(item["code"] == "PILOT_SCOPED_LIVE_REQUIRED" for item in self.found))
+            self.note("提醒" if scoped_candidate else "现在", "AUDIT_BLOCKED",
+                      f"全城体检有红灯：{'、'.join(map(str, why[:8]))}。现在能做的：{can}",
                       ops=[op for op in self.phase_no if self.phase_no[op] in red], fix="先把红灯那几条处理掉；run 会重新体检，转好了就接着放", who="主控")
 
     def check_traffic(self) -> None:
@@ -2867,7 +2963,8 @@ class ZoneRelease(bc.Campaign):
         if zone_evidence is not None:
             out["zone_readback"] = zone_evidence
         if self.pilot:
-            out["pilot"] = {"bindings": self.pilot_binding, "proof": self.pilot_proof, "retest": self.pilot_retest}
+            out["pilot"] = {"bindings": self.pilot_binding, "proof": self.pilot_proof, "retest": self.pilot_retest,
+                            **({"retest_order_scope": self.pilot_retest_scope} if self.pilot_retest_scope else {})}
         dump_json(out, str(self.home / "check.json"))
         return out
 
@@ -2948,6 +3045,9 @@ def command(args: Any, transport: Callable[..., Any] | None = None) -> int:
     except pe.Halt as halt:
         what, who, then = explain(halt.code, "原来那条命令")
         print(f"结果：{halt.code}：{what}\n原因：{_reason_text(halt.reason, 700)}\n谁来解：{who}。下一步：{then}")
+        return 2
+    except work_order_lock.LockError as exc:
+        print(f"结果：PILOT_LOCK：无法核对正式工单锁或回滚台账\n原因：{exc}")
         return 2
     except (OSError, ValueError) as exc:
         print(f"结果：BAD_INPUT：{HELP['BAD_INPUT'][0]}\n原因：{exc}\n谁来解：主控。下一步：改好文件后再跑")

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 from typing import Any
 
 import source_contract as sc
@@ -13,8 +14,11 @@ from _common import identity_of, now_iso
 
 
 APPROVAL_FIELD = "zoning_pilot"
+HISTORY_FIELD = "completed_order_history"
 EXCEPTION = "stopped_per_1000:4"
 STOP_KEYS = ("deadlocks", "no_water", "no_power", "sewage_backup")
+_DIAGNOSTICS = {"blocked", "last_blocked", "preview"}
+_SENT = {"sent_at", "sent_frame", "sent_revision"}
 
 
 class Rejected(ValueError):
@@ -77,9 +81,104 @@ def require_unused(step: dict) -> None:
     result = step.get("result")
     if (step.get("state") != "pending" or type(step.get("attempts")) is not int or step["attempts"] != 0
             or step.get("was_sent", False) is not False or step.get("was_built", False) is not False
-            or not isinstance(result, dict) or any(key not in ("blocked", "last_blocked", "preview") for key in result)
-            or any(k in step for k in ("sent_at", "sent_frame", "sent_revision"))):
+            or not isinstance(result, dict) or result.keys() - _DIAGNOSTICS or step.keys() & _SENT):
         raise Rejected("PILOT_ORDER_USED", "目标步骤已有发送、执行或结果未定的记录")
+
+
+def require_pilot_step(step: dict, order: dict, planned: dict, binding: dict, approval: dict,
+                       history: dict | None, *, archive_root: Path) -> None:
+    """A carried send marker can be reconciled only against the exact completed original."""
+    if history is None or step.get("was_sent") is not True:
+        require_unused(step)
+        if history is not None:
+            raise Rejected("PILOT_HISTORY_INVALID", "当前步骤没有与该原件对应的继承发送记录")
+        return
+
+    result = step.get("result")
+    if (step.get("state") != "pending" or type(step.get("attempts")) is not int or step["attempts"] != 0
+            or step.get("was_built", False) is not False or step.keys() & (_SENT | {"recheck", "under"})
+            or not isinstance(result, dict) or result.keys() - _SENT - _DIAGNOSTICS):
+        raise Rejected("PILOT_ORDER_USED", "当前步骤不是只继承历史发送标记的待办")
+    phase = approval[APPROVAL_FIELD]["phase"]
+    sent, frame = result.get("sent_revision"), result.get("sent_frame")
+    revision, compiled = order.get("revision"), order.get("snapshot_frame")
+    identity = {"save_id": binding["save_id"], "synthetic": False, "phase": phase,
+                "proposal_id": approval["proposal_id"]}
+    if (not all(type(v) is int for v in (sent, frame, revision, compiled))
+            or not 0 < sent < revision <= binding["revision"] or not 0 <= frame < compiled <= binding["frame"]
+            or any(type(order.get(k)) is not type(v) or order[k] != v for k, v in identity.items())
+            or step.get("op_id") != binding["step_id"] or step.get("source") != binding["step_id"]
+            or step.get("route") != "/build/zone" or step.get("expect") != planned["expect"]):
+        raise Rejected("PILOT_HISTORY_INVALID", "待补步骤、继承发送时间或新工单身份与本次试放不符")
+
+    proposal = identity["proposal_id"]
+    if not isinstance(proposal, str) or re.fullmatch(r"[A-Za-z0-9_-]+", proposal) is None:
+        raise Rejected("PILOT_HISTORY_INVALID", "方案编号不能定位正式归档")
+    base = f"{proposal}-p{phase}"
+    archive = archive_root.resolve() / "handoff" / f"{base}-r{sent}-history" / f"{base}.json"
+    original = _completed_order(history, archive)
+    approved = (approval, *(approval.get("records") or ()))
+    known_plans = {row["plan_sha256"] for row in approved if isinstance(row, dict)
+                   and isinstance(row.get("phases"), list) and phase in row["phases"]
+                   and all(isinstance(row.get(k), str) and row[k].strip() for k in ("plan_sha256", "approved_by", "evidence"))}
+    if (any(type(original.get(k)) is not type(v) or original[k] != v for k, v in identity.items())
+            or type(original.get("revision")) is not int or original["revision"] != sent
+            or type(original.get("snapshot_frame")) is not int or not 0 <= original["snapshot_frame"] <= frame
+            or not isinstance(original.get("run_id"), str) or not original["run_id"].strip()
+            or any(not isinstance(sha, str) or sha not in known_plans for sha in (original.get("plan_sha256"), order.get("plan_sha256")))):
+        raise Rejected("PILOT_HISTORY_INVALID", "旧工单须对应此存档、分期、真实旧修订和已登记的旧批准")
+    old_steps = original.get("steps")
+    if not isinstance(old_steps, list):
+        raise Rejected("PILOT_HISTORY_INVALID", "旧工单缺完整步骤列表")
+    found = [old for old in old_steps if isinstance(old, dict) and old.get("op_id") == binding["step_id"]]
+    if len(found) != 1 or not _confirmed_zone(found[0], step, sent, frame):
+        raise Rejected("PILOT_HISTORY_INVALID", "旧原件没有此框同一发送且已确认完成的回执")
+
+
+def _completed_order(history: dict, archive: Path) -> dict:
+    if (not isinstance(history, dict) or set(history) != {"path", "sha256"}
+            or not all(isinstance(history[k], str) and history[k] for k in ("path", "sha256"))):
+        raise Rejected("PILOT_HISTORY_INVALID", "须提供旧完工原件的绝对路径和原始 SHA-256")
+    sidecar = archive.with_suffix(".sha256")
+    if Path(history["path"]) != archive or archive.resolve() != archive or sidecar.resolve() != sidecar:
+        raise Rejected("PILOT_HISTORY_INVALID", "旧完工原件须与当前存档方案的正式归档路径一致")
+    try:
+        archived_sha = sidecar.read_text(encoding="ascii").strip().lower()
+        raw = archive.read_bytes()
+        if (re.fullmatch(r"[0-9a-f]{64}", archived_sha) is None or archived_sha != history["sha256"].lower()
+                or hashlib.sha256(raw).hexdigest() != archived_sha):
+            raise Rejected("PILOT_HISTORY_INVALID", "旧完工原件、证据与既有归档 SHA-256 不符")
+        order = json.loads(raw.decode("utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise Rejected("PILOT_HISTORY_INVALID", f"无法读取旧完工原件：{exc}") from exc
+    if not isinstance(order, dict):
+        raise Rejected("PILOT_HISTORY_INVALID", "旧完工原件须是完整工单")
+    return order
+
+
+def _confirmed_zone(old: dict, step: dict, sent: int, frame: int) -> bool:
+    if (old.get("state") != "ok" or type(old.get("attempts")) is not int or old["attempts"] < 1
+            or any(old.get(k) != step.get(k) for k in ("source", "route", "params", "expect"))):
+        return False
+    result = old.get("result")
+    if (not isinstance(result, dict) or type(result.get("sent_revision")) is not int or result["sent_revision"] != sent
+            or type(result.get("sent_frame")) is not int or result["sent_frame"] != frame
+            or not isinstance(result.get("sent_at"), str) or not result["sent_at"].strip()
+            or step["result"].get("sent_at", result["sent_at"]) != result["sent_at"]):
+        return False
+    response = result.get("response")
+    if (not isinstance(response, dict) or type(response.get("status")) is not int or response["status"] != 200
+            or not isinstance(response.get("body"), dict)):
+        return False
+    body = response["body"]
+    x0, z0, x1, z1 = step["expect"]["rect"]
+    params = {"zone": step["expect"]["zone"], "x1": x0, "z1": z0, "x2": x1, "z2": z1}
+    corners = body.get("corners")
+    return (step.get("params") == params and body.get("zoned") is True and body.get("dezone") is False
+            and body.get("errorsIgnored") is False and body.get("zone") == params["zone"]
+            and isinstance(corners, list) and len(corners) == 4
+            and all(isinstance(p, dict) and all(type(p.get(k)) in (int, float) for k in ("x", "z")) for p in corners)
+            and {(p["x"], p["z"]) for p in corners} == {(x0, z0), (x1, z0), (x1, z1), (x0, z1)})
 
 
 def preview_passed(status: int, info: Any) -> bool:

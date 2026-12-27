@@ -141,7 +141,7 @@ class LocalTrafficGuardTests(unittest.TestCase):
     def test_rollback_pending_still_blocks_local_replacement(self):
         with self.lock() as lock:
             ledger = wol.ledger_path(self.path)
-            ledger.parent.mkdir()
+            ledger.parent.mkdir(exist_ok=True)
             ledger.write_text(json.dumps({"cities": {}, "slots": {}, "history": [],
                                           "pending": {"kind": "restore", "slot": "pre_wo_slot_1"}}), encoding="utf-8")
             for target, local_execution in ((f"{REPLACE}?{QUERY}", True), (f"{PREVIEW}?{QUERY}", True),

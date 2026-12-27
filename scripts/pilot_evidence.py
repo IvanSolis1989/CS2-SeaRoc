@@ -13,6 +13,7 @@ import city_facts
 import city_plan
 import junction_review as jr
 import local_traffic_observe as local
+import pilot_continuity as pc
 import source_contract as sc
 from _common import identity_of
 
@@ -20,7 +21,7 @@ _BINDING_FIELDS = (
     "save_id", "run_id", "snapshot_run_id", "revision", "synthetic", "session_id", "load_generation", "frame",
     "edit_count", "approval_sha256", "plan_sha256", "list_sha256", "batch_id", "step_id", "wo_id",
 )
-_SPLIT_LENGTH_PRECISION_BRIDGE = "0.9.0-searoc.12"
+_SPLIT_LENGTH_PRECISION_BRIDGES = {"0.9.0-searoc.12", pc.BRIDGE_VERSION}
 
 
 class PilotEvidenceError(ValueError):
@@ -138,9 +139,11 @@ def _graph(snapshot: dict, review: dict) -> tuple[dict, dict, list[int]]:
     actual = {node["intersection_id"]: node for node in review["junctions"]}
     baseline, _, _ = jr.affected_junctions(raw, review["site"])
     expected, _, ends = jr.affected_junctions(raw, review["site"], set(actual) - set(baseline), route_nodes=(touched := set()))
-    route = review["samples"][0]["route_nodes"]
+    sample = review["samples"][0]
+    certified = {pc.node_ref(row)[0] for row in sample.get(pc.FIELD, [])}
+    route = sample["route_nodes"]
     _require(isinstance(route, list) and all(type(node) is int and node > 0 for node in route)
-             and route == sorted(touched | set(expected.values())) and not ends and set(actual) == set(expected),
+             and route == sorted(touched | set(expected.values()) | certified) and not ends and set(actual) == set(expected),
              "PILOT_ROADS_UNVERIFIED", "取样范围与原框实际影响路口及道路不一致")
     _require(review["samples"][0]["network"] == jr._strict_network(by_node, edges, route),
              "PILOT_ROADS_UNVERIFIED", "路口取样与当前实体路网指纹不一致")
@@ -162,8 +165,9 @@ def _same_native_length_source(snapshot: dict, *observations: dict) -> bool:
         return False
     facts = snapshot.get(sc.CITY_FACTS_BLOCK) or {}
     version, frame = facts.get("gameVersion"), snapshot["state"]["simulation"]["frameIndex"]
-    return (isinstance(version, str) and bool(version) and bool(observations)
-            and all(isinstance(row, dict) and row.get("bridgeVersion") == _SPLIT_LENGTH_PRECISION_BRIDGE
+    bridge = facts.get("bridgeVersion")
+    return (bridge in _SPLIT_LENGTH_PRECISION_BRIDGES and isinstance(version, str) and bool(version) and bool(observations)
+            and all(isinstance(row, dict) and row.get("bridgeVersion") == bridge
                     and row.get("gameVersion") == version and _same(row.get("frameIndex"), frame)
                     for row in (facts, *observations)))
 
@@ -340,20 +344,34 @@ def _connections(nodes: dict, edges: dict, observed: dict) -> tuple[dict, dict]:
     return incoming, outgoing
 
 
-def _access(review: dict, nodes: dict, edges: dict, frontage: set) -> None:
+def _access(review: dict, nodes: dict, edges: dict, frontage: set, *, continuity: dict | None = None) -> None:
     observed = {j["node"]["index"]: jr._native_rows(j["readings"][0]["approaches"], "road", j["intersection_id"])
                 for j in review["junctions"]}
     incoming, outgoing = _connections(nodes, edges, observed)
+    continuity = continuity or {}
+    for node, pairs in continuity.items():
+        for source, target in pairs:
+            outgoing[source].add((node, target))
+            incoming[target].add((node, source))
     for ref in sorted(frontage):
         # Check the far end of the next edge, in the same driving direction.
         # Having a second edge there alone leaves opposing one-way roads unproven.
         def connects(options: set, onward: dict) -> bool:
-            for node, next_ref in options:
+            pending = list(options)
+            used = set()
+            while pending:
+                step = node, next_ref = pending.pop()
+                if step in used:
+                    continue
+                used.add(step)
                 edge = edges[node][next_ref]
                 other_end = edge["endNode"] if edge["startNode"] == node else edge["startNode"]
                 if nodes.get(other_end, {}).get("outsideConnection") is True:
                     return True
-                if any(at == other_end and beyond not in {ref, next_ref} for at, beyond in onward[next_ref]):
+                next_steps = {(at, beyond) for at, beyond in onward[next_ref] if at == other_end and beyond not in {ref, next_ref}}
+                if other_end in continuity:
+                    pending.extend(next_steps)
+                elif next_steps:
                     return True
             return False
 
@@ -386,17 +404,27 @@ def validate(path: Path, bindings: dict, snapshot: dict, step: dict, *, plan: di
         review = _review(artifact, snapshot, bindings, expect["rect"])
         cells = _cells(snapshot, expect, bindings["revision"], after=after)
         nodes, edges, route = _graph(snapshot, review)
-        stop_samples = review["samples"][0]["observation"]["stop_lines"]
+        sample = review["samples"][0]
+        stop_samples = sample["observation"]["stop_lines"]
         rounded = _same_native_length_source(snapshot, stop_samples["before"]["facts"], stop_samples["after"]["facts"])
+        continuity, continuity_proof = {}, {}
+        if pc.FIELD in sample:
+            _require(rounded and pc.native_version(snapshot.get(sc.CITY_FACTS_BLOCK)), pc.ContinuityError.code,
+                     "只有同版同帧 .13 原生事实可证明二度车道转接")
+            records = sample[pc.FIELD]
+            continuity, fingerprint = pc.verify(records, nodes, edges, sample["scene"])
+            continuity_proof[pc.FIELD] = {"nodes": sorted(pc.node_ref(row) for row in records), "sha256": fingerprint}
         traffic = _traffic(snapshot, review, nodes, edges, route, rounded_lengths=rounded)
         frontage = _frontage(snapshot, cells, plan, edges, route)
-        _access(review, nodes, edges, frontage)
+        _access(review, nodes, edges, frontage, continuity=continuity)
+    except pc.ContinuityError as exc:
+        raise PilotEvidenceError(exc.code, str(exc)) from exc
     except PilotEvidenceError:
         raise
     except (AttributeError, OSError, TypeError, KeyError, ValueError, IndexError) as exc:
         raise PilotEvidenceError("PILOT_EVIDENCE_UNVERIFIED", f"已冻结证据缺字段、格式无效或无法读取：{exc}") from exc
 
-    return {"status": "VERIFIED", "frame": bindings["frame"], "cells": len(cells), **traffic,
+    return {"status": "VERIFIED", "frame": bindings["frame"], "cells": len(cells), **traffic, **continuity_proof,
             "frontage_roads": sorted(_ref_text(ref) for ref in frontage), "route_nodes": route,
             "intersections": {j["intersection_id"]: j["node"]["index"] for j in review["junctions"]}}
 
@@ -442,7 +470,8 @@ def _live_graph(read: Callable, snapshot: dict, route: list[int]) -> dict:
     return graph
 
 
-def revalidate_live(read: Callable[..., dict], proof: dict, snapshot: dict) -> None:
+def revalidate_live(read: Callable[..., dict], proof: dict, snapshot: dict, *,
+                    collect_continuity: tuple[pc.Ref, ...] = ()) -> dict | None:
     """Re-read only the approved local road, queue and traffic evidence under the caller's lock."""
     try:
         route = proof["route_nodes"]
@@ -468,8 +497,29 @@ def revalidate_live(read: Callable[..., dict], proof: dict, snapshot: dict) -> N
         live_facts = fetched["/city/facts"]
         rounded = _same_native_length_source(snapshot, live_facts)
         _traffic({**snapshot, sc.CITY_FACTS_BLOCK: live_facts}, review, nodes, edges, route, rounded_lengths=rounded)
+        continuity = {}
+        native_seal = None
+        if pc.FIELD in proof or collect_continuity:
+            _require(rounded and pc.native_version(live_facts), pc.ContinuityError.code, "临发送没有同版 .13 原生证据")
+            before = local._scene(read("/state"))
+            identity = {key: value for key, value in scene["identity"].items() if key != "editsSinceCheckpoint"}
+            _require(local._scene_ready(before) and before["frame"] == scene["frame"]
+                     and sc.compare_capture_sessions(identity, before["identity"])[0], pc.ContinuityError.code,
+                     "临发送二度节点读回的暂停帧或载入不同")
+            sealed = proof.get(pc.FIELD)
+            _require(not collect_continuity or pc.FIELD not in proof, pc.ContinuityError.code,
+                     "已封存的二度节点范围不可在读回时替换")
+            refs = list(collect_continuity) if collect_continuity else [tuple(ref) for ref in sealed["nodes"]]
+            records = pc.read_nodes(read, refs)
+            continuity, fingerprint = pc.verify(records, nodes, edges, before, expected=refs)
+            _require((sealed is None or fingerprint == sealed["sha256"]) and local._scene(read("/state")) == before,
+                     pc.ContinuityError.code, "临发送的二度节点实际转接或原生现场已变化")
+            native_seal = {"nodes": sorted(refs), "sha256": fingerprint}
         frontage = {tuple(map(int, ref.split(":"))) for ref in proof["frontage_roads"]}
-        _access(review, nodes, edges, frontage)
+        _access(review, nodes, edges, frontage, continuity=continuity)
+        return native_seal if collect_continuity else None
+    except pc.ContinuityError as exc:
+        raise PilotEvidenceError(exc.code, str(exc)) from exc
     except PilotEvidenceError:
         raise
     except (AttributeError, OSError, TypeError, KeyError, ValueError, IndexError) as exc:

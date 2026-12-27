@@ -47,6 +47,7 @@ class Hold:
         self.first_state: dict[str, Any] | None = None
         self.running_state: dict[str, Any] | None = None
         self.paused_state: dict[str, Any] | None = None
+        self.pause_observation: dict[str, Any] | None = None
         self.since: float | None = None  # 这次从什么时候开始停着（time.monotonic）
         self.held = 0.0  # 之前几次一共停了几秒
 
@@ -91,7 +92,11 @@ class Hold:
             self.running_state = state
             if self.since is None and not self.was_running:
                 self.was_running, self.speed = True, float(sim.get("selectedSpeed") or 1.0)
-            self._request("POST", "/sim/control", {"paused": True})
+            self.pause_observation = None
+            body = self._request("POST", "/sim/control", {"paused": True})
+            observation = body.get("pauseObservation")
+            if isinstance(observation, dict):
+                self.pause_observation = observation
         last = None
         for attempt in range(SETTLE_TRIES):
             if attempt:
@@ -111,6 +116,7 @@ class Hold:
         """恢复成停下之前的样子。原来就停着的不动它，但重读一次，照实写现在停没停。"""
         self.lap()
         self.since = None
+        self.running_state = self.paused_state = self.pause_observation = None
         if not self.was_running:
             paused = self.simulation().get("paused") is True
             if self.forced_by:
@@ -128,6 +134,7 @@ class Hold:
             return self.restore()
         self.lap()
         self.since = None
+        self.running_state = self.paused_state = self.pause_observation = None
         body = self._request("POST", "/sim/run", {"hours": hours, "speed": self.speed})
         held = body.get("forcedPause")
         return {"paused": bool(held), "speed": self.speed, "auto_pause_frame": body.get("targetFrame"),

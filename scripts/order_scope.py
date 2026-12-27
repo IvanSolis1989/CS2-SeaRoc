@@ -5,6 +5,7 @@ native read can support a dispatch while that summary remains red.
 """
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import json
 import math
@@ -14,6 +15,7 @@ import city_plan
 import junction_review as jr
 import local_traffic_admission as local_admission
 import local_traffic_observe as local
+import pilot_continuity as pc
 import pilot_evidence as pilot
 import road_utility_evidence as utility
 import run_audit
@@ -228,7 +230,8 @@ def _separate_traffic(summary: dict, snapshot: dict, proof: dict, scene: dict) -
 
 
 def admit_zone(summary: dict, order: dict, step: dict, snapshot: dict, proof: dict, read, *, binding: dict,
-               live_edit_count=None) -> ScopedZoneAdmission:
+               live_edit_count=None, history: dict | None = None, planned: dict | None = None,
+               approval: dict | None = None) -> ScopedZoneAdmission:
     """Final audit check only, called within the existing one-shot pilot send gate."""
     try:
         assessment = _assessment(summary, snapshot)
@@ -244,7 +247,13 @@ def admit_zone(summary: dict, order: dict, step: dict, snapshot: dict, proof: di
                  and step["expect"]["zone"].casefold().endswith("residential low")
                  and proof.get("status") == "VERIFIED" and proof.get("frame") == binding.get("frame") == scene["frame"],
                  "ORDER_SCOPE_IDENTITY", "局部准入仅适用于当前已核原清单首框低密住宅")
-        zp.require_unused(step)
+        if history is None:
+            zp.require_unused(step)
+        else:
+            _require(planned is not None and approval is not None, "PILOT_HISTORY_INVALID",
+                     "Archived completion requires the approved planned step and current approval")
+            zp.require_pilot_step(step, order, planned, binding, approval, history,
+                                  archive_root=Path(order["plan"]).resolve().parent.parent)
         outside = _separate_traffic(summary, snapshot, proof, scene)
         pilot.revalidate_live(_traffic_reader(read), proof, snapshot)
         _finish(read, scene)
@@ -406,6 +415,118 @@ def capture_park_water(summary: dict, order: dict, step: dict, plan: dict, layou
             "scene": scene, "native": body}
 
 
+def _access_next_nodes(graph: dict, frontage: pc.Ref) -> tuple[set[str], set[pc.Ref]]:
+    roads = jr._native_rows(graph["roads"], "road", "全城路网")
+    native_nodes = jr._native_rows(graph["junctions"], "node", "全城路网节点")
+    nodes, edges = jr._index_graph(graph)
+    _require("area" in graph and graph["area"] is None and type(graph.get("roadsMatched")) is int
+             and graph["roadsMatched"] == len(roads) and len(native_nodes) == len(nodes)
+             and len(roads) == len({ref[0] for ref in roads}) and frontage in roads,
+             "ORDER_SCOPE_ACCESS", "缺完整全域原生道路或门口实体")
+
+    def follow(ref: pc.Ref, index: int) -> tuple[int, tuple[pc.Ref, ...]] | None:
+        visited, continued = set(), []
+        while (node := nodes.get(index, {})) and index not in visited:
+            if node.get("outsideConnection") is True or jr._is_junction(node):
+                return index, tuple(continued)
+            connected = edges.get(index, {})
+            if not pc.eligible(node, connected) or ref not in connected:
+                return None
+            visited.add(index)
+            continued.append(pc.entity(node["node"]))
+            ref, = connected.keys() - {ref}
+            if ref == frontage:
+                return None
+            road = connected[ref]
+            index = road["endNode"] if road["startNode"] == index else road["startNode"]
+        return None
+
+    names, continuity = set(), set()
+    closed_candidate = False
+    for index in (roads[frontage]["startNode"], roads[frontage]["endNode"]):
+        node = nodes.get(index, {})
+        initial = []
+        if node and jr._is_junction(node):
+            for ref, road in edges[index].items():
+                if ref != frontage:
+                    far = road["endNode"] if road["startNode"] == index else road["startNode"]
+                    if far != index:
+                        initial.append((ref, far))
+        else:
+            initial.append((frontage, index))
+        for ref, far in initial:
+            found = follow(ref, far)
+            if found is None or (ref == frontage and not found[1]):
+                continue
+            terminal, via = found
+            if terminal == index and ref != frontage:
+                continue
+            closed_candidate = True
+            continuity.update(via)
+            for junction in (index, terminal):
+                if jr._is_junction(nodes[junction]):
+                    names.add(jr.junction_id(nodes[junction]["position"]))
+    _require(closed_candidate, "ORDER_SCOPE_ACCESS", f"门口道路 {frontage[0]}:{frontage[1]} 无可取证且闭合的下一跳")
+    return names, continuity
+
+
+def _parking_traffic_scope(graph: dict, site, frontage: pc.Ref) -> dict:
+    x0, z0, x1, z1 = city_plan._bbox([*site.cells, site.front])
+    route = set()
+    intersections, _, ends = jr.affected_junctions(graph,
+        {"polygon": [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]}, route_nodes=route)
+    _require(not ends, "ORDER_SCOPE_ACCESS", {"unverified_network_ends": ends})
+    nodes, edges = jr._index_graph(graph)
+    road = jr._native_rows(graph["roads"], "road", "停车场路网")[frontage]
+    terminals = (road["startNode"], road["endNode"])
+    # A loaded junction ends the ordinary impact sweep. Access needs the far endpoint of the next edge.
+    access_nodes = set(terminals)
+    for terminal in terminals:
+        access_nodes.update(other for link in edges[terminal].values()
+                            for other in (link["startNode"], link["endNode"]))
+    names = {jr.junction_id(nodes[index]["position"]) for index in access_nodes
+             if index in nodes and jr._is_junction(nodes[index])}
+    intersections.update(jr._locate(nodes, names))
+    return {"route_nodes": sorted(route | set(intersections.values())), "intersections": intersections,
+            "frontage_roads": [f"{frontage[0]}:{frontage[1]}"]}
+
+
+def _facility_traffic(summary: dict, snapshot: dict, scene: dict, site, frontage: pc.Ref, read,
+                      facts: dict, *, parking: bool = False) -> tuple[dict, list, dict]:
+    graph = snapshot["road_graph"]
+    new_bridge = pc.native_version(snapshot.get(sc.CITY_FACTS_BLOCK))
+    _require(not new_bridge or facts.get("bridge_version") == pc.BRIDGE_VERSION,
+             "ORDER_SCOPE_ACCESS", "停车场或公园的原生桥版本与 .13 局部道路快照不符")
+    extra, continuity = _access_next_nodes(graph, frontage) if new_bridge else (set(), set())
+    if parking or new_bridge:
+        proof = _parking_traffic_scope(graph, site, frontage)
+    else:
+        route = set()
+        x0, z0, x1, z1 = city_plan._bbox([*site.cells, site.front])
+        polygon = {"polygon": [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]}
+        intersections, _, ends = jr.affected_junctions(graph, polygon, route_nodes=route)
+        _require(not ends, "ORDER_SCOPE_ACCESS", {"unverified_network_ends": ends})
+        proof = {"route_nodes": sorted(route | set(intersections.values())), "intersections": intersections,
+                 "frontage_roads": [f"{frontage[0]}:{frontage[1]}"]}
+    outside = _separate_traffic(summary, snapshot, proof, scene)
+    checked = _traffic_reader(read)
+    try:
+        pilot.revalidate_live(checked, proof, snapshot)
+    except pilot.PilotEvidenceError as exc:
+        if not continuity or exc.code != "PILOT_ACCESS_UNVERIFIED":
+            raise
+        # A genuine third arm and next junction can already suffice; use native two-road links only when it cannot.
+        _read_checked(read, scene)
+        intersections = {**proof["intersections"], **jr._locate(jr._index_graph(graph)[0], extra)}
+        proof.update(intersections=intersections, route_nodes=sorted(set(proof["route_nodes"])
+                     | set(intersections.values()) | {ref[0] for ref in continuity}))
+        outside = _separate_traffic(summary, snapshot, proof, scene)
+        seal = pilot.revalidate_live(checked, proof, snapshot, collect_continuity=tuple(sorted(continuity)))
+        _require(isinstance(seal, dict), "ORDER_SCOPE_ACCESS", "未取得二度节点的有效原生转接")
+        proof[pc.FIELD] = seal
+    return proof, outside, ({"traffic_snapshot": snapshot} if new_bridge else {})
+
+
 def prepare_park(summary: dict, order: dict, step: dict, plan: dict, layout: tuple, read, water: dict | None,
                  skip: set, read_building) -> dict:
     """Derive local evidence from the ordinary audit input and the guarded live read."""
@@ -416,60 +537,304 @@ def prepare_park(summary: dict, order: dict, step: dict, plan: dict, layout: tup
         scene = _park_scene(snapshot, summary, order, read)
         _require(scene["frame"] == order["snapshot_frame"], "ORDER_SCOPE_IDENTITY", "编单与批准现场并非同一暂停帧")
         facts = _read_checked(read, scene)
+        parking_idle(read)
         peers = _park_peer_readback(order, step, skip, read_building)
         site, frontage = _park_site(order, step, plan, layout, snapshot)
         _require(isinstance(water, dict) and water.get("kind") == "order_scope_park_water" and water.get("schema_version") == 1
                  and water.get("binding") == _park_binding(order, step) and water.get("scene") == scene,
                  "ORDER_SCOPE_WATER", "供水须有采数席同一原生场景、道路与正式工单的 park-water 回执")
         _park_water(water.get("native"), snapshot, scene, frontage, facts)
-        x0, z0, x1, z1 = city_plan._bbox([*site.cells, site.front])
-        polygon = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
-        graph, route = snapshot["road_graph"], set()
-        intersections, _, ends = jr.affected_junctions(graph, {"polygon": polygon}, route_nodes=route)
-        _require(not ends, "ORDER_SCOPE_ACCESS", {"unverified_network_ends": ends})
-        proof = {"route_nodes": sorted(route | set(intersections.values())), "intersections": intersections,
-                 "frontage_roads": [f"{frontage[0]}:{frontage[1]}"]}
-        outside = _separate_traffic(summary, snapshot, proof, scene)
-        pilot.revalidate_live(_traffic_reader(read), proof, snapshot)
+        proof, outside, retained = _facility_traffic(summary, snapshot, scene, site, frontage, read, facts)
         _finish(read, scene)
         report = {**assessment, **proof, "step": step["op_id"], "frame": scene["frame"],
+                  "bridge_version": facts.get("bridge_version"), "game_version": facts.get("game_version"),
                   "verified_peers": peers, "other_traffic_entities": outside}
-        return {"report": report, "scene": scene, "binding": _park_binding(order, step)}
+        return {"report": report, "scene": scene, "binding": _park_binding(order, step), **retained}
     except ScopeRejected:
         raise
     except (AttributeError, KeyError, TypeError, ValueError, IndexError, OSError) as exc:
         raise ScopeRejected(getattr(exc, "code", "ORDER_SCOPE_UNVERIFIED"), str(exc)) from exc
 
 
-def finish_park(proof: dict, status: int, preview: dict, read, records: list) -> bool:
+PARK_PREVIEW_DIAGNOSTIC = "order_scope_preview_diagnostic"
+PARK_APPLY_CAPABILITY = "scopedBuildingDemolition"
+_DIAGNOSTIC_MAX_BYTES = 256 * 1024
+_DIAGNOSTIC_FIELDS = (
+    "preview", "applied", "ok", "verdict", "operation", "error", "coverage", "input", "unchanged", "errorCount", "warningCount",
+    "errors", "warnings", "result", "willDemolish", "demolition", "willHide", "ignoreErrorsEnabled", "zoning", "cost",
+)
+
+
+def _bounded_diagnostic(value):
+    """Keep exact parsed JSON when it fits. Mark every omitted part on an oversized reply."""
+    try:
+        size = len(_freeze(value).encode("utf-8"))
+    except (TypeError, RecursionError, UnicodeError):
+        return {"complete": False, "value_type": type(value).__name__, "omitted": ["non_serializable_or_nested"]}
+    if size <= _DIAGNOSTIC_MAX_BYTES:
+        return {"complete": True, "bytes": size, "body": value}
+    if not isinstance(value, dict):
+        return {"complete": False, "bytes": size, "value_type": type(value).__name__, "omitted": ["body"]}
+    kept, omitted = {}, []
+    # Prioritize scalar counts and integrity over potentially large entity lists.
+    fields = sorted(value, key=lambda key: (key not in _DIAGNOSTIC_FIELDS, isinstance(value[key], (dict, list)), key))
+    for key in fields[:128]:
+        part = value[key]
+        tentative = {**kept, key: part}
+        if len(_freeze(tentative).encode("utf-8")) <= _DIAGNOSTIC_MAX_BYTES:
+            kept[key] = part
+        elif isinstance(part, dict):
+            fields_only = {k: v for k, v in part.items() if not isinstance(v, (dict, list))}
+            tentative = {**kept, key: fields_only}
+            if len(_freeze(tentative).encode("utf-8")) <= _DIAGNOSTIC_MAX_BYTES:
+                kept[key] = fields_only
+                omitted.append(f"{key[:160]}.*")
+            else:
+                omitted.append(key[:160])
+        else:
+            omitted.append(key[:160])
+    return {"complete": False, "bytes": size, "body": kept, "omitted": omitted, "extra_keys": max(0, len(fields) - 128)}
+
+
+def park_preview_diagnostic(proof: dict, path: str) -> dict:
+    return {"kind": PARK_PREVIEW_DIAGNOSTIC, "usable_for_admission": False, "route": path,
+            "binding": proof["binding"], "expected_scene": proof["scene"], "http_status": None,
+            "bridge_version": proof["report"].get("bridge_version"), "game_version": proof["report"].get("game_version"),
+            "response": None, "classified_objects": [], "post_readback": None, "state": "REQUESTED"}
+
+
+def park_preview_received(diagnostic: dict, status: int, body) -> None:
+    diagnostic.update(http_status=status, response=_bounded_diagnostic(body), state="RECEIVED")
+
+
+def _park_impact_rows(impact: dict, name: str, number: int) -> list[dict]:
+    page = impact.get(name)
+    _require(isinstance(page, dict) and type(number) is int and number >= 0 and type(page.get("count")) is int
+             and page["count"] == number and page.get("detailLimit") == 20 and page.get("complete") is True
+             and page.get("truncated") is False and isinstance(page.get("items"), list)
+             and len(page["items"]) == number <= 20 and all(isinstance(row, dict) for row in page["items"]),
+             "ORDER_SCOPE_NATIVE_IMPACT", f"buildingPreviewImpact.{name} 数量、原生上限或完整性无法核实")
+    return page["items"]
+
+
+def _park_native_original(row, records: dict) -> tuple[int, int]:
+    _require(isinstance(row, dict), "ORDER_SCOPE_NATIVE_IMPACT", "缺原生受影响实体")
+    ref = sc.voltage_edge_key(row.get("entity"))
+    material, flags, protection = (row.get(key) for key in ("prefab", "nativeFlags", "protection"))
+    _require(ref in records and row.get("state") == "EXISTING" and row.get("building") is True
+             and row.get("ownerComponent") is False and "owner" in row and row["owner"] is None
+             and all(isinstance(block, dict) for block in (material, flags, protection))
+             and material.get("status") == "OBSERVED" and sc.voltage_edge_key(material.get("entity")) is not None
+             and material.get("name") == records[ref]["prefab"] and not city_plan.is_protected(material["name"])
+             and all(type(flags.get(k)) is bool for k in ("temporary", "deleted", "hidden", "warning", "override", "overridden", "error"))
+             and not any(flags[k] for k in ("temporary", "deleted", "error"))
+             and isinstance(protection.get("buildingFlags"), str) and bool(protection["buildingFlags"])
+             and protection.get("spawnableBuildingPrefab") is True and all(protection.get(k) is False for k in (
+                 "historicalBuilding", "signaturePrefab", "placeableZonedBuildingPrefab", "nativeComponent")),
+             "ORDER_SCOPE_NATIVE_IMPACT", {"entity": row.get("entity"), "reason": "不能证明这是逐栋已核且非历史、地标、原生设施的自长建筑"})
+    return ref
+
+
+def _park_native_impact(proof: dict, body: dict, records: list[dict], will_demolish_refs: set) -> dict:
+    """Reconcile positive native temp counts with the exact approved demolition set."""
+    impact = body.get("buildingPreviewImpact")
+    code = "ORDER_SCOPE_NATIVE_IMPACT"
+    _require(proof.get("report", {}).get("bridge_version") == "0.9.0-searoc.13" and body.get("operation") == "place_building"
+             and isinstance(impact, dict) and impact.get("diagnosticOnly") is True
+             and impact.get("scope") == "SAME_PREVIEW_NATIVE_TEMP_OVERRIDE_WARNING", code,
+             "缺少同次 .13 放置预演的精确原生影响明细")
+    classified = {sc.voltage_edge_key(row.get("entity")): row for row in records}
+    _require(bool(classified) and set(classified) == will_demolish_refs, code,
+             "获准自长建筑必须全部属于原生 willDemolish，不能另加修改对象")
+    demolition = body["willDemolish"]
+    _require(demolition.get("buildings") == demolition.get("count") == len(classified), code, "桥的整栋拆除计数和逐栋核验不符")
+    hidden_rows = _park_impact_rows(impact, "willHide", body.get("willHide"))
+    modified_rows = _park_impact_rows(impact, "modified", body["result"].get("modified"))
+    links = _park_impact_rows(impact, "willDemolishBuildings", demolition.get("buildings"))
+    hidden = Counter()
+    for row in hidden_rows:
+        ref = _park_native_original(row, classified)
+        _require(row["nativeFlags"]["override"] is True and ref not in hidden, code,
+                 "隐藏记录须唯一且来自本次原生 Override 标记")
+        hidden[ref] += 1
+    modified, temporary = Counter(), set()
+    for row in modified_rows:
+        ref = _park_native_original(row.get("original"), classified)
+        temp = row.get("temporary")
+        flags = (temp.get("nativeFlags") or {}) if isinstance(temp, dict) else {}
+        temp_ref = sc.voltage_edge_key(temp.get("entity")) if isinstance(temp, dict) else None
+        _require(temp_ref is not None and temp_ref not in temporary and temp_ref not in classified
+                 and temp.get("state") == "TEMPORARY" and flags.get("temporary") is True and flags.get("deleted") is False
+                 and flags.get("error") is False and type(row.get("tempFlagsMask")) is int and isinstance(row.get("tempFlags"), str),
+                 code, "修改明细须对回有效、独立的原生临时实体")
+        temporary.add(temp_ref)
+        modified[ref] += 1
+
+    linked, direct, overlap_counts = set(), Counter(), {}
+    for row in links:
+        original = row.get("original")
+        ref = _park_native_original(original, classified)
+        warnings = row.get("directWarningTypes")
+        _require(ref not in linked and original["nativeFlags"]["warning"] is True and row.get("willHideCount") == hidden[ref]
+                 and row.get("modifiedCount") == modified[ref] and isinstance(warnings, dict)
+                 and all(k == "OverlapExisting" and type(n) is int and n > 0 for k, n in warnings.items())
+                 and row.get("directWarningCount") == sum(warnings.values()), code, "影响原实体的隐藏、修改或警告计数互证失败")
+        linked.add(ref)
+        direct.update(warnings)
+        overlap_counts[ref] = warnings.get("OverlapExisting", 0)
+
+    warnings = impact.get("warnings")
+    count = body.get("warningCount")
+    _require(isinstance(warnings, dict) and type(count) is int and count >= 0 and warnings.get("count") == count
+             and warnings.get("detailLimit") == 20 and warnings.get("truncated") is (count > 20)
+             and warnings.get("typeCountsComplete") is True and warnings.get("unknownTypeCount") == warnings.get("unknownTargetCount") == 0
+             and warnings.get("directWillDemolishCount") == count == sum(direct.values())
+             and warnings.get("targetMatch") == "EXACT_VERSIONED_NATIVE_WARNING_TARGET" and isinstance(warnings.get("byType"), dict)
+             and set(warnings["byType"]) == set(direct), code, "原生全部警告无法逐项对回已核自长建筑")
+    for kind, total in direct.items():
+        group = warnings["byType"][kind]
+        _require(isinstance(group, dict) and group.get("count") == group.get("directWillDemolishCount") == total
+                 and all(group.get(k) == 0 for k in ("missingTargetCount", "staleTargetCount", "nonExistingTargetCount", "unknownTargetCount")),
+                 code, "存在无法对回受影响对象的原生警告")
+    samples = body.get("warnings")
+    _require(isinstance(samples, list) and len(samples) == min(20, count)
+             and all(isinstance(row, dict) and row.get("type") in direct
+                     and sc.voltage_edge_key(row.get("entity")) in classified for row in samples),
+             code, "原预演已返回的警告样本与同版原生逐栋警告清单不符")
+    return {"demolition": tuple(sorted(classified)), "will_hide": tuple(sorted(hidden)),
+            "overlaps": tuple((*ref, overlap_counts[ref]) for ref in sorted(classified)),
+            "reported_modified": body["result"]["modified"], "temp_deleted": body["result"]["deletedCount"]}
+
+
+def _park_preview_failures(proof: dict, status: int, body: dict, records: list) -> tuple[list[dict], bool, dict | None]:
+    def block(key):
+        value = body.get(key)
+        return value if isinstance(value, dict) else {}
+
+    coverage, unchanged, result, demolition = (block(k) for k in ("coverage", "unchanged", "result", "willDemolish"))
+    failures = []
+
+    def check(valid, field, observed, expected) -> None:
+        if not valid:
+            failures.append({"field": field, "observed": observed, "expected": expected})
+
+    checks = (
+        (status == 200, "http_status", status, 200),
+        (body.get("preview") is True, "preview", body.get("preview"), True),
+        (body.get("applied") is False, "applied", body.get("applied"), False),
+        (coverage.get("gameValidated") is True, "coverage.gameValidated", coverage.get("gameValidated"), True),
+        (body.get("ignoreErrorsEnabled") is not True, "ignoreErrorsEnabled", body.get("ignoreErrorsEnabled"), "false 或未返回"),
+        (unchanged.get("status") == "PASS", "unchanged.status", unchanged.get("status"), "PASS"),
+        (unchanged.get("changed") == [], "unchanged.changed", unchanged.get("changed"), []),
+        (type(body.get("errorCount")) is int and body["errorCount"] == 0, "errorCount", body.get("errorCount"), 0),
+    )
+    for row in checks:
+        check(*row)
+
+    expected, will_demolish_refs, complete = set(), set(), True
+    for name, section, items, count, truncated in (
+            ("result", result, "deleted", "deletedCount", "deletedTruncated"),
+            ("willDemolish", demolition, "items", "count", "truncated")):
+        rows = section.get(items)
+        size = len(rows) if isinstance(rows, list) else None
+        refs = [sc.voltage_edge_key(row) if isinstance(row, dict) else None for row in rows] if size is not None else []
+        length_ok = type(section.get(count)) is int and size == section[count]
+        valid_ids = size is not None and None not in refs
+        not_truncated = section.get(truncated) is False
+        check(length_ok, f"{name}.{count}", section.get(count), {"list_length": size})
+        check(valid_ids, f"{name}.{items}", {"list_length": size, "invalid_entity_refs": refs.count(None)}, "完备的版本化实体")
+        check(not_truncated, f"{name}.{truncated}", section.get(truncated), False)
+        if length_ok and valid_ids and not_truncated:
+            expected.update(refs)
+            if name == "willDemolish":
+                will_demolish_refs.update(refs)
+        else:
+            complete = False
+    actual = {sc.voltage_edge_key(record.get("entity")) for record in records}
+    growable = complete and bool(expected) and expected == actual and all(r.get("kind") == "growable" for r in records)
+    verdict = body.get("verdict")
+    if verdict == "pass":
+        check(complete and not expected and not actual, "effect_without_approval", len(expected) + len(actual), 0)
+    elif verdict == "needs_approval":
+        check(growable, "demolition_classification", {"native": len(expected) if complete else None, "classified": len(actual),
+              "unclassified_count": len(expected - actual) if complete else None,
+              "non_growables": [r.get("entity") for r in records if r.get("kind") != "growable"]},
+              "完整影响表与已核原生自长建筑逐项匹配")
+    else:
+        check(False, "verdict", verdict, ["pass", "needs_approval"])
+    reconciled = None
+    if verdict == "needs_approval" and growable and body.get("buildingPreviewImpact") is not None:
+        try:
+            reconciled = _park_native_impact(proof, body, records, will_demolish_refs)
+        except ScopeRejected as exc:
+            check(False, "buildingPreviewImpact", exc.reason, "完备同版逐对象证据")
+    if reconciled is None:
+        check(type(body.get("willHide")) is int and body["willHide"] == 0, "willHide", body.get("willHide"), 0)
+        check(type(result.get("modified")) is int and result["modified"] == 0, "result.modified", result.get("modified"), 0)
+    return failures, bool(growable), reconciled
+
+
+def finish_park(proof: dict, status: int, preview: dict, read, records: list, diagnostic: dict | None = None) -> bool:
     """Check complete native impact and allow only identified self-grown removals."""
     body = preview if isinstance(preview, dict) else {}
-    coverage, unchanged, result, demolition = (body.get(k) or {} for k in ("coverage", "unchanged", "result", "willDemolish"))
-    lists = ((result, "deleted", "deletedCount", "deletedTruncated"), (demolition, "items", "count", "truncated"))
-    complete = all(isinstance(block.get(items), list) and type(block.get(count)) is int
-                   and len(block[items]) == block[count] and block.get(truncated) is False
-                   and all(isinstance(row, dict) and sc.voltage_edge_key(row) is not None for row in block[items])
-                   for block, items, count, truncated in lists)
-    expected = {sc.voltage_edge_key(row) for block, items, _, _ in lists for row in block.get(items, [])} if complete else set()
-    actual = {sc.voltage_edge_key(record.get("entity")) for record in records}
-    growable = bool(expected) and expected == actual and all(r.get("kind") == "growable" for r in records)
-    _require(status == 200 and body.get("preview") is True and body.get("applied") is False
-             and coverage.get("gameValidated") is True and body.get("ignoreErrorsEnabled") is not True
-             and unchanged.get("status") == "PASS" and unchanged.get("changed") == []
-             and type(body.get("errorCount")) is int and body["errorCount"] == 0 and complete
-             and type(body.get("willHide")) is int and body["willHide"] == 0
-             and type(result.get("modified")) is int and result["modified"] == 0
-             and (body.get("verdict") == "pass" and not expected and not actual
-                  or body.get("verdict") == "needs_approval" and growable),
-             "ORDER_SCOPE_PREVIEW", "须完成原生真预演和清场；只准影响已逐栋认明的自长建筑")
+    proof.pop("apply_impact", None)
+    failures, growable, impact = _park_preview_failures(proof, status, body, records)
+    if diagnostic is not None:
+        diagnostic["checks_failed"] = _bounded_diagnostic(failures)
+        diagnostic["native_impact_reconciled"] = impact is not None
+    _require(not failures, "ORDER_SCOPE_PREVIEW", {"fields": [row["field"] for row in failures],
+             "diagnostic": f"step.result.{PARK_PREVIEW_DIAGNOSTIC}"})
     confirm_park_scene(proof, read)
+    if impact is not None:
+        proof["apply_impact"] = impact
+    if diagnostic is not None:
+        diagnostic["post_readback"] = {"scene": proof["scene"], "stop_lines": dict.fromkeys(zp.STOP_KEYS, 0)}
     return growable
+
+
+def park_apply_params(proof: dict, pending: list[dict]) -> dict[str, str]:
+    """Serialize only the current, reconciled native .13 preview for atomic Apply."""
+    impact = proof.get("apply_impact")
+    refs = [sc.voltage_edge_key(row.get("entity")) for row in pending]
+    code = "ORDER_SCOPE_APPLY_EVIDENCE"
+    _require(isinstance(impact, dict) and None not in refs and len(refs) == len(set(refs))
+             and 0 < len(refs) <= 20 and tuple(sorted(refs)) == impact.get("demolition")
+             and all(row.get("kind") == "growable" and row.get("removed") is True for row in pending),
+             code, "正式写前缺本次同身份预演完整的版本化自长拆除名单")
+    _require(impact.get("reported_modified") == impact.get("temp_deleted") == 0, code,
+             {"reason": "公园原生复核只允许批准的自长清除和隐藏，不允许其它临时修改或删除",
+              "reported_modified": impact.get("reported_modified"), "temp_deleted": impact.get("temp_deleted")})
+    scene = proof["scene"]
+    native = scene["identity"]
+    stamp = (native["sessionGuid"], native["loadGeneration"], scene["frame"], native["editsSinceCheckpoint"])
+
+    def encode(rows) -> str:
+        return ",".join(":".join(map(str, row)) for row in rows)
+
+    return {"approvedDemolition": encode(impact["demolition"]), "approvedWillHide": encode(impact["will_hide"]),
+            "approvedOverlapCounts": encode(impact["overlaps"]), "approvedBuildingScene": ",".join(map(str, stamp))}
+
+
+def park_apply_refused_scene(expected: dict, state: dict) -> dict:
+    """Check readback identity only. A rejected native request can count as one bridge edit."""
+    stamp = zp.paused_stamp(state)
+    actual = local._scene(state)
+    prior = expected["identity"]["editsSinceCheckpoint"]
+    _require(type(prior) is int and stamp["edit_count"] in (prior, prior + 1)
+             and actual == {**expected, "identity": {**expected["identity"], "editsSinceCheckpoint": stamp["edit_count"]}},
+             "ORDER_SCOPE_SCENE", "拒绝后不能确认是同一载入、暂停帧或本次请求的编辑计数")
+    return actual
 
 
 def confirm_park_scene(proof: dict, read) -> None:
     try:
         _finish(read, proof["scene"])
+        if "traffic_snapshot" in proof:
+            pilot.revalidate_live(_traffic_reader(read), proof["report"], proof["traffic_snapshot"])
+            _finish(read, proof["scene"])
     except zp.Rejected as exc:
+        raise ScopeRejected(exc.code, str(exc)) from exc
+    except pilot.PilotEvidenceError as exc:
         raise ScopeRejected(exc.code, str(exc)) from exc
 
 
@@ -559,28 +924,6 @@ def parking_building(step: dict, read, *, after: bool = False) -> dict | None:
     return valid[0]
 
 
-def _parking_traffic_scope(graph: dict, site, frontage: tuple[int, int]) -> dict:
-    x0, z0, x1, z1 = city_plan._bbox([*site.cells, site.front])
-    route = set()
-    intersections, _, ends = jr.affected_junctions(graph,
-        {"polygon": [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]}, route_nodes=route)
-    _require(not ends, "ORDER_SCOPE_ACCESS", {"unverified_network_ends": ends})
-    nodes, edges = jr._index_graph(graph)
-    road = jr._native_rows(graph["roads"], "road", "停车场路网")[frontage]
-    terminals = (road["startNode"], road["endNode"])
-    # A loaded junction ends the ordinary impact sweep. The access check also
-    # needs the far endpoint of the next edge, in each direction.
-    access_nodes = set(terminals)
-    for terminal in terminals:
-        access_nodes.update(other for link in edges[terminal].values()
-                            for other in (link["startNode"], link["endNode"]))
-    names = {jr.junction_id(nodes[index]["position"]) for index in access_nodes
-             if index in nodes and jr._is_junction(nodes[index])}
-    intersections.update(jr._locate(nodes, names))
-    return {"route_nodes": sorted(route | set(intersections.values())), "intersections": intersections,
-            "frontage_roads": [f"{frontage[0]}:{frontage[1]}"]}
-
-
 def parking_evidence(summary: dict, order: dict, step: dict, plan: dict, read, receipt: dict | None = None) -> dict:
     try:
         assessment = _assessment(summary, order, allow_green=True)
@@ -604,13 +947,11 @@ def parking_evidence(summary: dict, order: dict, step: dict, plan: dict, read, r
                  "ORDER_SCOPE_WATER", "停车场须有当前暂停帧、原审批、工单及设施对应的三网接续回执")
         _park_water(receipt.get("native"), snapshot, scene, frontage, facts, PARKING_NETWORKS)
         parking_building(step, read)
-        proof = _parking_traffic_scope(snapshot["road_graph"], site, frontage)
-        outside = _separate_traffic(summary, snapshot, proof, scene)
-        pilot.revalidate_live(_traffic_reader(read), proof, snapshot)
+        proof, outside, retained = _facility_traffic(summary, snapshot, scene, site, frontage, read, facts, parking=True)
         _finish(read, scene)
         return {"report": {**assessment, **proof, "step": step["op_id"], "frame": scene["frame"],
                            "frontage_utilities": list(PARKING_NETWORKS), "other_traffic_entities": outside},
-                "scene": scene, "binding": binding}
+                "scene": scene, "binding": binding, **retained}
     except ScopeRejected:
         raise
     except (AttributeError, KeyError, TypeError, ValueError, IndexError, OSError) as exc:

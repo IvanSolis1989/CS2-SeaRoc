@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import city_facts
 import junction_review as jr
 import local_traffic_observe as local
+import pilot_continuity as pc
 import pilot_evidence as pilot
 
 
@@ -230,7 +231,13 @@ class PilotEvidenceTests(unittest.TestCase):
 
     def native_read(self, path, **params):
         indexed = self.snapshot["road_graph"]
+        if path == "/state":
+            return copy.deepcopy(self.snapshot["state"])
         if path == "/city/road-graph":
+            if "continuityNodeIndex" in params:
+                records = self.artifact["junction_review"]["samples"][0][pc.FIELD]
+                return copy.deepcopy(next(row for row in records if pc.node_ref(row) == (
+                    params["continuityNodeIndex"], params["continuityNodeVersion"])))
             return {"area": {axis: params[axis] for axis in ("x", "z", "radius")},
                     "roadsMatched": len(indexed["roads"]), "roads": copy.deepcopy(indexed["roads"]),
                     "curves": [road["controls"] for road in indexed["roads"]],
@@ -281,6 +288,99 @@ class PilotEvidenceTests(unittest.TestCase):
         with self.assertRaises(pilot.PilotEvidenceError) as caught:
             pilot.revalidate_live(queue_appeared, proof, self.snapshot)
         self.assertEqual(caught.exception.code, "PILOT_SPILLBACK")
+
+    def add_native_two_road_connector(self):
+        graph = self.snapshot["road_graph"]
+        graph["roads"] = [road for road in graph["roads"] if road["road"]["index"] != 12]
+        graph["roadsMatched"] = len(graph["roads"])
+        graph["junctions"][1].update(roadsConnected=2, segmentsConnected=2)
+        graph["junctions"][1].pop("approaches")
+        review = self.artifact["junction_review"]
+        for section in review["samples"][0]["observation"]["stop_lines"].values():
+            section["facts"]["bridgeVersion"] = pc.BRIDGE_VERSION
+        self.snapshot[city_facts.BLOCK]["bridgeVersion"] = pc.BRIDGE_VERSION
+        touched = set()
+        sites, required, ends = jr.affected_junctions(graph, review["site"], route_nodes=touched)
+        review.update(junctions=[row for row in review["junctions"] if row["intersection_id"] in sites], open_ends=ends,
+                      required_intersection_ids=sorted(required), pass_through_intersection_ids=sorted(sites.keys() - required))
+        nodes, edges = jr._index_graph(graph)
+        sample = review["samples"][0]
+        sample["route_nodes"] = sorted(touched | set(sites.values()) | {2})
+        sample["network"] = jr._strict_network(nodes, edges, sample["route_nodes"])
+        movements = []
+        for source, target, direction, lane in ((10, 11, "start_to_end", 30), (11, 10, "end_to_start", 40)):
+            movements.append({"fromEdge": ref(source), "toEdge": ref(target), "fromLane": ref(lane), "toLane": ref(lane + 1),
+                              "connectorLane": ref(lane + 2), "connectorOwner": ref(2), "fromLaneOwner": ref(source),
+                              "toLaneOwner": ref(target), "fromDirection": direction, "toDirection": direction, "allowed": True})
+        scene = sample["scene"]
+        sample[pc.FIELD] = [{"frameIndex": scene["frame"], "sameFrame": True, **{k: scene["identity"][k] for k in
+                            ("sessionGuid", "loadGeneration", "editsSinceCheckpoint")}, "vehicleContinuity": {
+                                "node": ref(2), "owner": None, "complete": True, "reason": None,
+                                "roadsConnected": 2, "segmentsConnected": 2, "movements": movements, "edges": [
+                                    {"edge": ref(10), "owner": None, "nodeEnd": "end"},
+                                    {"edge": ref(11), "owner": None, "nodeEnd": "start"}]}}]
+        return sample[pc.FIELD][0]
+
+    def test_native_two_road_connector_is_corroborated_then_read_again_under_lock(self):
+        record = self.add_native_two_road_connector()
+        proof = self.validate()
+        self.assertEqual(proof[pc.FIELD]["nodes"], [(2, 1)])
+        pilot.revalidate_live(self.native_read, proof, self.snapshot)
+        record["vehicleContinuity"]["movements"][1]["allowed"] = False
+        with self.assertRaises(pilot.PilotEvidenceError) as caught:
+            pilot.revalidate_live(self.native_read, proof, self.snapshot)
+        self.assertEqual(caught.exception.code, pc.ContinuityError.code)
+        self.denied("PILOT_ACCESS_UNVERIFIED")
+
+    def test_native_two_road_connector_rejects_wrong_direction_owner_and_scene(self):
+        record = self.add_native_two_road_connector()
+        movement = record["vehicleContinuity"]["movements"][0]
+        movement["toDirection"] = "end_to_start"
+        self.denied(pc.ContinuityError.code)
+        movement["toDirection"] = "start_to_end"
+        movement["fromLaneOwner"]["version"] = 99
+        self.denied(pc.ContinuityError.code)
+        movement["fromLaneOwner"] = ref(10)
+        record["editsSinceCheckpoint"] += 1
+        self.denied(pc.ContinuityError.code)
+        record["editsSinceCheckpoint"] -= 1
+        record["vehicleContinuity"].update(complete=False, reason="unknown_connector_owner")
+        self.denied(pc.ContinuityError.code)
+
+    def test_old_bridge_cannot_reuse_new_two_road_connector_record(self):
+        self.add_native_two_road_connector()
+        self.snapshot[city_facts.BLOCK]["bridgeVersion"] = "0.9.0-searoc.12"
+        self.denied(pc.ContinuityError.code)
+
+    def test_initial_read_uses_exact_version_and_preserves_real_junction_sample(self):
+        expected = self.add_native_two_road_connector()
+        case = self
+
+        class Collector:
+            def __init__(self):
+                self.continuity_reads = []
+
+            def road_graph(self):
+                return copy.deepcopy(case.snapshot["road_graph"])
+
+            def get(self, path, **params):
+                if path == "/ping":
+                    return {"version": pc.BRIDGE_VERSION}
+                if path == pc.ROAD_GRAPH:
+                    self.continuity_reads.append(params)
+                return case.native_read(path, **params)
+
+        collector = Collector()
+        reference = self.artifact["junction_review"]
+        sample = jr.take_sample(collector, self.who, site=reference["site"],
+                                strict_scene=local._scene(self.snapshot["state"]), continuity_nodes=[(2, 1)])
+        self.assertEqual(collector.continuity_reads, [{"continuityNodeIndex": 2, "continuityNodeVersion": 1}])
+        self.assertEqual(sample["samples"][0][pc.FIELD], [expected])
+        self.assertEqual(sample["required_intersection_ids"], reference["required_intersection_ids"])
+        sample.update(kind=jr.PREFLIGHT_KIND, brief_scope={"status": "PREFLIGHT"})
+        sample["samples"][0]["observation"] = reference["samples"][0]["observation"]
+        self.artifact["junction_review"] = sample
+        self.assertEqual(self.validate()["status"], "VERIFIED")
 
 
 if __name__ == "__main__":

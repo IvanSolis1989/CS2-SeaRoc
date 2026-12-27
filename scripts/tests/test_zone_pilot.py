@@ -128,13 +128,15 @@ class ZonePilotTests(ZoneCase):
 
     def record_audit(self) -> None:
         self.audit(synthetic=False, mode="unlimited", coverage_complete=True, run_id=self.current["run_id"],
-                   build_allowed=not self.red, build_blockers=self.red, input=str(self.raw))
+                   build_allowed=not self.red, build_blockers=self.red, input=str(self.raw),
+                   source_snapshot_sha256=city_plan._snapshot_sha256(self.current))
 
     @staticmethod
     def trial_audit(job, snapshot, revision, table):
         case = job.transport.test_case
         summary = case.regular_audit(job, snapshot, revision, table)
-        summary.update(synthetic=False, coverage_complete=True, run_id=snapshot["run_id"], input=str(case.raw))
+        summary.update(synthetic=False, coverage_complete=True, run_id=snapshot["run_id"], input=str(case.raw),
+                       source_snapshot_sha256=city_plan._snapshot_sha256(snapshot))
         case.write(case.summary_path, summary)
         return summary
 
@@ -155,6 +157,58 @@ class ZonePilotTests(ZoneCase):
         self.city.test_case = self
         return self.job(self.zones, batch="b1", pilot=str(self.proof_path), pilot_snapshot=str(self.raw),
                         pilot_previous=None if retest else str(self.prior_path), pilot_retest=retest)
+
+    def restore_historical_trial(self) -> Path:
+        for snapshot, path in ((self.current, self.raw), (self.previous, self.prior_path)):
+            snapshot["revision"] = "3"
+            self.write(path, snapshot)
+        for metric in zr.check_table.PEOPLE:
+            self.verdict(metric, revision=3, snapshot_id=zr.check_table.snapshot_id(self.current))
+        self.record_audit()
+        job = self.pilot_job()
+        pe.compile_order(self.plan_path, self.approval, 1, self.current)
+        path = job.order_path(1)
+        order = json.loads(path.read_bytes())
+        step = next(s for s in order["steps"] if s["op_id"] == "A000")
+        frame = self.city.frame - 4_000
+        order.update(revision=2, snapshot_frame=frame + 1)
+        pe._keep_city_growth(order, {"population_with_move_in": self.city.population}, start=True)
+        step.update(was_sent=True, result={"sent_frame": frame, "sent_revision": 1})
+        self.write(path, order)
+
+        archive = self.plan_path.parent.parent / "handoff" / "plan-a-p1-r1-history" / "plan-a-p1.json"
+        archive.parent.mkdir(parents=True)
+        x0, z0, x1, z1 = step["expect"]["rect"]
+        confirmed = {**step, "state": "ok", "attempts": 1, "result": {
+            **step["result"], "sent_at": "2026-12-26T10:48:24+09:00", "response": {"status": 200, "body": {
+                "zoned": True, "dezone": False, "errorsIgnored": False, "zone": step["expect"]["zone"],
+                "corners": [{"x": x, "z": z} for x, z in ((x0, z0), (x1, z0), (x1, z1), (x0, z1))]}}}}
+        self.write(archive, {**order, "revision": 1, "snapshot_frame": frame - 1, "run_id": "original", "steps": [confirmed]})
+        digest = zp.sha(archive)
+        archive.with_suffix(".sha256").write_text(digest, encoding="ascii")
+        self.write(self.proof_path, {"fixture": True, zp.HISTORY_FIELD: {"path": str(archive.resolve()), "sha256": digest}})
+        return archive
+
+    def test_historical_completion_sends_one_new_trial_and_is_fenced(self):
+        archive = self.restore_historical_trial()
+        digest = zp.sha(archive)
+        job = self.pilot_job()
+        report = job.run()
+        self.assertEqual(report["code"], "PILOT_SENT_RETEST_REQUIRED", report)
+        self.assertEqual((report["sends"], report["retries"]), (1, 0))
+        self.assertEqual(zp.sha(archive), digest)
+        attempt = zp.read_attempt(job.pilot_path())
+        self.assertEqual(attempt[zp.HISTORY_FIELD]["sha256"], digest)
+        self.assertEqual(self.pilot_job().run()["code"], "PILOT_REVIEW_REQUIRED")
+
+    def test_historical_archive_change_after_local_recheck_never_sends(self):
+        archive = self.restore_historical_trial()
+        self.live_check = lambda: archive.with_suffix(".sha256").write_text("0" * 64, encoding="ascii")
+        job = self.pilot_job()
+        report = job.run()
+        self.assertEqual(report["code"], "PILOT_HISTORY_INVALID", report)
+        self.assertEqual(report["sends"], 0)
+        self.assertIsNone(zp.read_attempt(job.pilot_path()))
 
     def test_one_send_readback_and_ordinary_executor_fence(self):
         self.previous["vehicles"]["stoppedVehicles"] = 5000

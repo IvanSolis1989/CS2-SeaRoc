@@ -1750,7 +1750,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--snapshot", default=None, help="只看这份快照，不联机")
     r.add_argument("--snapshot", default=None, help="单框试放使用的同帧全城快照")
     for command in (r, c):
-        command.add_argument("--pilot", metavar="局部证据", help="只核验正式批准的首批单框试放，必须提供 --batch 和 --snapshot")
+        command.add_argument("--pilot", metavar="局部证据", help="正式批准首批单框的局部证据，须提供 --batch 和 --snapshot；已批低密住宅首框局部体检仍须持锁核验")
         command.add_argument("--pilot-previous", metavar="前次快照", help="单框试放前一份满足其余放量条件的同载入快照")
     c.add_argument("--pilot-retest", action="store_true", help="离线核独立复测回执，用同一批准与清单，不产生下一框批准")
     c.add_argument("--pilot-template", action="store_true", help="只读打印原清单首批唯一框的专项授权登记模板")

@@ -1,0 +1,500 @@
+diff --git a/CS2MCP.Bridge/RequestHandlers.Vehicles.cs b/CS2MCP.Bridge/RequestHandlers.Vehicles.cs
+index ec1beb05c2e36e804dd0dace60316123e93198e3..854a1ad596ab176dd3924a99cbb3bee7957a8474 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Vehicles.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Vehicles.cs
+@@ -1,9 +1,13 @@
++using System;
+ using System.Collections.Generic;
+ using Colossal.Mathematics;
+ using Game.Buildings;
++using Game.City;
+ using Game.Common;
+ using Game.Net;
+ using Game.Objects;
++using Game.PSI;
++using Game.Simulation;
+ using Game.Tools;
+ using Game.Vehicles;
+ using Unity.Collections;
+@@ -380,6 +384,8 @@ namespace CS2MCP
+             {
+                 return error;
+             }
++            if (request.Query.ContainsKey("continuityNodeIndex") || request.Query.ContainsKey("continuityNodeVersion"))
++                return ReadRoadVehicleContinuity(request);
+             if (!request.TryGetFloat("x", out float x) || !request.TryGetFloat("z", out float z))
+             {
+                 return BridgeResponse.Error(400, "provide ?x=&z= (and optionally radius, limit, query)");
+@@ -516,6 +522,29 @@ namespace CS2MCP
+             return BridgeResponse.Json(result);
+         }
+ 
++        private BridgeResponse ReadRoadVehicleContinuity(BridgeRequest request)
++        {
++            if (request.Query.Count != 2 || !request.TryGetInt("continuityNodeIndex", out int index) || index <= 0
++                || !request.TryGetInt("continuityNodeVersion", out int version) || version <= 0)
++                return BridgeResponse.Error(400, "provide exactly continuityNodeIndex and continuityNodeVersion");
++            SimulationSystem sim = World.GetExistingSystemManaged<SimulationSystem>();
++            CityConfigurationSystem city = World.GetExistingSystemManaged<CityConfigurationSystem>();
++            if (sim == null || city == null || m_System.IsLoading)
++                return BridgeResponse.Error(409, "city simulation unavailable for vehicle continuity");
++            string sessionGuid = Telemetry.GetCurrentSession().ToString();
++            if (!Guid.TryParse(sessionGuid, out Guid session) || session == Guid.Empty)
++                return BridgeResponse.Error(409, "native session unavailable for vehicle continuity");
++            uint frameIndex = sim.frameIndex;
++            int loadGeneration = m_System.LoadGeneration;
++            int editsSinceCheckpoint = m_System.EditsSinceCheckpoint;
++            var vehicleContinuity = RoadVehicleContinuity.Read(EntityManager, new Entity { Index = index, Version = version },
++                city.leftHandTraffic);
++            if (m_System.IsLoading || sim.frameIndex != frameIndex || m_System.LoadGeneration != loadGeneration
++                || m_System.EditsSinceCheckpoint != editsSinceCheckpoint || Telemetry.GetCurrentSession().ToString() != sessionGuid)
++                return BridgeResponse.Error(409, "native scene changed during vehicle continuity observation");
++            return BridgeResponse.Json(new { sameFrame = true, frameIndex, sessionGuid, loadGeneration, editsSinceCheckpoint, vehicleContinuity });
++        }
++
+         private static void AddNodeEdge(Dictionary<Entity, List<Entity>> nodes, Entity node, Entity edge)
+         {
+             if (!nodes.TryGetValue(node, out List<Entity> list))
+diff --git a/CS2MCP.Bridge/RoadVehicleContinuity.cs b/CS2MCP.Bridge/RoadVehicleContinuity.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bebc9b067a3a9232db0da1c944d81d2df8670df5
+--- /dev/null
++++ b/CS2MCP.Bridge/RoadVehicleContinuity.cs
+@@ -0,0 +1,264 @@
++using System.Collections.Generic;
++using Colossal.Entities;
++using Colossal.Mathematics;
++using Game.Common;
++using Game.Net;
++using Game.Objects;
++using Game.Prefabs;
++using Game.Tools;
++using Unity.Entities;
++using Unity.Mathematics;
++using CarLane = Game.Net.CarLane;
++using PathMethod = Game.Pathfind.PathMethod;
++using PathNode = Game.Pathfind.PathNode;
++using SubLane = Game.Net.SubLane;
++
++namespace CS2MCP
++{
++    internal static class RoadVehicleContinuity
++    {
++        private const int kLaneLimit = 128;
++        private const CompositionFlags.Side kTurnBanFlags = CompositionFlags.Side.ForbidLeftTurn
++            | CompositionFlags.Side.ForbidRightTurn | CompositionFlags.Side.ForbidStraight;
++
++        internal sealed class Reading
++        {
++            public object node, owner;
++            public int? segmentsConnected, roadsConnected;
++            public bool complete;
++            public string reason;
++            public readonly List<object> edges = new List<object>();
++            public readonly List<object> movements = new List<object>();
++            public readonly string source = "Node.ConnectedEdge + Owner + Updated + Upgraded + Curve + SubLane + CarLane + Lane.PathNode + EdgeLane.m_EdgeDelta";
++
++            internal Reading Unverified(string reason)
++            {
++                this.reason = reason;
++                return this;
++            }
++        }
++
++        private sealed class Arm
++        {
++            internal Entity Edge;
++            internal bool AtStart;
++            internal CompositionFlags.Side TurnBans;
++            internal double? Bearing;
++            internal readonly List<ObservedLane> Lanes = new List<ObservedLane>();
++        }
++
++        private struct ObservedLane
++        {
++            internal Entity Entity, Restriction;
++            internal Lane Path;
++            internal CarLaneFlags Flags;
++            internal float2 EdgeDelta;
++        }
++
++        internal static Reading Read(EntityManager em, Entity node, bool leftHandTraffic)
++        {
++            var result = new Reading { node = Ref(node) };
++            if (!IsLive(em, node) || !em.HasComponent<Node>(node))
++                return result.Unverified("NODE_VERSION_UNVERIFIED");
++            if (em.HasComponent<Updated>(node))
++                return result.Unverified("NODE_UPDATE_PENDING");
++            if (!TryOwner(em, node, out Entity owner))
++                return result.Unverified("NODE_OWNER_STALE");
++            result.owner = Ref(owner);
++            if (!em.HasBuffer<ConnectedEdge>(node))
++                return result.Unverified("CONNECTED_EDGE_BUFFER_UNAVAILABLE");
++            DynamicBuffer<ConnectedEdge> connected = em.GetBuffer<ConnectedEdge>(node, isReadOnly: true);
++            result.segmentsConnected = connected.Length;
++            if (connected.Length != 2 || connected[0].m_Edge == connected[1].m_Edge)
++                return result.Unverified("EXPECTED_TWO_DISTINCT_CONNECTED_EDGES");
++
++            var arms = new Arm[2];
++            for (int i = 0; i < arms.Length; i++)
++            {
++                Entity edge = connected[i].m_Edge;
++                if (!IsLive(em, edge) || !em.TryGetComponent(edge, out Edge ends))
++                    return result.Unverified("CONNECTED_EDGE_VERSION_UNVERIFIED");
++                if (em.HasComponent<Updated>(edge))
++                    return result.Unverified("ROAD_UPDATE_PENDING");
++                if (!em.HasComponent<Road>(edge))
++                    return result.Unverified("CONNECTED_EDGE_IS_NOT_ROAD");
++                bool atStart = ends.m_Start == node;
++                if (atStart == (ends.m_End == node) || !IsLive(em, atStart ? ends.m_End : ends.m_Start)
++                    || !em.HasComponent<Node>(atStart ? ends.m_End : ends.m_Start))
++                    return result.Unverified("CONNECTED_EDGE_ENDPOINT_MISMATCH");
++                if (!TryOwner(em, edge, out Entity edgeOwner))
++                    return result.Unverified("CONNECTED_EDGE_OWNER_STALE");
++                CompositionFlags flags = em.TryGetComponent(edge, out Upgraded upgraded) ? upgraded.m_Flags : default;
++                CompositionFlags.Side bans = ApproachTurnBans(flags, atStart, leftHandTraffic);
++                arms[i] = new Arm { Edge = edge, AtStart = atStart, TurnBans = bans, Bearing = DepartureBearing(em, edge, atStart) };
++                result.edges.Add(new { edge = Ref(edge), owner = Ref(edgeOwner), nodeEnd = atStart ? "start" : "end",
++                    approachTurnBans = bans.ToString() });
++            }
++            result.roadsConnected = arms.Length;
++
++            foreach (Arm arm in arms)
++            {
++                string laneError = ReadLanes(em, arm.Edge, needEdgeDelta: true, arm.Lanes);
++                if (laneError != null) return result.Unverified(laneError);
++                if (arm.Lanes.Count == 0) return result.Unverified("ROAD_CAR_LANES_UNOBSERVED");
++            }
++            var connectors = new List<ObservedLane>();
++            string connectorError = ReadLanes(em, node, needEdgeDelta: false, connectors);
++            if (connectorError != null) return result.Unverified(connectorError);
++
++            string failure = null;
++            foreach (ObservedLane connector in connectors)
++            {
++                int fromIndex = connector.Path.m_StartNode.GetOwnerIndex();
++                int toIndex = connector.Path.m_EndNode.GetOwnerIndex();
++                int transfer = HubTempPorts.LinkDirection(fromIndex, toIndex, arms[0].Edge, arms[1].Edge);
++                if (transfer == 0)
++                {
++                    bool uTurn = fromIndex == toIndex && (fromIndex == arms[0].Edge.Index || fromIndex == arms[1].Edge.Index);
++                    if (!uTurn) failure ??= "CONNECTOR_PATH_NOT_BOUND_TO_EITHER_ROAD";
++                    continue;
++                }
++                Arm from = arms[transfer > 0 ? 0 : 1];
++                Arm to = arms[transfer > 0 ? 1 : 0];
++                string forwardFailure = ReadMovement(result, node, from, to, connector, reverseConnector: false);
++                failure ??= forwardFailure;
++                if ((connector.Flags & CarLaneFlags.Twoway) != 0)
++                {
++                    string reverseFailure = ReadMovement(result, node, to, from, connector, reverseConnector: true);
++                    failure ??= reverseFailure;
++                }
++            }
++            if (failure != null) return result.Unverified(failure);
++            result.complete = true;
++            return result;
++        }
++
++        private static string ReadMovement(Reading result, Entity node, Arm from, Arm to, ObservedLane connector, bool reverseConnector)
++        {
++            PathNode start = reverseConnector ? connector.Path.m_EndNode : connector.Path.m_StartNode;
++            PathNode end = reverseConnector ? connector.Path.m_StartNode : connector.Path.m_EndNode;
++            if (!TryTraversal(from, start, departing: false, out ObservedLane first)
++                || !TryTraversal(to, end, departing: true, out ObservedLane next))
++                return "CONNECTOR_EDGE_LANE_UNVERIFIED";
++            string reason = TurnRestrictionReason(from.TurnBans, from.Bearing, to.Bearing, connector.Flags, reverseConnector);
++            bool? allowed = reason == "APPROACH_TURN_BANNED" ? false : reason != null ? (bool?)null
++                : AllowedForOrdinaryCar(first.Flags, connector.Flags, next.Flags,
++                first.Restriction != Entity.Null || connector.Restriction != Entity.Null || next.Restriction != Entity.Null);
++            reason ??= allowed.HasValue ? null : "LANE_ACCESS_RESTRICTION_UNVERIFIED";
++            result.movements.Add(new
++            {
++                fromEdge = Ref(from.Edge), toEdge = Ref(to.Edge), fromLane = Ref(first.Entity), toLane = Ref(next.Entity),
++                fromLaneOwner = Ref(from.Edge), toLaneOwner = Ref(to.Edge),
++                connectorLane = Ref(connector.Entity), connectorOwner = Ref(node),
++                fromDirection = Direction(from.AtStart, departing: false), toDirection = Direction(to.AtStart, departing: true),
++                connectorDirection = reverseConnector ? "end_to_start" : "start_to_end", allowed,
++                allowReason = reason,
++                connectorFlags = connector.Flags.ToString(), fromFlags = first.Flags.ToString(), toFlags = next.Flags.ToString(),
++                restrictions = new { from = Ref(first.Restriction), connector = Ref(connector.Restriction), to = Ref(next.Restriction) },
++            });
++            return allowed.HasValue ? null : reason;
++        }
++
++        internal static CompositionFlags.Side ApproachTurnBans(CompositionFlags flags, bool atStart, bool leftHandTraffic)
++            => (JunctionRules.UsesLeftSide(atStart, leftHandTraffic) ? flags.m_Left : flags.m_Right) & kTurnBanFlags;
++
++        private static double? DepartureBearing(EntityManager em, Entity edge, bool atStart)
++        {
++            if (!em.TryGetComponent(edge, out Curve curve)) return null;
++            float3 tangent = atStart ? MathUtils.StartTangent(curve.m_Bezier) : -MathUtils.EndTangent(curve.m_Bezier);
++            return math.all(math.isfinite(tangent.xz)) && math.any(tangent.xz != 0f)
++                ? (double?)JunctionRules.Bearing(tangent.x, tangent.z) : null;
++        }
++
++        private static string TurnRestrictionReason(CompositionFlags.Side bans, double? fromBearing, double? toBearing,
++            CarLaneFlags flags, bool reverseConnector)
++        {
++            if (bans == default) return null;
++            if (!fromBearing.HasValue || !toBearing.HasValue) return "APPROACH_TURN_UNVERIFIED";
++            int turn = JunctionRules.Movement(fromBearing.Value, toBearing.Value);
++            bool left = (flags & (CarLaneFlags.TurnLeft | CarLaneFlags.GentleTurnLeft)) != 0;
++            bool right = (flags & (CarLaneFlags.TurnRight | CarLaneFlags.GentleTurnRight)) != 0;
++            if (left && right || (flags & (CarLaneFlags.UTurnLeft | CarLaneFlags.UTurnRight)) != 0)
++                return "APPROACH_TURN_UNVERIFIED";
++            if (reverseConnector) (left, right) = (right, left);
++            int laneTurn = left ? JunctionRules.Left : right ? JunctionRules.Right : JunctionRules.Straight;
++            if (laneTurn != turn) return "APPROACH_TURN_UNVERIFIED";
++            CompositionFlags.Side forbidden = turn == JunctionRules.Left ? CompositionFlags.Side.ForbidLeftTurn
++                : turn == JunctionRules.Right ? CompositionFlags.Side.ForbidRightTurn : CompositionFlags.Side.ForbidStraight;
++            return (bans & forbidden) != 0 ? "APPROACH_TURN_BANNED" : null;
++        }
++
++        private static bool TryTraversal(Arm arm, PathNode endpoint, bool departing, out ObservedLane match)
++        {
++            match = default;
++            if (endpoint.GetOwnerIndex() != arm.Edge.Index) return false;
++            foreach (ObservedLane lane in arm.Lanes)
++            {
++                int direction = HubTempPorts.EndpointDirection(endpoint, lane.Path.m_StartNode, lane.Path.m_EndNode,
++                    departing, (lane.Flags & CarLaneFlags.Twoway) != 0);
++                if (!TraversalAtNode(direction, departing, arm.AtStart, lane.EdgeDelta)) continue;
++                if (match.Entity != Entity.Null) return false;
++                match = lane;
++            }
++            return match.Entity != Entity.Null;
++        }
++
++        internal static bool TraversalAtNode(int direction, bool departing, bool atStart, float2 edgeDelta)
++        {
++            if ((direction != 1 && direction != -1) || !math.all(math.isfinite(edgeDelta)) || edgeDelta.x == edgeDelta.y
++                || math.any(edgeDelta < 0f) || math.any(edgeDelta > 1f)) return false;
++            float delta = departing == (direction > 0) ? edgeDelta.x : edgeDelta.y;
++            return delta == (atStart ? 0f : 1f);
++        }
++
++        internal static string Direction(bool atStart, bool departing)
++            => atStart == departing ? "start_to_end" : "end_to_start";
++
++        internal static bool? AllowedForOrdinaryCar(CarLaneFlags from, CarLaneFlags connector, CarLaneFlags to, bool restricted)
++        {
++            if (!HubTempPorts.UsableVehicleLane(from | connector | to)) return false;
++            return restricted ? (bool?)null : true;
++        }
++
++        private static string ReadLanes(EntityManager em, Entity owner, bool needEdgeDelta, List<ObservedLane> result)
++        {
++            if (!em.HasBuffer<SubLane>(owner)) return "SUBLANE_BUFFER_UNAVAILABLE";
++            DynamicBuffer<SubLane> buffer = em.GetBuffer<SubLane>(owner, isReadOnly: true);
++            if (buffer.Length > kLaneLimit) return "SUBLANE_READ_LIMIT_EXCEEDED";
++            var seen = new HashSet<Entity>();
++            foreach (SubLane entry in buffer)
++            {
++                Entity entity = entry.m_SubLane;
++                if (!IsLive(em, entity) || !seen.Add(entity) || !TryOwner(em, entity, out Entity laneOwner) || laneOwner != owner)
++                    return "SUBLANE_VERSION_OR_OWNER_UNVERIFIED";
++                if (em.HasComponent<MasterLane>(entity) || (entry.m_PathMethods & PathMethod.Road) == 0
++                    || !em.TryGetComponent(entity, out CarLane vehicle)) continue;
++                if (em.HasComponent<Updated>(entity)) return "CAR_LANE_UPDATE_PENDING";
++                if (!em.TryGetComponent(entity, out PrefabRef prefab) || !IsLive(em, prefab.m_Prefab)
++                    || !em.TryGetComponent(prefab.m_Prefab, out CarLaneData car)) return "CAR_LANE_PREFAB_UNVERIFIED";
++                if ((car.m_RoadTypes & RoadTypes.Car) == 0) continue;
++                if (!em.TryGetComponent(entity, out Lane path)) return "CAR_LANE_PATH_UNVERIFIED";
++                EdgeLane edge = default;
++                if (needEdgeDelta && (!em.TryGetComponent(entity, out edge) || !math.all(math.isfinite(edge.m_EdgeDelta))))
++                    return "CAR_LANE_EDGE_DIRECTION_UNVERIFIED";
++                result.Add(new ObservedLane { Entity = entity, Path = path, Flags = vehicle.m_Flags,
++                    Restriction = vehicle.m_AccessRestriction, EdgeDelta = edge.m_EdgeDelta });
++            }
++            return null;
++        }
++
++        private static bool IsLive(EntityManager em, Entity entity) => entity != Entity.Null && em.Exists(entity)
++            && !em.HasComponent<Temp>(entity) && !em.HasComponent<Deleted>(entity);
++
++        private static bool TryOwner(EntityManager em, Entity entity, out Entity owner)
++        {
++            owner = Entity.Null;
++            if (!em.TryGetComponent(entity, out Owner component)) return true;
++            owner = component.m_Owner;
++            return IsLive(em, owner);
++        }
++
++        private static object Ref(Entity entity)
++            => entity == Entity.Null ? null : new { index = entity.Index, version = entity.Version };
++    }
++}
+diff --git a/tests/road-vehicle-continuity-regressions.ps1 b/tests/road-vehicle-continuity-regressions.ps1
+new file mode 100644
+index 0000000000000000000000000000000000000000..22636d7a54ef7442b2d96f6ab8f6001bcdb296a4
+--- /dev/null
++++ b/tests/road-vehicle-continuity-regressions.ps1
+@@ -0,0 +1,167 @@
++param(
++    [Parameter(Mandatory)] [string] $BridgeDll,
++    [Parameter(Mandatory)] [string] $GamePath
++)
++
++$ErrorActionPreference = 'Stop'
++$managed = Join-Path $GamePath 'Cities2_Data/Managed'
++$entities = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Unity.Entities.dll'))
++$math = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Unity.Mathematics.dll'))
++$game = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Game.dll'))
++$bridge = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $BridgeDll).Path)
++$subject = $bridge.GetType('CS2MCP.RoadVehicleContinuity', $true)
++$reading = $bridge.GetType('CS2MCP.RoadVehicleContinuity+Reading', $true)
++$arm = $bridge.GetType('CS2MCP.RoadVehicleContinuity+Arm', $true)
++$lane = $bridge.GetType('CS2MCP.RoadVehicleContinuity+ObservedLane', $true)
++$entity = $entities.GetType('Unity.Entities.Entity', $true)
++$pathNode = $game.GetType('Game.Pathfind.PathNode', $true)
++$path = $game.GetType('Game.Net.Lane', $true)
++$car = $game.GetType('Game.Net.CarLaneFlags', $true)
++$composition = $game.GetType('Game.Prefabs.CompositionFlags', $true)
++$side = $game.GetType('Game.Prefabs.CompositionFlags+Side', $true)
++$float2 = $math.GetType('Unity.Mathematics.float2', $true)
++$instance = [Reflection.BindingFlags]'Instance, NonPublic'
++$static = [Reflection.BindingFlags]'Static, NonPublic'
++$movement = $subject.GetMethod('ReadMovement', $static)
++$approachBans = $subject.GetMethod('ApproachTurnBans', $static)
++$script:checks = 0
++
++function Assert-Equal($Expected, $Actual, [string] $Case) {
++    if (-not [object]::Equals($Expected, $Actual)) { throw "$Case expected '$Expected', got '$Actual'" }
++    $script:checks++
++}
++
++function Ref([int] $Index, [int] $Version = 1) {
++    $entry = [Activator]::CreateInstance($entity)
++    $entity.GetField('Index').SetValue($entry, $Index)
++    $entity.GetField('Version').SetValue($entry, $Version)
++    return $entry
++}
++
++function Token($Owner, [uint16] $Slot, [float] $Position) {
++    return [Activator]::CreateInstance($pathNode, @($Owner, $Slot, $Position))
++}
++
++function Lane($Reference, $Start, $End, [float] $StartDelta, [float] $EndDelta, [string] $Flags = 'Twoway', $Restriction = (Ref 0 0)) {
++    $entry = [Activator]::CreateInstance($lane)
++    $tokens = [Activator]::CreateInstance($path)
++    $path.GetField('m_StartNode').SetValue($tokens, $Start)
++    $path.GetField('m_EndNode').SetValue($tokens, $End)
++    $lane.GetField('Entity', $instance).SetValue($entry, $Reference)
++    $lane.GetField('Path', $instance).SetValue($entry, $tokens)
++    $lane.GetField('Flags', $instance).SetValue($entry, [Enum]::Parse($car, $Flags))
++    $lane.GetField('Restriction', $instance).SetValue($entry, $Restriction)
++    $lane.GetField('EdgeDelta', $instance).SetValue($entry, [Activator]::CreateInstance($float2, @($StartDelta, $EndDelta)))
++    return $entry
++}
++
++function Arm($Edge, [bool] $AtStart, $Lane) {
++    $entry = [Activator]::CreateInstance($arm, $true)
++    $arm.GetField('Edge', $instance).SetValue($entry, $Edge)
++    $arm.GetField('AtStart', $instance).SetValue($entry, $AtStart)
++    $arm.GetField('Lanes', $instance).GetValue($entry).Add($Lane)
++    return $entry
++}
++
++function Test-Movement($From, $To, $Connector, [bool] $Reverse = $false) {
++    $entry = [Activator]::CreateInstance($reading, $true)
++    $reason = $movement.Invoke($null, @($entry, $node, $From, $To, $Connector, $Reverse))
++    return [pscustomobject]@{ reason = $reason; rows = $entry.movements }
++}
++
++function Set-Approach($Approach, [string] $Bans, $Bearing) {
++    $arm.GetField('TurnBans', $instance).SetValue($Approach, [Enum]::Parse($side, $Bans))
++    $arm.GetField('Bearing', $instance).SetValue($Approach, $Bearing)
++}
++
++$node = Ref 28 5
++$e1 = Ref 40 7
++$e2 = Ref 42 8
++$a = Token $e1 3 0
++$b = Token $e1 3 1
++$c = Token $e2 4 0
++$d = Token $e2 4 1
++$firstLane = Lane (Ref 80 2) $a $b 0 1
++$secondLane = Lane (Ref 81 3) $c $d 0 1
++$first = Arm $e1 $false $firstLane
++$second = Arm $e2 $true $secondLane
++$join = Lane (Ref 100 4) $b $c 0 0
++
++$forward = Test-Movement $first $second $join
++Assert-Equal $null $forward.reason 'an exact two-road connection is observed'
++Assert-Equal 1 $forward.rows.Count 'one observed forward movement'
++$row = $forward.rows[0]
++Assert-Equal $true $row.allowed 'ordinary car can use all three native lanes'
++Assert-Equal 'start_to_end' $row.fromDirection 'source edge driven toward its end'
++Assert-Equal 'start_to_end' $row.toDirection 'target edge driven away from its start'
++Assert-Equal 5 $row.connectorOwner.version 'versioned owner is the exact network node'
++Assert-Equal 2 $row.fromLane.version 'versioned source lane'
++Assert-Equal 3 $row.toLane.version 'versioned target lane'
++Assert-Equal 4 $row.connectorLane.version 'versioned connecting lane'
++Assert-Equal 7 $row.fromLaneOwner.version 'versioned source edge owns its lane'
++Assert-Equal 8 $row.toLaneOwner.version 'versioned target edge owns its lane'
++
++$reverse = Test-Movement $second $first $join $true
++Assert-Equal $true $reverse.rows[0].allowed 'two-way native lanes also connect in reverse'
++Assert-Equal 'end_to_start' $reverse.rows[0].fromDirection 'source edge reverses in the other movement'
++Assert-Equal 'end_to_start' $reverse.rows[0].toDirection 'target edge reverses in the other movement'
++
++$oneWay = Arm $e2 $true (Lane (Ref 81 3) $c $d 0 1 'Forward')
++Assert-Equal 'CONNECTOR_EDGE_LANE_UNVERIFIED' (Test-Movement $oneWay $first $join $true).reason 'do not invent a reverse movement on a one-way lane'
++$interior = Lane (Ref 100 4) $b (Token $e2 4 0.5) 0 0
++Assert-Equal 'CONNECTOR_EDGE_LANE_UNVERIFIED' (Test-Movement $first $second $interior).reason 'do not match a lane interior as an endpoint'
++$wrongSlot = Lane (Ref 100 4) $b (Token $e2 5 0) 0 0
++Assert-Equal 'CONNECTOR_EDGE_LANE_UNVERIFIED' (Test-Movement $first $second $wrongSlot).reason 'same road index cannot substitute for the exact lane'
++$wrongEnd = Arm $e2 $false $secondLane
++Assert-Equal 'CONNECTOR_EDGE_LANE_UNVERIFIED' (Test-Movement $first $wrongEnd $join).reason 'edge delta must bind the lane endpoint to the same node'
++$arm.GetField('Lanes', $instance).GetValue($second).Add((Lane (Ref 82 2) $c $d 0 1))
++Assert-Equal 'CONNECTOR_EDGE_LANE_UNVERIFIED' (Test-Movement $first $second $join).reason 'ambiguous matching lanes fail closed'
++$second = Arm $e2 $true $secondLane
++
++$blocked = Test-Movement $first $second (Lane (Ref 100 4) $b $c 0 0 'PublicOnly')
++Assert-Equal $false $blocked.rows[0].allowed 'public-only lane is not available to ordinary cars'
++$restricted = Test-Movement $first $second (Lane (Ref 100 4) $b $c 0 0 'Twoway' (Ref 500))
++Assert-Equal 'LANE_ACCESS_RESTRICTION_UNVERIFIED' $restricted.reason 'unknown access restriction is a gap'
++Assert-Equal $null $restricted.rows[0].allowed 'unknown access restriction cannot permit movement'
++
++$configuration = [Activator]::CreateInstance($composition)
++$leftBans = [Enum]::Parse($side, 'ForbidLeftTurn')
++$rightBans = [Enum]::Parse($side, 'ForbidRightTurn')
++$composition.GetField('m_Left').SetValue($configuration, [Enum]::Parse($side, 'ForbidLeftTurn,AddCrosswalk'))
++$composition.GetField('m_Right').SetValue($configuration, $rightBans)
++Assert-Equal $leftBans ($approachBans.Invoke($null, @($configuration, $true, $false))) 'right-hand traffic reads only the start approach and its turn flags'
++Assert-Equal $rightBans ($approachBans.Invoke($null, @($configuration, $false, $false))) 'right-hand traffic reads the other approach at the end'
++Assert-Equal $rightBans ($approachBans.Invoke($null, @($configuration, $true, $true))) 'left-hand traffic selects the native opposite side'
++Assert-Equal $leftBans ($approachBans.Invoke($null, @($configuration, $false, $true))) 'left-hand traffic end approach selects left side'
++
++Set-Approach $first 'ForbidStraight' ([double]180)
++Set-Approach $second '0' ([double]0)
++$staleStraight = Test-Movement $first $second $join
++Assert-Equal $false $staleStraight.rows[0].allowed 'a previously allowed lane cannot override the current native straight ban'
++Assert-Equal 'APPROACH_TURN_BANNED' $staleStraight.rows[0].allowReason 'ban reason stays distinct from an unobserved lane'
++Assert-Equal $true (Test-Movement $second $first $join $true).rows[0].allowed 'the opposite approach does not inherit the ban'
++$staleRight = Test-Movement $first $second (Lane (Ref 100 4) $b $c 0 0 'Twoway,GentleTurnRight')
++Assert-Equal $null $staleRight.rows[0].allowed 'straight ban does not settle a conflict with a retained right-turn connector'
++Assert-Equal 'APPROACH_TURN_UNVERIFIED' $staleRight.reason 'conflicting direction denies completeness even when geometry matches a ban'
++
++Set-Approach $first 'ForbidLeftTurn' ([double]180)
++Assert-Equal $true (Test-Movement $first $second $join).rows[0].allowed 'coherent straight movement is not prohibited by a left-only ban'
++Set-Approach $first 'ForbidLeftTurn' $null
++$missingBearing = Test-Movement $first $second $join
++Assert-Equal $null $missingBearing.rows[0].allowed 'missing geometry with an applicable approach policy is unknown'
++Assert-Equal 'APPROACH_TURN_UNVERIFIED' $missingBearing.reason 'missing geometry denies completeness'
++
++Set-Approach $first 'ForbidLeftTurn' ([double]180)
++$conflict = Test-Movement $first $second (Lane (Ref 100 4) $b $c 0 0 'Twoway,GentleTurnRight')
++Assert-Equal $null $conflict.rows[0].allowed 'old connector turn flags that contradict current geometry do not prove permission'
++Assert-Equal 'APPROACH_TURN_UNVERIFIED' $conflict.reason 'turn contradiction denies completeness'
++
++Set-Approach $first 'ForbidStraight' ([double]180)
++Set-Approach $second 'ForbidRightTurn' ([double]90)
++$turn = Lane (Ref 100 4) $b $c 0 0 'Twoway,GentleTurnRight'
++Assert-Equal $true (Test-Movement $first $second $turn).rows[0].allowed 'gentle right is allowed without a right ban'
++Assert-Equal $true (Test-Movement $second $first $turn $true).rows[0].allowed 'a reverse traversal turns left relative to the original connector'
++Set-Approach $second 'ForbidLeftTurn' ([double]90)
++Assert-Equal $false (Test-Movement $second $first $turn $true).rows[0].allowed 'a configured reverse left ban blocks despite the retained connector'
++
++"$checks native degree-two vehicle continuity checks passed."

@@ -19,7 +19,7 @@ import work_order_lock
 from _common import identity_of, load_json, resolve_mode
 
 
-BRIDGE_VERSION = "0.9.0-searoc.12"
+BRIDGE_VERSION = "0.9.0-searoc.13"
 CAPABILITY = "hubJointPreview"
 IDENTITY = ("save_id", "run_id", "wo_id", "synthetic", "revision")
 EXPECTED = ("sessionGuid", "loadGeneration", "frameIndex", "editsSinceCheckpoint")

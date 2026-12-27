@@ -1,0 +1,1594 @@
+diff --git a/CS2MCP.Bridge/BridgePreview.cs b/CS2MCP.Bridge/BridgePreview.cs
+index dd4534886e243faa43580b8502dcc395dab1b772..8cbc0f3dc466fb44b5ea29c306608b0826e21149 100644
+--- a/CS2MCP.Bridge/BridgePreview.cs
++++ b/CS2MCP.Bridge/BridgePreview.cs
+@@ -131,16 +131,42 @@ namespace CS2MCP
+         /// 生成 Temp 的下一帧调用，读出错误、警告、造价和连带影响。
+         /// subject 是工具对操作主体的自行核对；extra 并入回执。
+         /// </summary>
++        internal sealed class HubNativeValidation
++        {
++            public bool getAllowApply, ignoreErrorsEnabled;
++            public bool? originalDeleted;
++            public int errorMarkerCount;
++
++            internal string AdditionalError(int errorIconCount)
++            {
++                if (originalDeleted == true) return "OriginalDeleted";
++                if (errorIconCount != 0) return null;
++                if (errorMarkerCount > 0) return "NativeErrorMarkerWithoutIcon";
++                return getAllowApply ? null : "NativeToolApplyRefused";
++            }
++        }
++
++        internal HubNativeValidation ReadHubNativeValidation(bool getAllowApply)
++            => new HubNativeValidation
++            {
++                getAllowApply = getAllowApply,
++                ignoreErrorsEnabled = IgnoreErrors,
++                originalDeleted = m_World.GetExistingSystemManaged<OriginalDeletedSystem>()?.GetOriginalDeletedResult(0),
++                errorMarkerCount = m_Errors.CalculateEntityCount(),
++            };
++
+         public void Inspect(bool allowApply, PreviewVerdict.Subject subject = default, Dictionary<string, object> extra = null,
+-            RoadUtilityStructure roadUtility = null)
++            RoadUtilityStructure roadUtility = null, HubNativeValidation hubValidation = null)
+         {
+             var errors = new List<object>();
+             var warnings = new List<object>();
+             CollectIssues(errors, warnings);
+-            if (!allowApply && errors.Count == 0)
+-            {
+-                errors.Add(new { type = m_Errors.IsEmptyIgnoreFilter ? "OriginalDeleted" : "Unknown", position = (object)null, entity = (object)null, previewPrefab = (string)null });
+-            }
++            // A bridge policy refusal can block this preview even when the game's tool allows apply.
++            // Only a positive native result can attribute a hub failure to OriginalDeletedSystem.
++            string additionalError = hubValidation != null ? hubValidation.AdditionalError(errors.Count)
++                : !allowApply && errors.Count == 0 ? (m_Errors.IsEmptyIgnoreFilter ? "OriginalDeleted" : "Unknown") : null;
++            if (additionalError != null)
++                errors.Add(new { type = additionalError, position = (object)null, entity = (object)null, previewPrefab = (string)null });
+ 
+             var created = new List<object>();
+             var deleted = new List<object>();
+diff --git a/CS2MCP.Bridge/BridgeToolSystem.HubPreview.cs b/CS2MCP.Bridge/BridgeToolSystem.HubPreview.cs
+index ee02ed4723b814859c4b09d5482f7d0a18df5abb..b7f4796298514508b0bb1bb7d68955c511351718 100644
+--- a/CS2MCP.Bridge/BridgeToolSystem.HubPreview.cs
++++ b/CS2MCP.Bridge/BridgeToolSystem.HubPreview.cs
+@@ -2,6 +2,7 @@ using System;
+ using System.Collections.Generic;
+ using System.Linq;
+ using System.Text;
++using Colossal.Entities;
+ using Game;
+ using Game.Common;
+ using Game.Net;
+@@ -15,6 +16,12 @@ using Unity.Collections;
+ using Unity.Entities;
+ using Unity.Jobs;
+ using Unity.Mathematics;
++using CarLane = Game.Net.CarLane;
++using ConnectionLane = Game.Net.ConnectionLane;
++using PathNode = Game.Pathfind.PathNode;
++using PedestrianLane = Game.Net.PedestrianLane;
++using TrackLane = Game.Net.TrackLane;
++using UtilityLane = Game.Net.UtilityLane;
+ 
+ namespace CS2MCP
+ {
+@@ -29,6 +36,7 @@ namespace CS2MCP
+             internal HubPreviewIdentity Before;
+             internal HubTempPortEvidence Ports;
+             internal HubImpact Impact;
++            internal BridgePreview.HubNativeValidation NativeValidation;
+             internal HubAccess Access;
+             internal bool Begun, Inspected;
+             internal string Refusal;
+@@ -38,9 +46,46 @@ namespace CS2MCP
+         {
+             public bool complete, safe;
+             internal bool OriginalsComplete;
+-            public int existingAffectedCount, issueCount;
++            public readonly int detailLimit = kHubRecords, tempScanLimit = HubTempPorts.TempLimit;
++            public readonly string coverage = "ECS_TEMP_AND_NON_DELETED_MARKED_EXISTING_ENTITIES";
++            public readonly string groupingUnit = "ONE_TEMP_OR_ONE_MARKED_EXISTING_ENTITY";
++            public int tempCount, markedExistingCount, existingAffectedCount, issueCount;
++            public int markedExistingErrorCount, markedExistingWarningCount, markedExistingOverrideCount;
++            public bool groupsComplete, existingAffectedTruncated, nativeIssuesTruncated;
++            public string scanFailure;
++            public readonly Dictionary<string, HubImpactGroup> groups = new Dictionary<string, HubImpactGroup>();
+             public readonly List<object> existingAffected = new List<object>();
+             public readonly List<object> nativeIssues = new List<object>();
++
++            internal void Record(string classification, string role, Func<object> describe, bool existing)
++            {
++                string key = classification + "/" + role;
++                bool sample = !groups.TryGetValue(key, out HubImpactGroup group);
++                if (sample) groups.Add(key, group = new HubImpactGroup());
++                group.count++;
++                if (existing) existingAffectedCount++;
++                bool includeDetail = existing && existingAffected.Count < kHubRecords;
++                if (!sample && !includeDetail) return;
++                object detail = describe();
++                if (sample) group.sample = detail;
++                if (includeDetail) existingAffected.Add(detail);
++            }
++
++            internal void Finish()
++            {
++                groupsComplete = true;
++                OriginalsComplete = true;
++                existingAffectedTruncated = existingAffectedCount > existingAffected.Count;
++                nativeIssuesTruncated = issueCount > nativeIssues.Count;
++                complete = !existingAffectedTruncated && !nativeIssuesTruncated;
++                safe &= complete && issueCount == 0;
++            }
++        }
++
++        internal sealed class HubImpactGroup
++        {
++            public int count;
++            public object sample;
+         }
+ 
+         internal sealed class HubAccess
+@@ -148,7 +193,9 @@ namespace CS2MCP
+             inputDeps = DestroyDefinitions(m_DefinitionQuery, m_ToolOutputBarrier, inputDeps);
+             HubPreviewPlan hub = m_HubPreview;
+             bool current = ReadHubIdentity(World, hub.Input.Expected, out _) && !m_PendingRequest.Abandoned;
+-            bool nativeAllows = GetAllowApply() && !m_Preview.HasErrors && !m_ToolSystem.ignoreErrors;
++            hub.NativeValidation = m_Preview.ReadHubNativeValidation(GetAllowApply());
++            bool nativeAllows = hub.NativeValidation.getAllowApply && hub.NativeValidation.errorMarkerCount == 0
++                && !hub.NativeValidation.ignoreErrorsEnabled;
+             hub.Impact = ReadHubImpact(hub.Anchor);
+             hub.Access = hub.Batch == null ? null : ReadHubAccess(hub);
+             bool chain = hub.Access?.Refusal == null;
+@@ -166,7 +213,7 @@ namespace CS2MCP
+                 hub.Refusal = "hub_native_ports_or_connection_unverified";
+ 
+             m_Preview.Inspect(nativeAllows && hub.Refusal == null,
+-                new PreviewVerdict.Subject { Missing = hub.Ports?.Building == null });
++                new PreviewVerdict.Subject { Missing = hub.Ports?.Building == null }, hubValidation: hub.NativeValidation);
+             hub.Inspected = true;
+             m_Stage = Stage.PreviewVerify;
+         }
+@@ -202,7 +249,7 @@ namespace CS2MCP
+                 schemaVersion = HubJointPreviewRequest.SchemaVersion, mode = hub.Input.Mode, kind = hub.Input.Kind,
+                 facility = hub.Facility, anchor = HubReference(hub.Anchor),
+                 before = hub.Begun ? hub.Before.Report : null, after = after.Report, temporaryPorts = hub.Ports,
+-                segments = hub.Access?.Segments, waterway = hub.Waterway, impact = hub.Impact,
++                segments = hub.Access?.Segments, waterway = hub.Waterway, impact = hub.Impact, nativeValidation = hub.NativeValidation,
+                 cleanupVerified = cleared, applied = false, ok = passed, reason,
+                 proofScope = HubScope(hub), navigationStatus = HubNavigationStatus(hub),
+                 airportRoadBindingStatus = HubAirportRoadBindingStatus(hub),
+@@ -225,7 +272,7 @@ namespace CS2MCP
+                 schemaVersion = HubJointPreviewRequest.SchemaVersion, mode = hub.Input.Mode, kind = hub.Input.Kind,
+                 facility = hub.Facility, anchor = HubReference(hub.Anchor),
+                 before = hub.Begun ? hub.Before.Report : null, after = after.Report, temporaryPorts = hub.Ports,
+-                segments = hub.Access?.Segments, waterway = hub.Waterway, impact = hub.Impact,
++                segments = hub.Access?.Segments, waterway = hub.Waterway, impact = hub.Impact, nativeValidation = hub.NativeValidation,
+                 cleanupVerified = false, applied = false, ok = false, reason,
+                 proofScope = HubScope(hub), navigationStatus = HubNavigationStatus(hub),
+                 airportRoadBindingStatus = HubAirportRoadBindingStatus(hub),
+@@ -251,24 +298,24 @@ namespace CS2MCP
+ 
+         private HubImpact ReadHubImpact(Entity anchor)
+         {
+-            var result = new HubImpact { complete = true, safe = true };
++            var result = new HubImpact { safe = true };
+             using (NativeArray<Entity> all = m_HubTemps.ToEntityArray(Allocator.Temp))
+             {
+-                result.complete = all.Length <= HubTempPorts.TempLimit;
+-                if (!result.complete)
++                result.tempCount = all.Length;
++                if (all.Length > HubTempPorts.TempLimit)
+                 {
+                     result.safe = false;
++                    result.scanFailure = "TEMP_SCAN_LIMIT_EXCEEDED";
+                     return result;
+                 }
+                 foreach (Entity entity in all)
+                 {
+                     Temp temp = EntityManager.GetComponentData<Temp>(entity);
+                     Entity original = temp.m_Original;
+-                    if (original == Entity.Null) continue;
+-                    bool anchorOnly = IsHubAnchorUpdate(entity, temp, anchor);
+-                    result.safe &= anchorOnly;
+-                    AddHubAffected(result, original, entity, temp.m_Flags.ToString(),
+-                        anchorOnly ? "same_pinned_node" : "unverified_existing_entity_change");
++                    bool hasOriginal = original != Entity.Null;
++                    bool anchorOnly = hasOriginal && IsHubAnchorUpdate(entity, temp, anchor);
++                    if (hasOriginal) result.safe &= anchorOnly;
++                    RecordHubImpact(result, original, entity, temp, anchorOnly);
+                 }
+             }
+ 
+@@ -278,7 +325,8 @@ namespace CS2MCP
+                 {
+                     if (EntityManager.HasComponent<Temp>(entity)) continue;
+                     result.safe = false;
+-                    AddHubAffected(result, entity, Entity.Null, null, "native_mark_on_existing_entity");
++                    result.markedExistingCount++;
++                    RecordHubImpact(result, entity, Entity.Null, null, false);
+                 }
+             }
+ 
+@@ -287,26 +335,240 @@ namespace CS2MCP
+             result.nativeIssues.AddRange(issues.Take(kHubRecords).Select(issue => new
+             {
+                 type = issue.Type, error = issue.Error, owner = HubReference(issue.Owner), target = HubReference(issue.Target),
++                ownerEntity = m_Preview.Describe(issue.Owner), targetEntity = m_Preview.Describe(issue.Target),
+                 position = new { x = issue.Position.x, y = issue.Position.y, z = issue.Position.z },
+             }));
+-            result.OriginalsComplete = true;
+-            result.complete = result.existingAffectedCount <= kHubRecords && result.issueCount <= kHubRecords;
+-            result.safe &= result.complete && result.issueCount == 0;
++            result.Finish();
+             return result;
+         }
+ 
+-        private void AddHubAffected(HubImpact result, Entity original, Entity temporary, string flags, string classification)
++        private void RecordHubImpact(HubImpact result, Entity original, Entity temporary, Temp? temp, bool anchorOnly)
+         {
+             m_Preview.TrackOriginal(original);
+-            result.existingAffectedCount++;
+-            if (result.existingAffected.Count >= kHubRecords) return;
+-            result.existingAffected.Add(new
++            Entity inspected = original == Entity.Null ? temporary : original;
++            string originalState = HubEntityState(original);
++            string temporaryState = HubEntityState(temporary);
++            string role = HubImpactRole(inspected);
++            bool warning = EntityManager.HasComponent<Warning>(inspected);
++            bool error = EntityManager.HasComponent<Error>(inspected);
++            bool overruled = EntityManager.HasComponent<Override>(inspected);
++            if (!temp.HasValue)
+             {
+-                original = HubReference(original), temporary = HubReference(temporary), flags, classification,
+-                originalEntity = EntityManager.Exists(original) ? m_Preview.Describe(original) : null,
+-            });
++                if (warning) result.markedExistingWarningCount++;
++                if (error) result.markedExistingErrorCount++;
++                if (overruled) result.markedExistingOverrideCount++;
++            }
++            string classification = ClassifyHubImpact(originalState, temporaryState, temp?.m_Flags, anchorOnly,
++                warning, error, overruled, role);
++            var lane = ReadHubLaneRelation(original, temporary);
++            result.Record(classification + (lane == null ? "" : ":" + lane.topology + ":" + lane.geometry + ":" + lane.function), role, () => new
++            {
++                original = HubReference(original), temporary = HubReference(temporary), flags = temp?.m_Flags.ToString(),
++                flagsMask = temp.HasValue ? (int?)temp.Value.m_Flags : null, classification, role, originalState, temporaryState,
++                originalEntity = m_Preview.Describe(original), temporaryEntity = m_Preview.Describe(temporary),
++                originalOwner = HubReference(HubOwner(original)), temporaryOwner = HubReference(HubOwner(temporary)),
++                markerEntity = HubReference(inspected), markers = new { warning, error, @override = overruled,
++                    hidden = EntityManager.HasComponent<Hidden>(inspected) },
++                protection = DescribeHubProtection(inspected),
++                lane = lane == null ? null : new
++                {
++                    lane.ownerRelation, lane.topology, lane.geometry, lane.function,
++                    original = DescribeHubLane(original, lane.original, lane.originalMembership),
++                    temporary = DescribeHubLane(temporary, lane.temporary, lane.temporaryMembership),
++                },
++            }, original != Entity.Null);
+         }
+ 
++        internal static string ClassifyHubImpact(string originalState, string temporaryState, TempFlags? flags,
++            bool anchorOnly, bool warning, bool error, bool overruled, string role)
++        {
++            if (originalState == "DELETED") return "original_already_deleted";
++            if (originalState == "MISSING") return "original_reference_missing";
++            if (originalState == "TEMPORARY") return "temporary_original_reference";
++            if (flags.HasValue)
++            {
++                if ((flags.Value & TempFlags.Cancel) != 0) return "native_cancel_flag";
++                if ((flags.Value & TempFlags.Delete) != 0) return "native_delete_request";
++                if (temporaryState == "DELETED") return "temporary_deleted_tag";
++                if (originalState == "NONE") return "temporary_without_original";
++                if (anchorOnly) return "same_pinned_node";
++                if ((flags.Value & TempFlags.Regenerate) != 0) return "native_regeneration_reference";
++                return flags.Value == 0 ? "zero_flag_original_reference" : "unverified_existing_entity_change";
++            }
++            if (warning) return "native_warning_on_existing_entity";
++            if (error) return "native_error_on_existing_entity";
++            if (overruled && (role == "TREE" || role == "PLANT")) return "native_override_on_vegetation";
++            return overruled ? "native_override_on_existing_entity" : "native_mark_on_existing_entity";
++        }
++
++        private string HubEntityState(Entity entity)
++        {
++            if (entity == Entity.Null) return "NONE";
++            if (!EntityManager.Exists(entity)) return "MISSING";
++            if (EntityManager.HasComponent<Deleted>(entity)) return "DELETED";
++            return EntityManager.HasComponent<Temp>(entity) ? "TEMPORARY" : "LIVE";
++        }
++
++        private string HubImpactRole(Entity entity)
++        {
++            if (!EntityManager.Exists(entity)) return "UNVERIFIED";
++            if (EntityManager.HasComponent<Game.Buildings.Building>(entity)) return "BUILDING";
++            if (EntityManager.HasComponent<UtilityLane>(entity)) return "UTILITY_LANE";
++            if (EntityManager.HasComponent<CarLane>(entity)) return "CAR_LANE";
++            if (EntityManager.HasComponent<TrackLane>(entity)) return "TRACK_LANE";
++            if (EntityManager.HasComponent<PedestrianLane>(entity)) return "PEDESTRIAN_LANE";
++            if (EntityManager.HasComponent<Lane>(entity)) return "OTHER_LANE";
++            if (EntityManager.HasComponent<Game.Objects.Tree>(entity)) return "TREE";
++            if (EntityManager.HasComponent<Game.Objects.Plant>(entity)) return "PLANT";
++            if (EntityManager.HasComponent<Node>(entity)) return "NET_NODE";
++            if (EntityManager.HasComponent<Edge>(entity)) return "NET_EDGE";
++            if (EntityManager.HasComponent<Game.Objects.Object>(entity)) return "OBJECT";
++            return "OTHER";
++        }
++
++        private Entity HubOwner(Entity entity)
++            => EntityManager.HasComponent<Owner>(entity) ? EntityManager.GetComponentData<Owner>(entity).m_Owner : Entity.Null;
++
++        private object DescribeHubProtection(Entity entity)
++        {
++            if (!EntityManager.Exists(entity)) return null;
++            bool building = EntityManager.TryGetComponent(entity, out Game.Buildings.Building data);
++            Entity prefab = EntityManager.TryGetComponent(entity, out PrefabRef reference) ? reference.m_Prefab : Entity.Null;
++            return new
++            {
++                treeComponent = EntityManager.HasComponent<Game.Objects.Tree>(entity),
++                plantComponent = EntityManager.HasComponent<Game.Objects.Plant>(entity),
++                buildingComponent = building,
++                historicalBuilding = building && (data.m_Flags & Game.Buildings.BuildingFlags.Historical) != 0,
++                signaturePrefab = EntityManager.Exists(prefab) ? (bool?)EntityManager.HasComponent<SignatureBuildingData>(prefab) : null,
++                projectProtection = "UNVERIFIED",
++            };
++        }
++
++        private sealed class HubLaneRelation
++        {
++            public string ownerRelation, topology, geometry, function;
++            public Lane? original, temporary;
++            public (int? count, string methods) originalMembership, temporaryMembership;
++        }
++
++        private HubLaneRelation ReadHubLaneRelation(Entity original, Entity temporary)
++        {
++            bool hasOriginal = EntityManager.TryGetComponent(original, out Lane oldPath);
++            bool hasTemporary = EntityManager.TryGetComponent(temporary, out Lane newPath);
++            if (!hasOriginal && !hasTemporary) return null;
++
++            Entity oldOwner = HubOwner(original);
++            Entity newOwner = HubOwner(temporary);
++            var oldMembership = HubLaneMembership(oldOwner, original);
++            var newMembership = HubLaneMembership(newOwner, temporary);
++            var relation = new HubLaneRelation
++            {
++                ownerRelation = "UNVERIFIED",
++                topology = "UNVERIFIED",
++                geometry = "UNVERIFIED",
++                function = "UNVERIFIED",
++                original = hasOriginal ? (Lane?)oldPath : null,
++                temporary = hasTemporary ? (Lane?)newPath : null,
++                originalMembership = oldMembership,
++                temporaryMembership = newMembership,
++            };
++            if (!hasOriginal || !hasTemporary || EntityManager.HasComponent<Temp>(original)
++                || EntityManager.HasComponent<Deleted>(original) || EntityManager.HasComponent<Deleted>(temporary))
++                return relation;
++
++            if (EntityManager.Exists(oldOwner) && EntityManager.Exists(newOwner)
++                && !EntityManager.HasComponent<Deleted>(oldOwner) && !EntityManager.HasComponent<Deleted>(newOwner))
++            {
++                if (oldOwner == newOwner) relation.ownerRelation = "SAME_ENTITY";
++                else if (EntityManager.TryGetComponent(newOwner, out Temp ownerTemp) && ownerTemp.m_Original == oldOwner)
++                {
++                    relation.ownerRelation = "TEMP_OWNER_REFERENCES_ORIGINAL_OWNER";
++                    newPath.m_StartNode.ReplaceOwner(newOwner, oldOwner);
++                    newPath.m_MiddleNode.ReplaceOwner(newOwner, oldOwner);
++                    newPath.m_EndNode.ReplaceOwner(newOwner, oldOwner);
++                }
++                else relation.ownerRelation = "DIFFERENT_ENTITY";
++            }
++            if (oldMembership.count == 1 && newMembership.count == 1 && relation.ownerRelation != "UNVERIFIED")
++            {
++                // PathNode contains the owner index, whereas the Owner and SubLane checks use versioned entities.
++                // Equality here covers only the observed nodes and direct owning buffers.
++                relation.topology = relation.ownerRelation == "DIFFERENT_ENTITY" || oldMembership.methods != newMembership.methods
++                    || !SameHubPathNodes(oldPath, newPath)
++                    || !SameHubComponent<EdgeLane>(original, temporary) || !SameHubComponent<ConnectionLane>(original, temporary)
++                    ? "OBSERVED_FIELDS_DIFFER" : "OBSERVED_FIELDS_MATCH";
++            }
++            if (EntityManager.TryGetComponent(original, out Curve oldCurve) && EntityManager.TryGetComponent(temporary, out Curve newCurve))
++                relation.geometry = oldCurve.Equals(newCurve) ? "OBSERVED_FIELDS_MATCH" : "OBSERVED_FIELDS_DIFFER";
++            if (EntityManager.TryGetComponent(original, out PrefabRef oldPrefab)
++                && EntityManager.TryGetComponent(temporary, out PrefabRef newPrefab)
++                && EntityManager.Exists(oldPrefab.m_Prefab) && EntityManager.Exists(newPrefab.m_Prefab)
++                && (HubImpactRole(original) != "OTHER_LANE" || HubImpactRole(temporary) != "OTHER_LANE"))
++            {
++                relation.function = oldPrefab.m_Prefab == newPrefab.m_Prefab
++                    && SameHubComponent<CarLane>(original, temporary) && SameHubComponent<TrackLane>(original, temporary)
++                    && SameHubComponent<PedestrianLane>(original, temporary) && SameHubComponent<UtilityLane>(original, temporary)
++                    ? "OBSERVED_FIELDS_MATCH" : "OBSERVED_FIELDS_DIFFER";
++            }
++            return relation;
++        }
++
++        internal static bool SameHubPathNodes(Lane original, Lane temporary)
++            => original.m_StartNode.Equals(temporary.m_StartNode) && original.m_MiddleNode.Equals(temporary.m_MiddleNode)
++                && original.m_EndNode.Equals(temporary.m_EndNode);
++
++        private bool SameHubComponent<T>(Entity original, Entity temporary) where T : unmanaged, IComponentData
++        {
++            bool hasOriginal = EntityManager.TryGetComponent(original, out T oldData);
++            bool hasTemporary = EntityManager.TryGetComponent(temporary, out T newData);
++            return hasOriginal == hasTemporary && (!hasOriginal || oldData.Equals(newData));
++        }
++
++        private (int? count, string methods) HubLaneMembership(Entity owner, Entity lane)
++        {
++            if (!EntityManager.Exists(owner) || !EntityManager.HasBuffer<Game.Net.SubLane>(owner)) return (null, null);
++            int matches = 0;
++            string methods = null;
++            foreach (Game.Net.SubLane item in EntityManager.GetBuffer<Game.Net.SubLane>(owner, isReadOnly: true))
++            {
++                if (item.m_SubLane != lane) continue;
++                matches++;
++                methods = item.m_PathMethods.ToString();
++            }
++            return (matches, matches == 1 ? methods : null);
++        }
++
++        private object DescribeHubLane(Entity entity, Lane? path, (int? count, string methods) membership)
++        {
++            if (!path.HasValue) return null;
++            Entity prefab = EntityManager.TryGetComponent(entity, out PrefabRef reference) ? reference.m_Prefab : Entity.Null;
++            bool edge = EntityManager.TryGetComponent(entity, out EdgeLane edgeData);
++            bool car = EntityManager.TryGetComponent(entity, out CarLane carData);
++            bool track = EntityManager.TryGetComponent(entity, out TrackLane trackData);
++            bool pedestrian = EntityManager.TryGetComponent(entity, out PedestrianLane pedestrianData);
++            bool utility = EntityManager.TryGetComponent(entity, out UtilityLane utilityData);
++            bool utilityPrefab = EntityManager.TryGetComponent(prefab, out UtilityLaneData utilityType);
++            return new
++            {
++                prefab = HubReference(prefab), ownerMembership = membership.count, pathMethods = membership.methods,
++                start = DescribeHubPathNode(path.Value.m_StartNode), middle = DescribeHubPathNode(path.Value.m_MiddleNode),
++                end = DescribeHubPathNode(path.Value.m_EndNode),
++                edge = edge ? new { connectedStartCount = edgeData.m_ConnectedStartCount, connectedEndCount = edgeData.m_ConnectedEndCount } : null,
++                car = car ? new { flags = carData.m_Flags.ToString(), speedLimit = carData.m_SpeedLimit,
++                    accessRestriction = HubReference(carData.m_AccessRestriction) } : null,
++                track = track ? new { flags = trackData.m_Flags.ToString(), speedLimit = trackData.m_SpeedLimit,
++                    accessRestriction = HubReference(trackData.m_AccessRestriction) } : null,
++                pedestrian = pedestrian ? new { flags = pedestrianData.m_Flags.ToString(),
++                    accessRestriction = HubReference(pedestrianData.m_AccessRestriction) } : null,
++                utility = utility ? new { flags = utilityData.m_Flags.ToString(),
++                    types = utilityPrefab ? utilityType.m_UtilityTypes.ToString() : null } : null,
++            };
++        }
++
++        private static object DescribeHubPathNode(PathNode node)
++            => new { ownerIndex = node.GetOwnerIndex(), laneIndex = node.GetLaneIndex(), curvePosition = node.GetCurvePos() };
++
+         private bool IsHubAnchorUpdate(Entity entity, Temp temp, Entity anchor)
+         {
+             if (temp.m_Original != anchor || anchor == Entity.Null || !EntityManager.Exists(anchor)
+diff --git a/CS2MCP.Bridge/HubTempPorts.cs b/CS2MCP.Bridge/HubTempPorts.cs
+index 1ebe380ec37dd2ca4f960b5ad55921e374eab2dc..af2d2af4ccc107b4ad199225e2c1170e1dbfb97b 100644
+--- a/CS2MCP.Bridge/HubTempPorts.cs
++++ b/CS2MCP.Bridge/HubTempPorts.cs
+@@ -22,6 +22,8 @@ namespace CS2MCP
+         [JsonProperty("reason")] public string Reason { get; internal set; }
+         [JsonProperty("building")] public object Building { get; internal set; }
+         [JsonProperty("buildingRoad")] public object BuildingRoad { get; internal set; }
++        [JsonProperty("subnetRead")] public object SubnetRead { get; internal set; }
++        [JsonProperty("transportLaneReadFailure")] public object TransportLaneReadFailure { get; internal set; }
+         [JsonProperty("trackRoadClearance")] public string TrackRoadClearance { get; internal set; }
+         [JsonProperty("trackRoadConflict")] public object TrackRoadConflict { get; internal set; }
+         [JsonProperty("lanePath")] public object LanePath { get; internal set; } = new { status = "UNOBSERVABLE" };
+@@ -84,12 +86,15 @@ namespace CS2MCP
+             result.Building = new { entity = Ref(building), prefab = Ref(prefab), owner = Ref(OwnerOf(em, building)),
+                 position = Point(observedPose.m_Position), rotation = Rotation(observedPose.m_Rotation),
+                 tempFlags = em.GetComponentData<Temp>(building).m_Flags.ToString(), source = "Temp+PrefabRef+Transform+Owner" };
+-            result.BuildingRoad = new { edge = Ref(buildingData.m_RoadEdge), curvePosition = buildingData.m_RoadEdge == Entity.Null
+-                ? (float?)null : FiniteValue(buildingData.m_CurvePosition), source = "Game.Buildings.Building.m_RoadEdge" };
++            result.BuildingRoad = DescribeBuildingRoad(em, buildingData);
++            List<LaneSample> existingRoadLanes = waterway ? null : ReadExistingAirportRoad(em, buildingData, result);
+ 
+             var ownedNets = new HashSet<Entity>();
+             var ownedObjects = new HashSet<Entity>();
+-            if (!ReadSubNets(em, building, building, ownedObjects, ownedNets))
++            bool bufferEvidenceComplete = ReadSubNets(em, building, building, ownedObjects, ownedNets);
++            var diagnostics = ReadSubnetDiagnostics(em, temps, building);
++            result.SubnetRead = diagnostics.Describe(buildingData.m_RoadEdge, bufferEvidenceComplete ? ownedNets : null);
++            if (!bufferEvidenceComplete)
+                 return Unknown(result, "BUILDING_SUBNET_READ_INCOMPLETE");
+ 
+             var railLanes = new List<LaneSample>();
+@@ -101,9 +106,20 @@ namespace CS2MCP
+                 bool relevant = waterway ? em.HasComponent<Waterway>(net) : em.HasComponent<TrainTrack>(net);
+                 if (!relevant || !em.HasComponent<Edge>(net)) continue;
+                 var lanes = new List<LaneSample>();
+-                if (!ReadLanes(em, net, waterway ? RoadTypes.Watercraft : RoadTypes.None, lanes) || lanes.Count == 0
+-                    || !TryEdge(em, net, out Edge edge))
++                bool hasEndpoints = TryEdge(em, net, out Edge edge);
++                bool lanesRead = ReadLanes(em, net, waterway ? RoadTypes.Watercraft : RoadTypes.None, lanes);
++                if (!hasEndpoints || !lanesRead || lanes.Count == 0)
++                {
++                    result.TransportLaneReadFailure = new
++                    {
++                        reason = !hasEndpoints ? "OWNED_EDGE_ENDPOINTS_UNVERIFIED"
++                            : lanesRead ? "MATCHING_TRANSPORT_LANES_ABSENT" : "SUBLANE_EVIDENCE_INCOMPLETE",
++                        edge = Ref(net), owner = Ref(OwnerOf(em, net)), matchingLaneCount = lanes.Count,
++                        subLaneBufferLength = em.HasBuffer<SubLane>(net)
++                            ? (int?)em.GetBuffer<SubLane>(net, isReadOnly: true).Length : null,
++                    };
+                     return Unknown(result, "OWNED_TRANSPORT_LANES_INCOMPLETE");
++                }
+                 observedLaneCount += lanes.Count;
+                 if (observedLaneCount > BufferLimit) return Unknown(result, "EVIDENCE_LANE_LIMIT");
+ 
+@@ -148,7 +164,8 @@ namespace CS2MCP
+ 
+             if (externalNode == Entity.Null && accessPrefab == Entity.Null && segmentCount == 0 && accessEdges == null)
+             {
+-                if (!waterway) ReadExistingAirportRoad(em, buildingData, railLanes, result);
++                if (existingRoadLanes != null)
++                    result.TrackRoadClearance = CheckTrackRoadClearance(em, railLanes, existingRoadLanes, result);
+                 result.Complete = true;
+                 result.Reason = "NATIVE_PORTS_OBSERVED";
+                 return result;
+@@ -406,28 +423,62 @@ namespace CS2MCP
+             return true;
+         }
+ 
+-        private static void ReadExistingAirportRoad(EntityManager em, Game.Buildings.Building building,
+-            List<LaneSample> rails, HubTempPortEvidence result)
++        private static object DescribeBuildingRoad(EntityManager em, Game.Buildings.Building building)
++        {
++            Entity road = building.m_RoadEdge;
++            bool exists = road != Entity.Null && em.Exists(road);
++            Temp temp = default;
++            bool temporary = exists && em.TryGetComponent(road, out temp);
++            bool nativeRoad = exists && em.HasComponent<Road>(road) && TryEdge(em, road, out _);
++            return new
++            {
++                edge = Ref(road),
++                curvePosition = road == Entity.Null ? null : FiniteValue(building.m_CurvePosition),
++                source = "Game.Buildings.Building.m_RoadEdge",
++                roadEntityStatus = road == Entity.Null ? "NO_EDGE_REPORTED" : !nativeRoad ? "EDGE_UNVERIFIED"
++                    : temporary ? "TEMP_ROAD_EDGE" : "LIVE_ROAD_EDGE",
++                roadEntity = nativeRoad ? DescribeRoadGeometry(em, road) : null,
++                tempFlags = temporary ? temp.m_Flags.ToString() : null,
++                tempOriginal = temporary ? Ref(temp.m_Original) : null,
++                originalLiveRoad = temporary && Alive(em, temp.m_Original) && !em.HasComponent<Temp>(temp.m_Original)
++                    ? DescribeRoadGeometry(em, temp.m_Original) : null,
++            };
++        }
++
++        private static object DescribeRoadGeometry(EntityManager em, Entity entity)
++        {
++            if (!TryEdge(em, entity, out Edge edge) || !em.HasComponent<Road>(entity)) return null;
++            return new
++            {
++                edge = Ref(entity), startNode = Ref(edge.m_Start), endNode = Ref(edge.m_End), owner = Ref(OwnerOf(em, entity)),
++                prefab = em.TryGetComponent(entity, out PrefabRef prefab) && Alive(em, prefab.m_Prefab) ? Ref(prefab.m_Prefab) : null,
++                curve = em.TryGetComponent(entity, out Curve curve) && IsFinite(curve.m_Bezier) ? DescribeCurve(curve.m_Bezier) : null,
++            };
++        }
++
++        private static List<LaneSample> ReadExistingAirportRoad(EntityManager em, Game.Buildings.Building building,
++            HubTempPortEvidence result)
+         {
+             Entity road = building.m_RoadEdge;
+             var lanes = new List<LaneSample>();
+             if (!TryEdge(em, road, out Edge ends) || em.HasComponent<Temp>(road) || !em.HasComponent<Road>(road)
+-                || !em.TryGetComponent(road, out PrefabRef prefab)
++                || !em.TryGetComponent(road, out PrefabRef prefab) || !Alive(em, prefab.m_Prefab)
+                 || !em.TryGetComponent(road, out Curve curve) || !IsFinite(curve.m_Bezier)
+                 || !math.isfinite(building.m_CurvePosition) || building.m_CurvePosition < 0f || building.m_CurvePosition > 1f
+-                || !ReadLanes(em, road, RoadTypes.Car, lanes) || !lanes.Any(lane => UsableVehicleLane(lane.VehicleFlags))) return;
++                || !ReadLanes(em, road, RoadTypes.Car, lanes) || !lanes.Any(lane => UsableVehicleLane(lane.VehicleFlags))) return null;
+             result.ExistingRoadBindingStatus = "OBSERVED_LIVE_ROAD";
+             result.ExistingRoad = new
+             {
+                 road = DescribeEdge(road, OwnerOf(em, road), ends, lanes), prefab = Ref(prefab.m_Prefab),
+                 curve = DescribeCurve(curve.m_Bezier), curvePosition = building.m_CurvePosition,
+             };
+-            result.TrackRoadClearance = CheckTrackRoadClearance(em, rails, lanes, result);
++            return lanes;
+         }
+ 
+         private static object ObserveCargoShipStop(EntityManager em, HashSet<Entity> objects, Dictionary<Entity, List<NetSample>> ports)
+         {
+-            var lanes = new HashSet<Entity>(ports.Values.SelectMany(edges => edges).SelectMany(edge => edge.Lanes).Select(lane => lane.Entity));
++            var waterwayEdges = ports.Values.SelectMany(edges => edges).Distinct().ToDictionary(edge => edge.Entity);
++            var lanes = new HashSet<Entity>(waterwayEdges.Values.SelectMany(edge => edge.Lanes).Select(lane => lane.Entity));
+             var stops = new List<object>();
+             int bound = 0;
+             foreach (Entity entity in objects)
+@@ -435,21 +486,50 @@ namespace CS2MCP
+                 if (!em.HasComponent<Game.Routes.TransportStop>(entity) || !em.TryGetComponent(entity, out PrefabRef prefab)
+                     || !em.TryGetComponent(prefab.m_Prefab, out TransportStopData stop)
+                     || stop.m_TransportType != TransportType.Ship || !stop.m_CargoTransport) continue;
+-                bool hasAccess = em.TryGetComponent(entity, out Game.Routes.AccessLane access)
+-                    && Alive(em, access.m_Lane) && lanes.Contains(access.m_Lane)
+-                    && math.isfinite(access.m_CurvePos) && access.m_CurvePos >= 0f && access.m_CurvePos <= 1f;
+-                if (hasAccess) bound++;
++
++                bool hasAccess = em.TryGetComponent(entity, out Game.Routes.AccessLane access);
++                string accessStatus = CargoStopReferenceStatus(hasAccess, access.m_Lane, access.m_CurvePos,
++                    Alive(em, access.m_Lane), lanes.Contains(access.m_Lane));
++                bool ownedWatercraftLane = accessStatus == "OBSERVED_OWNED_WATERWAY_REFERENCE";
++                if (ownedWatercraftLane) bound++;
++
++                // The native Ship stop archetype doesn't add AccessLane. PathfindTargetSeeker
++                // can seek targets on Attached.m_Parent; this pointer does not identify the chosen lane.
++                bool hasAttachment = em.TryGetComponent(entity, out Game.Objects.Attached attached);
++                bool matchesWaterwayEdge = waterwayEdges.TryGetValue(attached.m_Parent, out NetSample parent);
++                string attachmentStatus = CargoStopReferenceStatus(hasAttachment, attached.m_Parent, attached.m_CurvePosition,
++                    Alive(em, attached.m_Parent), matchesWaterwayEdge);
+                 stops.Add(new
+                 {
+                     entity = Ref(entity), prefab = Ref(prefab.m_Prefab), owner = Ref(OwnerOf(em, entity)),
++                    nativeShipStop = em.HasComponent<Game.Routes.ShipStop>(entity),
+                     accessLane = Ref(access.m_Lane), accessPosition = access.m_Lane == Entity.Null ? null : FiniteValue(access.m_CurvePos),
+-                    ownedWatercraftLane = hasAccess,
++                    accessLaneStatus = accessStatus, ownedWatercraftLane,
++                    attachment = new
++                    {
++                        status = attachmentStatus, parent = Ref(attached.m_Parent), oldParent = Ref(attached.m_OldParent),
++                        curvePosition = attached.m_Parent == Entity.Null ? null : FiniteValue(attached.m_CurvePosition),
++                        watercraftLaneCandidates = attachmentStatus == "OBSERVED_OWNED_WATERWAY_REFERENCE"
++                            ? parent.Lanes.Select(lane => Ref(lane.Entity)).ToArray() : null,
++                        source = "Game.Objects.Attached + Game.Net.SubLane",
++                    },
+                 });
+             }
+             return new { status = bound == 0 ? "NATIVE_CARGO_SHIP_STOP_BINDING_UNOBSERVABLE" : "NATIVE_CARGO_SHIP_STOP_LANE_OBSERVED",
+                 stops, source = "TransportStop + TransportStopData.Ship/CargoTransport + AccessLane" };
+         }
+ 
++        private static string CargoStopReferenceStatus(bool hasComponent, Entity reference, float curvePosition,
++            bool targetAlive, bool ownedWaterwayTarget)
++        {
++            if (!hasComponent) return "COMPONENT_ABSENT";
++            if (reference == Entity.Null) return "REFERENCE_UNSET";
++            if (!targetAlive) return "REFERENCE_STALE_OR_DISCARDED";
++            if (!ownedWaterwayTarget) return "REFERENCE_OUTSIDE_OWNED_WATERWAYS";
++            if (!math.isfinite(curvePosition) || curvePosition < 0f || curvePosition > 1f) return "CURVE_POSITION_INVALID";
++            return "OBSERVED_OWNED_WATERWAY_REFERENCE";
++        }
++
+         // PathNode stores owner indexes only. Link requires exact versioned Edge/ConnectedEdge
+         // identities and current lane Owner references before using these packed indexes.
+         internal static int LinkDirection(int start, int end, Entity first, Entity second)
+@@ -489,6 +569,130 @@ namespace CS2MCP
+             return true;
+         }
+ 
++        private sealed class SubnetRead
++        {
++            internal Entity Root;
++            internal int OwnerCount, SubNetReferences, SubObjectReferences, OwnerOnlyEdges, DiscardedMembers;
++            internal readonly List<Entity> Edges = new List<Entity>();
++            internal object Failure;
++
++            internal object Describe(Entity boundRoad, HashSet<Entity> bufferEvidence) => new
++            {
++                diagnosticOnly = true, complete = Failure == null, root = Ref(Root), ownerCount = OwnerCount, edgeCount = Edges.Count,
++                boundRoadIsOwned = Failure == null && boundRoad != Entity.Null ? (bool?)Edges.Contains(boundRoad) : null,
++                bufferEvidenceComplete = bufferEvidence != null, bufferEdgeCount = bufferEvidence?.Count,
++                boundRoadInBufferEvidence = bufferEvidence != null && boundRoad != Entity.Null
++                    ? (bool?)bufferEvidence.Contains(boundRoad) : null,
++                subNetReferences = SubNetReferences, subObjectReferences = SubObjectReferences,
++                ownerOnlyEdges = OwnerOnlyEdges, discardedMembers = DiscardedMembers, failure = Failure,
++                source = "Complete Temp scene + Owner + SubNet + SubObject",
++            };
++        }
++
++        private static SubnetRead ReadSubnetDiagnostics(EntityManager em, NativeArray<Entity> temps, Entity building)
++        {
++            var result = new SubnetRead { Root = building };
++            // The caller already bounded the entire Temp scene. Match the same direct Owner used by
++            // the native reference systems, including children whose buffers have not caught up.
++            var children = new Dictionary<Entity, List<Entity>>();
++            var scene = new HashSet<Entity>();
++            foreach (Entity member in temps)
++            {
++                scene.Add(member);
++                Entity owner = OwnerOf(em, member);
++                if (owner == Entity.Null) continue;
++                if (!children.TryGetValue(owner, out List<Entity> members)) children[owner] = members = new List<Entity>();
++                members.Add(member);
++            }
++
++            var pending = new Queue<Entity>();
++            pending.Enqueue(building);
++            while (pending.Count > 0)
++            {
++                Entity owner = pending.Dequeue();
++                result.OwnerCount++;
++                bool ownerActive = Alive(em, owner);
++                HashSet<Entity> netReferences = null;
++                if (em.HasBuffer<SubNet>(owner))
++                {
++                    DynamicBuffer<SubNet> nets = em.GetBuffer<SubNet>(owner, isReadOnly: true);
++                    netReferences = new HashSet<Entity>();
++                    result.SubNetReferences += nets.Length;
++                    for (int i = 0; i < nets.Length; i++)
++                        if (!CheckOwnedReference(em, result, owner, nets[i].m_SubNet, "SubNet", i, scene, netReferences)) return result;
++                }
++                if (em.HasBuffer<Game.Objects.SubObject>(owner))
++                {
++                    DynamicBuffer<Game.Objects.SubObject> objects = em.GetBuffer<Game.Objects.SubObject>(owner, isReadOnly: true);
++                    var objectReferences = new HashSet<Entity>();
++                    result.SubObjectReferences += objects.Length;
++                    for (int i = 0; i < objects.Length; i++)
++                        if (!CheckOwnedReference(em, result, owner, objects[i].m_SubObject, "SubObject", i, scene, objectReferences)) return result;
++                }
++                if (!children.TryGetValue(owner, out List<Entity> members)) continue;
++                foreach (Entity member in members)
++                {
++                    if (!em.Exists(member) || !em.TryGetComponent(member, out Temp temp) || OwnerOf(em, member) != owner)
++                    {
++                        result.Failure = DescribeOwnedFailure(em, "OWNED_SCENE_MEMBER_CHANGED", owner, member, "Owner", null);
++                        return result;
++                    }
++                    bool active = !em.HasComponent<Deleted>(member) && !RoadUtilityStructure.IsDiscarded(temp.m_Flags);
++                    if (active && !ownerActive)
++                    {
++                        result.Failure = DescribeOwnedFailure(em, "ACTIVE_MEMBER_UNDER_DISCARDED_OWNER", owner, member, "Owner", null);
++                        return result;
++                    }
++                    if (!active) result.DiscardedMembers++;
++                    else if (em.HasComponent<Edge>(member))
++                    {
++                        if (netReferences?.Contains(member) != true) result.OwnerOnlyEdges++;
++                        result.Edges.Add(member);
++                    }
++                    pending.Enqueue(member);
++                }
++            }
++            return result;
++        }
++
++        private static bool CheckOwnedReference(EntityManager em, SubnetRead result, Entity owner, Entity member,
++            string buffer, int index, HashSet<Entity> scene, HashSet<Entity> references)
++        {
++            bool exists = member != Entity.Null && em.Exists(member);
++            bool inScene = scene.Contains(member);
++            bool expectedType = exists && (buffer == "SubNet" ? em.HasComponent<Edge>(member) || em.HasComponent<Node>(member)
++                : em.HasComponent<Game.Objects.Object>(member));
++            Entity actualOwner = exists ? OwnerOf(em, member) : Entity.Null;
++            string reason = OwnedReferenceFailure(owner, member, exists, actualOwner, inScene, expectedType, !references.Add(member));
++            if (reason == null) return true;
++            result.Failure = DescribeOwnedFailure(em, reason, owner, member, buffer, index);
++            return false;
++        }
++
++        internal static string OwnedReferenceFailure(Entity owner, Entity member, bool exists, Entity actualOwner,
++            bool inScene, bool expectedType, bool duplicate)
++        {
++            if (member == Entity.Null) return "NULL_BUFFER_REFERENCE";
++            if (!exists) return "STALE_BUFFER_REFERENCE";
++            if (actualOwner != owner || member == owner) return "OWNER_MISMATCH";
++            if (!inScene) return "OUTSIDE_TEMP_SCENE";
++            if (!expectedType) return "UNEXPECTED_COMPONENT_TYPE";
++            if (duplicate) return "DUPLICATE_BUFFER_REFERENCE";
++            return null;
++        }
++
++        private static object DescribeOwnedFailure(EntityManager em, string reason, Entity owner, Entity member, string buffer, int? index)
++        {
++            bool exists = member != Entity.Null && em.Exists(member);
++            return new
++            {
++                reason, owner = Ref(owner), member = Ref(member), buffer, bufferIndex = index,
++                actualOwner = exists ? Ref(OwnerOf(em, member)) : null, exists,
++                tempFlags = exists && em.TryGetComponent(member, out Temp temp) ? temp.m_Flags.ToString() : null,
++                deleted = exists && em.HasComponent<Deleted>(member),
++            };
++        }
++
+         private static bool ReadLanes(EntityManager em, Entity owner, RoadTypes roadType, List<LaneSample> lanes)
+         {
+             if (!em.HasBuffer<SubLane>(owner)) return false;
+diff --git a/CS2MCP.Bridge/HubWaterway.cs b/CS2MCP.Bridge/HubWaterway.cs
+index 63c88da24c279afb18cf0d2770faa710628ea932..3b1bc0a5192e6e62bd9a0af127bb221bcf413819 100644
+--- a/CS2MCP.Bridge/HubWaterway.cs
++++ b/CS2MCP.Bridge/HubWaterway.cs
+@@ -138,6 +138,7 @@ namespace CS2MCP
+                 ownershipScope = "continuous centerline in the union of owned MapTile triangles",
+                 waterScope = "continuous centerline minimum from the native water depth grid; positive depth is not vessel clearance",
+                 crossings = ReadWaterwayCrossingCandidates(lines, existingEdge, geometry.m_DefaultWidth * 0.5f),
++                fullWidthWaterDepth = HubWaterway.ReadFullWidthWaterDepth(lines, geometry.m_DefaultWidth, ref water),
+                 fullWidthAndVesselClearance = "UNKNOWN_REQUIRES_NATIVE_EVIDENCE",
+                 cargoPortJoin = "UNKNOWN_REQUIRES_NATIVE_TEMPORARY_GRAPH",
+                 outsideRouteCapability = "UNKNOWN_REQUIRES_NATIVE_ROUTE_EVIDENCE",
+@@ -227,6 +228,7 @@ namespace CS2MCP
+     {
+         internal const string PrefabName = "Medium Seaway";
+         private const int MaxSegments = 16;
++        private const int MaxWidthCandidateCells = 262144;
+ 
+         internal readonly struct Line
+         {
+@@ -369,6 +371,132 @@ namespace CS2MCP
+             return !double.IsInfinity(minimum);
+         }
+ 
++        internal static object ReadFullWidthWaterDepth(List<Line> lines, float width, ref WaterSurfaceData<SurfaceWater> water)
++        {
++            var surfaceLines = new List<Line>(lines.Count);
++            foreach (Line line in lines)
++            {
++                float2 start = WaterUtils.ToSurfaceSpace(ref water, new float3(line.Start.x, 0, line.Start.y)).xz;
++                float2 end = WaterUtils.ToSurfaceSpace(ref water, new float3(line.End.x, 0, line.End.y)).xz;
++                surfaceLines.Add(new Line(start, end));
++            }
++
++            NativeArray<SurfaceWater> samples = water.depths;
++            int sampleCount = water.isCreated && water.hasDepths && samples.IsCreated ? samples.Length : -1;
++            return ScanFullWidthWaterDepth(surfaceLines, width, water.scale, water.offset, water.resolution,
++                sampleCount, index => samples[index].m_Depth);
++        }
++
++        internal static object ScanFullWidthWaterDepth(List<Line> surfaceLines, float width, float3 gridScale,
++            float3 gridOffset, int3 gridResolution, int sampleCount, Func<int, double> readRawDepth)
++        {
++            double minimum = double.PositiveInfinity;
++            int examined = 0;
++            var cells = new HashSet<int>();
++
++            object Report(string status, double? lowerBound = null) => new
++            {
++                status,
++                scope = "requested polyline buffered by half the native width, including round joins and ends",
++                source = "CPU depth readback from WaterSystem.GetSurfaceData / WaterSurfaceData.depths",
++                depthSampleFrame = (uint?)null,
++                depthSampleFrameStatus = "UNKNOWN_CPU_READBACK_FRAME",
++                method = "lower bound from the corners of every intersecting bilinear CPU grid cell",
++                interpretation = "Grid depth diagnostic. A zero lower bound leaves continuous wetness and grounding undetermined.",
++                widthMeters = math.isfinite(width) ? (float?)width : null,
++                candidateCellsExamined = examined,
++                cellsRead = cells.Count,
++                minimumDepthLowerBoundMeters = lowerBound,
++            };
++
++            int2 resolution = gridResolution.xz;
++            float2 scale = gridScale.xz;
++            // GetSurfaceData can supply a 2 x 2 x 2 fallback. A CPU depth raster is
++            // one XZ plane with exactly one sample for each cell corner in that plane.
++            if (gridResolution.y != 1 || math.any(resolution < 2) || (long)resolution.x * resolution.y != sampleCount
++                || !math.all(math.isfinite(gridScale)) || math.any(gridScale <= 0) || !math.all(math.isfinite(gridOffset))
++                || surfaceLines.Count < 1 || surfaceLines.Count > MaxSegments || !math.isfinite(width) || width <= 0)
++                return Report("UNKNOWN_WIDTH_INVALID_GRID_OR_GEOMETRY");
++
++            double2 maximum = (double2)resolution - 1;
++            double radius = width * 0.5;
++            double2 surfaceRadius = radius * (double2)scale;
++
++            // The native surface coordinates are floats. Pad the footprint by a few ulps at
++            // the grid's extent so roundoff cannot discard cells that just touch the buffer.
++            double2 padding = (double2)resolution / 4194304.0;
++            foreach (Line line in surfaceLines)
++            {
++                double2 start = line.Start;
++                double2 end = line.End;
++                if (!math.all(math.isfinite(start)) || !math.all(math.isfinite(end)))
++                    return Report("UNKNOWN_WIDTH_INVALID_GRID_OR_GEOMETRY");
++
++                double2 min = math.min(start, end) - surfaceRadius - padding;
++                double2 max = math.max(start, end) + surfaceRadius + padding;
++                if (math.any(min < 0) || math.any(max > maximum))
++                    return Report("UNKNOWN_WIDTH_OUTSIDE_NATIVE_GRID");
++
++                int2 first = (int2)math.max(0, math.ceil(min) - 1);
++                int2 last = (int2)math.min(maximum - 1, math.floor(max));
++                long candidates = ((long)last.x - first.x + 1) * ((long)last.y - first.y + 1);
++                if (candidates > MaxWidthCandidateCells - examined)
++                    return Report("UNKNOWN_WIDTH_SCAN_LIMIT");
++
++                double2 deltaMeters = (end - start) / (double2)scale;
++                for (int z = first.y; z <= last.y; z++)
++                {
++                    for (int x = first.x; x <= last.x; x++)
++                    {
++                        examined++;
++                        double2 cell = new double2(x, z);
++                        double2 lowerMeters = (cell - padding - start) / (double2)scale;
++                        double2 upperMeters = (cell + 1 + padding - start) / (double2)scale;
++                        if (!CellTouchesWidth(deltaMeters, lowerMeters, upperMeters, radius * radius)) continue;
++
++                        int index = z * resolution.x + x;
++                        if (!cells.Add(index)) continue;
++                        int upper = index + resolution.x;
++                        var depths = new double4(readRawDepth(index), readRawDepth(index + 1),
++                            readRawDepth(upper), readRawDepth(upper + 1));
++                        if (!math.all(math.isfinite(depths))) return Report("UNKNOWN_WIDTH_INVALID_DEPTH_SAMPLE");
++                        double lowerBoundMeters = math.cmin(depths) / gridScale.y - gridOffset.y;
++                        if (!math.isfinite(lowerBoundMeters)) return Report("UNKNOWN_WIDTH_INVALID_DEPTH_SAMPLE");
++                        minimum = Math.Min(minimum, Math.Max(0, lowerBoundMeters));
++                    }
++                }
++            }
++
++            return math.isfinite(minimum)
++                ? Report("NATIVE_GRID_DEPTH_LOWER_BOUND", minimum)
++                : Report("UNKNOWN_WIDTH_NO_GRID_COVERAGE");
++        }
++
++        private static bool CellTouchesWidth(double2 delta, double2 lower, double2 upper, double radiusSquared)
++        {
++            if (ClipSlab(0, delta.x, lower.x, upper.x, out double enterX, out double exitX)
++                && ClipSlab(0, delta.y, lower.y, upper.y, out double enterZ, out double exitZ)
++                && Math.Max(0, Math.Max(enterX, enterZ)) <= Math.Min(1, Math.Min(exitX, exitZ)))
++                return true;
++
++            // For disjoint line and rectangle, a closest pair includes a line end or a cell corner.
++            double2 startGap = math.max(lower, math.max(-upper, 0));
++            double2 endGap = math.max(lower - delta, math.max(delta - upper, 0));
++            return math.dot(startGap, startGap) <= radiusSquared || math.dot(endGap, endGap) <= radiusSquared
++                || CornerInWidth(lower, delta, radiusSquared)
++                || CornerInWidth(new double2(lower.x, upper.y), delta, radiusSquared)
++                || CornerInWidth(new double2(upper.x, lower.y), delta, radiusSquared)
++                || CornerInWidth(upper, delta, radiusSquared);
++        }
++
++        private static bool CornerInWidth(double2 corner, double2 delta, double radiusSquared)
++        {
++            double lengthSquared = math.dot(delta, delta);
++            double fraction = lengthSquared > 0 ? math.clamp(math.dot(corner, delta) / lengthSquared, 0, 1) : 0;
++            double2 gap = corner - fraction * delta;
++            return math.dot(gap, gap) <= radiusSquared;
++        }
++
+         private static void AddGridCuts(double first, double last, List<double> cuts)
+         {
+             for (int grid = (int)Math.Floor(Math.Min(first, last)) + 1; grid < Math.Max(first, last); grid++)
+diff --git a/CS2MCP.Bridge/Mod.cs b/CS2MCP.Bridge/Mod.cs
+index 69f837c9aa4ab1b79fa08a96ebd3f52042b7cdba..f38de6a1b260ec7342672b448d413b5cc44973d2 100644
+--- a/CS2MCP.Bridge/Mod.cs
++++ b/CS2MCP.Bridge/Mod.cs
+@@ -7,7 +7,7 @@ namespace CS2MCP
+     public sealed class Mod : IMod
+     {
+         public const string Name = "CS2MCP";
+-        public const string Version = "0.9.0-searoc.12";
++        public const string Version = "0.9.0-searoc.13";
+ 
+         /// <summary>脚本按这些名字探测新能力（/ping 回执）。</summary>
+         public static readonly string[] Capabilities =
+diff --git a/CS2MCP.Bridge/RequestHandlers.Popups.cs b/CS2MCP.Bridge/RequestHandlers.Popups.cs
+index dd9acaf5fb464111f3aa0f606bf5d1166a13d56e..662e85b541937000168271f716347aff9581402c 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Popups.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Popups.cs
+@@ -58,8 +58,11 @@ namespace CS2MCP
+         /// dialog holds the pause barrier, "unfocused" while the game window lacks
+         /// focus, null otherwise.
+         /// </summary>
+-        internal string ForcedPauseReason()
++        internal string ForcedPauseReason() => ForcedPauseReason(out _);
++
++        private string ForcedPauseReason(out bool known)
+         {
++            known = false;
+             try
+             {
+                 TimeUISystem time = World.GetExistingSystemManaged<TimeUISystem>();
+@@ -68,14 +71,19 @@ namespace CS2MCP
+                     return null;
+                 }
+                 object barrier = GetPrivateField(time, "m_SimulationPausedBarrierBinding");
+-                if (GetProp(barrier, "observerCount") is int observers && observers > 0)
++                object observerCount = GetProp(barrier, "observerCount");
++                if (observerCount is int observers && observers > 0)
+                 {
++                    known = true;
+                     return "popup";
+                 }
+-                if (GetPrivateField(time, "m_HasFocus") is bool focus && !focus)
++                object hasFocus = GetPrivateField(time, "m_HasFocus");
++                if (hasFocus is bool focus && !focus)
+                 {
++                    known = true;
+                     return "unfocused";
+                 }
++                known = observerCount is int count && count == 0 && hasFocus is bool;
+             }
+             catch (Exception e)
+             {
+diff --git a/CS2MCP.Bridge/RequestHandlers.cs b/CS2MCP.Bridge/RequestHandlers.cs
+index 828abba3871f2b6c53d865679a20b67a2dc0b169..8e36c01a1d7d1ab266371f308483bef4dc532348 100644
+--- a/CS2MCP.Bridge/RequestHandlers.cs
++++ b/CS2MCP.Bridge/RequestHandlers.cs
+@@ -2,6 +2,7 @@ using System;
+ using System.Collections.Generic;
+ using Game;
+ using Game.City;
++using Game.PSI;
+ using Game.SceneFlow;
+ using Game.Simulation;
+ using Unity.Collections;
+@@ -312,15 +313,18 @@ namespace CS2MCP
+                 SimulationSystem sim = World.GetOrCreateSystemManaged<SimulationSystem>();
+                 TimeSystem time = World.GetOrCreateSystemManaged<TimeSystem>();
+                 cityName = World.GetOrCreateSystemManaged<CityConfigurationSystem>().cityName;
++                string forcedPause = ForcedPauseReason(out bool forcedPauseKnown);
+                 simulation = new
+                 {
+                     paused = sim.selectedSpeed <= 0f,
+                     selectedSpeed = sim.selectedSpeed,
+                     effectiveSpeed = sim.smoothSpeed,
+                     frameIndex = sim.frameIndex,
++                    autoPauseTargetFrame = m_System.AutoPauseTargetFrame,
+                     gameDateTime = SafeGameDateTime(time),
+                     // "popup" = a blocking dialog holds speed at 0 (see /ui/popups), "unfocused" = window lost focus
+-                    forcedPause = ForcedPauseReason(),
++                    forcedPause,
++                    forcedPauseKnown,
+                 };
+             }
+ 
+@@ -443,13 +447,16 @@ namespace CS2MCP
+ 
+             SimulationSystem sim = World.GetOrCreateSystemManaged<SimulationSystem>();
+             bool changed = false;
++            bool setSpeed = request.TryGetFloat("speed", out float speed);
++            bool setPause = request.TryGetBool("paused", out bool paused);
++            SimPauseObservation before = setPause && paused ? ReadPauseObservation(sim) : null;
+ 
+-            if (request.TryGetFloat("speed", out float speed))
++            if (setSpeed)
+             {
+                 sim.selectedSpeed = Mathf.Clamp(speed, 0f, 8f);
+                 changed = true;
+             }
+-            if (request.TryGetBool("paused", out bool paused))
++            if (setPause)
+             {
+                 if (paused)
+                 {
+@@ -467,6 +474,16 @@ namespace CS2MCP
+                 return BridgeResponse.Error(400, "provide ?speed=0..8 and/or ?paused=true|false");
+             }
+ 
++            if (setPause && paused && sim.selectedSpeed <= 0f)
++            {
++                return BridgeResponse.Json(new
++                {
++                    paused = true,
++                    selectedSpeed = sim.selectedSpeed,
++                    pauseObservation = SimPauseObservation.Describe(before, ReadPauseObservation(sim), setSpeed),
++                });
++            }
++
+             return BridgeResponse.Json(new
+             {
+                 paused = sim.selectedSpeed <= 0f,
+@@ -474,6 +491,24 @@ namespace CS2MCP
+             });
+         }
+ 
++        private SimPauseObservation ReadPauseObservation(SimulationSystem sim)
++        {
++            try
++            {
++                if (m_System.IsLoading || GameManager.instance?.gameMode != GameMode.Game)
++                    return null;
++                string forcedPause = ForcedPauseReason(out bool forcedPauseKnown);
++                return new SimPauseObservation(sim.selectedSpeed, sim.smoothSpeed, forcedPause, forcedPauseKnown,
++                    sim.frameIndex, Telemetry.GetCurrentSession().ToString(), m_System.LoadGeneration,
++                    m_System.EditsSinceCheckpoint, m_System.AutoPauseTargetFrame);
++            }
++            catch (Exception e)
++            {
++                Mod.Log.Warn($"Pause observation failed: {e.Message}");
++                return null;
++            }
++        }
++
+         /// <summary>
+         /// Returns null: the ScreenshotRunner coroutine completes the request
+         /// itself at end-of-frame (the back buffer is unreadable mid-update).
+diff --git a/CS2MCP.Bridge/SimPauseObservation.cs b/CS2MCP.Bridge/SimPauseObservation.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..850d044978e0606575e8150d7a942fa14f22e2d2
+--- /dev/null
++++ b/CS2MCP.Bridge/SimPauseObservation.cs
+@@ -0,0 +1,56 @@
++using System;
++
++namespace CS2MCP
++{
++    /// <summary>Simulation state read on the main thread, on one side of the existing control write.</summary>
++    internal sealed class SimPauseObservation
++    {
++        public readonly float? selectedSpeed, effectiveSpeed;
++        public readonly string forcedPause, sessionGuid;
++        public readonly bool forcedPauseKnown;
++        public readonly uint frameIndex, autoPauseTargetFrame;
++        public readonly int loadGeneration, editsSinceCheckpoint;
++
++        internal SimPauseObservation(float selected, float effective, string forcedPause, bool forcedPauseKnown,
++            uint frame, string session, int loadGeneration, int editsSinceCheckpoint, uint autoPauseTargetFrame)
++        {
++            selectedSpeed = ValidSpeed(selected);
++            effectiveSpeed = ValidSpeed(effective);
++            this.forcedPause = forcedPause;
++            this.forcedPauseKnown = forcedPauseKnown;
++            frameIndex = frame;
++            sessionGuid = Guid.TryParse(session, out Guid guid) && guid != Guid.Empty ? session : null;
++            this.loadGeneration = loadGeneration;
++            this.editsSinceCheckpoint = editsSinceCheckpoint;
++            this.autoPauseTargetFrame = autoPauseTargetFrame;
++        }
++
++        private static float? ValidSpeed(float value)
++            => !float.IsNaN(value) && !float.IsInfinity(value) && value >= 0f ? value : (float?)null;
++
++        private bool Known => selectedSpeed.HasValue && effectiveSpeed.HasValue && forcedPauseKnown
++            && sessionGuid != null && loadGeneration >= 0 && editsSinceCheckpoint >= 0;
++
++        internal static object Describe(SimPauseObservation before, SimPauseObservation after, bool hasSpeedArgument)
++            => new
++            {
++                before,
++                after,
++                pausedFrame = after?.selectedSpeed == 0f && after.effectiveSpeed == 0f ? (uint?)after.frameIndex : null,
++                transition = Transition(before, after, hasSpeedArgument),
++            };
++
++        internal static string Transition(SimPauseObservation before, SimPauseObservation after, bool hasSpeedArgument)
++        {
++            if (before?.Known != true || after?.Known != true) return "UNKNOWN";
++            if (hasSpeedArgument || before.frameIndex != after.frameIndex || before.sessionGuid != after.sessionGuid
++                || before.loadGeneration != after.loadGeneration || before.editsSinceCheckpoint != after.editsSinceCheckpoint
++                || before.forcedPause != null || after.forcedPause != null
++                || before.autoPauseTargetFrame != 0 || after.autoPauseTargetFrame != 0
++                || before.selectedSpeed <= 0f || before.effectiveSpeed <= 0f || after.selectedSpeed != 0f)
++                return "NO_PROVEN_TRANSITION";
++            // The game's effective speed can fall to zero after this control response.
++            return "ACTIVE_TO_SELECTED_PAUSE";
++        }
++    }
++}
+diff --git a/tests/hub-airport-subnet-regressions.ps1 b/tests/hub-airport-subnet-regressions.ps1
+new file mode 100644
+index 0000000000000000000000000000000000000000..4d1e5b6a4f81b2eecf78a3d9f0f69ee0e668f32b
+--- /dev/null
++++ b/tests/hub-airport-subnet-regressions.ps1
+@@ -0,0 +1,78 @@
++param(
++    [Parameter(Mandatory)] [string] $BridgeDll,
++    [Parameter(Mandatory)] [string] $GamePath
++)
++
++$ErrorActionPreference = 'Stop'
++$managed = Join-Path $GamePath 'Cities2_Data/Managed'
++$entities = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Unity.Entities.dll'))
++$bridge = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $BridgeDll).Path)
++$entityType = $entities.GetType('Unity.Entities.Entity', $true)
++$subject = $bridge.GetType('CS2MCP.HubTempPorts', $true)
++$rule = $subject.GetMethod('OwnedReferenceFailure', [Reflection.BindingFlags]'NonPublic, Static')
++$subnet = $bridge.GetType('CS2MCP.HubTempPorts+SubnetRead', $true)
++$instance = [Reflection.BindingFlags]'NonPublic, Instance'
++$describe = $subnet.GetMethod('Describe', $instance)
++$script:checks = 0
++
++function New-EntityRef([int] $Index, [int] $Version = 1) {
++    $entity = [Activator]::CreateInstance($entityType)
++    $entityType.GetField('Index').SetValue($entity, $Index)
++    $entityType.GetField('Version').SetValue($entity, $Version)
++    return $entity
++}
++
++function Assert-Reference($Expected, [string] $Case, [object[]] $Arguments) {
++    $actual = $rule.Invoke($null, $Arguments)
++    if ($actual -cne $Expected) {
++        throw "$Case expected '$Expected', got '$actual'"
++    }
++    $script:checks++
++}
++
++$owner = New-EntityRef 100 4
++$member = New-EntityRef 101 2
++$staleOwner = New-EntityRef 100 3
++$unrelated = New-EntityRef 103 4
++$missing = New-EntityRef 0 0
++
++Assert-Reference $null 'versioned owner and member from one Temp scene' @($owner, $member, $true, $owner, $true, $true, $false)
++Assert-Reference 'NULL_BUFFER_REFERENCE' 'unresolved null is not an empty buffer' @($owner, $missing, $false, $missing, $false, $false, $false)
++Assert-Reference 'STALE_BUFFER_REFERENCE' 'member cannot be read at the referenced version' @($owner, $member, $false, $missing, $false, $false, $false)
++Assert-Reference 'OWNER_MISMATCH' 'same owner index at a different version' @($owner, $member, $true, $staleOwner, $true, $true, $false)
++Assert-Reference 'OWNER_MISMATCH' 'other owner cannot provide airport evidence' @($owner, $member, $true, $unrelated, $true, $true, $false)
++Assert-Reference 'OWNER_MISMATCH' 'self-reference would be a cycle' @($owner, $owner, $true, $owner, $true, $true, $false)
++Assert-Reference 'OUTSIDE_TEMP_SCENE' 'existing member does not prove same-scene coverage' @($owner, $member, $true, $owner, $false, $true, $false)
++Assert-Reference 'UNEXPECTED_COMPONENT_TYPE' 'non-network buffer member remains unknown' @($owner, $member, $true, $owner, $true, $false, $false)
++Assert-Reference 'DUPLICATE_BUFFER_REFERENCE' 'repeated buffer identity cannot replace distinct coverage' @($owner, $member, $true, $owner, $true, $true, $true)
++
++$diagnostics = [Activator]::CreateInstance($subnet, $true)
++$subnet.GetField('Edges', $instance).GetValue($diagnostics).Add($member)
++$evidenceType = [System.Collections.Generic.HashSet[object]].GetGenericTypeDefinition().MakeGenericType($entityType)
++$verified = [Activator]::CreateInstance($evidenceType)
++[void]$verified.Add($member)
++
++function Assert-SubnetReport($Report, [bool] $DiagnosticComplete, [bool] $BufferComplete, $InBuffer, [string] $Case) {
++    if ($Report.diagnosticOnly -ne $true -or $Report.complete -ne $DiagnosticComplete -or
++        $Report.bufferEvidenceComplete -ne $BufferComplete -or
++        -not [object]::Equals($Report.boundRoadInBufferEvidence, $InBuffer)) {
++        throw "$Case disagrees with native buffer evidence: $($Report | ConvertTo-Json -Compress -Depth 4)"
++    }
++    $script:checks++
++}
++
++$ownerOnly = $describe.Invoke($diagnostics, [object[]]@($member, $null))
++Assert-SubnetReport $ownerOnly $true $false $null 'new owner graph cannot fill missing, discarded, or over-limit buffers'
++if ($ownerOnly.boundRoadIsOwned -ne $true -or $null -ne $ownerOnly.bufferEdgeCount) {
++    throw 'owner-only geometry must be retained only in the diagnostic fields'
++}
++$script:checks++
++
++$empty = [Activator]::CreateInstance($evidenceType)
++Assert-SubnetReport ($describe.Invoke($diagnostics, [object[]]@($member, $empty))) $true $true $false 'owner-only edge cannot fill complete but empty buffers'
++Assert-SubnetReport ($describe.Invoke($diagnostics, [object[]]@($member, $verified))) $true $true $true 'valid owner and buffer agree'
++
++$subnet.GetField('Failure', $instance).SetValue($diagnostics, 'OUTSIDE_TEMP_SCENE')
++Assert-SubnetReport ($describe.Invoke($diagnostics, [object[]]@($member, $verified))) $false $true $true 'extra diagnostics cannot substitute for or invalidate verified buffer coverage'
++
++"Airport native subnetwork ownership checks: $checks passed."
+diff --git a/tests/hub-cargo-stop-reference-regressions.ps1 b/tests/hub-cargo-stop-reference-regressions.ps1
+new file mode 100644
+index 0000000000000000000000000000000000000000..b7612f5b34881a712269840154fa19a6c288b6ee
+--- /dev/null
++++ b/tests/hub-cargo-stop-reference-regressions.ps1
+@@ -0,0 +1,47 @@
++param(
++    [Parameter(Mandatory)] [string] $BridgeDll,
++    [Parameter(Mandatory)] [string] $GamePath
++)
++
++$ErrorActionPreference = 'Stop'
++$managed = Join-Path $GamePath 'Cities2_Data/Managed'
++$entities = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Unity.Entities.dll'))
++$null = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Unity.Mathematics.dll'))
++$null = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Game.dll'))
++$bridge = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $BridgeDll).Path)
++$entityType = $entities.GetType('Unity.Entities.Entity', $true)
++$subject = $bridge.GetType('CS2MCP.HubTempPorts', $true)
++$classify = $subject.GetMethod('CargoStopReferenceStatus', [Reflection.BindingFlags]'NonPublic, Static')
++$checks = 0
++
++function New-EntityRef([int] $Index, [int] $Version) {
++    $entity = [Activator]::CreateInstance($entityType)
++    $entityType.GetField('Index').SetValue($entity, $Index)
++    $entityType.GetField('Version').SetValue($entity, $Version)
++    return $entity
++}
++
++function Assert-ReferenceStatus($Expected, [bool] $ComponentPresent, $Entity, [single] $Position,
++    [bool] $Alive, [bool] $Owned) {
++    $actual = $classify.Invoke($null, @($ComponentPresent, $Entity, $Position, $Alive, $Owned))
++    if ($actual -ne $Expected) { throw "Expected '$Expected', got '$actual'" }
++    $script:checks++
++}
++
++$nullRef = [Activator]::CreateInstance($entityType)
++$parent = New-EntityRef 40 3
++$oldParent = New-EntityRef 40 2
++
++Assert-ReferenceStatus 'COMPONENT_ABSENT' $false $nullRef 0 $false $false
++Assert-ReferenceStatus 'REFERENCE_UNSET' $true $nullRef 0 $false $false
++Assert-ReferenceStatus 'REFERENCE_STALE_OR_DISCARDED' $true $oldParent 0.4 $false $false
++Assert-ReferenceStatus 'REFERENCE_OUTSIDE_OWNED_WATERWAYS' $true $parent 0.4 $true $false
++Assert-ReferenceStatus 'CURVE_POSITION_INVALID' $true $parent ([single]::NaN) $true $true
++Assert-ReferenceStatus 'CURVE_POSITION_INVALID' $true $parent ([single]::PositiveInfinity) $true $true
++Assert-ReferenceStatus 'CURVE_POSITION_INVALID' $true $parent -0.01 $true $true
++Assert-ReferenceStatus 'CURVE_POSITION_INVALID' $true $parent 1.01 $true $true
++Assert-ReferenceStatus 'OBSERVED_OWNED_WATERWAY_REFERENCE' $true $parent 0 $true $true
++Assert-ReferenceStatus 'OBSERVED_OWNED_WATERWAY_REFERENCE' $true $parent 0.4 $true $true
++Assert-ReferenceStatus 'OBSERVED_OWNED_WATERWAY_REFERENCE' $true $parent 1 $true $true
++
++Write-Output "$checks cargo ship stop reference checks passed."
+diff --git a/tests/hub-impact-regressions.ps1 b/tests/hub-impact-regressions.ps1
+new file mode 100644
+index 0000000000000000000000000000000000000000..6fcee041c24846cc7a7a0a79834c1ef79817d8ae
+--- /dev/null
++++ b/tests/hub-impact-regressions.ps1
+@@ -0,0 +1,119 @@
++param(
++    [Parameter(Mandatory)] [string] $BridgeDll,
++    [Parameter(Mandatory)] [string] $GamePath
++)
++
++$ErrorActionPreference = 'Stop'
++$managed = Join-Path $GamePath 'Cities2_Data/Managed'
++$entities = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Unity.Entities.dll'))
++$game = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Game.dll'))
++$bridge = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $BridgeDll).Path)
++$typeFlags = [Reflection.BindingFlags]'Public, NonPublic'
++$instanceFlags = $typeFlags -bor [Reflection.BindingFlags]::Instance
++$staticFlags = $typeFlags -bor [Reflection.BindingFlags]::Static
++$tempFlags = $game.GetType('Game.Tools.TempFlags', $true)
++$validationType = $bridge.GetType('CS2MCP.BridgePreview+HubNativeValidation', $true)
++$impactType = $bridge.GetType('CS2MCP.BridgeToolSystem+HubImpact', $true)
++$toolType = $bridge.GetType('CS2MCP.BridgeToolSystem', $true)
++$script:checks = 0
++
++function Assert-Equal($Expected, $Actual, [string] $Case) {
++    if (-not [object]::Equals($Expected, $Actual)) { throw "$Case expected $Expected, got $Actual" }
++    $script:checks++
++}
++
++$addError = $validationType.GetMethod('AdditionalError', $instanceFlags)
++$native = [Activator]::CreateInstance($validationType, $true)
++$native.getAllowApply = $true
++$native.originalDeleted = $false
++Assert-Equal $null ($addError.Invoke($native, @(0))) 'policy refusal must not invent a native error'
++$native.originalDeleted = $null
++$native.getAllowApply = $false
++Assert-Equal 'NativeToolApplyRefused' ($addError.Invoke($native, @(0))) 'unexplained game refusal retains unknown cause'
++$native.errorMarkerCount = 1
++Assert-Equal 'NativeErrorMarkerWithoutIcon' ($addError.Invoke($native, @(0))) 'unrepresented native Error marker'
++Assert-Equal $null ($addError.Invoke($native, @(1))) 'keep the located native error icon without duplication'
++$native.originalDeleted = $true
++Assert-Equal 'OriginalDeleted' ($addError.Invoke($native, @(1))) 'confirmed original deletion retains independent native error'
++
++$verdict = $bridge.GetType('CS2MCP.PreviewVerdict', $true)
++$facts = [Activator]::CreateInstance($verdict.GetNestedType('Facts'))
++$facts.Unchanged = 'PASS'
++$facts.Created = 1
++$facts.AllowApply = $false
++Assert-Equal 'blocked' ($verdict.GetMethod('Decide').Invoke($null, @($facts))) 'bridge gate still blocks with zero native errors'
++
++$classify = $toolType.GetMethod('ClassifyHubImpact', $staticFlags)
++$zero = [Enum]::ToObject($tempFlags, 0)
++$regenerate = [Enum]::Parse($tempFlags, 'Regenerate')
++$delete = [Enum]::Parse($tempFlags, 'Delete')
++$cancelDelete = [Enum]::Parse($tempFlags, 'Cancel, Delete')
++$modify = [Enum]::Parse($tempFlags, 'Modify')
++Assert-Equal 'zero_flag_original_reference' ($classify.Invoke($null, @('LIVE', 'TEMPORARY', $zero, $false, $false, $false, $false, 'CAR_LANE'))) 'zero flags do not prove preservation'
++Assert-Equal 'native_regeneration_reference' ($classify.Invoke($null, @('LIVE', 'TEMPORARY', $regenerate, $false, $false, $false, $false, 'UTILITY_LANE'))) 'utility regeneration identifies no permission'
++Assert-Equal 'original_already_deleted' ($classify.Invoke($null, @('DELETED', 'TEMPORARY', $zero, $false, $false, $false, $false, 'CAR_LANE'))) 'real Deleted marker on the original'
++Assert-Equal 'original_reference_missing' ($classify.Invoke($null, @('MISSING', 'TEMPORARY', $delete, $false, $false, $false, $false, 'UNVERIFIED'))) 'stale version is distinct from an observed deletion'
++Assert-Equal 'native_delete_request' ($classify.Invoke($null, @('LIVE', 'TEMPORARY', $delete, $false, $false, $false, $false, 'BUILDING'))) 'live original with a delete request'
++Assert-Equal 'native_cancel_flag' ($classify.Invoke($null, @('LIVE', 'TEMPORARY', $cancelDelete, $false, $false, $false, $false, 'BUILDING'))) 'a cancel flag remains an explicit contrast to a delete request'
++Assert-Equal 'temporary_deleted_tag' ($classify.Invoke($null, @('LIVE', 'DELETED', $zero, $false, $false, $false, $false, 'CAR_LANE'))) 'Deleted Temp does not assert deletion of the original'
++Assert-Equal 'temporary_without_original' ($classify.Invoke($null, @('NONE', 'TEMPORARY', $zero, $false, $false, $false, $false, 'CAR_LANE'))) 'derived temporary entity without an original'
++Assert-Equal 'same_pinned_node' ($classify.Invoke($null, @('LIVE', 'TEMPORARY', $modify, $true, $false, $false, $false, 'NET_NODE'))) 'pinned node retains its existing report contract'
++Assert-Equal 'native_override_on_vegetation' ($classify.Invoke($null, @('LIVE', 'NONE', $null, $false, $false, $false, $true, 'TREE'))) 'tree override differs from a native deletion request'
++Assert-Equal 'native_override_on_existing_entity' ($classify.Invoke($null, @('LIVE', 'NONE', $null, $false, $false, $false, $true, 'BUILDING'))) 'building override is independently visible'
++Assert-Equal 'native_warning_on_existing_entity' ($classify.Invoke($null, @('LIVE', 'NONE', $null, $false, $true, $false, $true, 'PLANT'))) 'warning remains visible on vegetation even with Override'
++
++$entityType = $entities.GetType('Unity.Entities.Entity', $true)
++$pathType = $game.GetType('Game.Pathfind.PathNode', $true)
++$laneType = $game.GetType('Game.Net.Lane', $true)
++$samePath = $toolType.GetMethod('SameHubPathNodes', $staticFlags)
++$path = [Activator]::CreateInstance($pathType)
++$pathOwner = [Activator]::CreateInstance($entityType)
++$entityType.GetField('Index').SetValue($pathOwner, 71024)
++$entityType.GetField('Version').SetValue($pathOwner, 4)
++$pathType.GetMethod('SetOwner').Invoke($path, @($pathOwner))
++$oldLane = [Activator]::CreateInstance($laneType)
++$newLane = [Activator]::CreateInstance($laneType)
++foreach ($node in 'm_StartNode', 'm_MiddleNode', 'm_EndNode') {
++    $laneType.GetField($node).SetValue($oldLane, $path)
++    $laneType.GetField($node).SetValue($newLane, $path)
++}
++Assert-Equal $true ($samePath.Invoke($null, @($oldLane, $newLane))) 'same three native path nodes'
++$entityType.GetField('Index').SetValue($pathOwner, 71025)
++$pathType.GetMethod('SetOwner').Invoke($path, @($pathOwner))
++$laneType.GetField('m_MiddleNode').SetValue($newLane, $path)
++Assert-Equal $false ($samePath.Invoke($null, @($oldLane, $newLane))) 'middle path owner change cannot look preserved'
++
++$record = $impactType.GetMethod('Record', $instanceFlags)
++$finish = $impactType.GetMethod('Finish', $instanceFlags)
++$impact = [Activator]::CreateInstance($impactType, $true)
++$impact.safe = $true
++$sample = [Func[object]] { [pscustomobject]@{ index = 51012; version = 7 } }
++for ($i = 0; $i -lt 210; $i++) {
++    $record.Invoke($impact, @('zero_flag_original_reference', 'CAR_LANE', $sample, $true))
++}
++$record.Invoke($impact, @('native_warning_on_existing_entity', 'BUILDING', $sample, $true))
++$record.Invoke($impact, @('temporary_without_original', 'UTILITY_LANE', $sample, $false))
++$finish.Invoke($impact, @())
++Assert-Equal 211 $impact.existingAffectedCount 'count retains all original references after display limit'
++Assert-Equal 128 $impact.existingAffected.Count 'display limit is unchanged'
++Assert-Equal 210 $impact.groups['zero_flag_original_reference/CAR_LANE'].count 'full per-group count includes omitted entries'
++Assert-Equal 1 $impact.groups['native_warning_on_existing_entity/BUILDING'].count 'warning outside the detail cap is retained'
++Assert-Equal 7 $impact.groups['native_warning_on_existing_entity/BUILDING'].sample.version 'omitted group has versioned sample'
++Assert-Equal 1 $impact.groups['temporary_without_original/UTILITY_LANE'].count 'no-original Temp has its own group without inflating existing count'
++Assert-Equal $true $impact.groupsComplete 'grouping completed across all entries'
++Assert-Equal $true $impact.existingAffectedTruncated 'truncated detail is explicit even with full groups'
++Assert-Equal $false $impact.complete 'truncated safety evidence does not pass'
++Assert-Equal $false $impact.safe 'full grouping cannot change the conservative refusal'
++
++$impact = [Activator]::CreateInstance($impactType, $true)
++$impact.safe = $true
++$record.Invoke($impact, @('same_pinned_node', 'NET_NODE', $sample, $true))
++$finish.Invoke($impact, @())
++Assert-Equal $true $impact.complete 'one pinned node stays complete'
++Assert-Equal $true $impact.safe 'approved pinned node remains a safe impact'
++$impact.issueCount = 129
++$finish.Invoke($impact, @())
++Assert-Equal $true $impact.nativeIssuesTruncated 'native issue display truncation remains distinct from impact truncation'
++Assert-Equal $false $impact.safe 'native issues still block'
++
++Write-Output "$checks hub impact and native validation checks passed."
+diff --git a/tests/hub-waterway-width-regressions.ps1 b/tests/hub-waterway-width-regressions.ps1
+new file mode 100644
+index 0000000000000000000000000000000000000000..3b07b5f14edbabe5d2750b22faad14813a87bc52
+--- /dev/null
++++ b/tests/hub-waterway-width-regressions.ps1
+@@ -0,0 +1,116 @@
++
++param(
++    [Parameter(Mandatory)] [string] $BridgeDll,
++    [Parameter(Mandatory)] [string] $GamePath
++)
++
++$ErrorActionPreference = 'Stop'
++$managed = Join-Path $GamePath 'Cities2_Data/Managed'
++$math = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Unity.Mathematics.dll'))
++$bridge = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $BridgeDll).Path)
++$rules = $bridge.GetType('CS2MCP.HubWaterway', $true)
++$lineType = $bridge.GetType('CS2MCP.HubWaterway+Line', $true)
++$float2 = $math.GetType('Unity.Mathematics.float2', $true)
++$float3 = $math.GetType('Unity.Mathematics.float3', $true)
++$int3 = $math.GetType('Unity.Mathematics.int3', $true)
++$lineList = [System.Collections.Generic.List[object]].GetGenericTypeDefinition().MakeGenericType($lineType)
++$scan = $rules.GetMethod('ScanFullWidthWaterDepth', [Reflection.BindingFlags]'NonPublic, Static')
++$script:checks = 0
++
++function Assert-Equal($Expected, $Actual, [string] $Case) {
++    if (-not [object]::Equals($Expected, $Actual)) { throw "$Case expected '$Expected', got '$Actual'" }
++    $script:checks++
++}
++
++function New-Line([float] $X0, [float] $Z0, [float] $X1, [float] $Z1) {
++    $start = [Activator]::CreateInstance($float2, @($X0, $Z0))
++    $end = [Activator]::CreateInstance($float2, @($X1, $Z1))
++    return $lineType.GetConstructor([Reflection.BindingFlags]'NonPublic, Instance', $null, @($float2, $float2), $null).Invoke(@($start, $end))
++}
++
++function Invoke-Scan([object[]] $Lines, [float] $Width, [hashtable] $Depth = @{},
++    [int] $Size = 20, [float] $ScaleX = 1, [float] $ScaleZ = 1, [int] $PlaneCount = 1,
++    [int] $SampleCount = ($Size * $Size), [float] $ScaleDepth = 1, [float] $OffsetDepth = 0) {
++    $route = [Activator]::CreateInstance($lineList)
++    foreach ($line in $Lines) { $route.Add($line) }
++    $resolution = [Activator]::CreateInstance($int3, @($Size, $PlaneCount, $Size))
++    $scale = [Activator]::CreateInstance($float3, @($ScaleX, $ScaleDepth, $ScaleZ))
++    $offset = [Activator]::CreateInstance($float3, @([float]0, $OffsetDepth, [float]0))
++    $readDepth = [Func[int, double]] {
++        param([int] $Index)
++        if ($Depth.ContainsKey($Index)) { return $Depth[$Index] }
++        return 7.5
++    }.GetNewClosure()
++    return $scan.Invoke($null, @($route, $Width, $scale, $offset, $resolution, $SampleCount, $readDepth))
++}
++
++$straight = New-Line 5 8 12 8
++$wet = Invoke-Scan @($straight) 6
++Assert-Equal 'NATIVE_GRID_DEPTH_LOWER_BOUND' $wet.status 'uniform wet corridor'
++Assert-Equal 7.5 $wet.minimumDepthLowerBoundMeters 'uniform lower bound'
++Assert-Equal $null $wet.depthSampleFrame 'no native refresh frame supplied'
++Assert-Equal 'UNKNOWN_CPU_READBACK_FRAME' $wet.depthSampleFrameStatus 'CPU readback remains unbound to current game frame'
++$converted = Invoke-Scan @($straight) 6 -ScaleDepth 2 -OffsetDepth 1
++Assert-Equal 2.75 $converted.minimumDepthLowerBoundMeters 'native depth scale and offset'
++if ($wet.cellsRead -le 0 -or $wet.cellsRead -gt $wet.candidateCellsExamined) { throw 'invalid coverage counts' }
++
++$shallowSide = Invoke-Scan @($straight) 6 @{ 108 = 0.25 }
++Assert-Equal 0.25 $shallowSide.minimumDepthLowerBoundMeters 'shallow at outer side missed by centerline'
++$shallowCap = Invoke-Scan @($straight) 6 @{ 174 = 0.5 }
++Assert-Equal 0.5 $shallowCap.minimumDepthLowerBoundMeters 'shallow past end along the cap'
++$shallowStart = Invoke-Scan @($straight) 6 @{ 163 = 0.75 }
++Assert-Equal 0.75 $shallowStart.minimumDepthLowerBoundMeters 'shallow before start along the cap'
++$shallowBend = Invoke-Scan @((New-Line 3 8 8 8), (New-Line 8 8 8 13)) 4 @{ 149 = 0.375 }
++Assert-Equal 0.375 $shallowBend.minimumDepthLowerBoundMeters 'shallow outside both segment strips at a fold'
++$outsideArc = Invoke-Scan @((New-Line 5 5 12 5)) 6 @{ 21 = 0.125 }
++Assert-Equal 7.5 $outsideArc.minimumDepthLowerBoundMeters 'square bounding box corner outside the circular cap'
++$anisotropic = Invoke-Scan @((New-Line 6 6 12 6)) 4 @{ 122 = 0.625 } 20 2 0.5
++Assert-Equal 0.625 $anisotropic.minimumDepthLowerBoundMeters 'width converted independently for both grid axes'
++$tangent = Invoke-Scan @($straight) 6 @{ 88 = 0.875 }
++Assert-Equal 0.875 $tangent.minimumDepthLowerBoundMeters 'grid cell just tangent is checked for a conservative lower bound'
++$dry = Invoke-Scan @($straight) 6 @{ 108 = -1.0 }
++Assert-Equal 0.0 $dry.minimumDepthLowerBoundMeters 'native depth floor remains zero'
++
++$outside = Invoke-Scan @((New-Line 2 8 12 8)) 6
++Assert-Equal 'UNKNOWN_WIDTH_OUTSIDE_NATIVE_GRID' $outside.status 'centerline fits but full-width start cannot be read'
++Assert-Equal $null $outside.minimumDepthLowerBoundMeters 'out-of-grid route supplies no partial minimum'
++
++foreach ($invalidDepth in @([double]::NaN, [double]::PositiveInfinity, [double]::NegativeInfinity)) {
++    $unknown = Invoke-Scan @($straight) 6 @{ 108 = $invalidDepth }
++    Assert-Equal 'UNKNOWN_WIDTH_INVALID_DEPTH_SAMPLE' $unknown.status "invalid cell corner $invalidDepth"
++    Assert-Equal $null $unknown.minimumDepthLowerBoundMeters "invalid corner $invalidDepth supplies no partial minimum"
++}
++
++$partial = Invoke-Scan @($straight, (New-Line 12 8 19 8)) 6
++Assert-Equal 'UNKNOWN_WIDTH_OUTSIDE_NATIVE_GRID' $partial.status 'a later uncovered segment invalidates route evidence'
++if ($partial.cellsRead -le 0) { throw 'partial route fixture did not cover cells before it failed' }
++Assert-Equal $null $partial.minimumDepthLowerBoundMeters 'later uncovered segment does not return earlier depth'
++
++$limit = Invoke-Scan @((New-Line 10 10 750 750)) 6 @{} 1000
++Assert-Equal 'UNKNOWN_WIDTH_SCAN_LIMIT' $limit.status 'large candidate bounding box fails the cap'
++Assert-Equal 0 $limit.cellsRead 'over-limit scan stops before reading cells'
++Assert-Equal $null $limit.minimumDepthLowerBoundMeters 'over-limit scan supplies no partial minimum'
++$invalid = Invoke-Scan @($straight) 6 @{} 20 0 1
++Assert-Equal 'UNKNOWN_WIDTH_INVALID_GRID_OR_GEOMETRY' $invalid.status 'invalid scale'
++Assert-Equal $null $invalid.minimumDepthLowerBoundMeters 'invalid scale supplies no evidence'
++
++$fallback = Invoke-Scan @((New-Line 0.4 0.5 0.6 0.5)) 0.25 -Size 2 -PlaneCount 2 -SampleCount 4
++Assert-Equal 'UNKNOWN_WIDTH_INVALID_GRID_OR_GEOMETRY' $fallback.status 'reject native 2 x 2 x 2 CPU fallback even with four depth samples'
++Assert-Equal 0 $fallback.cellsRead 'fallback never scans samples'
++Assert-Equal $null $fallback.minimumDepthLowerBoundMeters 'fallback supplies no lower bound'
++
++foreach ($sampleCount in @(-1, 399, 401)) {
++    $wrongSize = Invoke-Scan @($straight) 6 -SampleCount $sampleCount
++    Assert-Equal 'UNKNOWN_WIDTH_INVALID_GRID_OR_GEOMETRY' $wrongSize.status "invalid CPU array length $sampleCount"
++    Assert-Equal 0 $wrongSize.cellsRead "wrong array length $sampleCount never scans samples"
++    Assert-Equal $null $wrongSize.minimumDepthLowerBoundMeters "wrong array length $sampleCount supplies no lower bound"
++}
++
++$invalidOffset = Invoke-Scan @($straight) 6 -OffsetDepth ([float]::NaN)
++Assert-Equal 'UNKNOWN_WIDTH_INVALID_GRID_OR_GEOMETRY' $invalidOffset.status 'non-finite native depth offset'
++
++$split = Invoke-Scan @((New-Line 5 8 8 8), (New-Line 8 8 12 8)) 6
++Assert-Equal $wet.cellsRead $split.cellsRead 'overlapping buffers count each grid cell once'
++Assert-Equal $wet.minimumDepthLowerBoundMeters $split.minimumDepthLowerBoundMeters 'subdivision preserves the depth bound'
++
++"$script:checks full-width waterway checks passed"
+diff --git a/tests/sim-pause-observation-regressions.ps1 b/tests/sim-pause-observation-regressions.ps1
+new file mode 100644
+index 0000000000000000000000000000000000000000..213ecd5164d4c6e1ef9539ca314ed0658a849a0f
+--- /dev/null
++++ b/tests/sim-pause-observation-regressions.ps1
+@@ -0,0 +1,58 @@
++param([Parameter(Mandatory)] [string] $BridgeDll)
++
++$ErrorActionPreference = 'Stop'
++$bridge = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $BridgeDll).Path)
++$subject = $bridge.GetType('CS2MCP.SimPauseObservation', $true)
++$flags = [Reflection.BindingFlags]'NonPublic, Instance'
++$sample = $subject.GetConstructors($flags)[0]
++$describe = $subject.GetMethod('Describe', [Reflection.BindingFlags]'NonPublic, Static')
++$session = 'c25628a0-5c81-4ce8-bba9-cbd860b82563'
++$otherSession = '5bd36763-0c06-4725-a4c3-7a93a3845954'
++$script:checks = 0
++
++function New-Sample(
++    [float] $Selected = 4, [float] $Effective = 4, [uint32] $Frame = 500, [uint32] $Timer = 0,
++    [bool] $Known = $true, $Forced = $null, [string] $SessionId = $session, [int] $Load = 3, [int] $Edits = 6
++) {
++    return $sample.Invoke([object[]]@($Selected, $Effective, $Forced, $Known, $Frame, $SessionId, $Load, $Edits, $Timer))
++}
++
++function Assert-Observation($Before, $After, [string] $Expected, $PausedFrame, [string] $Case, [bool] $HasSpeed = $false) {
++    $result = $describe.Invoke($null, [object[]]@($Before, $After, $HasSpeed))
++    if ($result.transition -cne $Expected -or -not [object]::Equals($result.pausedFrame, $PausedFrame) -or
++        -not [object]::ReferenceEquals($Before, $result.before) -or -not [object]::ReferenceEquals($After, $result.after)) {
++        throw "$Case disagrees with the supplied native observation: $($result | ConvertTo-Json -Compress -Depth 4)"
++    }
++    $script:checks++
++}
++
++$active = New-Sample
++$settling = New-Sample -Selected 0
++$paused = New-Sample -Selected 0 -Effective 0
++$activeStatus = 'ACTIVE_TO_SELECTED_PAUSE'
++$blocked = 'NO_PROVEN_TRANSITION'
++$frame = [uint32]500
++
++Assert-Observation $active $settling $activeStatus $null 'selected changed and effective has yet to catch up'
++Assert-Observation $active $paused $activeStatus $frame 'selected and effective are already zero at the observed Pause frame'
++Assert-Observation $paused $paused $blocked $frame 'timer already fired and cleared before POST, or selection was already zero'
++Assert-Observation (New-Sample -Timer 500) $paused $blocked $frame 'timer exactly due before request does not give ownership'
++Assert-Observation (New-Sample -Timer 501) (New-Sample -Selected 0 -Effective 0 -Timer 501) $blocked $frame 'unchanged armed timer cannot give ownership'
++Assert-Observation (New-Sample -Timer 500) (New-Sample -Selected 0 -Effective 0 -Timer 500) $blocked $frame 'unchanged exactly due timer cannot give ownership'
++Assert-Observation $active (New-Sample -Selected 0 -Effective 0 -Timer 501) $blocked $frame 'changed timer cannot give ownership'
++Assert-Observation (New-Sample -Effective 0 -Forced 'popup') $paused $blocked $frame 'known forced pause before request'
++Assert-Observation $active (New-Sample -Selected 0 -Effective 0 -Forced 'unfocused') $blocked $frame 'known forced pause after request'
++Assert-Observation (New-Sample -Effective 0) $paused $blocked $frame 'speed selected but simulation was already not advancing'
++Assert-Observation $active (New-Sample -Selected 0 -Effective 0 -SessionId $otherSession) $blocked $frame 'wrong native session'
++Assert-Observation $active (New-Sample -Selected 0 -Effective 0 -Load 4) $blocked $frame 'wrong native load'
++Assert-Observation $active (New-Sample -Selected 0 -Effective 0 -Edits 7) $blocked $frame 'wrong native edit count'
++Assert-Observation $active (New-Sample -Selected 0 -Effective 0 -Frame 501) $blocked ([uint32]501) 'frame advanced inside the operation bracket'
++Assert-Observation $active $paused $blocked $frame 'combined speed and pause arguments do not give ownership' $true
++Assert-Observation $active $active $blocked $null 'paused request did not change selected speed'
++Assert-Observation $null $paused 'UNKNOWN' $frame 'before state unavailable'
++Assert-Observation $active $null 'UNKNOWN' $null 'after state unavailable'
++Assert-Observation (New-Sample -Known $false) $paused 'UNKNOWN' $frame 'missing forced pause knowledge'
++Assert-Observation (New-Sample -SessionId ([Guid]::Empty.ToString())) $paused 'UNKNOWN' $frame 'uninitialized session identity'
++Assert-Observation (New-Sample -Effective ([float]::NaN)) $paused 'UNKNOWN' $frame 'unreadable native effective speed'
++
++"$checks native pause-observation checks passed."

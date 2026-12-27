@@ -186,7 +186,7 @@ class HubJointPreviewTests(unittest.TestCase):
         self.addCleanup(self.builder_lock.release)
         self.write(self.folder / "save-profile.json", {**self.identity, "economy_mode": "unlimited"})
         ledger = work_order_lock.ledger_path(self.lock)
-        ledger.parent.mkdir(parents=True)
+        ledger.parent.mkdir(parents=True, exist_ok=True)
         self.write(ledger, {"cities": {work_order_lock.city_key(self.identity["save_id"], False): {
             "revision_floor": 17, "session_guid": self.bridge.session_guid, "city_name": "Test City"}},
             "slots": {}, "history": [], "pending": None})
@@ -220,7 +220,8 @@ class HubJointPreviewTests(unittest.TestCase):
         return report
 
     def test_handshake_blocks_old_wrong_or_unadvertised_bridge_before_post(self):
-        for version, caps in (("0.9.0-searoc.10", [hub.CAPABILITY]), (hub.BRIDGE_VERSION, []),
+        for version, caps in (("0.9.0-searoc.10", [hub.CAPABILITY]), ("0.9.0-searoc.12", [hub.CAPABILITY]),
+                              (hub.BRIDGE_VERSION, []),
                               (hub.BRIDGE_VERSION, hub.CAPABILITY)):
             with self.subTest(version=version, caps=caps):
                 self.bridge.bridge_version, self.bridge.capabilities = version, caps

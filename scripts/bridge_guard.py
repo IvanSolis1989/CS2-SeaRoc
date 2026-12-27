@@ -28,6 +28,7 @@ Builder-ops must check human T0 approval and scope in the work order before call
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import http.client
 import ipaddress
@@ -38,6 +39,9 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -575,6 +579,108 @@ def _hub_joint_check(lock: dict[str, Any], identity: Mapping[str, Any] | None, b
         raise BridgeRequestError("BRIDGE_BODY_INVALID", "hub preview requires a JSON object body")
 
 
+@dataclass
+class _ScopedZoneDispatch:
+    token: str
+    target: str
+    audit_hash: str
+    attempt: Path
+    attempt_hash: str
+    used: bool = False
+
+
+_SCOPED_ZONE_DISPATCH: ContextVar[_ScopedZoneDispatch | None] = ContextVar("scoped_zone_dispatch", default=None)
+
+
+def _pilot_reject(reason: str) -> BridgeLockError:
+    return BridgeLockError("BRIDGE_PILOT_SCOPE", reason)
+
+
+@contextmanager
+def _scoped_zoning_dispatch(token, binding, details, full, plan_path, approval_path, zones_path, *, admission):
+    """Validate the original local pilot and reserve one exact zone request."""
+    import city_plan
+    import order_scope
+    import plan_rework
+    import zoning_pilot as zp
+
+    if _SCOPED_ZONE_DISPATCH.get() is not None:
+        raise _pilot_reject("a scoped zoning dispatch is already active")
+    if type(admission) is not order_scope.ScopedZoneAdmission or not admission.matches(full, binding):
+        raise _pilot_reject("a matching process-local live admission is required")
+    receipt = admission.record
+    root = DEFAULT_LOCK_PATH.parent.resolve()
+    try:
+        lock = validate_work_order_lock(token)
+        lock_keys = ("save_id", "synthetic", "revision", "run_id", "wo_id")
+        if (binding.get("synthetic") is not False or any(lock[k] != binding[k] for k in lock_keys)
+                or plan_path.resolve().parent != root / "plans"
+                or not zones_path.resolve().is_relative_to(root)):
+            raise _pilot_reject("lock or official input paths do not match the authorized pilot")
+        plan = plan_rework.expanded(city_plan.load_plan(plan_path))
+        proposal = plan["proposal_id"]
+        if (plan["save_id"] != binding["save_id"] or plan.get("synthetic") is not False
+                or city_plan.plan_sha256(plan) != binding["plan_sha256"]
+                or plan_path.resolve() != root / "plans" / f"{proposal}.json"
+                or approval_path.resolve() != root / "plans" / f"{proposal}.approval.json"):
+            raise _pilot_reject("official plan or approval does not match the approved proposal and save")
+        if zp.sha(approval_path) != binding["approval_sha256"] or zp.sha(zones_path) != binding["list_sha256"]:
+            raise _pilot_reject("official pilot approval or list changed before dispatch")
+        approval = json.loads(approval_path.read_text(encoding="utf-8-sig"))
+        first = json.loads(zones_path.read_text(encoding="utf-8-sig"))["batches"][0]
+        batch, op = binding["batch_id"], binding["step_id"]
+        if (str(first["no"]) != batch or first["zones"] != [op]
+                or binding["wo_id"] != f"{proposal}-zones-{zones_path.stem}-{batch}"):
+            raise _pilot_reject("official list and lock do not match the authorized single frame")
+        zone = next(row for row in plan["zones"] if row["id"] == op)
+        phase = zone["phase"]
+        if city_plan.check_approval(plan, approval, phase) or not zone["zone"].casefold().endswith("residential low"):
+            raise _pilot_reject("operation is not an approved low-density residential frame")
+        zp.scope(approval, approval_path=approval_path, proposal=proposal, first=(batch, {op: None}),
+                 phase=phase, plan_sha=binding["plan_sha256"], list_sha=binding["list_sha256"])
+        rect = list(map(city_plan._r, city_plan._rect(zone["rect"])))
+        if details["rect"] != rect or details["zone"] != zone["zone"]:
+            raise _pilot_reject("zoning operation differs from the approved plan")
+        audit_bytes = work_order_lock.DEFAULT_AUDIT_SUMMARY.read_bytes()
+        if (receipt.get("step") != op or receipt.get("frame") != binding["frame"]
+                or details["native_send_stamp"].get("frame") != binding["frame"]
+                or not isinstance(binding.get("snapshot_sha256"), str)
+                or full.get("source_snapshot_sha256") != binding["snapshot_sha256"]
+                or not order_scope.zone_candidate(full, {**binding, "run_id": binding["snapshot_run_id"]})
+                or json.loads(audit_bytes) != full):
+            raise _pilot_reject("scoped live evidence or matching full audit is missing")
+        query = urllib.parse.urlencode({"zone": zone["zone"], **dict(zip(("x1", "z1", "x2", "z2"), rect))})
+        attempt = zp.fence_path(DEFAULT_LOCK_PATH, binding, proposal)
+        zp.claim(attempt, DEFAULT_LOCK_PATH, token, binding, {**details, "order_scope": receipt})
+        dispatch = _ScopedZoneDispatch(token, f"/build/zone?{query}", hashlib.sha256(audit_bytes).hexdigest(),
+                                       attempt, zp.sha(attempt))
+    except BridgeGuardError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration) as exc:
+        raise _pilot_reject(f"could not verify the official scoped zoning attempt: {exc}") from exc
+    mark = _SCOPED_ZONE_DISPATCH.set(dispatch)
+    try:
+        yield
+    finally:
+        _SCOPED_ZONE_DISPATCH.reset(mark)
+
+
+def _validate_scoped_zone(dispatch: _ScopedZoneDispatch, path: str, body: Any, lock: dict, token: str | None,
+                          audit_summary: str | os.PathLike[str] | None) -> None:
+    from zoning_pilot import sha
+
+    if (dispatch.used or token is None or not hmac.compare_digest(dispatch.token, token)
+            or path != dispatch.target or body is not None or audit_summary is not None
+            or Path(lock["lock_path"]).resolve() != DEFAULT_LOCK_PATH.resolve() or lock["synthetic"] is not False):
+        raise _pilot_reject("the exact reserved scoped zoning request is unavailable or already used")
+    try:
+        if (sha(dispatch.attempt) != dispatch.attempt_hash
+                or sha(work_order_lock.DEFAULT_AUDIT_SUMMARY) != dispatch.audit_hash):
+            raise _pilot_reject("scoped attempt record or full audit changed before transport")
+    except (OSError, ValueError) as exc:
+        raise _pilot_reject(f"could not re-read the scoped attempt record and full audit: {exc}") from exc
+
+
 def authorize_request(
     method: Any,
     path: Any,
@@ -671,12 +777,17 @@ def authorize_request(
         elif local_traffic_execution is True:
             raise BridgeLockError("BRIDGE_LOCAL_TRAFFIC_SCOPE", "local traffic execution requires a scoped work-order lock")
         _rollback_check(route, path, lock_summary, rollback)
-        blocked = work_order_lock.zoning_block(lock_summary, audit_summary) if _zones(route, path, body) else None
-        if blocked:
-            raise BridgeLockError("BRIDGE_BUILD_SCOPE", blocked)
+        dispatch = _SCOPED_ZONE_DISPATCH.get() if route == "/build/zone" else None
+        authorization = "builder_locked_post"
+        if dispatch is not None:
+            _validate_scoped_zone(dispatch, path, body, lock_summary, lock_token, audit_summary)
+            authorization = "builder_scoped_pilot_post"
+        else:
+            blocked = work_order_lock.zoning_block(lock_summary, audit_summary) if _zones(route, path, body) else None
+            if blocked:
+                raise BridgeLockError("BRIDGE_BUILD_SCOPE", blocked)
         if terraform_candidate and lock_summary["synthetic"]:
             raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "terraform candidate requires a formal work-order lock with synthetic=false")
-        authorization = "builder_locked_post"
     return {
         "allowed": True,
         "role": role,
@@ -827,6 +938,15 @@ def guarded_request(
             raise BridgeLockError("BRIDGE_LOCAL_TRAFFIC_ALREADY_ATTEMPTED", str(exc)) from exc
         except work_order_lock.LockError as exc:
             raise BridgeLockError("BRIDGE_LOCK_INVALID", str(exc)) from exc
+    if auth["authorization"] == "builder_scoped_pilot_post":
+        dispatch = _SCOPED_ZONE_DISPATCH.get()
+        _validate_scoped_zone(dispatch, path, body, validate_work_order_lock(lock_token), lock_token, None)
+        try:
+            fd = os.open(dispatch.attempt.with_suffix(".sent"), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(fd)
+        except OSError as exc:
+            raise _pilot_reject("the reserved pilot dispatch was already used or could not be recorded") from exc
+        dispatch.used = True
     if transport is None:
         response = _urllib_transport(**request, preserve_http_error=terraform_candidate or return_http_error)
     else:

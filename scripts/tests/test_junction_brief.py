@@ -16,6 +16,7 @@ from test_city_plan import sample as example_plan
 
 import city_facts
 import city_plan
+import pilot_continuity as pc
 import plan_executor
 import sim_hold
 import work_order_lock
@@ -146,6 +147,51 @@ class BriefBridge(FakeBridge):
         return {"status": 200, "body": json.dumps(packet)}
 
 
+class ContinuityBriefBridge(BriefBridge):
+    def __init__(self):
+        super().__init__(speed=0.0)
+        self.graph["junctions"][1]["segmentsConnected"] = 2
+        self.continuity_frame_offset = 0
+        self.bad_graph_page = False
+
+    def ping(self, query):
+        return {"ok": True, "version": pc.BRIDGE_VERSION}
+
+    def state(self, query):
+        packet = super().state(query)
+        packet["simulation"]["effectiveSpeed"] = self.speed
+        return packet
+
+    def city_facts(self, query):
+        packet = super().city_facts(query)
+        packet["bridgeVersion"] = pc.BRIDGE_VERSION
+        return packet
+
+    @staticmethod
+    def ref(index):
+        return {"index": index, "version": 1}
+
+    def city_road_graph(self, query):
+        if "continuityNodeIndex" not in query:
+            if self.bad_graph_page:
+                return {"roadsMatched": 0, "roads": [{}], "junctions": []}
+            return super().city_road_graph(query)
+        assert query == {"continuityNodeIndex": "2", "continuityNodeVersion": "1"}, query
+        node = self.ref(2)
+        moves = []
+        for source, target, lane, direction in ((1000, 1001, 3000, "start_to_end"), (1001, 1000, 4000, "end_to_start")):
+            moves.append({"fromEdge": self.ref(source), "toEdge": self.ref(target), "fromLane": self.ref(lane),
+                          "toLane": self.ref(lane + 1), "connectorLane": self.ref(lane + 2), "connectorOwner": node,
+                          "fromLaneOwner": self.ref(source), "toLaneOwner": self.ref(target),
+                          "fromDirection": direction, "toDirection": direction, "allowed": True})
+        return {"frameIndex": self.frame + self.continuity_frame_offset, "sameFrame": True, "sessionGuid": self.session_guid,
+                "loadGeneration": self.generation, "editsSinceCheckpoint": self.edits,
+                "vehicleContinuity": {"node": node, "owner": None, "complete": True, "reason": None,
+                                      "segmentsConnected": 2, "roadsConnected": 2, "movements": moves,
+                                      "edges": [{"edge": self.ref(1000), "owner": None, "nodeEnd": "end"},
+                                                {"edge": self.ref(1001), "owner": None, "nodeEnd": "start"}]}}
+
+
 class JunctionBriefTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -211,6 +257,66 @@ class JunctionBriefTests(unittest.TestCase):
 
     def first(self, bridge, **kwargs):
         return self.sample(bridge, "--plan", self.plan_path, "--phase", 1, **kwargs)
+
+    def paused_continuity(self, bridge):
+        with patch.object(bridge_guard, "_urllib_transport", bridge.receive):
+            return self.run_tool(
+                jr, "sample", "--site=0,0,20", "--preflight", "--paused-read-only", "--expected-frame", bridge.frame,
+                "--continuity-node", "2:1", "--out", self.review_path, "--proposal-id", PROPOSAL,
+                *(arg for name, value in IDENTITY.items() for arg in ("--" + name.replace("_", "-"), value)),
+            )
+
+    def test_paused_cli_uses_dedicated_continuity_reply_alongside_graph_pages(self):
+        bridge = ContinuityBriefBridge()
+        start = bridge.frame
+        code, receipt = self.paused_continuity(bridge)
+        self.assertEqual(code, 0, receipt)
+        self.assertEqual(bridge.frame, start)
+        self.assertEqual(self.posts(bridge), [])
+        graphs = [query for method, path, query in bridge.events if method == "GET" and path == pc.ROAD_GRAPH]
+        self.assertTrue(any("radius" in query for query in graphs))
+        self.assertEqual([query for query in graphs if "continuityNodeIndex" in query],
+                         [{"continuityNodeIndex": "2", "continuityNodeVersion": "1"}])
+        review = json.loads(self.review_path.read_bytes())
+        self.assertEqual(review["kind"], jr.PREFLIGHT_KIND)
+        self.assertEqual(pc.node_ref(review["samples"][0][pc.FIELD][0]), (2, 1))
+        self.assertTrue(review["required_intersection_ids"])
+
+    def test_paused_cli_rejects_different_frame_in_dedicated_continuity_reply(self):
+        bridge = ContinuityBriefBridge()
+        bridge.continuity_frame_offset = 1
+        code, receipt = self.paused_continuity(bridge)
+        self.assertEqual(code, 2, receipt)
+        self.assertEqual(receipt["status"], pc.ContinuityError.code)
+        self.assertFalse(self.review_path.exists())
+        self.assertEqual(self.posts(bridge), [])
+
+    def test_continuity_does_not_exempt_regular_graph_pages_from_guard(self):
+        bridge = ContinuityBriefBridge()
+        bridge.bad_graph_page = True
+        code, receipt = self.paused_continuity(bridge)
+        self.assertEqual(code, 2, receipt)
+        self.assertIn("路网明细或分页计数无效", receipt["error"])
+        self.assertFalse(self.review_path.exists())
+        self.assertFalse(any("continuityNodeIndex" in query for _, _, query in bridge.events))
+
+    def test_paused_cli_never_sends_mixed_or_undeclared_dedicated_query(self):
+        cases = ({"continuityNodeIndex": 2, "continuityNodeVersion": 1, "radius": 10},
+                 {"continuityNodeIndex": 2, "continuityNodeVersion": 9})
+        for params in cases:
+            with self.subTest(params=params):
+                bridge = ContinuityBriefBridge()
+
+                def corrupt_query(read, refs):
+                    self.assertEqual(refs, [(2, 1)])
+                    return [read(pc.ROAD_GRAPH, **params)]
+
+                with patch.object(pc, "read_nodes", side_effect=corrupt_query):
+                    code, receipt = self.paused_continuity(bridge)
+                self.assertEqual(code, 2, receipt)
+                self.assertEqual(receipt["status"], pc.ContinuityError.code)
+                self.assertFalse(self.review_path.exists())
+                self.assertFalse(any("continuityNodeIndex" in query for _, _, query in bridge.events))
 
     def sheet(self):
         return self.run_tool(jr, "sheet", "--input", self.review_path)

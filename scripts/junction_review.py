@@ -31,6 +31,7 @@ import capture_snapshot as cap  # noqa: E402
 import city_plan  # noqa: E402
 import city_facts  # noqa: E402
 import local_traffic_observe as local  # noqa: E402
+import pilot_continuity as pc  # noqa: E402
 import sim_hold  # noqa: E402
 import source_contract as sc  # noqa: E402
 import work_order_lock  # noqa: E402
@@ -519,12 +520,21 @@ def read_junctions(fetch: Callable[..., dict], road_graph: dict, junctions: dict
 
 
 def take_sample(collector: cap.Collector, identity: dict, *, site: dict | None = None, extra: Iterable[str] = (),
-                previous: dict | None = None, screenshot_dir: str = "", strict_scene: dict | None = None) -> dict:
+                previous: dict | None = None, screenshot_dir: str = "", strict_scene: dict | None = None,
+                continuity_nodes: Iterable[pc.Ref] = ()) -> dict:
     """取一次样。previous 给出时追加到该核对单，沿用其地块与路口清单。"""
     state = cap._live_state(collector)
     graph = collector.road_graph()
+    nodes, edges = _index_graph(graph)
     route_nodes = set() if strict_scene is not None else None
+    continuity = []
     try:
+        if continuity_nodes:
+            if strict_scene is None or previous is not None:
+                raise BriefError(pc.ContinuityError.code, "二度节点只用于首次原帧前置取样")
+            continuity = pc.read_nodes(collector.get, continuity_nodes)
+            covered, _ = pc.verify(continuity, nodes, edges, strict_scene, expected=continuity_nodes)
+            route_nodes.update(covered)
         if previous is None:
             junctions, required, open_ends = affected_junctions(graph, site, extra, route_nodes=route_nodes)
         else:
@@ -542,7 +552,6 @@ def take_sample(collector: cap.Collector, identity: dict, *, site: dict | None =
     if type(frame) is not int or frame != cap._frame(cap._live_state(collector)):
         raise ReviewError("取样期间模拟在推进，请先在游戏里暂停再重采")
 
-    nodes, edges = _index_graph(graph)
     sample = {"run_id": identity["run_id"], "frame_index": frame,
               "sampled_at": datetime.now().astimezone().isoformat(timespec="seconds"),
               "game_datetime": (state.get("simulation") or {}).get("gameDateTime"),
@@ -561,6 +570,8 @@ def take_sample(collector: cap.Collector, identity: dict, *, site: dict | None =
         sample["route_nodes"] = route
         sample["scene"] = strict_scene
         sample["revision"] = identity["revision"]
+        if continuity:
+            sample[pc.FIELD] = continuity
     before = {j["intersection_id"]: j["readings"] for j in previous["junctions"]} if previous else {}
     samples = [*(previous["samples"] if previous else []), sample]
     if previous and previous["basis"] == "segment":
@@ -758,6 +769,8 @@ def _verify_brief_state(state: dict, binding: dict, *, paused: bool, read_only: 
 def _brief_sample(args: argparse.Namespace, identity: dict, site: dict | None, previous: dict | None,
                   pictures: str, scope: dict) -> tuple[dict, dict]:
     read_only = args.paused_read_only
+    continuity_nodes = getattr(args, "continuity_node", ())
+    continuity_keys = {"continuityNodeIndex", "continuityNodeVersion"}
     lock = _check_brief_lock(args.lock_token, identity) if args.lock_token is not None else None
     binding = _brief_binding(identity, lock)
     short = None if read_only else cap.ShortPause(args.lock_token, identity["save_id"])
@@ -770,6 +783,13 @@ def _brief_sample(args: argparse.Namespace, identity: dict, site: dict | None, p
     started, pause_started = time.monotonic(), None
 
     def fetch(path: str, params: dict) -> dict:
+        continuity_request = path == sc.ROAD_GRAPH_PATH and not continuity_keys.isdisjoint(params)
+        if continuity_request:
+            ref = params.get("continuityNodeIndex"), params.get("continuityNodeVersion")
+            if (not read_only or scope.get("status") != "PREFLIGHT" or previous is not None
+                    or params.keys() != continuity_keys or any(type(part) is not int for part in ref)
+                    or ref not in continuity_nodes):
+                raise BriefError(pc.ContinuityError.code, "定向二度节点只接受首次原帧前置中已指定的精确实体")
         if read_only:
             data = cap.guarded_fetch(path, params, role=bridge_guard.WRITER_ROLE if lock else cap.ROLE,
                                      lock_token=args.lock_token)
@@ -792,7 +812,7 @@ def _brief_sample(args: argparse.Namespace, identity: dict, site: dict | None, p
             if "area" not in data or data["area"] is not None or type(count) is not int or count != 0 or reported.get("items") != []:
                 observation["deadlocks"] = data
                 raise BriefError("TIA_BRIEF_STOP_LINES_UNAVAILABLE", "车辆锁死读数缺少完整的全城证据")
-        elif path == sc.ROAD_GRAPH_PATH:
+        elif path == sc.ROAD_GRAPH_PATH and not continuity_request:
             roads = data.get("roads")
             nodes = data.get("junctions")
             count = data.get("roadsMatched")
@@ -846,9 +866,14 @@ def _brief_sample(args: argparse.Namespace, identity: dict, site: dict | None, p
             old = {key: value for key, value in prior["scene"]["identity"].items() if key != "editsSinceCheckpoint"}
             if not sc.compare_capture_sessions(old, before["identity"])[0]:
                 raise BriefError("TIA_BRIEF_SCENE_CHANGED", "两次取样之间读档实例发生变化")
+        if continuity_nodes and not pc.native_version(observation["stop_lines"]["before"].get("facts")):
+            raise BriefError(pc.ContinuityError.code, "当前原生桥没有已核的 .13 二度节点取证能力")
         review = take_sample(collector, identity, site=site, extra=args.add_junction, previous=previous,
-                             screenshot_dir=pictures, strict_scene=before)
+                             screenshot_dir=pictures, strict_scene=before,
+                             **({"continuity_nodes": continuity_nodes} if continuity_nodes else {}))
         stops("after")
+        if continuity_nodes and not pc.native_version(observation["stop_lines"]["after"].get("facts")):
+            raise BriefError(pc.ContinuityError.code, "二度节点原帧取样后没有同版 .13 原生事实")
         final_state = cap._live_state(collector)
         after = observation["after"] = _verify_brief_state(final_state, binding, paused=True, read_only=read_only)
         if before != after or review["samples"][-1]["frame_index"] != before["frame"]:
@@ -1088,6 +1113,13 @@ def _sheet(args: argparse.Namespace) -> dict:
     return receipt
 
 
+def _continuity_id(value: str) -> pc.Ref:
+    parts = value.split(":")
+    if len(parts) != 2 or any(not p.isascii() or not p.isdecimal() or int(p) <= 0 for p in parts):
+        raise argparse.ArgumentTypeError("二度节点写成正整数 index:version")
+    return int(parts[0]), int(parts[1])
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="路口通畅核实：取样与市长核对单。" + NOTE)
     commands = ap.add_subparsers(dest="command", required=True)
@@ -1108,6 +1140,8 @@ def main(argv: list[str] | None = None) -> int:
     sample.add_argument("--facility", type=clean_id, action="append", default=[], help="正式工单内的 TIA 设施，可重复")
     sample.add_argument("--phase", type=int, help="--plan 的分期号")
     sample.add_argument("--add-junction", action="append", default=[], help="在自动清单之外追加的路口编号，可重复")
+    sample.add_argument("--continuity-node", action="append", default=[], type=_continuity_id,
+                        help="首次 --paused-read-only --preflight 的 .13 二度节点 index:version，可重复")
     for name in ("--save-id", "--run-id", "--wo-id", "--proposal-id"):
         sample.add_argument(name, required=True, type=clean_id)
     sample.add_argument("--revision", required=True, type=int)
@@ -1122,6 +1156,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "sample" and bool(args.plan) != (args.phase is not None):
         ap.error("--plan 与 --phase 须一起给出")
     if args.command == "sample":
+        if args.continuity_node and (not args.paused_read_only or not args.preflight or args.append
+                                    or len(args.continuity_node) != len(set(args.continuity_node))):
+            ap.error("--continuity-node 仅用于首次 --paused-read-only --preflight，节点不得重复")
         if args.paused_read_only:
             if not args.preflight or args.expected_frame is None or args.expected_frame < 0:
                 ap.error("--paused-read-only 须同时设置 --preflight 和非负整数 --expected-frame")

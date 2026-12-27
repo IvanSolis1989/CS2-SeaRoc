@@ -160,9 +160,11 @@ class RoadUtilityObservationTests(unittest.TestCase):
         earlier = road_utility_evidence.BRIDGE_VERSION
         candidate = road_utility_evidence.PREVIEW_IMPACT_BRIDGE_VERSION
         joint = road_utility_evidence.HUB_JOINT_BRIDGE_VERSION
+        diagnostics = road_utility_evidence.HUB_JOINT_DIAGNOSTICS_BRIDGE_VERSION
         unsupported = "0.9.0-searoc.11"
         cases = ((candidate, candidate, 0), (candidate, earlier, 1),
                  (earlier, candidate, 1), (joint, joint, 0), (joint, candidate, 1), (candidate, joint, 1),
+                 (diagnostics, diagnostics, 0), (joint, diagnostics, 1), (diagnostics, joint, 1),
                  (unsupported, unsupported, 1), (candidate, [], 1))
         for site_version, raw_version, expected in cases:
             with self.subTest(site_version=site_version, raw_version=raw_version):

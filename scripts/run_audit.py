@@ -814,7 +814,15 @@ def run(*, previous_summary: str | Path | None = None, **options: Any) -> dict[s
     """
     history = _traffic_history(Path(previous_summary or
                                     Path(options.get("out_dir", DEFAULT_OUT_DIR)) / DEFAULT_SUMMARY.name))
+    snapshot_sha = None
+    data = options.get("data")
+    if options.get("suite", "full") == "full" and source_contract.is_source_aligned(data):
+        from city_plan import _snapshot_sha256
+
+        snapshot_sha = _snapshot_sha256(data)
     result = _run(history=history, **options)
+    if snapshot_sha is not None and result.get("coverage_complete") is True and result.get("identity_ok") is True:
+        result["source_snapshot_sha256"] = snapshot_sha
     result.setdefault("traffic_history", history)
     return result
 

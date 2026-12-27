@@ -82,10 +82,11 @@ class ScopedAuditTests(unittest.TestCase):
         with self.assertRaisesRegex(scope.ScopeRejected, "不完整"):
             scope._separate_traffic(summary, *args)
 
-    def test_parking_samples_one_more_native_junction_without_inventing_two_arm_moves(self):
+    def test_parking_samples_six_native_junctions_on_old_and_new_bridge(self):
         locations = {1: (-84, 0), 2: (84, 0), 3: (-176, 0), 4: (176, 0), 5: (-84, 88), 6: (84, 88),
-                     7: (-264, 0), 8: (-176, 88), 9: (264, 0), 10: (176, 88), 11: (-84, 176), 12: (84, 176)}
-        links = [(1, 2), (1, 3), (2, 4), (1, 5), (2, 6), (3, 7), (3, 8), (4, 9), (4, 10), (5, 11), (6, 12)]
+                     7: (-264, 0), 8: (-176, 88), 9: (264, 0), 10: (176, 88), 11: (-84, 176), 12: (84, 176),
+                     13: (-176, 88), 14: (176, 88)}
+        links = [(1, 2), (1, 3), (2, 4), (1, 5), (2, 6), (3, 7), (3, 8), (4, 9), (4, 10), (5, 11), (6, 12), (5, 13), (6, 14)]
         positions = {i: {"x": x, "y": 0, "z": z} for i, (x, z) in locations.items()}
         roads = [{**road(100 + n, a, b), "start": positions[a], "end": positions[b],
                   "length": math.dist(locations[a], locations[b]), "volume": 8} for n, (a, b) in enumerate(links)]
@@ -101,11 +102,14 @@ class ScopedAuditTests(unittest.TestCase):
                              "lanesIn": 1, "lanesOut": 1, "turns": ["straight", "left", "right"], "ban": []})
             junctions.append({"node": entity(i), "position": positions[i], "partOfBuilding": False,
                               "roadsConnected": len(arms), "outsideConnection": False, "approaches": arms})
-        graph = {"roads": roads, "junctions": junctions}
+        graph = {"area": None, "roadsMatched": len(roads), "roads": roads, "junctions": junctions}
         site = SimpleNamespace(cells=[(-8, 8), (8, 24)], front=(0, 8))
         proof = scope._parking_traffic_scope(graph, site, (100, 1))
-        self.assertEqual(proof["route_nodes"], [1, 2, 3, 4])
-        self.assertEqual(set(proof["intersections"].values()), {1, 2, 3, 4})
+        self.assertEqual(proof["route_nodes"], [1, 2, 3, 4, 5, 6])
+        self.assertEqual(set(proof["intersections"].values()), {1, 2, 3, 4, 5, 6})
+        extra, degree_two = scope._access_next_nodes(graph, (100, 1))
+        self.assertEqual(extra, set(proof["intersections"]))
+        self.assertEqual(degree_two, set())
         nodes, edges = scope.jr._index_graph(graph)
 
         def review(routed):
@@ -116,7 +120,7 @@ class ScopedAuditTests(unittest.TestCase):
         with self.assertRaises(scope.pilot.PilotEvidenceError):
             scope.pilot._access(review([1, 2]), nodes, edges, {(100, 1)})
         scope.pilot._access(review(proof["route_nodes"]), nodes, edges, {(100, 1)})
-        for index in (3, 4):
+        for index in (3, 4, 5, 6):
             for arm in nodes[index]["approaches"]:
                 arm["ban"] = ["straight", "left", "right"]
         with self.assertRaises(scope.pilot.PilotEvidenceError):
@@ -182,6 +186,235 @@ class ScopedAuditTests(unittest.TestCase):
                 with self.subTest(invalid=invalid), self.assertRaises(scope.ScopeRejected):
                     scope.finish_park({}, 200, overlapping, Mock(), [invalid])
 
+    def test_diagnostic_preserves_raw_unknown_fields_and_flags_oversized_omissions(self):
+        small = {"result": {"modified": 7}, "willHide": 1, "buildingPreviewImpact": {"items": [entity(10)]}}
+        self.assertEqual(scope._bounded_diagnostic(small)["body"], small)
+        huge = {"result": {"modified": 7, "deletedCount": 999, "deletedTruncated": True,
+                           "deleted": ["x" * scope._DIAGNOSTIC_MAX_BYTES]},
+                "willHide": 1, "unchanged": {"status": "RESIDUE"}}
+        retained = scope._bounded_diagnostic(huge)
+        self.assertIs(retained["complete"], False)
+        self.assertIn("result.*", retained["omitted"])
+        self.assertEqual(retained["body"]["result"], {"modified": 7, "deletedCount": 999, "deletedTruncated": True})
+        self.assertEqual(retained["body"]["unchanged"], {"status": "RESIDUE"})
+
+    def test_scoped_classification_cannot_borrow_a_nearby_or_recycled_building(self):
+        job = pe._Run.__new__(pe._Run)
+        prefab = "EU_ResidentialLow01_L2_2x5"
+        same_name = {"entity": entity(8, 2), "kind": "residential", "prefab": prefab}
+        job.site = Mock()
+        job.site.buildings_at.return_value = [same_name]
+        expected = {"entity": entity(8), "prefab": prefab, "at": [0, 0]}
+        with self.assertRaises(pe.Halt) as exc:
+            job.identify_building(expected, entity(8), exact_entity=True)
+        self.assertEqual(exc.exception.code, "DEMOLISH_UNREADABLE")
+        job.site.capable.assert_not_called()
+
+    def test_native_13_counts_only_reconciled_with_complete_exact_growable_impact(self):
+        ref, prefab = entity(10), "EU_ResidentialLow01_L2_2x5"
+        original = {"entity": ref, "state": "EXISTING", "building": True, "owner": None, "ownerComponent": False,
+                    "prefab": {"entity": entity(300), "status": "OBSERVED", "name": prefab},
+                    "nativeFlags": {"temporary": False, "deleted": False, "hidden": False, "warning": True,
+                                    "override": True, "overridden": False, "error": False},
+                    "protection": {"buildingFlags": "None", "historicalBuilding": False, "signaturePrefab": False,
+                                   "spawnableBuildingPrefab": True, "placeableZonedBuildingPrefab": False,
+                                   "nativeComponent": False, "projectProtection": "UNVERIFIED"}}
+        temporary = {"entity": entity(21), "state": "TEMPORARY", "nativeFlags": {"temporary": True, "deleted": False, "error": False}}
+
+        def rows(item):
+            return {"count": 1, "detailLimit": 20, "truncated": False, "complete": True, "items": [item]}
+
+        impact = {"scope": "SAME_PREVIEW_NATIVE_TEMP_OVERRIDE_WARNING", "diagnosticOnly": True,
+                  "willHide": rows(original), "modified": rows({"original": copy.deepcopy(original), "temporary": temporary,
+                                                                "tempFlags": "Modify", "tempFlagsMask": 1}),
+                  "willDemolishBuildings": rows({"original": copy.deepcopy(original), "willHideCount": 1, "modifiedCount": 1,
+                                                 "directWarningCount": 21, "directWarningTypes": {"OverlapExisting": 21}}),
+                  "warnings": {"count": 21, "detailLimit": 20, "truncated": True, "typeCountsComplete": True, "unknownTypeCount": 0,
+                               "unknownTargetCount": 0, "directWillDemolishCount": 21, "targetMatch": "EXACT_VERSIONED_NATIVE_WARNING_TARGET",
+                               "byType": {"OverlapExisting": {"count": 21, "directWillDemolishCount": 21, "unknownTargetCount": 0,
+                                                              "missingTargetCount": 0, "staleTargetCount": 0, "nonExistingTargetCount": 0}}}}
+        preview = {"operation": "place_building", "preview": True, "applied": False, "verdict": "needs_approval",
+                   "errorCount": 0, "warningCount": 21, "willHide": 1, "coverage": {"gameValidated": True},
+                   "unchanged": {"status": "PASS", "changed": []}, "buildingPreviewImpact": impact,
+                   "warnings": [{"type": "OverlapExisting", "entity": ref}] * 20,
+                   "willDemolish": {"count": 1, "buildings": 1, "items": [ref], "truncated": False},
+                   "result": {"modified": 1, "deletedCount": 0, "deleted": [], "deletedTruncated": False}}
+        evidence = {"report": {"bridge_version": "0.9.0-searoc.13"}, "scene": {}}
+        records = [{"kind": "growable", "entity": ref, "prefab": prefab}]
+        with patch.object(scope, "confirm_park_scene") as scene:
+            diagnostic = {}
+            self.assertTrue(scope.finish_park(evidence, 200, preview, Mock(), records, diagnostic))
+            self.assertTrue(diagnostic["native_impact_reconciled"])
+            scene.assert_called_once()
+        step = {"op_id": "PKG-02"}
+        job = pe._Run.__new__(pe._Run)
+        with self.assertRaises(pe.Halt) as ordinary:
+            job.check_warnings(preview, [step], "/build/preview/place")
+        self.assertEqual(ordinary.exception.code, "PREVIEW_WARNING")
+        job.check_warnings(preview, [step], "/build/preview/place", reconciled=diagnostic["native_impact_reconciled"])
+        with self.assertRaises(pe.Halt) as water:
+            job.check_warnings({"warningCount": 1, "warnings": [{"type": "NoWater"}]}, [step], "/build/preview/place", reconciled=True)
+        self.assertEqual(water.exception.code, "PREVIEW_WARNING")
+        mutations = (
+            ("wrong version", lambda body: body["buildingPreviewImpact"]["willHide"]["items"][0].update(entity=entity(10, 2))),
+            ("unlisted", lambda body: body["buildingPreviewImpact"]["modified"]["items"][0]["original"].update(entity=entity(11))),
+            ("protected", lambda body: body["buildingPreviewImpact"]["willHide"]["items"][0]["protection"].update(historicalBuilding=True)),
+            ("truncated", lambda body: body["buildingPreviewImpact"]["modified"].update(truncated=True)),
+            ("unknown warning", lambda body: body["buildingPreviewImpact"]["warnings"].update(unknownTargetCount=1)),
+            ("extra temp", lambda body: body["result"].update(modified=2)),
+        )
+        for name, mutate in mutations:
+            with self.subTest(name=name), self.assertRaises(scope.ScopeRejected):
+                bad = copy.deepcopy(preview)
+                mutate(bad)
+                scope.finish_park(evidence, 200, bad, Mock(), records)
+        with self.assertRaises(scope.ScopeRejected):
+            scope.finish_park({"report": {"bridge_version": "0.9.0-searoc.12"}}, 200, preview, Mock(), records)
+        with patch.object(scope, "confirm_park_scene"):
+            scope.finish_park(evidence, 200, preview, Mock(), records)
+        with self.assertRaisesRegex(scope.ScopeRejected, "其它临时修改或删除"):
+            scope.park_apply_params(evidence, [{**records[0], "removed": True}])
+        unmodified = copy.deepcopy(preview)
+        unmodified["result"]["modified"] = 0
+        effect = unmodified["buildingPreviewImpact"]
+        effect["modified"].update(count=0, items=[])
+        effect["willDemolishBuildings"]["items"][0]["modifiedCount"] = 0
+        evidence["scene"] = {"frame": 345, "identity": {"sessionGuid": "01234567-89ab-cdef-0123-456789abcdef",
+                                                               "loadGeneration": 2, "editsSinceCheckpoint": 0}}
+        with patch.object(scope, "confirm_park_scene"):
+            scope.finish_park(evidence, 200, unmodified, Mock(), records)
+        pending = [{**records[0], "removed": True}]
+        self.assertEqual(scope.park_apply_params(evidence, pending), {
+            "approvedDemolition": "10:1", "approvedWillHide": "10:1", "approvedOverlapCounts": "10:1:21",
+            "approvedBuildingScene": "01234567-89ab-cdef-0123-456789abcdef,2,345,0"})
+        for changed in ([], [*pending, *pending], [{**pending[0], "entity": entity(10, 2)}]):
+            with self.subTest(changed=changed), self.assertRaises(scope.ScopeRejected):
+                scope.park_apply_params(evidence, changed)
+
+    def test_park_apply_negotiates_native_guard_and_does_not_retry_a_refusal(self):
+        job = pe._Run.__new__(pe._Run)
+        job.parking_step = None
+        job.order = {"revision": 9, "removed": [{"op": "P", "kind": "growable", "prefab": "G", "entity": entity(10),
+                                                "at": [0, 0], "inherited": True}]}
+        prior = copy.deepcopy(job.order)
+        job.summary, job.clock, job.sent, job.demolished = full(), 345, 0, []
+        job.pending = [{**prior["removed"][0], "removed": True}]
+        job.pending[0].pop("inherited")
+        job.park_scope = {"report": {"step": "P", "bridge_version": "0.9.0-searoc.13", "growable_removals": 1}, "binding": {},
+                          "scene": {"frame": job.clock, "identity": {"sessionGuid": "01234567-89ab-cdef-0123-456789abcdef",
+                                                                   "loadGeneration": 2, "editsSinceCheckpoint": 0}},
+                          "apply_impact": {"demolition": ((10, 1),), "will_hide": (), "overlaps": ((10, 1, 0),),
+                                           "reported_modified": 0, "temp_deleted": 0}}
+        job.bridge, job.site, job.save, job.settle, job.note_before = (Mock() for _ in range(5))
+        step = {"op_id": "P", "source": "P", "state": "pending", "attempts": 0, "expect": {"kind": "building"},
+                "params": {"prefab": "CityPark03"}, "route": "/build/place", "result": {"others": []}}
+        params = {**step["params"], "allowDemolish": True}
+        with patch.object(pe, "_check_lock"), patch.object(pe, "_check_order", return_value=({}, {})), \
+                patch.object(pe, "_audit_summary", return_value=job.summary), patch.object(scope, "_park_binding", return_value={}), \
+                patch.object(scope, "confirm_park_scene"):
+            for version in (None, "0.9.0-searoc.12"):
+                with self.subTest(version=version), self.assertRaises(pe.Halt) as unsupported:
+                    job.park_scope["report"]["bridge_version"] = version
+                    job.send(step, params)
+                self.assertEqual(unsupported.exception.code, "ORDER_SCOPE_APPLY_UNAVAILABLE")
+            job.bridge.call.assert_not_called()
+            job.site.capable.assert_not_called()
+            job.park_scope["report"]["bridge_version"] = "0.9.0-searoc.13"
+            job.site.capable.return_value = False
+            with self.assertRaises(pe.Halt) as blocked:
+                job.send(step, params)
+            self.assertEqual(blocked.exception.code, "ORDER_SCOPE_APPLY_UNAVAILABLE")
+            job.bridge.call.assert_not_called()
+            job.site.capable.assert_called_with("scopedBuildingDemolition")
+            job.site.capable.return_value = True
+            denied = {"error": "scoped_building_impact_refused", "applied": False, "reason": "unlisted_building"}
+            job.bridge.call.return_value = (409, denied)
+            job.bridge.read.side_effect = pe.Halt("BRIDGE_READ_FAILED", "fixture readback unavailable")
+            with self.assertRaises(pe.Halt) as native:
+                job.send(step, params)
+            self.assertEqual(native.exception.code, "ORDER_SCOPE_APPLY_REFUSED")
+            self.assertEqual(native.exception.reason["body"], denied)
+            self.assertFalse(native.exception.reason["cleanup_verified"])
+        job.bridge.call.assert_called_once_with("POST", "/build/place", {**params, "approvedDemolition": "10:1", "approvedWillHide": "",
+                                          "approvedOverlapCounts": "10:1:0", "approvedBuildingScene":
+                                          "01234567-89ab-cdef-0123-456789abcdef,2,345,0"})
+        job.settle.assert_not_called()
+        self.assertEqual(job.order, prior)
+        self.assertEqual((step["state"], step["attempts"]), ("pending", 0))
+        self.assertEqual(step["result"]["response"]["body"], denied)
+        self.assertEqual([call.args[0] for call in job.bridge.read.call_args_list], ["/state", "/build/tools/status"])
+        self.assertFalse(step["result"]["scope_apply_readback"]["cleanup_verified"])
+
+    def test_explicit_native_refusal_requires_idle_zero_residue_and_same_paused_scene(self):
+        city = {"cityName": "Fixture", "cityLoaded": True, "isLoading": False,
+                "simulation": {"paused": True, "frameIndex": 345, "selectedSpeed": 0, "effectiveSpeed": 0},
+                "session": {"sessionGuid": "01234567-89ab-cdef-0123-456789abcdef", "loadGeneration": 2,
+                            "instigatorGuid": "ab012345-89ab-cdef-0123-456789abcdef", "loadedFrameIndex": 100,
+                            "editsSinceCheckpoint": 0}}
+        refused = copy.deepcopy(city)
+        refused["session"]["editsSinceCheckpoint"] = 1
+        idle = {"tools": [{"stage": "Idle"}], "residue": {"temp": 0, "errorMarkers": 0, "definitions": 0},
+                "hubPreviewCleanupPending": False, "hubPreviewCleanupNeedsReload": False}
+        job = pe._Run.__new__(pe._Run)
+        job.park_scope = {"scene": scope.local._scene(city)}
+        job.bridge = Mock()
+        stops = {"stop_lines": dict.fromkeys(scope.zp.STOP_KEYS, 0)}
+        with patch.object(scope, "_read_checked", return_value=stops):
+            job.bridge.read.side_effect = [refused, idle, refused]
+            diag = job.park_apply_refusal_readback()
+            self.assertTrue(diag["cleanup_verified"])
+            self.assertTrue(diag["tools_idle"])
+            self.assertEqual(diag["scene_before"]["identity"]["editsSinceCheckpoint"], 1)
+            self.assertEqual(diag["stop_lines"], stops["stop_lines"])
+            for status in ({"tools": [{"stage": "Idle"}]}, {**idle, "residue": {**idle["residue"], "errorMarkers": 1}},
+                           {**idle, "hubPreviewCleanupPending": True}):
+                with self.subTest(status=status):
+                    job.bridge.read.side_effect = [refused, status, refused]
+                    diag = job.park_apply_refusal_readback()
+                    self.assertTrue(diag["tools_idle"])
+                    self.assertFalse(diag["cleanup_verified"])
+            moved = {**refused, "simulation": {**refused["simulation"], "frameIndex": 346}}
+            job.bridge.read.side_effect = [refused, idle, moved]
+            self.assertFalse(job.park_apply_refusal_readback()["cleanup_verified"])
+        job.bridge.call.assert_not_called()
+
+    def test_unknown_scoped_apply_is_not_reopened_by_an_absent_building(self):
+        job = pe._Run.__new__(pe._Run)
+        job.parking_step = None
+        job.tools_idle, job.site, job.save = Mock(return_value=True), Mock(), Mock()
+        job.site.find.return_value = "missing"
+        step = {"state": "sent", "result": {"order_scope": {"native_apply": {"approvedDemolition": "10:1"}}}}
+        for _ in range(2):
+            with self.assertRaises(pe.Halt) as err:
+                job.settle(step, confirmed=False)
+            self.assertEqual(err.exception.code, "STEP_UNKNOWN")
+            self.assertEqual(step["state"], "unknown")
+
+    def test_bridge_query_preserves_the_empty_hide_list(self):
+        bridge = pe._Bridge("builder-ops", "mock-token", None)
+        with patch.object(pe.bridge_guard, "guarded_request", return_value={"status": 200, "body": "{}"}) as request:
+            bridge.call("POST", "/build/place", {"allowDemolish": True, "approvedWillHide": "", "approvedDemolition": "10:1"})
+        self.assertEqual(request.call_args.args[1], "/build/place?allowDemolish=true&approvedWillHide=&approvedDemolition=10%3A1")
+
+    def test_diagnostic_preserves_initial_rejection_when_independent_reads_fail(self):
+        job = pe._Run.__new__(pe._Run)
+        job.park_scope = {"binding": {"wo_id": "P"}, "report": {"step": "P"}, "scene": {"frame": 30}}
+        job.save = Mock()
+        reply = {"result": {"modified": 1}, "willHide": 2, "unchanged": {"status": "RESIDUE"}}
+        job.dry_call = Mock(return_value=(500, reply))
+        job.judge = Mock(side_effect=pe.Halt("ORDER_SCOPE_PREVIEW", {"fields": ["unchanged.status"]}))
+        job.bridge = Mock()
+        job.bridge.read.side_effect = pe.Halt("BRIDGE_READ_FAILED", "diagnostic read failed")
+        step = {"op_id": "P", "result": {}}
+        with self.assertRaises(pe.Halt) as err:
+            job.preview_scoped_park(step, "/build/preview/place", {})
+        self.assertEqual(err.exception.code, "ORDER_SCOPE_PREVIEW")
+        report = step["result"][scope.PARK_PREVIEW_DIAGNOSTIC]
+        self.assertEqual(report["response"]["body"], reply)
+        self.assertEqual(report["failure"]["body"]["reason"], {"fields": ["unchanged.status"]})
+        self.assertEqual(len(report["failure_readback"]["errors"]), 2)
+        self.assertEqual(job.dry_call.call_count, 1)
+
     def test_park_water_refuses_non_analyst_before_bridge(self):
         for kwargs in ({"role": "builder-ops"}, {"role": "snapshot-analyst", "lock_token": "unneeded"}):
             with self.subTest(kwargs=kwargs), self.assertRaises(pe.Halt) as exc:
@@ -232,6 +465,9 @@ class ParkRunTests(ExecutorCase):
     def test_normal_analyst_verify_then_builder_run_sends_only_the_missing_park(self):
         class ParkCity(FakeCity):
             def get(self, path, query):
+                if path == "/build/tools/status":
+                    return {"tools": [{"stage": "Idle"}], "residue": {"temp": 0, "errorMarkers": 0, "definitions": 0},
+                            "hubPreviewCleanupPending": False, "hubPreviewCleanupNeedsReload": False}
                 if path == "/city/road-utility-evidence":
                     return {"native_water_fixture": True, "road": query}
                 return super().get(path, query)
@@ -270,15 +506,51 @@ class ParkRunTests(ExecutorCase):
         # Use the production command flow, lock and actual building transport.
         # The fake graph does not model game-side lane geometry or ECS water edges.
         with patch.object(scope, "_park_scene", return_value=native), patch.object(scope, "_park_site", return_value=(site, (42, 1))), \
-                patch.object(scope, "_read_checked"), patch.object(scope, "_finish"), patch.object(scope, "_park_water") as water, \
+                patch.object(scope, "_read_checked", return_value={"bridge_version": "test"}), \
+                patch.object(scope, "_finish"), patch.object(scope, "_park_water") as water, \
                 patch.object(scope, "_separate_traffic", return_value=[]), patch.object(scope.jr, "affected_junctions", return_value=({}, [], [])), \
                 patch.object(scope.pilot, "revalidate_live"):
             evidence = pe.verify_park_water(order, "PKG-02", "snapshot-analyst", transport=self.city)
             self.assertTrue(evidence["native"]["native_water_fixture"])
             self.assertFalse(self.city.posts)
+            good = copy.deepcopy(self.city.preview)
+            doomed = {"index": 1942, "version": 1, "building": True, "prefab": "EU_ResidentialLow01_L2_2x5",
+                      "position": {"x": 45, "y": 10, "z": 100}}
+            self.city.buildings.append({"entity": entity(1942), "prefab": doomed["prefab"], "position": doomed["position"],
+                                        "kind": "residential"})
+            self.city.preview.update(verdict="needs_approval", willHide=1,
+                                     willDemolish={"count": 1, "truncated": False, "items": [doomed]})
+            self.city.preview["result"]["modified"] = 7
+            rejected = self.run_order(2, park_water=evidence, park_preview_only=True, settle=False)
+            self.assertEqual(rejected["code"], "ORDER_SCOPE_PREVIEW", rejected)
+            self.assertEqual([p for p, _ in self.city.posts], ["/build/preview/place"])
+            current = next(s for s in self.order(2)["steps"] if s["op_id"] == "PKG-02")
+            diag = current["result"][scope.PARK_PREVIEW_DIAGNOSTIC]
+            self.assertEqual((current["state"], current["attempts"], rejected["sent"]), ("pending", 0, 0))
+            self.assertFalse(diag["usable_for_admission"])
+            self.assertEqual(diag["response"]["body"], self.city.preview)
+            self.assertEqual({issue["field"] for issue in diag["checks_failed"]["body"]}, {"result.modified", "willHide"})
+            self.assertEqual(diag["classified_objects"]["body"][0]["kind"], "growable")
+            self.assertIn("/build/tools/status", diag["failure_readback"]["reads"])
+            self.assertEqual(diag["failure_readback"]["scene_and_stop_lines"], "VERIFIED")
+            self.city.posts.clear()
+            # A valid overlapping preview must still stop before the existing
+            # allowDemolish path in diagnostic-only mode.
+            self.city.preview["willHide"] = 0
+            self.city.preview["result"]["modified"] = 0
+            checked = self.run_order(2, park_water=evidence, park_preview_only=True, settle=False)
+            self.assertEqual((checked["code"], checked["sent"]), ("PARK_PREVIEW_ONLY", 0), checked)
+            self.assertEqual([p for p, _ in self.city.posts], ["/build/preview/place"])
+            current = next(s for s in self.order(2)["steps"] if s["op_id"] == "PKG-02")
+            self.assertEqual(current["result"][f"{scope.PARK_PREVIEW_DIAGNOSTIC}_first_failure"], diag)
+            self.assertEqual((current["state"], current["attempts"]), ("pending", 0))
+            self.assertEqual(len(self.city.buildings), 13)
+            self.city.buildings.pop()
+            self.city.posts.clear()
+            self.city.preview = good
             result = self.run_order(2, park_water=evidence, settle=False)
             self.assertEqual(result["code"], "PHASE_DONE", result)
-            self.assertEqual(water.call_count, 2)
+            self.assertEqual(water.call_count, 4)
         self.assertEqual([p for p, _ in self.city.posts], ["/build/preview/place", "/build/place"])
         self.assertEqual(len(self.city.buildings), 13)
         actual = self.order(2)

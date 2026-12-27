@@ -545,7 +545,8 @@ class _Look:
         ping = self.bridge.read("/ping")
         version, caps = ping.get("version"), ping.get("capabilities")
         if isinstance(caps, list) and "hubJointPreview" in caps:
-            pe._require_safe_pause_handoff(self.bridge, self.order, self.hold, self.frame)
+            pe._require_safe_pause_handoff(self.bridge, self.order, self.hold, self.frame,
+                                           bridge_version=version if isinstance(version, str) else None)
             return
         if (not isinstance(version, str) or version not in LEGACY_BRIDGES) and not (self.rehearsal and version is None):
             raise pe.Halt("PREVIEW_BRIDGE_UNVERIFIED", "没有已识别的桥接版本或原生清场能力，保持暂停")
@@ -1316,10 +1317,15 @@ def preview(plan_path: str | Path, out_path: str | Path, *, phase: int | None = 
                                "then": THEN.get(guard_code, "确认现场和停手线后再办")}
                     if stop is None and guard_code in ("STOP_LINE", "TOOLS_BUSY"):
                         stop = handoff
+            pause_observation = hold.pause_observation
             held = _give_back(hold, handoff or stop, cleanup_pending=look.cleanup_pending, verified=handoff_verified)
             if handoff and handoff is not stop:
                 held += f"；{handoff['why']}"
             record.update(updated_at=now_iso(), stop=stop, simulation=held, simulation_pause_origin=hold.origin, simulation_handoff=handoff)
+            if pause_observation is not None:
+                record["simulation_pause_observation"] = pause_observation
+            else:
+                record.pop("simulation_pause_observation", None)
             pe._save(out, record)
     finally:
         lock.release()
