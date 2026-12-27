@@ -2976,6 +2976,23 @@ class ZoningGateTests(ExecutorCase):
                 done = self.run_order(bottlenecks_max=3)
                 self.assertEqual((done["code"], self.zones()), result, done)
 
+    def test_stopped_vehicle_count_does_not_gate_authorized_zoning(self):
+        self.ready()
+        get = self.city.get
+        vehicles = []
+
+        def many_stopped(path, params):
+            reply = get(path, params)
+            if path == "/city/vehicles":
+                reply["stoppedVehicles"] = 10_000
+                vehicles.append(reply["stoppedVehicles"])
+            return reply
+
+        with patch.object(self.city, "get", many_stopped):
+            done = self.run_order()
+        self.assertTrue(vehicles)
+        self.assertEqual((done["code"], self.zones()), ("PHASE_DONE", 2), done)
+
     def test_gate_is_for_sending_only_and_the_reason_survives_a_recompile(self):
         self.ready()
         self.city.game_time = "2027-01-04 21:00"
@@ -3591,20 +3608,57 @@ class BriefTests(ExecutorCase):
         blocked = self.brief()
         self.assertEqual((blocked["code"], blocked["simulation"]["released"]), ("AUDIT_BLOCKED", True), blocked)
 
-    def test_red_light_work_is_not_stopped_by_what_it_is_there_to_fix(self):
+    def test_red_light_work_can_address_bottlenecks_but_cannot_start_a_paused_game(self):
         red = {"build_allowed": False, "traffic_fix_allowed": True, "traffic_fix": [{"key": "K"}]}
         self.audit(**red)
         self.start()
         allow = {"save_id": "sample-plan-save", "revision": self.revision, "approved_by": "市长", "evidence": "聊天记录",
                  "codes": ["K"], "steps": ["L1", "L2"]}
-        self.city.deadlocks = 1
+        self.city.bottlenecks = 8
         half = self.brief(gap_fill_approval=allow, max_ops=1)
         self.assertEqual((half["code"], half["sent"]), ("LIMIT_REACHED", 1), half)
         self.held(half, "还没做完")
         self.held(self.brief(speed=None, gap_fill_approval=allow, max_seconds=0), "还没做完")  # 这次什么都没发，单子仍是半截
         done = self.brief(speed=None, gap_fill_approval=allow)
         self.assertEqual(done["code"], "PHASE_DONE", done)
+        self.assertEqual((done["sent"], done["simulation"]["released"], self.city.speed), (1, False, 0), done)
+
+    def test_running_red_light_work_hands_back_a_bounded_run(self):
+        self.audit(build_allowed=False, traffic_fix_allowed=True, traffic_fix=[{"key": "K"}])
+        self.start()
+        allow = {"save_id": "sample-plan-save", "revision": self.revision, "approved_by": "市长", "evidence": "聊天记录",
+                 "codes": ["K"], "steps": ["L1", "L2"]}
+        self.city.bottlenecks = 8
+        done = self.brief(gap_fill_approval=allow)
+        self.assertEqual((done["code"], done["sent"]), ("PHASE_DONE", 2), done)
         self.assertEqual(done["simulation"]["auto_pause_frame"], self.city.frame + int(pe.RED_RUN_ON_H * pe.FRAMES_PER_HOUR))
+
+    def test_independent_approved_red_light_work_can_continue_with_a_citywide_fault(self):
+        for kind in ("deadlocks", "no_water", "no_power", "sewage_backup"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.audit(build_allowed=False, traffic_fix_allowed=True, traffic_fix=[{"key": "K"}])
+                self.start()
+                allow = {"save_id": "sample-plan-save", "revision": self.revision, "approved_by": "市长", "evidence": "聊天记录",
+                         "codes": ["K"], "steps": ["L1", "L2"]}
+                if kind == "deadlocks":
+                    self.city.deadlocks = 1
+                else:
+                    self.city.icons = [{"type": pe.OUTAGE_ICONS[kind], "target": {"index": 1, "version": 1}}]
+                done = self.brief(speed=None, gap_fill_approval=allow)
+                self.assertEqual((done["code"], done["sent"], done["simulation"]["released"], self.city.speed),
+                                 ("PHASE_DONE", 2, False, 0), done)
+
+    def test_independent_red_light_work_respects_its_own_preview_block(self):
+        self.audit(build_allowed=False, traffic_fix_allowed=True, traffic_fix=[{"key": "K"}])
+        self.start()
+        allow = {"save_id": "sample-plan-save", "revision": self.revision, "approved_by": "市长", "evidence": "聊天记录",
+                 "codes": ["K"], "steps": ["L1", "L2"]}
+        self.city.icons = [{"type": pe.OUTAGE_ICONS["no_water"], "target": {"index": 1, "version": 1}}]
+        self.city.preview = {"verdict": "blocked"}
+        stopped = self.brief(speed=None, gap_fill_approval=allow)
+        self.assertEqual((stopped["code"], stopped["sent"], stopped["simulation"]["released"], self.city.speed),
+                         ("PREVIEW_BLOCKED", 0, False, 0), stopped)
 
     def test_refused_start_on_a_stopped_game_says_why(self):
         self.start()

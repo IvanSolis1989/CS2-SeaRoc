@@ -117,6 +117,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bridge_guard  # noqa: E402
 import city_capacity  # noqa: E402
 import city_facts  # noqa: E402
+import local_traffic_observe  # noqa: E402
 import city_plan  # noqa: E402
 import plan_buildings  # noqa: E402
 import popups  # noqa: E402
@@ -2260,7 +2261,8 @@ def _breaches(reading: dict[str, Any], base: dict[str, Any], lines: dict[str, An
     if cap is not None and type(base.get("population")) is not int:
         unread.append("开始时的 population")
     if unread:
-        return [f"读不到 {'、'.join(unread)}，按未核实处理"]
+        faults = _hard_stop_breaches(reading, lines) if stop_on_faults else []
+        return [*faults, f"读不到 {'、'.join(unread)}，按未核实处理"]
     found = []
     if jam := lines.get(jam_tolerance.FIELD):  # 体检容许到几处，停手线就从超过几处起算；人工收紧过的不放宽
         limit = jam_tolerance.cap(jam, reading.get("population_with_move_in"))
@@ -2271,11 +2273,16 @@ def _breaches(reading: dict[str, Any], base: dict[str, Any], lines: dict[str, An
     if _stuck(streak, reading["frame"], reading["bottlenecks"], lines):
         found.append(f"瓶颈 {reading['bottlenecks']} 处，已连续 {lines['bottlenecks_hours']} 游戏小时不少于 "
                      f"{lines['bottlenecks_min']} 处且没有减少")
-    if not stop_on_faults:
-        return found
+    if stop_on_faults:
+        found.extend(_hard_stop_breaches(reading, lines))
+    return found
+
+
+def _hard_stop_breaches(reading: dict[str, Any], lines: dict[str, Any]) -> list[str]:
+    found = []
     for key, what in (("deadlocks", deadlock_recheck.LINE), ("no_water", "缺水建筑"), ("sewage_backup", "污水倒灌建筑"), ("no_power", "缺电建筑")):
         limit = lines[f"{key}_max"]
-        if reading[key] > limit:
+        if type(reading.get(key)) is int and reading[key] > limit:
             found.append(f"{what} {reading[key]}，停手线 {limit}" + (_deadlock_text(reading) if key == "deadlocks" else ""))
     return found
 
@@ -3715,7 +3722,8 @@ class _Run:
         这次停下还没发出过请求时不换气，剩下的额度不够放开一次时也不换，免得额度花在换气上。
         """
         now = time.monotonic()
-        if self.red or self.sent == self.held_sent or now - self.hold.since < HOLD_S or now + BREATH_S >= self.deadline:
+        if (not self.hold.was_running or self.red or self.sent == self.held_sent
+                or now - self.hold.since < HOLD_S or now + BREATH_S >= self.deadline):
             return
         self.check_clock()  # 放开前先确认这次停下期间没有别人推进过
         if _why_hold(self.bridge, self.order, self.plan, self.skip) is not None:
@@ -5334,7 +5342,7 @@ def _forced_note(sim: dict[str, Any]) -> dict[str, Any]:
 
 
 def _hand_back(hold: sim_hold.Hold, code: str, blocked: Callable[[], str | None] | None, stopped: bool,
-               hours: Callable[[], float] = lambda: sim_hold.RUN_ON_H, *, keep_original_pause: bool = False,
+               hours: Callable[[], float] = lambda: sim_hold.RUN_ON_H, *, restore_original: bool = False, keep_original_pause: bool = False,
                release_deadline: float | None = None) -> dict[str, Any]:
     """短暂停的收尾，返回回执里的 simulation。blocked 为 None 表示这个停工代码须保持暂停。
 
@@ -5353,15 +5361,21 @@ def _hand_back(hold: sim_hold.Hold, code: str, blocked: Callable[[], str | None]
                         return {"released": False, "why": "游戏暂停状态已变化，交由现场确认", **_forced_note(sim)}
                     if not hold.was_running:
                         return {"released": False, "why": "开始前游戏已暂停", **hold.restore()}
+                if restore_original or not hold.was_running:
+                    result = hold.restore()
+                    return {"released": hold.was_running and result["paused"] is False, **result}
                 duration = hours()
                 if release_deadline is not None and time.monotonic() >= release_deadline:
                     return {"released": False, "why": "已到本次观察时间上限"}
                 return {"released": True, **hold.release(duration)}
+        if restore_original:
+            return {"released": False, "why": why}
         # 别人取消了暂停、或推进中途读写失败时游戏可能还在跑。SIM_HELD 不动：本段的停止帧要等解除后走完。
         keep = code in ("SIM_HELD", "POPUP_NEEDS_MAYOR")  # 再发暂停会清掉本段停止帧
         return {"released": False, "why": why, **({} if keep else _forced_note(hold.pause()))}
     except (sim_hold.HoldError, Halt, bridge_guard.BridgeGuardError) as exc:
-        return {"released": False, "why": "放开条件没读成，或放开、暂停的指令没有确认", "error": str(exc)}
+        stop = {"stop_line": exc.reason} if isinstance(exc, Halt) and exc.code == "STOP_LINE" else {}
+        return {"released": False, "why": "放开条件未通过，或控速指令没有确认", "error": str(exc), **stop}
 
 
 def _half_grown(job: _Run) -> dict[str, Any] | None:
@@ -5375,8 +5389,89 @@ def _segment_left(clock: dict[str, Any], bridge: _Bridge, order: dict[str, Any])
     return round(max(0.1, min(left / FRAMES_PER_HOUR, GROWTH_SEGMENT_H)), 3)
 
 
+def _loaded_identity(state: dict[str, Any] | None) -> tuple[Any, ...] | None:
+    state = state or {}
+    session = state.get("session")
+    if not isinstance(session, dict):
+        return None
+    city, guid, generation = state.get("cityName"), session.get("sessionGuid"), session.get("loadGeneration")
+    if (state.get("cityLoaded") is True and state.get("isLoading") is False and isinstance(city, str) and city
+            and isinstance(guid, str) and guid.strip("0- \t\n\r") and type(generation) is int and generation >= 0):
+        return city, guid, generation
+    return None
+
+
+def _paused_scene(state: dict[str, Any] | None, *, settled_speed: bool = True) -> tuple[Any, ...] | None:
+    identity = _loaded_identity(state)
+    if identity is None:
+        return None
+    sim, session = state.get("simulation"), state["session"]
+    if not isinstance(sim, dict):
+        return None
+    frame, edits = sim.get("frameIndex"), session.get("editsSinceCheckpoint")
+    speeds = (sim.get("selectedSpeed"), sim.get("effectiveSpeed")) if settled_speed else (sim.get("selectedSpeed"),)
+    if (sim.get("paused") is True and sim.get("forcedPause") is None and type(frame) is int and frame >= 0
+            and type(edits) is int and edits >= 0 and all(type(speed) in (int, float) and speed == 0 for speed in speeds)):
+        return *identity, frame, edits
+    return None
+
+
+def _require_safe_pause_handoff(bridge: _Bridge, order: dict[str, Any], hold: sim_hold.Hold, frame: int) -> None:
+    """锁内核对同帧、清场和四线；恢复原速度沿用现有计时器。"""
+    running = hold.running_state or {}
+    before = local_traffic_observe._dict(running.get("simulation"))
+    before_edits = local_traffic_observe._dict(running.get("session")).get("editsSinceCheckpoint")
+    selected, effective = before.get("selectedSpeed"), before.get("effectiveSpeed")
+    scene = _paused_scene(hold.paused_state, settled_speed=False)
+    if (scene is None or scene[:3] != _loaded_identity(hold.first_state) or scene[-2] != frame
+            or _paused_scene(_game_state(bridge, order)) != scene):
+        raise Halt("PAUSE_SCENE_CHANGED", "暂停期间场景或载入已变化，或暂停速度未稳定")
+    if not sim_hold.tools_clear(bridge.read("/build/tools/status")):
+        raise Halt("TOOLS_BUSY", "尚未确认所有施工工具空闲且无残留")
+    stops = {"stop_lines": dict.fromkeys(local_traffic_observe.STOP_FIELDS), "issues": []}
+
+    def read_stop(path: str, **params: Any) -> dict[str, Any]:
+        raw = bridge.read(path, **params)
+        if path == "/city/vehicles":
+            deadlocks = raw.get("deadlocks")
+            count = deadlocks.get("count") if isinstance(deadlocks, dict) else None
+            if type(count) is int and count > 0:
+                raise Halt("STOP_LINE", {"deadlocks": count, "sample": deadlocks.get("items")})
+            if (type(count) is not int or count != 0 or deadlocks.get("items") != [] or "area" not in raw or raw["area"] is not None
+                    or "frameIndex" in raw and (type(raw["frameIndex"]) is not int or raw["frameIndex"] != scene[-2])):
+                raise Halt("STOP_LINES_UNVERIFIED", "缺少完整的同帧全城死锁读数")
+        return raw
+
+    if not local_traffic_observe._read_stop_lines(read_stop, {"city_name": scene[0], "frame": scene[-2]}, stops):
+        positive = any(type(value) is int and value > 0 for value in stops["stop_lines"].values())
+        raise Halt("STOP_LINE" if positive else "STOP_LINES_UNVERIFIED", stops)
+    if _paused_scene(_game_state(bridge, order)) != scene:
+        raise Halt("PAUSE_SCENE_CHANGED", "安全检查期间场景或载入已变化")
+    # 定时器在处理 /state 请求前检查是否到期；同帧交接不会跨过未来的停止帧。
+    if (scene[:3] != _loaded_identity(running) or before.get("frameIndex") != frame
+            or type(before_edits) is not int or before_edits != scene[-1]
+            or type(selected) not in (int, float) or not 0 < selected <= 8 or selected != hold.speed
+            or type(effective) not in (int, float) or not effective > 0
+            or before.get("paused") is not False or before.get("forcedPause") is not None):
+        raise Halt("PAUSE_OWNERSHIP_UNVERIFIED", "没有同一载入、同一原生帧的运行到暂停证据，无法排除定时器先到点")
+
+
+def _partial_pause_problem(hold: sim_hold.Hold, job: _Run) -> str | None:
+    """部分结束只在本轮没发送、原场景未变且完成原生安全核对时恢复原速度。"""
+    if hold.origin != "running" or not hold.was_running:
+        return "接单前已暂停，保留原暂停状态"
+    if job.red or job.sent:
+        return "本轮有正式操作或属红灯专项，保持暂停"
+    if why := _why_hold(job.bridge, job.order, job.plan, job.skip):
+        return why
+    _require_safe_pause_handoff(job.bridge, job.order, hold, job.clock)
+    return None
+
+
 def _close_run(hold: sim_hold.Hold, job: _Run | None, code: str) -> dict[str, Any]:
     if job:
+        if code == "PHASE_PARTIAL":
+            return _hand_back(hold, code, lambda: _partial_pause_problem(hold, job), hold.since is not None, restore_original=True)
         growing = _half_grown(job) if code == "LIMIT_REACHED" else None
 
         def blocked() -> str | None:
@@ -5510,24 +5605,29 @@ def _check_order(order: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]
     return plan, held
 
 
-def _settle_initial_popup(bridge: _Bridge, order: dict[str, Any], hold: sim_hold.Hold | None) -> dict[str, Any]:
+def _settle_initial_popup(bridge: _Bridge, order: dict[str, Any], hold: sim_hold.Hold | None, *,
+                          allow_popup_dismiss: bool = True) -> dict[str, Any]:
     """核对当前城市，按原授权处理能识别的弹窗，然后读回模拟状态。"""
     state = _game_state(bridge, order)
     sim = state["simulation"]
     if popups.held(sim):
+        if hold and not allow_popup_dismiss:
+            hold.origin, hold.forced_by, hold.first_state = "interface_paused", sim.get("forcedPause"), state
+            raise Halt("POPUP_NEEDS_MAYOR", "接单前界面已按住模拟，未关闭界面或改变倍速")
         popups.clear_then_pause(bridge, hold)
     elif hold:
-        hold.pause(sim)
+        hold.pause(sim, state=state)
     else:
         return state
     return _game_state(bridge, order)
 
 
 def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str, skip: set[str] = frozenset(),
-               hold: sim_hold.Hold | None = None) -> _Ready:
+               hold: sim_hold.Hold | None = None, skip_reason: str | None = None) -> _Ready:
     """开工前逐项核对，缺一即停。先查离线项，都通过才访问游戏；给了 hold（短暂停）就在这时自己停下。"""
     _require_local_traffic_settled(order)
     plan, held = _check_order(order)
+    _check_skip(order, plan, skip, skip_reason)
     lock = _check_lock(order, bridge)
     summary = _audit_summary(order)
     if not BASELINE_SLOT.fullmatch(baseline):
@@ -5536,7 +5636,7 @@ def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str, skip: set[
         raise Halt("WORK_ORDER_STALE", "工单没有记快照帧号（旧版工单，或快照里没有 state.simulation），"
                                        "短暂停须重新采集、体检并 compile")
 
-    state = _settle_initial_popup(bridge, order, hold)
+    state = _settle_initial_popup(bridge, order, hold, allow_popup_dismiss=False)
     sim = state["simulation"]
     growing = next((s for s in order["steps"] if s["state"] != "ok" and s["op_id"] not in skip), {}).get("route") == "/sim/run"
     if sim["paused"] is not True and not growing:
@@ -5571,9 +5671,8 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
             raise Halt("SYNTHETIC_WORK_ORDER", "演练工单不能对着真实游戏施工")
         skip = set(skip)
         earlier = _earlier_orders(path.parent, order["proposal_id"], order["phase"])  # 读不出就在停下游戏之前报错
-        ready = _preflight(order, bridge, baseline, skip, hold)
+        ready = _preflight(order, bridge, baseline, skip, hold, skip_reason)
         _inherit(order, earlier, city_plan.demolished_lines(ready.plan, order["phase"]))  # 一次编几期时，前面的期后来才建
-        _check_skip(order, ready.plan, skip, skip_reason)
         job = _Run(path, order, bridge, ready, max_ops=max_ops, max_seconds=max_seconds,
                    without_preview=without_preview if _text(without_preview) else None, receipt=tia_receipt,
                    gap_approval=plan_rework.approved_steps(ready.plan, gap_fill_approval), no_batch=no_batch, skip=skip, skip_reason=skip_reason, hold=hold,
@@ -5611,7 +5710,10 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
             waiting[step["result"]["blocked"]["reason"]].append(step["op_id"])
     if blocked and stop["code"] == "PHASE_DONE":
         stop["reason"] = "除列出步骤外，本期步骤全部完成" + ("；有步骤扣着等市长，见 mayor_hold" if waiting else "")
-    held = {"simulation": {**_close_run(hold, job, stop["code"]), "paused_seconds": hold.seconds()}} if hold else {}
+    held = {"simulation": {**_close_run(hold, job, stop["code"]), "paused_seconds": hold.seconds()},
+            "simulation_pause_origin": hold.origin} if hold else {}
+    if hold and "stop_line" in held["simulation"]:
+        stop = {"code": "STOP_LINE", "reason": held["simulation"]["stop_line"]}
     if job:
         order["last_stop"] = {**stop, **held, **popups.receipt(bridge), **rework_run.open_note(order), "op_id": job.at, "at": now_iso()}
         job.save()
@@ -5764,6 +5866,7 @@ def observe(wo_path: str | Path, lock_token: str, out_path: str | Path, *, hours
         held["simulation"] = _hand_back(hold, stop["code"], free, hold.since is not None, lambda: release_hours,
                                         keep_original_pause=preserve_pause,
                                         release_deadline=deadline if preserve_pause else None)
+        held["simulation_pause_origin"] = hold.origin
     if bridge.popups:
         log["popups"] = [*log.get("popups", []), *bridge.popups]
     finished = stop["code"] in ("OBSERVE_DONE", "STOP_LINE") or (

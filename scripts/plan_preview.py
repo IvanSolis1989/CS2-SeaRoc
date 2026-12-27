@@ -72,6 +72,10 @@ PREVIEWS = {
 }
 PREVIEW_POSTS = frozenset({*PREVIEWS.values(), NETWORK})
 SIM_POSTS = frozenset({"/sim/control"})  # 停下和恢复，只给短暂停用
+KEEP_PAUSED = frozenset({"PREVIEW_LEFT_TRACE", "PREVIEW_CLEANUP_UNKNOWN", "TOOLS_BUSY", "GAME_RESUMED", "CITY_MISMATCH",
+                        "CITY_NOT_READY", "SAVE_ROLLED_BACK", "PAUSE_SCENE_CHANGED", "STOP_LINE", "STOP_LINES_UNVERIFIED",
+                        "PAUSE_OWNERSHIP_UNVERIFIED", "PREVIEW_BRIDGE_UNVERIFIED"})
+LEGACY_BRIDGES = frozenset({"0.9.0", *(f"0.9.0-searoc.{number}" for number in range(2, 11))})
 ACCESS_FACILITIES = frozenset({"airport", "harbor", "cargo_harbor", "cargo_port", "port"})
 ACCESS_PLACE = frozenset({PREVIEWS["/build/place"], PREVIEWS["/build/place/shoreline"]})
 ACCESS_MAX_CALLS, ACCESS_MAX_ITEMS, ACCESS_MAX_STRING, ACCESS_MAX_BYTES = 128, 120, 640, 128 * 1024
@@ -389,7 +393,7 @@ class _Gate(pe._Bridge):
         self.from_cache = False
         if method != "GET" and path not in self.posts:
             raise pe.Halt("NOT_A_PREVIEW", f"{path} 不是预演路由，没有发送")
-        if path in ("/state", "/build/tools/status", *SIM_POSTS):
+        if path in ("/state", "/build/tools/status", "/city/vehicles", "/city/facts", "/ping", *SIM_POSTS):
             return super().call(method, path, params, body=body, timeout=timeout)
         key = json.dumps([method, path, params, body], sort_keys=True, default=str)
         if key not in self.seen:
@@ -446,12 +450,16 @@ class _Look:
 
     summary = {"build_allowed": True}  # 红灯只管施工；预演照实判断，能不能开工由执行器管
 
-    def __init__(self, bridge: _Gate, hold: sim_hold.Hold, deadline: float, *, access_calls: int = 0) -> None:
+    def __init__(self, bridge: _Gate, hold: sim_hold.Hold, deadline: float, *, access_calls: int = 0,
+                 rehearsal: bool = False) -> None:
         self.bridge, self.hold, self.deadline, self.no_batch = bridge, hold, deadline, False
         self.frame = 0
         self.access_entry: dict[str, Any] | None = None
         self.access_calls = access_calls
         self.observed_pause: dict[str, Any] | None = None
+        self.did_preview = False
+        self.cleanup_pending = False
+        self.rehearsal = rehearsal
 
     def use(self, plan: dict[str, Any], full_plan: dict[str, Any], order: dict[str, Any], rows: dict[str, Row],
             access_entry: dict[str, Any] | None = None) -> None:
@@ -516,6 +524,12 @@ class _Look:
         now, hold = time.monotonic(), self.hold
         if (not hold.was_running or hold.since is None or now - hold.since < pe.HOLD_S or now + pe.BREATH_S >= self.deadline):
             return
+        try:
+            self.check_handoff()
+        except pe.Halt as halt:
+            if halt.code == "PAUSE_OWNERSHIP_UNVERIFIED":
+                return
+            raise
         hold.restore()
         time.sleep(pe.BREATH_S)
         simulation = hold.pause()
@@ -525,6 +539,25 @@ class _Look:
         if frame < self.frame:
             raise pe.Halt("SAVE_ROLLED_BACK", "游戏帧号变小了，说明中途读回了旧档")
         self.frame = frame
+
+    def check_handoff(self) -> None:
+        """新桥核对原生暂停现场；老桥仅沿用原已识别的协议。"""
+        ping = self.bridge.read("/ping")
+        version, caps = ping.get("version"), ping.get("capabilities")
+        if isinstance(caps, list) and "hubJointPreview" in caps:
+            pe._require_safe_pause_handoff(self.bridge, self.order, self.hold, self.frame)
+            return
+        if (not isinstance(version, str) or version not in LEGACY_BRIDGES) and not (self.rehearsal and version is None):
+            raise pe.Halt("PREVIEW_BRIDGE_UNVERIFIED", "没有已识别的桥接版本或原生清场能力，保持暂停")
+        if self.did_preview and not sim_hold.tools_clear(self.bridge.read("/build/tools/status"), require_hub_fields=False):
+            raise pe.Halt("TOOLS_BUSY", "预演工具未确认清场，保持暂停")
+        if self.hold.since is not None:
+            current = pe._game_state(self.bridge, self.order)
+            original = pe._loaded_identity(self.hold.first_state)
+            sim = current["simulation"]
+            if (sim.get("paused") is not True or sim.get("frameIndex") != self.frame or sim.get("forcedPause")
+                    or original is not None and pe._loaded_identity(current) != original):
+                raise pe.Halt("PAUSE_SCENE_CHANGED", "预演期间暂停、帧或载入已变化，保持原状")
 
     def keep_access(self, path: str, params: dict[str, Any], body: Any, batch: list[dict[str, Any]],
                     status: int, reply: Any, attempt: int) -> None:
@@ -558,8 +591,9 @@ class _Look:
         self.access_calls += 1
 
     def dry_call(self, path: str, params: dict[str, Any], body: Any = None, *, batch: list[dict[str, Any]] | None = None) -> tuple[int, Any]:
-        """超时记成说不清；桥忙就等它空下来再试一次，还忙就停下，不算这一步不过。"""
+        """完成后才允许放开游戏；请求超时或桥未确认清场时，保留暂停和已知结果。"""
         for attempt in (1, 2):
+            self.did_preview = self.cleanup_pending = True
             try:
                 status, reply = self.bridge.call("POST", path, params, body=body, timeout=pe.BATCH_TIMEOUT_S if body else pe.TIMEOUT_S)
             except bridge_guard.BridgeTransportError as exc:
@@ -574,13 +608,21 @@ class _Look:
             if not self.tools_idle():
                 raise pe.Halt("TOOLS_BUSY", f"桥的工具一直没有空闲：{reply}")
             if status == 0:
-                break
+                raise pe.Halt("PREVIEW_CLEANUP_UNKNOWN", {"path": path, "reply": reply})
+            self.cleanup_pending = False  # 忙拒绝且工具空闲，本次没有待清理的请求
             if attempt == 2:
                 raise pe.Halt("BRIDGE_BUSY", f"桥一直在忙别的：{reply.get('error') if isinstance(reply, dict) else reply}")
             time.sleep(pe.TOOL_WAIT_S)
         info = reply if isinstance(reply, dict) else {}
-        if (info.get("unchanged") or {}).get("status") in ("CHANGED", "RESIDUE"):
+        unchanged = info.get("unchanged")
+        result = unchanged.get("status") if isinstance(unchanged, dict) else None
+        if result in ("CHANGED", "RESIDUE"):
             raise pe.Halt("PREVIEW_LEFT_TRACE", {"path": path, "unchanged": info["unchanged"]})
+        if (unchanged is not None and result != "PASS" or info.get("cleanupVerified") is False
+                or status == 200 and info.get("verdict") not in ("pass", "blocked", "needs_approval", "failed") and result != "PASS"
+                or (status >= 500 or not isinstance(reply, dict)) and result != "PASS"):
+            raise pe.Halt("PREVIEW_CLEANUP_UNKNOWN", {"path": path, "status": status, "reply": reply})
+        self.cleanup_pending = False
         return status, reply
 
     # ---- 发
@@ -1232,7 +1274,9 @@ def preview(plan_path: str | Path, out_path: str | Path, *, phase: int | None = 
         bridge = _Gate(lock.token, transport, PREVIEW_POSTS)
         # 变体多时离线展开要半分钟，也算在额度里；但至少留出一段真去预演，否则永远跑不到。
         kept = sum(len(entry.get("access_evidence", [])) for entry in record["variants"]) if retain_access_evidence else 0
-        look = _Look(bridge, hold, max(started + max_seconds, time.monotonic() + min(max_seconds, 30.0)), access_calls=kept)
+        look = _Look(bridge, hold, max(started + max_seconds, time.monotonic() + min(max_seconds, 30.0)), access_calls=kept,
+                     rehearsal=who["synthetic"] and transport is not None)
+        look.order = with_lock
         try:
             pe._game_state(bridge, with_lock)
             hold.pause()
@@ -1261,8 +1305,21 @@ def preview(plan_path: str | Path, out_path: str | Path, *, phase: int | None = 
         except bridge_guard.BridgeGuardError as exc:
             stop = {"code": exc.code, "why": str(exc), "then": "按提示处理后用同一条命令再跑"}
         finally:
-            held = _give_back(hold, stop)
-            record.update(updated_at=now_iso(), stop=stop, simulation=held)
+            handoff_verified, handoff = False, None
+            if hold.was_running and not look.cleanup_pending and (stop is None or stop["code"] not in KEEP_PAUSED):
+                try:
+                    look.check_handoff()
+                    handoff_verified = True
+                except (pe.Halt, bridge_guard.BridgeGuardError) as exc:
+                    guard_code = exc.code if isinstance(exc, pe.Halt) else "PREVIEW_BRIDGE_UNVERIFIED"
+                    handoff = {"code": guard_code, "why": _say(exc) if isinstance(exc, pe.Halt) else str(exc),
+                               "then": THEN.get(guard_code, "确认现场和停手线后再办")}
+                    if stop is None and guard_code in ("STOP_LINE", "TOOLS_BUSY"):
+                        stop = handoff
+            held = _give_back(hold, handoff or stop, cleanup_pending=look.cleanup_pending, verified=handoff_verified)
+            if handoff and handoff is not stop:
+                held += f"；{handoff['why']}"
+            record.update(updated_at=now_iso(), stop=stop, simulation=held, simulation_pause_origin=hold.origin, simulation_handoff=handoff)
             pe._save(out, record)
     finally:
         lock.release()
@@ -1270,6 +1327,8 @@ def preview(plan_path: str | Path, out_path: str | Path, *, phase: int | None = 
 
 
 THEN = {"PREVIEW_LEFT_TRACE": "游戏保持暂停：不要存档，请市长看一眼现场，再用 rollback_slots.py 读回基准档，并把明细报给开发会话",
+        "TOOLS_BUSY": "保留暂停，核对工具是否空闲、有无临时对象；清场后再办",
+        "PREVIEW_CLEANUP_UNKNOWN": "保留暂停，核对有无临时对象；只有确认清场后才可恢复",
         "CITY_NOT_READY": "请市长打开这个存档", "CITY_MISMATCH": "请市长打开这个存档，或重新采集",
         "BRIDGE_BUSY": "等一会儿用同一条命令接着跑；方案不用改",
         "GAME_RESUMED": "请市长预演期间不要手动放开，再用同一条命令接着跑",
@@ -1283,16 +1342,22 @@ def _game_time(bridge: _Gate) -> str | None:
         return None
 
 
-def _give_back(hold: sim_hold.Hold, stop: dict[str, str] | None) -> str:
-    """放开游戏。预演没有落地任何东西，除了留下痕迹的那种，停没停稳都要试着恢复原速度。"""
+def _give_back(hold: sim_hold.Hold, stop: dict[str, str] | None, *, cleanup_pending: bool = False, verified: bool = False) -> str:
+    """只有预演已清场才交还运行态，接单前已暂停的保持原样。"""
     if stop and stop["code"] == "PREVIEW_LEFT_TRACE":
         return "游戏保持暂停"
+    if cleanup_pending or stop and stop["code"] in ("TOOLS_BUSY", "PREVIEW_CLEANUP_UNKNOWN"):
+        return "预演工具未确认清场，游戏保持暂停"
+    if stop and stop["code"] in KEEP_PAUSED:
+        return "保留现场模拟状态，未发恢复指令"
+    if hold.was_running and not verified:
+        return "恢复条件未确认，未发恢复指令"
     if hold.since is None and not hold.was_running:
         return "没有停过游戏"
     look = f"原来是 {hold.speed:g} 倍速，请到游戏里看一眼"
     try:
         back = hold.restore()
-    except (sim_hold.HoldError, bridge_guard.BridgeGuardError) as exc:
+    except (pe.Halt, sim_hold.HoldError, bridge_guard.BridgeGuardError) as exc:
         return f"停了 {hold.seconds()} 秒，恢复没有确认（{exc}），{look}"
     return f"停了 {hold.seconds()} 秒，" + (back.get("note") or (f"发了恢复，游戏仍停着，{look}" if back["paused"] else "已恢复原速度"))
 

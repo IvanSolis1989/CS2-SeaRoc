@@ -14,6 +14,21 @@ RUN_ON_H = 6.0  # 放开后最多自己走几个游戏小时，项目初值；1 
 SETTLE_TRIES, SETTLE_S = 20, 0.25  # 发出暂停后，当前这一帧还会走完
 
 
+def tools_clear(status: dict[str, Any], *, require_hub_fields: bool = True) -> bool:
+    tools, residue = status.get("tools"), status.get("residue")
+    if not isinstance(tools, list) or not tools or any(not isinstance(tool, dict) or tool.get("stage") != "Idle" for tool in tools):
+        return False
+    flags = ("hubPreviewCleanupPending", "hubPreviewCleanupNeedsReload")
+    if require_hub_fields or any(field in status for field in flags):
+        if any(status.get(field) is not False for field in flags):
+            return False
+        require_hub_fields = True
+    if require_hub_fields or "residue" in status:
+        return isinstance(residue, dict) and all(type(residue.get(key)) is int and residue[key] == 0
+                                                 for key in ("temp", "errorMarkers", "definitions"))
+    return True
+
+
 class HoldError(Exception):
     def __init__(self, code: str, reason: Any) -> None:
         super().__init__(f"{code}: {reason}")
@@ -28,6 +43,10 @@ class Hold:
         self.was_running = False  # 第一次停下之前，游戏是不是在跑
         self.speed = 1.0          # 当时的倍速
         self.forced_by: str | None = None  # 开始时被弹窗或失焦按住；解除后界面会自己恢复原速度，/sim/control 拦不住
+        self.origin: str | None = None  # running / already_paused / interface_paused
+        self.first_state: dict[str, Any] | None = None
+        self.running_state: dict[str, Any] | None = None
+        self.paused_state: dict[str, Any] | None = None
         self.since: float | None = None  # 这次从什么时候开始停着（time.monotonic）
         self.held = 0.0  # 之前几次一共停了几秒
 
@@ -38,7 +57,11 @@ class Hold:
         return body
 
     def simulation(self) -> dict[str, Any]:
-        sim = self._request("GET", "/state", {}).get("simulation")
+        return self._simulation(self._request("GET", "/state", {}))
+
+    @staticmethod
+    def _simulation(state: dict[str, Any]) -> dict[str, Any]:
+        sim = state.get("simulation")
         if not isinstance(sim, dict):
             raise HoldError("CITY_NOT_READY", "游戏里没有打开城市")
         return sim
@@ -52,12 +75,20 @@ class Hold:
         """到现在一共停了几秒，不含中途放开的时间。"""
         return round(self.held + (time.monotonic() - self.since if self.since is not None else 0.0), 1)
 
-    def pause(self, sim: dict[str, Any] | None = None) -> dict[str, Any]:
-        """停下并确认帧号不再变，返回停下后的 simulation。sim 是调用方刚读到的，给了就不重读。"""
-        sim = sim or self.simulation()
-        if sim.get("paused") is True and self.since is None:
-            self.forced_by = sim.get("forcedPause")
+    def pause(self, sim: dict[str, Any] | None = None, *, state: dict[str, Any] | None = None) -> dict[str, Any]:
+        """停下并确认帧号不再变。调用方可以传入刚读到的完整状态。"""
+        if sim is None:
+            state = state if state is not None else self._request("GET", "/state", {})
+            sim = self._simulation(state)
+        if self.origin is None:
+            self.first_state = state
+            if sim.get("paused") is True:
+                self.forced_by = sim.get("forcedPause")
+                self.origin = "interface_paused" if self.forced_by else "already_paused"
+            else:
+                self.origin = "running"
         if sim.get("paused") is not True:
+            self.running_state = state
             if self.since is None and not self.was_running:
                 self.was_running, self.speed = True, float(sim.get("selectedSpeed") or 1.0)
             self._request("POST", "/sim/control", {"paused": True})
@@ -65,12 +96,15 @@ class Hold:
         for attempt in range(SETTLE_TRIES):
             if attempt:
                 time.sleep(SETTLE_S)
-            sim = self.simulation()
-            if sim.get("paused") is True and sim.get("frameIndex") == last:
+            state = self._request("GET", "/state", {})
+            sim = self._simulation(state)
+            frame = sim.get("frameIndex")
+            if sim.get("paused") is True and type(frame) is int and frame == last:
                 self.lap()
                 self.since = time.monotonic()
+                self.paused_state = state
                 return sim
-            last = sim.get("frameIndex") if sim.get("paused") is True else None
+            last = frame if sim.get("paused") is True else None
         raise HoldError("GAME_NOT_PAUSED", "发了暂停，游戏却没有停稳；请市长在游戏里暂停后再试")
 
     def restore(self) -> dict[str, Any]:
@@ -90,6 +124,8 @@ class Hold:
 
     def release(self, hours: float = RUN_ON_H) -> dict[str, Any]:
         """放开，走满 hours 游戏小时自动停。弹窗会按住游戏不走，照实写进回执。"""
+        if not self.was_running:
+            return self.restore()
         self.lap()
         self.since = None
         body = self._request("POST", "/sim/run", {"hours": hours, "speed": self.speed})
