@@ -4,7 +4,7 @@ import io
 import json
 from unittest.mock import patch
 
-from test_zone_release import FPH, ZoneCase, bc, pe, xz, zr
+from test_zone_release import FPH, ZoneCase, bc, xz, zr
 
 
 class ImmediateStopTests(ZoneCase):
@@ -121,14 +121,17 @@ class ImmediateStopTests(ZoneCase):
         self.assertIn("停手线", done["reason"]["source"])
 
     def test_early_water_outage_still_stops_without_advancing(self):
-        read = pe._outages
+        read = self.city.get
 
-        def outage(bridge):
-            if not self.first:
-                self.first.append((self.city.frame, len(self.city.posts)))
-            return {**read(bridge), "no_water": 1}
+        def outage(path, params):
+            reply = read(path, params)
+            if path == "/city/facts" and params.get("sections") == "water,electricity":
+                if not self.first:
+                    self.first.append((self.city.frame, len(self.city.posts)))
+                reply["sections"]["water"]["data"]["buildingsWithoutWater"] = 1
+            return reply
 
-        with patch.object(pe, "_outages", outage):
+        with patch.object(self.city, "get", outage):
             done = self.release(stop_on_deadlock=True)
         self.assert_stopped(done, 0, "缺水建筑 1")
 

@@ -215,7 +215,8 @@ class VerifyGridTests(unittest.TestCase):
         self.order["steps"][0]["attempts"] = 1
         school = {"entity": {"index": 3, "version": 1}, "prefab": "School", "position": {"x": 81, "z": 89}}
         self.bridge.extra = {"/city/buildings/near": {"buildings": [school]}, "/city/notifications": {"notifications": []},
-                             "/city/facts": {}}
+                             "/city/facts": {},
+                             "/entity/inspect": {**school, "flags": ["building"]}}
         wo_file = self.folder / f"{self.order['wo_id']}.json"
         wo_file.write_text(json.dumps(self.order, ensure_ascii=False), encoding="utf-8")
         initial = {"save_id": "verify-test", "synthetic": True, "revision": 110, "frame": 21730284,
@@ -230,6 +231,31 @@ class VerifyGridTests(unittest.TestCase):
         rollback_steps.apply_verification(report, actual)
         saved = report["work_orders"][0]["steps"]
         self.assertEqual([(item["op_id"], item["site_status"]) for item in saved], [("Z", "MISSING_ON_SITE"), ("school", "NOT_CHECKED")])
+
+    def test_mixed_work_order_keeps_school_unverifiable_when_inspect_identity_is_incomplete(self) -> None:
+        school_step = {"op_id": "school", "work": "education", "route": "/build/place", "state": "ok", "attempts": 1,
+                       "result": {"sent_frame": 21730284},
+                       "expect": {"kind": "building", "prefab": "School", "at": [80, 88]}}
+        school = {"entity": {"index": 3, "version": 1}, "prefab": "School", "position": {"x": 81, "z": 89}}
+        cases = (
+            ("different entity version", {**school, "entity": {"index": 3, "version": 2}, "flags": ["building"]}),
+            ("missing native flags", school),
+        )
+        for label, inspect in cases:
+            with self.subTest(label=label):
+                self.order["steps"].append(deepcopy(school_step))
+                self.bridge.extra = {"/city/buildings/near": {"buildings": [school]},
+                                     "/city/notifications": {"notifications": []},
+                                     "/entity/inspect": inspect}
+
+                actual = self.verify()
+
+                self.assertEqual(actual["built"], [])
+                self.assertEqual(actual["unverifiable"], ["school"])
+                self.assertNotIn("school", actual["deviated"])
+                self.assertEqual(actual["facility_states"]["school"]["state"], "unknown")
+                self.assertIn("/entity/inspect", self.bridge.routes)
+                self.order["steps"].pop()
 
     def test_cli_progress_is_stderr_and_result_stays_machine_readable(self) -> None:
         work_order = self.folder / "order.json"

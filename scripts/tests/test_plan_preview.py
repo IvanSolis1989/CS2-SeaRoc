@@ -72,6 +72,22 @@ class SafetyTests(PreviewCase):
         self.assertTrue(self.finished)
         self.assertIn("revision 1｜游戏时刻 2027-01-03 12:00", text.splitlines()[0])
 
+    def test_12_without_native_capability_cannot_use_legacy_resume(self):
+        get = self.city.get
+
+        def missing_capability(path, query):
+            if path == "/ping":
+                return {"ok": True, "version": "0.9.0-searoc.12", "capabilities": []}
+            return get(path, query)
+
+        with patch.object(self.city, "get", side_effect=missing_capability):
+            self.look(phase=1)
+        self.assertTrue(self.finished)
+        self.assertIsNone(self.record()["stop"])
+        self.assertEqual(self.record()["simulation_handoff"]["code"], "PREVIEW_BRIDGE_UNVERIFIED")
+        self.assertEqual(self.city.formal(), [("/sim/control", {"paused": "true"})])
+        self.assertEqual(self.city.speed, 0)
+
     def test_gate_refuses_every_route_that_is_not_a_listed_preview(self):
         self.assertLessEqual(pp.PREVIEW_POSTS, bridge_guard.PREVIEW_POST_PATHS)
         self.assertTrue(all(path.startswith("/build/preview/") for path in pp.PREVIEW_POSTS))

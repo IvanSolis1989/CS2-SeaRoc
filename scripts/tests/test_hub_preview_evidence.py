@@ -7,7 +7,9 @@ import json
 import unittest
 from unittest.mock import patch
 
+from test_definition_evidence import preserved, stable_handshake
 from test_plan_preview import PreviewCase, pe, pp
+import airport_access_preflight as airport
 
 
 PLACE = pp.PREVIEWS["/build/place"]
@@ -118,6 +120,41 @@ class AccessEvidenceTests(PreviewCase):
         self.assertEqual(port["reply"]["willDemolish"], {"items": [], "count": 3, "truncated": True})
         self.assertIn("NATIVE_FACILITY_WATER_SIDE_PORT", port["missing_evidence"])
         self.assertNotEqual(self.row("PORT")["state"], pp.OK)
+
+    def test_15_isolation_survives_the_opt_in_projection_without_granting_joint_evidence(self) -> None:
+        definitions = pp.definition_evidence
+        native_scene = {key: self.city.session[key] for key in definitions.CLOCK if key != "frameIndex"}
+        native_scene.update(frameIndex=self.city.frame, count=2088, sha256="a" * 64, definitionsSha256="b" * 64,
+                            isolation=definitions.STABLE_ISOLATION)
+        scope = preserved(native_scene)
+        scope["before"]["unlisted_token"] = "private-material"
+        scope["unlisted_token"] = "private-material"
+        get = self.city.get
+
+        def get_native(route, query):
+            if route == "/ping":
+                return {**stable_handshake(), "unlisted_token": "private-material",
+                        "capabilities": [*stable_handshake()["capabilities"], "private-material"]}
+            reply = get(route, query)
+            if route == "/state":
+                return {**reply, "simulation": {**reply["simulation"], "effectiveSpeed": 0}}
+            return reply
+        body = native("place_building")
+        body["unchanged"]["residue"]["definitions"] = 2088
+        self.rewrite(PLACE, lambda _, __: {**body, "definitionScope": scope})
+        with patch.object(self.city, "get", side_effect=get_native):
+            self.assertEqual(self.cli("AIR")[0], 0)
+        air, = self.evidence()
+        self.assertEqual(air["reply"]["definitionScope"], preserved(native_scene))
+        self.assertEqual(air["bridge_handshake"], stable_handshake())
+        self.assertFalse(air["projection_incomplete"])
+        self.assertNotIn("private-material", str(air))
+        report = airport.check([self.out], "AIR", 0, "L1#1", 0)
+        self.assertEqual(report["status"], "JOINT_NATIVE_EVIDENCE_MISSING")
+        self.assertFalse(report["admission_evidence"])
+        cleanup, = report["checks"]["protected_objects_and_cleanup"]["native_cleanup"]
+        self.assertEqual((cleanup["status"], cleanup["native_definition_baseline"]["count"]), ("PER_CALL_BRIDGE_ISOLATED", 2088))
+        self.assertEqual(self.city.formal(), [])
 
     def test_cache_hit_in_later_variant_does_not_create_native_road_evidence(self) -> None:
         start = {"x": -350, "y": 20, "z": 500}

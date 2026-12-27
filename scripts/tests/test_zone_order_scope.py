@@ -1,6 +1,7 @@
 """Normal zone_release check/run with a scoped full audit and the idle fake bridge."""
 from __future__ import annotations
 
+import copy
 import json
 import math
 import unittest
@@ -53,6 +54,162 @@ class ScopedPilotTests(unittest.TestCase):
                                        "status": order_scope.BLIND}])
         self.case.write(self.case.summary_path, summary)
         return summary
+
+    def ordinary_job_with_stable_definitions(self):
+        self.case.red = []
+        self.case.blind = []
+        self.case.enable_definition_scope(stable=True)
+        self.case.city.definition_count = 2088
+        self.case.city.allow_campaign_control = True
+        self.case.city.test_case = self.case
+        original_capture = fixture.bc.capture_snapshot.capture
+
+        def capture(**kwargs):
+            snapshot, report = original_capture(**kwargs)
+            snapshot["synthetic"] = False
+            identity = snapshot.get("identity")
+            if isinstance(identity, dict):
+                identity["synthetic"] = False
+            return snapshot, report
+
+        self.enterContext(patch.object(fixture.bc.capture_snapshot, "capture", side_effect=capture))
+        return self.case.job(self.case.zones, batch="b1")
+
+    def test_ordinary_green_list_paints_with_2088_stable_definitions(self):
+        job = self.ordinary_job_with_stable_definitions()
+        result = job.run()
+        self.assertEqual(result["code"], "LIST_DONE", result)
+        self.assertEqual((result["sends"], result["retries"], self.case.city.definition_count), (1, 0, 2088))
+        step = job.order_state("A000")
+        baseline = step["result"]["placement_definition_baseline"]
+        after = step["result"]["placement_definition_readback"]["tools_baseline"]
+        self.assertEqual((baseline["count"], after["count"]), (2088, 2088))
+        self.assertEqual(baseline["definitionsSha256"], after["definitionsSha256"])
+        apply = [q for path, q in self.case.city.posts if path == "/build/zone"]
+        self.assertEqual(len(apply), 1)
+        self.assertEqual(apply[0][fixture.zr.bridge_guard.ZONE_DEFINITION_PARAM], baseline["sha256"])
+        self.assertNotIn("overwrite", apply[0])
+        self.assertFalse(job.pilot_path().exists())
+        path = fixture.zp.isolated_zone_attempt_path(self.case.lock_path, job.orders_of[1], step)
+        self.assertFalse(path.exists())
+        self.assertTrue(fixture.zp.isolated_zone_resolved_path(path).is_file())
+
+    def test_ordinary_zone_recovers_crash_after_ok_using_original_readback(self):
+        job = self.ordinary_job_with_stable_definitions()
+        guard = fixture.zr.bridge_guard
+        with patch.object(guard, "complete_isolated_zone", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                job.run()
+
+        order = json.loads(job.order_path(1).read_text(encoding="utf-8"))
+        step = next(step for step in order["steps"] if step["op_id"] == "A000")
+        path = fixture.zp.isolated_zone_attempt_path(self.case.lock_path, order, step)
+        self.assertEqual(step["state"], "ok")
+        self.assertTrue(path.is_file())
+        identity = {key: order[key] for key in ("save_id", "run_id", "wo_id", "synthetic", "revision")}
+        read = lambda route: self.case.city.get(route, {})
+        with fixture.zr.work_order_lock.WorkOrderLock(**identity, lock_path=self.case.lock_path):
+            damaged = copy.deepcopy(step)
+            damaged["result"].pop("placement_definition_readback")
+            self.assertFalse(guard.complete_isolated_zone(order, damaged, read=read))
+            self.case.city.session["loadGeneration"] += 1
+            self.assertFalse(guard.complete_isolated_zone(order, step, read=read))
+            self.case.city.session["loadGeneration"] -= 1
+        self.assertTrue(path.is_file())
+
+        repeated = self.case.job(self.case.zones, batch="b1").run()
+        self.assertEqual(repeated["sends"], 0, repeated)
+        self.assertEqual([route for route, _ in self.case.city.posts].count("/build/zone"), 1)
+        self.assertFalse(path.exists())
+        self.assertTrue(fixture.zp.isolated_zone_resolved_path(path).is_file())
+
+        self.case.city.session["loadGeneration"] += 1
+        with fixture.zr.work_order_lock.WorkOrderLock(**identity, lock_path=self.case.lock_path):
+            self.assertTrue(guard.complete_isolated_zone(order, step, read=read))
+            self.assertFalse(guard.complete_isolated_zone(order, damaged, read=read))
+
+    def test_ordinary_zone_verified_preapply_refusal_closes_only_that_attempt(self):
+        job = self.ordinary_job_with_stable_definitions()
+        original = self.case.city.post
+
+        def post(path, q):
+            if path == "/build/zone":
+                self.case.city.posts.append((path, q))
+                return 409, {"error": "scoped_creation_definitions_refused", "applied": False}
+            return original(path, q)
+
+        with patch.object(self.case.city, "post", post):
+            result = job.run()
+        self.assertEqual([route for route, _ in self.case.city.posts].count("/build/zone"), 1)
+        self.assertEqual((result["sends"], result["retries"]), (1, 0))
+        step = job.order_state("A000")
+        path = fixture.zp.isolated_zone_attempt_path(self.case.lock_path, job.orders_of[1], step)
+        self.assertEqual(step["state"], "pending")
+        self.assertFalse(path.exists())
+        self.assertEqual(len(list((path.parent.parent / "refused").iterdir())), 1)
+
+    def test_ordinary_409_without_independent_cleanup_keeps_pending_fence(self):
+        job = self.ordinary_job_with_stable_definitions()
+        original = self.case.city.post
+
+        def post(path, q):
+            if path == "/build/zone":
+                self.case.city.posts.append((path, q))
+                self.case.city.definition_sha = "b" * 64
+                return 409, {"error": "scoped_creation_definitions_refused", "applied": False, "cleanup_verified": True}
+            return original(path, q)
+
+        with patch.object(self.case.city, "post", post):
+            result = job.run()
+        self.assertEqual(result["code"], "STEP_UNKNOWN", result)
+        self.assertEqual((result["sends"], result["retries"]), (1, 0))
+        step = job.order_state("A000")
+        self.assertEqual(step["state"], "unknown")
+        path = fixture.zp.isolated_zone_attempt_path(self.case.lock_path, job.orders_of[1], step)
+        self.assertTrue(path.is_file())
+
+    def test_ordinary_zone_refuses_foreign_definitions_mixed_in_after_preview(self):
+        job = self.ordinary_job_with_stable_definitions()
+        original = self.case.city.post
+
+        def post(path, q):
+            reply = original(path, q)
+            if path == "/build/preview/zone":
+                self.case.city.definition_count += 1
+                self.case.city.definition_sha = "b" * 64
+            return reply
+
+        with patch.object(self.case.city, "post", post):
+            result = job.run()
+        self.assertEqual(result["sends"], 0, result)
+        self.assertIn("ORDER_SCOPE_DEFINITIONS", str(result))
+        self.assertNotIn("/build/zone", [path for path, _ in self.case.city.posts])
+
+    def test_unconfirmed_ordinary_zone_cannot_mix_into_pilot_or_shifted_order(self):
+        job = self.ordinary_job_with_stable_definitions()
+        original = self.case.city.post
+
+        def post(path, q):
+            reply = original(path, q)
+            if path == "/build/zone":
+                reply.pop("definitionScope")
+            return reply
+
+        with patch.object(self.case.city, "post", post):
+            result = job.run()
+        self.assertEqual(result["code"], "STEP_UNKNOWN", result)
+        self.assertEqual((result["sends"], result["retries"]), (1, 0))
+        step = job.order_state("A000")
+        order = job.orders_of[1]
+        self.assertEqual(step["state"], "unknown")
+        path = fixture.zp.isolated_zone_attempt_path(self.case.lock_path, order, step)
+        self.assertTrue(path.is_file())
+        alias = {**step, "op_id": "A000-RECOMPILED", "expect": {**step["expect"], "rect": [1, 1, 42, 41]}}
+        self.assertTrue(fixture.zp.step_fenced(self.case.lock_path, {**order, "revision": order["revision"] + 1},
+                                               "another-plan", alias))
+        repeated = self.case.job(self.case.zones, batch="b1").run()
+        self.assertEqual(repeated["sends"], 0, repeated)
+        self.assertEqual([path for path, _ in self.case.city.posts].count("/build/zone"), 1)
 
     def test_check_reports_live_gate_and_leaves_full_red(self):
         before = self.case.summary_path.read_bytes()
@@ -139,7 +296,7 @@ class ScopedPilotTests(unittest.TestCase):
         job = self.case.pilot_job()
         original_post = self.case.city.post
         guard = fixture.zr.bridge_guard
-        target = "/build/zone?" + urlencode({"zone": "Residential Low", "x1": 0.0, "z1": 0.0, "x2": 40.0, "z2": 40.0})
+        target = "/build/zone?" + urlencode({"zone": "Residential Low", "x1": 0.0, "z1": 0.0, "x2": 40.0, "z2": 40.0, "overwrite": "false"})
 
         def post(path, query):
             if path == "/build/preview/zone":
@@ -162,6 +319,27 @@ class ScopedPilotTests(unittest.TestCase):
         self.assertEqual(attempt["order_scope"]["step"], "A000")
         self.assertFalse(json.loads(self.case.summary_path.read_text(encoding="utf-8"))["build_allowed"])
         self.assertEqual(self.case.pilot_job().run()["code"], "PILOT_REVIEW_REQUIRED")
+        self.assertFalse(self.case.lock_path.exists())
+
+    def test_scoped_red_uses_the_same_nonzero_native_definition_baseline(self):
+        self.case.enable_definition_scope(stable=True)
+        archive = self.case.restore_historical_trial()
+        digest = fixture.zp.sha(archive)
+        self.record_full()
+        job = self.case.pilot_job()
+        result = job.run()
+        self.assertEqual(result["code"], "PILOT_SENT_RETEST_REQUIRED", result)
+        self.assertEqual((result["sends"], result["retries"]), (1, 0))
+        receipt = fixture.zp.read_attempt(job.pilot_path())
+        self.assertEqual(receipt["order_scope"]["step"], "A000")
+        self.assertEqual(receipt["definition_baseline"]["count"], 7)
+        after = job.order_state("A000")["result"]["definition_scope_after"]
+        self.assertEqual(after["count"], 7)
+        self.assertEqual(after["definitionsSha256"], receipt["definition_baseline"]["definitionsSha256"])
+        self.assertEqual(self.case.city.definition_count, 7)
+        self.assertEqual(receipt[fixture.zp.HISTORY_FIELD]["sha256"], digest)
+        self.assertEqual(fixture.zp.sha(archive), digest)
+        self.assertFalse(json.loads(self.case.summary_path.read_text(encoding="utf-8"))["build_allowed"])
         self.assertFalse(self.case.lock_path.exists())
 
     def test_archived_completion_under_scoped_full_uses_single_dispatch(self):

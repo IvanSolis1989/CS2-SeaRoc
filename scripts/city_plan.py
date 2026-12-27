@@ -171,6 +171,7 @@ import operator
 import os
 import re
 import sys
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -2407,8 +2408,10 @@ def _built(pieces: list[Piece], net: str, existing: list[dict[str, Any]], terrai
            known: dict[int, set[int]] | None = None, tight: bool = False) -> dict[int, set[int]]:
     """现场已按方案修好的路段序号 → 对应的现有路段序号。施工途中重编工单时，它们会同时出现在快照里。known 是已经认出来的，不再重认；tight 时高差不放宽地形误差。见 changed_roads。"""
     twins: dict[str, _Nearby] = defaultdict(_Nearby)
+    geometry = []
     for k, road in enumerate(existing):
-        twins[str(road.get("prefab")).casefold()].add(k, _road_points(road))
+        geometry.append(_road_points(road))
+        twins[str(road.get("prefab")).casefold()].add(k, geometry[k])
     # 平面上沿途都有同名道路的，记下各取样点的候选：(取样点, 长度比例, [(现有路段, 在它上面的比例)])。
     along: dict[int, list[tuple[Point, float, list[tuple[int, float]]]]] = {}
     for i, piece in enumerate(pieces):
@@ -2416,7 +2419,7 @@ def _built(pieces: list[Piece], net: str, existing: list[dict[str, Any]], terrai
         if piece.net != net or not twin or known and i in known:
             continue
         spots, back = [], functools.cache(lambda k, line=line, piece=piece: turned_back(
-            line, _road_points(existing[k]), str(existing[k].get("prefab")), piece.prefab))
+            line, geometry[k], str(existing[k].get("prefab")), piece.prefab))
         for p, f in _samples(line, max(1.0, min(16.0, _length(piece.path) / 4))):
             reach = SNAP_M if min(dist(p, line[0]), dist(p, line[-1])) < SNAP_M else BUILT_OFFSET_M
             hits = [(k, at) for index in twin for k, gap, at in index.close(p) if gap <= reach and not back(k)]
@@ -2460,7 +2463,7 @@ def _built(pieces: list[Piece], net: str, existing: list[dict[str, Any]], terrai
 
     def mine(line: list[Point], k: int) -> bool:
         """两端附近和交叉处也会碰到同名的别的路：中点落在方案线上、走向又一致的才是它自己。"""
-        points = _road_points(existing[k])
+        points = geometry[k]
         gap, at = _nearest(line, _along(points, 0.5))
         u, v = _heading(points, 0.5), _heading(line, at)
         return gap <= BUILT_OFFSET_M and abs(u[0] * v[0] + u[1] * v[1]) >= PARALLEL_COS
@@ -2480,14 +2483,14 @@ def _built(pieces: list[Piece], net: str, existing: list[dict[str, Any]], terrai
                 heights.append([] if ground is None else [ground])
                 for j, at in planned.at(end):
                     if abs(pieces[j].elevation(at) - elev) < LEVEL_GAP_M:
-                        k = min(built[j], key=lambda k: _nearest(_road_points(existing[k]), end)[0])
-                        heights[-1].append(height(k, _nearest(_road_points(existing[k]), end)[1]))
+                        k = min(built[j], key=lambda k: _nearest(geometry[k], end)[0])
+                        heights[-1].append(height(k, _nearest(geometry[k], end)[1]))
             if not same(piece, along[i], heights):
                 continue
             near = {k for p, _ in _samples(line, SNAP_M) for name in piece.prefabs if name in twins
                     for k, _, _ in twins[name].close(p)}
             built[i] = {k for k in near if mine(line, k) and not turned_back(
-                line, _road_points(existing[k]), str(existing[k].get("prefab")), piece.prefab)}
+                line, geometry[k], str(existing[k].get("prefab")), piece.prefab)}
             if built[i]:
                 planned.add(i, line)
                 fresh = True
@@ -3836,9 +3839,11 @@ def joint_context(pieces: list[Piece], existing: list[dict[str, Any]], terrain: 
     return _JointContext((pieces, existing, terrain, twins))
 
 
-def joint_base(plan: dict[str, Any], snapshot: dict[str, Any]) -> tuple[Any, ...]:
-    """road_joints 里各期共用的部分：整张路网、现有道路、地形、现有道路里哪些是方案已修好的。"""
-    pieces, existing, terrain = _expand(plan), _existing_roads(snapshot) or [], _usable_terrain(snapshot)
+def joint_base(plan: dict[str, Any], snapshot: dict[str, Any], pieces: list[Piece] | None = None) -> tuple[Any, ...]:
+    """road_joints 各期共用的底图。已展开同一方案的道路时可复用，现状道路和地形仍从本次快照读取。"""
+    if pieces is None:
+        pieces = _expand(plan)
+    existing, terrain = _existing_roads(snapshot) or [], _usable_terrain(snapshot)
     return joint_context(pieces, existing, terrain, _twins(pieces, _built(pieces, "road", existing, terrain), "road"))
 
 
@@ -4248,6 +4253,13 @@ def _check_grid_water(plan: dict[str, Any], terrain: dict[str, Any], report: _Re
 
 
 def _check_reserves(plan: dict[str, Any], pieces: list[Piece], sites: dict[str, Site], report: _Report) -> None:
+    @functools.cache
+    def half_width(prefab: str) -> float:
+        try:
+            return _prefab_number(plan, prefab, "network", "width") / 2
+        except DataMissing:
+            return 0.0  # 道路缺宽度已单独报错；管线、步道没有宽度时按中心线判断
+
     for reserve in plan.get("reserves", []):
         polygon = [_xz(p) for p in reserve["polygon"]]
         outline, box = polygon + polygon[:1], _bbox(polygon)
@@ -4260,10 +4272,7 @@ def _check_reserves(plan: dict[str, Any], pieces: list[Piece], sites: dict[str, 
             return point_in_polygon(p, polygon) or margin > 0 and _nearest(outline, p)[0] < margin
 
         for piece in pieces:
-            try:
-                half = _prefab_number(plan, piece.prefab, "network", "width") / 2
-            except DataMissing:
-                half = 0.0  # 道路缺宽度已单独报错；管线、步道没有宽度时按中心线判断
+            half = half_width(piece.prefab)
             if any(abs(piece.elevation(f) - level) < LEVEL_GAP_M and touches(p, half)
                    for p, f in _samples(piece.points, CELL_M)):
                 hits[piece.phase].append(piece.source)
@@ -4423,11 +4432,21 @@ def _check_tiles(plan: dict[str, Any], pieces: list[Piece], sites: dict[str, Sit
 
     # 已购的排前面：落在交界线上的点算已购。
     ordered = sorted(tiles, key=lambda t: (not t["owned"], name(t) not in bought))
+    edges = sorted({tile["bounds"][key] for tile in ordered for key in ("minX", "maxX")
+                    if _is_num(tile["bounds"][key])})
+
+    @functools.cache
+    def column(i: int) -> list[dict[str, Any]]:
+        # 每列只筛掉肯定不相交的地块。保留共边和原优先级，use 再按精确坐标检查。
+        west = edges[i - 1] if i else -math.inf
+        east = edges[i] if i < len(edges) else math.inf
+        return [tile for tile in ordered if tile["bounds"]["minX"] <= east and tile["bounds"]["maxX"] >= west]
+
     unowned: dict[int, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     outside: dict[int, list[str]] = defaultdict(list)
 
     def use(p: Point, element: str, element_phase: int) -> None:
-        for tile in ordered:
+        for tile in column(bisect_left(edges, p[0])):
             b = tile["bounds"]
             if b["minX"] <= p[0] <= b["maxX"] and b["minZ"] <= p[1] <= b["maxZ"]:
                 if not owned(tile, element_phase):
@@ -4557,8 +4576,10 @@ def _check_facilities(plan: dict[str, Any], pieces: list[Piece], sites: dict[str
     access = [(0, _road_points(r), r.get("prefab")) for r in _existing_roads(snapshot) or []
               if not r.get("partOfBuilding") and sc._class_guess(r.get("prefab")) != "expressway"]
     access += [(p.phase, p.points, p.prefab) for p in ground]
+    approaches = _Nearby()
     rings = []  # 每条路的外接圆：量距离前先排除够不着的
-    for _, points, _ in access:
+    for i, (_, points, _) in enumerate(access):
+        approaches.add(i, points)
         west, east, south, north = (pick(p[k] for p in points) for k in (0, 1) for pick in (min, max))
         rings.append(((west + east) / 2, (south + north) / 2, math.hypot(east - west, north - south) / 2))
 
@@ -4569,10 +4590,16 @@ def _check_facilities(plan: dict[str, Any], pieces: list[Piece], sites: dict[str
         except DataMissing:
             return CELL_M  # 现有道路的宽度不在方案里，按 16 m 宽估算
 
+    access_width = max((half(prefab) for _, _, prefab in access), default=0.0)
     # 每条地面路逐小段的占地框，和框的外接圆半径。
     strips = [(piece, [(box, math.hypot(box[2], box[3])) for a, b in zip(piece.points, piece.points[1:]) if (size := dist(a, b))
                        for box in [(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), ((b[0] - a[0]) / size, (b[1] - a[1]) / size), size / 2,
                                     half(piece.prefab))]]) for piece in ground]
+    occupied = _Nearby()
+    for i, (piece, _) in enumerate(strips):
+        x0, z0, x1, z1 = _bbox(piece.points)
+        margin = abs(half(piece.prefab))
+        occupied.add(i, [(x0 - margin, z0 - margin), (x1 + margin, z1 + margin)])
     boxes: dict[str, Box] = {}
     placed = [f for f in plan.get("facilities", []) if f["id"] in sites and f["place"] != "stop"]
     steep: dict[int, dict[str, float]] = defaultdict(dict)
@@ -4619,9 +4646,15 @@ def _check_facilities(plan: dict[str, Any], pieces: list[Piece], sites: dict[str
                             gap_m=r1(min(gaps)))
         # 岸边设施的正面朝向未知，按离中心最远的情形放宽。
         point, slack = (site.at, reach) if f["place"] == "shoreline" else (site.front, 0.0)
-        roadside = [no for (no, points, prefab), (x, z, r) in zip(access, rings)
-                    if math.hypot(point[0] - x, point[1] - z) - r <= (limit := slack + half(prefab) + ROAD_ACCESS_M) + 0.01
-                    and _nearest(points, point)[0] <= limit]
+        x, z = point
+        margin = max(0.0, slack + access_width + ROAD_ACCESS_M)
+        roadside = []
+        for i in sorted(approaches.neighbors([(x - margin, z - margin), (x + margin, z + margin)])):
+            no, points, prefab = access[i]
+            cx, cz, radius = rings[i]
+            limit = slack + half(prefab) + ROAD_ACCESS_M
+            if math.hypot(x - cx, z - cz) - radius <= limit + 0.01 and _nearest(points, point)[0] <= limit:
+                roadside.append(no)
         beside = any(no <= f["phase"] for no in roadside)
         if f["service"] in UTILITY_SERVICES:
             net = "power" if f["service"] == "electricity" else "pipe"
@@ -4647,7 +4680,9 @@ def _check_facilities(plan: dict[str, Any], pieces: list[Piece], sites: dict[str
             continue
         lot = boxes[f["id"]]
         reach = math.hypot(lot[2], lot[3])
-        for piece, strip in strips:
+        x0, z0, x1, z1 = _bbox(_corners(lot))
+        for i in sorted(occupied.neighbors([(x0, z0), (x1, z1)])):
+            piece, strip = strips[i]
             # 沿路设施与所依道路的位置由放置公式保证贴边。外接圆碰不到的不用细比。
             if piece.base != f.get("link") and any(
                     math.hypot(box[0][0] - lot[0][0], box[0][1] - lot[0][1]) < reach + radius and _overlaps(lot, box)
@@ -4821,14 +4856,19 @@ def _free_rects(rect: tuple[float, float, float, float], keepout: list[Box]) -> 
 
 def _check_zone_facilities(plan: dict[str, Any], sites: dict[str, Site], phase: int | None, report: _Report) -> None:
     keep = []
+    occupied = _Nearby()
     for f in plan.get("facilities", []):
         if f["id"] in sites and f["place"] != "stop":
             lot = at, axis, wide, deep = _lot_box(f, sites[f["id"]])
-            keep.append((f, lot, (at, axis, wide + ZONE_CLEAR_M, deep + ZONE_CLEAR_M)))
+            clear = at, axis, wide + ZONE_CLEAR_M, deep + ZONE_CLEAR_M
+            x0, z0, x1, z1 = _bbox(_corners(clear))
+            occupied.add(len(keep), [(x0, z0), (x1, z1)])
+            keep.append((f, lot, clear))
     for zone in plan.get("zones", []):
         x0, z0, x1, z1 = rect = _rect(zone["rect"])
         own = ((x0 + x1) / 2, (z0 + z1) / 2), (1.0, 0.0), (x1 - x0) / 2, (z1 - z0) / 2
-        near = [(f, lot, box) for f, lot, box in keep if f["phase"] <= zone["phase"] and _overlaps(own, box)]
+        near = [(f, lot, box) for i in sorted(occupied.neighbors([(x0, z0), (x1, z1)]))
+                for f, lot, box in (keep[i],) if f["phase"] <= zone["phase"] and _overlaps(own, box)]
         if not near:
             continue
         ids = [f["id"] for f, _, _ in near]

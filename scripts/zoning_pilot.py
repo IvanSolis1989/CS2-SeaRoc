@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+import definition_evidence as definitions
 import source_contract as sc
 import work_order_lock
 from _common import identity_of, now_iso
@@ -166,22 +167,36 @@ def _confirmed_zone(old: dict, step: dict, sent: int, frame: int) -> bool:
             or not isinstance(result.get("sent_at"), str) or not result["sent_at"].strip()
             or step["result"].get("sent_at", result["sent_at"]) != result["sent_at"]):
         return False
-    response = result.get("response")
+    expect = step["expect"]
+    params = {"zone": expect["zone"], **dict(zip(("x1", "z1", "x2", "z2"), expect["rect"]))}
+    return step.get("params") == params and _zone_result_matches(result.get("response"), expect)
+
+
+def _zone_result_matches(response: Any, expect: dict) -> bool:
     if (not isinstance(response, dict) or type(response.get("status")) is not int or response["status"] != 200
             or not isinstance(response.get("body"), dict)):
         return False
     body = response["body"]
-    x0, z0, x1, z1 = step["expect"]["rect"]
-    params = {"zone": step["expect"]["zone"], "x1": x0, "z1": z0, "x2": x1, "z2": z1}
+    x0, z0, x1, z1 = expect["rect"]
     corners = body.get("corners")
-    return (step.get("params") == params and body.get("zoned") is True and body.get("dezone") is False
-            and body.get("errorsIgnored") is False and body.get("zone") == params["zone"]
+    dezone = expect.get("kind") == "dezone"
+    mode_matches = (isinstance(body.get("zone"), str) and bool(body["zone"].strip())
+                    and type(body.get("changedCellCount")) is int and body["changedCellCount"] > 0
+                    if dezone else body.get("zone") == expect.get("zone"))
+    return (body.get("zoned") is True and body.get("dezone") is dezone
+            and body.get("errorsIgnored") is False and mode_matches
             and isinstance(corners, list) and len(corners) == 4
             and all(isinstance(p, dict) and all(type(p.get(k)) in (int, float) for k in ("x", "z")) for p in corners)
             and {(p["x"], p["z"]) for p in corners} == {(x0, z0), (x1, z0), (x1, z1), (x0, z1)})
 
 
-def preview_passed(status: int, info: Any) -> bool:
+def approved_definition_baseline(value: Any) -> bool:
+    """Only a validated isolation baseline can authorize stable nonzero foreign definitions."""
+    return (definitions.same_baseline(value, value)
+            and (value["count"] == 0 or value.get("isolation") == definitions.STABLE_ISOLATION))
+
+
+def preview_passed(status: int, info: Any, *, before: dict | None = None) -> bool:
     """The native zone tool reports cell differences and cleanup, not game validation."""
     if (status != 200 or not isinstance(info, dict) or info.get("verdict") != "pass" or info.get("operation") != "zone_area"
             or info.get("preview") is not True or info.get("applied") is not False or info.get("ok") is not True):
@@ -191,10 +206,16 @@ def preview_passed(status: int, info: Any) -> bool:
     if not all(isinstance(block, dict) for block in (coverage, unchanged, zoning, demolition, detail, result)):
         return False
     residue = unchanged.get("residue")
+    if before is None:
+        if ("definitionScope" in info or not isinstance(residue, dict)
+                or type(residue.get("definitions")) is not int or residue["definitions"] != 0):
+            return False
+    elif not approved_definition_baseline(before) or definitions.preview_scope(info, before=before) is None:
+        return False
     zeros = ((info, "errorCount"), (info, "willHide"), (zoning, "occupiedCells"),
              (demolition, "count"), (demolition, "buildings"), (detail, "collateralCount"),
              (detail, "collateralBuildings"), (detail, "rebuiltRoadCount"), (result, "createdCount"),
-             (result, "deletedCount"), *((residue, k) for k in ("temp", "errorMarkers", "definitions")))
+             (result, "deletedCount"), *((residue, k) for k in ("temp", "errorMarkers")))
     empty = ((info, "errors"), (unchanged, "changed"), (demolition, "items"), (detail, "target"),
              (detail, "collateral"), (detail, "rebuiltRoads"), (result, "created"), (result, "deleted"))
     return (coverage.get("gameValidated") is False and unchanged.get("status") == "PASS"
@@ -203,6 +224,14 @@ def preview_passed(status: int, info: Any) -> bool:
             and all(block.get(k) == [] for block, k in empty)
             and all(block.get(k) is False for block, k in ((demolition, "truncated"), (detail, "truncated"),
                                                            (result, "createdTruncated"), (result, "deletedTruncated"))))
+
+
+def definition_applied(response: Any, before: dict, after: dict | None, expect: dict) -> bool:
+    """Confirm a .15 paint using the native reply and an independent tool/state read."""
+    return (approved_definition_baseline(before) and _zone_result_matches(response, expect) and response["body"].get("applied") is True
+            and definitions.operation_scope(response["body"], before=before) is not None
+            and definitions.same_baseline(before, after, edit_delta=1)
+            and definitions.newer_sample(before, after))
 
 
 def fence_path(lock_path: Path, identity: dict, proposal: str) -> Path:
@@ -221,6 +250,43 @@ def read_attempt(path: Path) -> dict | None:
     return attempt
 
 
+def isolated_zone_attempt_path(lock_path: Path, order: dict, step: dict) -> Path:
+    city = fence_path(lock_path, order, order["proposal_id"]).parent.name
+    base = work_order_lock.ledger_path(lock_path).parent / "isolated-zones" / city / "pending"
+    key = [order["proposal_id"], order["revision"], order["plan_sha256"], step["op_id"], step["expect"]]
+    return base / hashlib.sha256(json.dumps(key, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def isolated_zone_resolved_path(path: Path) -> Path:
+    return path.parent.parent / "resolved" / path.name
+
+
+def _overlapping_rects(rect: list, other: list) -> bool:
+    return max(rect[0], other[0]) < min(rect[2], other[2]) and max(rect[1], other[1]) < min(rect[3], other[3])
+
+
+def isolated_zone_fenced(lock_path: Path, identity: dict, proposal: str, step: dict) -> bool:
+    city = fence_path(lock_path, identity, proposal).parent.name
+    pending = work_order_lock.ledger_path(lock_path).parent / "isolated-zones" / city / "pending"
+    for path in pending.iterdir() if pending.is_dir() else ():
+        mark = read_attempt(path)
+        if mark is None:
+            continue
+        bound = mark["bindings"]
+        rect = mark.get("rect")
+        other = step["expect"]["rect"]
+        if (bound.get("save_id"), bound.get("synthetic")) != (identity["save_id"], identity["synthetic"]):
+            raise Rejected("PILOT_REVIEW_REQUIRED", "The unresolved isolated zone has inconsistent save identity")
+        if (not isinstance(rect, list) or len(rect) != 4
+                or not all(type(value) in (int, float) for value in rect)
+                or not (rect[0] < rect[2] and rect[1] < rect[3])):
+            raise Rejected("PILOT_REVIEW_REQUIRED", "The unresolved isolated zone has no verified rectangle")
+        same_operation = mark.get("proposal_id") == proposal and mark.get("step_id") == step["op_id"]
+        if same_operation or _overlapping_rects(rect, other):
+            return True
+    return False
+
+
 def step_fenced(lock_path: Path, identity: dict, proposal: str, step: dict) -> bool:
     own = fence_path(lock_path, identity, proposal)
     for path in own.parent.glob("*"):
@@ -229,9 +295,17 @@ def step_fenced(lock_path: Path, identity: dict, proposal: str, step: dict) -> b
         mark = read_attempt(path)
         if mark is None or any(mark["bindings"].get(k) != identity[k] for k in ("save_id", "synthetic")):
             continue
-        if mark.get("rect") == step["expect"]["rect"] or path == own and mark["bindings"].get("step_id") == step["op_id"]:
+        rect = mark.get("rect")
+        if step["expect"].get("kind") == "dezone":
+            if (not isinstance(rect, list) or len(rect) != 4
+                    or not all(type(value) in (int, float) for value in rect)
+                    or not (rect[0] < rect[2] and rect[1] < rect[3])):
+                raise Rejected("PILOT_REVIEW_REQUIRED", "The pilot attempt is missing its original rectangle")
+            if _overlapping_rects(rect, step["expect"]["rect"]) and not verified_retest(path, mark):
+                return True
+        elif rect == step["expect"]["rect"] or path == own and mark["bindings"].get("step_id") == step["op_id"]:
             return True
-    return False
+    return isolated_zone_fenced(lock_path, identity, proposal, step)
 
 
 def claim(path: Path, lock_path: Path, token: str, bindings: dict, details: dict) -> None:

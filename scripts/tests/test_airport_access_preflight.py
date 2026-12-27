@@ -2,10 +2,12 @@ import json
 import sys
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import airport_access_preflight as airport
+from test_definition_evidence import STAMP, preserved, stable_handshake
 
 
 FACILITY, ROAD = "AIR", "APPROACH#1"
@@ -103,6 +105,40 @@ class AirportPreflightTests(unittest.TestCase):
         cleanup = checks["protected_objects_and_cleanup"]["native_cleanup"]
         self.assertEqual([item["status"] for item in cleanup],
                          ["PER_CALL_BRIDGE_CLEAN", "PER_CALL_UNVERIFIED", "PER_CALL_UNVERIFIED"])
+        self.assertFalse(result["admission_evidence"])
+
+    def test_isolated_cleanup_rejects_old_mixed_stale_and_truncated_single_calls(self):
+        definitions = airport.definition_evidence
+        scene = {**STAMP, "count": 2088, "sha256": "a" * 64, "definitionsSha256": "b" * 64,
+                 "isolation": definitions.STABLE_ISOLATION}
+        raw_scene = {key: value for key, value in scene.items() if key != "isolation"}
+        call = {"route": "/build/preview/place", "scope": "single_native_request", "http_status": 200,
+                "op_ids": [FACILITY], "diagnostic_only": True, "projection_incomplete": False,
+                "observed_pause": {**STAMP, "source": "state_before_previews", "paused": True,
+                                   "selectedSpeed": 0, "effectiveSpeed": 0}, "bridge_handshake": stable_handshake(),
+                "reply": {"operation": "place_building", "preview": True, "applied": False, "definitionScope": preserved(scene),
+                          "definitionRecovery": {"source": "NATIVE_CLEANUP_PASSIVE_ONLY", "retiredCount": 3, "after": raw_scene,
+                                                 "before": {**STAMP, "count": 2091, "sha256": "c" * 64, "definitionsSha256": "d" * 64}},
+                          "unchanged": {"status": "PASS", "changed": [], "residue": {"temp": 0, "errorMarkers": 0, "definitions": 2088}}}}
+        wrong_set, wrong_recovery, missing_scope, active, fallback_at_zero = [deepcopy(call) for _ in range(5)]
+        wrong_set["reply"]["definitionScope"]["after"]["definitionsSha256"] = "e" * 64
+        wrong_recovery["reply"]["definitionRecovery"]["retiredCount"] = 2091
+        del missing_scope["reply"]["definitionScope"]
+        active["reply"]["unchanged"]["residue"]["temp"] = 1
+        del fallback_at_zero["reply"]["definitionScope"], fallback_at_zero["reply"]["definitionRecovery"]
+        fallback_at_zero["reply"]["unchanged"]["residue"]["definitions"] = 0
+        cases = [call, {**call, "bridge_handshake": None}, {**call, "projection_incomplete": True},
+                 {**call, "bridge_handshake": {**stable_handshake(), "version": "0.9.0-searoc.14"}},
+                 {**call, "bridge_handshake": {**stable_handshake(), "capabilities": [definitions.CAPABILITY]}},
+                 {**call, "observed_pause": {**call["observed_pause"], "frameIndex": STAMP["frameIndex"] + 1}},
+                 wrong_set, wrong_recovery, missing_scope, active, fallback_at_zero]
+        result = self.check(self.receipt("isolated.json", [_variant(0, _row(FACILITY), access_evidence=cases)]))
+        checks = result["checks"]
+        cleanup = checks["protected_objects_and_cleanup"]["native_cleanup"]
+        self.assertEqual([row["status"] for row in cleanup], ["PER_CALL_BRIDGE_ISOLATED", *["PER_CALL_UNVERIFIED"] * (len(cases) - 1)])
+        self.assertEqual(cleanup[0]["native_definition_baseline"], scene)
+        self.assertTrue(all("native_definition_baseline" not in row for row in cleanup[1:]))
+        self.assertEqual(result["status"], "JOINT_NATIVE_EVIDENCE_MISSING")
         self.assertFalse(result["admission_evidence"])
 
     def test_does_not_use_a_different_variant_to_supply_missing_results(self):

@@ -145,6 +145,27 @@ class ValidateTests(unittest.TestCase):
         self.assertIn("TILE_NOT_OWNED", codes(waiting, "warnings"))
         self.assertFalse(self.check(plan, phase=2)["ok"])
 
+    def test_shared_tile_boundary_uses_owned_side_before_unowned_side(self):
+        def road(x, source):
+            return city_plan.Piece(source + "#1", source, source, 1, "road", "Small Road", "local", 1,
+                                   ((x, -80), None, (x, 80)), 0, 0)
+
+        report = city_plan._Report()
+        city_plan._check_tiles({}, [road(-700, "boundary"), road(-701, "unowned"), road(-3600, "outside")],
+                               {}, self.snapshot, 1, report)
+        self.assertEqual([(entry["code"], entry["ids"]) for entry in report.errors],
+                         [("TILE_NOT_OWNED", ["unowned"]), ("OUT_OF_MAP", ["outside"])])
+
+    def test_reserve_boundary_uses_interpolated_sample(self):
+        edge = 8.00000000000017
+        plan = {"prefabs": {"Small Road": {"network": {"width": 16}}},
+                "reserves": [{"id": "R", "kind": "green", "polygon": [[edge, -10], [128, -10], [128, 10], [edge, 10]]}]}
+        path = ((-1024.0, 0.0), None, (1.14e-13, 0.0))
+        piece = city_plan.Piece("A#1", "A", "A", 1, "road", "Small Road", "local", 1, path, 0, 0)
+        report = city_plan._Report()
+        city_plan._check_reserves(plan, [piece], {}, report)
+        self.assertEqual([(entry["code"], entry["ids"]) for entry in report.errors], [("RESERVE_CONFLICT", ["A"])])
+
     def test_missing_data_is_reported_not_assumed(self):
         for block, field in (("map_tiles", "snapshot.map_tiles"), ("terrain", "snapshot.terrain"),
                              ("outside_connections", "snapshot.outside_connections")):

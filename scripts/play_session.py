@@ -33,6 +33,8 @@ CODEX_RESUME = ("followup_task", "send_message", "send_input", "resume_agent")
 # 会连到游戏的脚本，和其中真正联机的子命令或选项；None 表示怎么跑都联机。看帮助、查进度、离线编工单不算。
 LIVE = {
     "capture_snapshot.py": None,
+    "construction_precheck.py": None,
+    "running_observation.py": None,
     "prefab_info.py": {"--plan", "--names", "--catalog"},  # --find、--catalog-from-logs 不联机
     "plan_executor.py": {"run", "observe", "verify", "preview"},
     "local_traffic_finalize.py": None,

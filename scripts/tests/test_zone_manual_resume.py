@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import re
-from unittest.mock import patch
 
 import test_zone_release as fixtures
 from test_check_table import _snapshot as water_fixture
@@ -157,9 +156,9 @@ class ManualResumeTests(fixtures.ZoneCase):
         self.build_review()
         snapshot, reference = self.asked()
         self.confirm(snapshot, reference)
-        outages = fixtures.pe._outages
-        with patch.object(fixtures.pe, "_outages", lambda bridge: {**outages(bridge), "no_water": 1}):
-            result = self.release()
+        self.city.facts = {"water": {"buildingsWithoutWater": 1, "buildingsWithSewageBackup": 0},
+                           "electricity": {"buildingsWithoutPower": 0}}
+        result = self.release()
         self.assertEqual(result["code"], "STOP_LINE", result)
         self.assertEqual(self.zoned(), [])
         self.assertEqual(self.baselines, [])

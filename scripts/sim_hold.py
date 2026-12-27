@@ -10,11 +10,23 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
+import definition_evidence
+
 RUN_ON_H = 6.0  # 放开后最多自己走几个游戏小时，项目初值；1 倍速约 18 分钟
 SETTLE_TRIES, SETTLE_S = 20, 0.25  # 发出暂停后，当前这一帧还会走完
+CLEANUP_WINDOW_VERSION = "0.9.0-searoc.14"
+BASE_NATIVE_PAUSE_VERSION = "0.9.0-searoc.13"
+NATIVE_PAUSE_VERSIONS = (BASE_NATIVE_PAUSE_VERSION, CLEANUP_WINDOW_VERSION, definition_evidence.BRIDGE_VERSION)
+CLEANUP_WINDOW_CAPABILITY = "nativeCleanupPreviewWindow"
 
 
-def tools_clear(status: dict[str, Any], *, require_hub_fields: bool = True) -> bool:
+def tools_clear(status: dict[str, Any], *, require_hub_fields: bool = True, bridge_version: str | None = None,
+                state: Any = None, baseline: Any = None, handshake: Any = None) -> bool:
+    if bridge_version == definition_evidence.BRIDGE_VERSION:
+        observed = definition_evidence.tool_baseline(status, state=state, handshake=handshake) if state is not None else None
+        return observed is not None and (baseline is None or definition_evidence.same_baseline(baseline, observed))
+    if "definitionBaseline" in status:
+        return False  # A scoped response cannot be used as legacy zero-residue proof.
     tools, residue = status.get("tools"), status.get("residue")
     if not isinstance(tools, list) or not tools or any(not isinstance(tool, dict) or tool.get("stage") != "Idle" for tool in tools):
         return False
@@ -25,14 +37,47 @@ def tools_clear(status: dict[str, Any], *, require_hub_fields: bool = True) -> b
         require_hub_fields = True
     if require_hub_fields or "residue" in status:
         return isinstance(residue, dict) and all(type(residue.get(key)) is int and residue[key] == 0
-                                                 for key in ("temp", "errorMarkers", "definitions"))
+                                                 for key in definition_evidence.RESIDUE)
     return True
+
+
+def cleanup_sample_matches(status: dict[str, Any], stamp: dict[str, Any]) -> bool:
+    observation = status.get("definitionObservation")
+    residue = status.get("residue")
+    if (status.get("samplePhase") != "cleanup" or type(status.get("updateSequence")) is not int
+            or status["updateSequence"] < 0 or not isinstance(observation, dict) or not isinstance(residue, dict)
+            or observation.get("status") != "OBSERVED_NATIVE_DEFINITION_COMPONENTS"
+            or observation.get("sameFrame") is not True or observation.get("paused") is not True
+            or observation.get("before") != stamp or observation.get("after") != stamp):
+        return False
+    evidence = observation.get("evidence")
+    return (isinstance(evidence, dict) and evidence.get("complete") is True
+            and type(evidence.get("total")) is int and evidence["total"] >= 0
+            and type(residue.get("definitions")) is int and evidence["total"] == residue["definitions"])
+
+
+def preview_can_wait_for_cleanup(status: dict[str, Any], stamp: dict[str, Any]) -> bool:
+    """Admit a bounded native wait request, never proof the world is already clear."""
+    if not cleanup_sample_matches(status, stamp) or status.get("activeTool") != "DefaultToolSystem":
+        return False
+    tools, residue = status.get("tools"), status["residue"]
+    return (isinstance(tools, list) and bool(tools)
+            and all(isinstance(tool, dict) and tool.get("stage") == "Idle" for tool in tools)
+            and status.get("hubPreviewCleanupPending") is False and status.get("hubPreviewCleanupNeedsReload") is False
+            and all(type(residue.get(key)) is int and residue[key] == 0 for key in ("temp", "errorMarkers")))
 
 
 class HoldError(Exception):
     def __init__(self, code: str, reason: Any) -> None:
         super().__init__(f"{code}: {reason}")
         self.code, self.reason = code, reason
+
+
+def validate_definition_scope(value: Any, scene: Any, *, baseline: Any = None) -> dict[str, Any]:
+    confirmed = definition_evidence.preserved_scope(value, before=baseline, state=scene)
+    if confirmed is None:
+        raise HoldError("DEFINITION_SCOPE_UNVERIFIED", "原生定义基线、暂停场景或本单标记清理未证实")
+    return confirmed
 
 
 class Hold:
@@ -76,8 +121,9 @@ class Hold:
         """到现在一共停了几秒，不含中途放开的时间。"""
         return round(self.held + (time.monotonic() - self.since if self.since is not None else 0.0), 1)
 
-    def pause(self, sim: dict[str, Any] | None = None, *, state: dict[str, Any] | None = None) -> dict[str, Any]:
-        """停下并确认帧号不再变。调用方可以传入刚读到的完整状态。"""
+    def pause(self, sim: dict[str, Any] | None = None, *, state: dict[str, Any] | None = None,
+              require_zero_speed: bool = False) -> dict[str, Any]:
+        """停下并确认帧号不再变。原生定义采样还要求连续读回选速与生效速度均为零。"""
         if sim is None:
             state = state if state is not None else self._request("GET", "/state", {})
             sim = self._simulation(state)
@@ -104,12 +150,18 @@ class Hold:
             state = self._request("GET", "/state", {})
             sim = self._simulation(state)
             frame = sim.get("frameIndex")
-            if sim.get("paused") is True and type(frame) is int and frame == last:
+            paused = sim.get("paused") is True and type(frame) is int
+            if require_zero_speed:
+                paused = paused and all(type(sim.get(key)) in (int, float) and sim[key] == 0
+                                        for key in ("selectedSpeed", "effectiveSpeed"))
+            if paused and frame == last:
                 self.lap()
                 self.since = time.monotonic()
                 self.paused_state = state
                 return sim
-            last = frame if sim.get("paused") is True else None
+            last = frame if paused else None
+        if require_zero_speed:
+            raise HoldError("GAME_NOT_PAUSED", "未读到连续两次同帧的零选速及零生效速度，未开始原生定义采样")
         raise HoldError("GAME_NOT_PAUSED", "发了暂停，游戏却没有停稳；请市长在游戏里暂停后再试")
 
     def restore(self) -> dict[str, Any]:

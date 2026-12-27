@@ -12,20 +12,22 @@ from urllib.parse import urlencode
 from uuid import UUID
 
 import bridge_guard
+import definition_evidence
 import city_plan
 import local_traffic_observe as local
 import plan_preview
+import sim_hold
 import work_order_lock
 from _common import identity_of, load_json, resolve_mode
 
 
-BRIDGE_VERSION = "0.9.0-searoc.13"
+BRIDGE_VERSION = sim_hold.BASE_NATIVE_PAUSE_VERSION
 CAPABILITY = "hubJointPreview"
 IDENTITY = ("save_id", "run_id", "wo_id", "synthetic", "revision")
 EXPECTED = ("sessionGuid", "loadGeneration", "frameIndex", "editsSinceCheckpoint")
 SCHEMA = 1
 MAX_SEGMENTS = 12
-RESIDUE = ("temp", "errorMarkers", "definitions")
+RESIDUE = definition_evidence.RESIDUE
 FACILITIES = {"seaway": "CargoHarbor01", "airport-road": "InternationalAirport01"}
 PROOF_SCOPE = {"probe": "facility_only_native_temp_port_probe",
                "joint": "facility_and_local_access_in_one_native_temp_scene"}
@@ -234,7 +236,7 @@ def _check_idle(data: dict, *, before: bool) -> None:
         _check(_idle(data), "HUB_PREVIEW_CLEANUP_UNVERIFIED", "预演后工具或 Temp 等残留未证实已清空")
 
 
-def _stops(read: Any, scene: dict, report: dict) -> None:
+def _stops(read: Any, scene: dict, report: dict, bridge_version: str = BRIDGE_VERSION) -> None:
     def read_stop(path: str, **params: Any) -> dict:
         value = read(path, **params)
         if path == "/city/vehicles":
@@ -253,14 +255,14 @@ def _stops(read: Any, scene: dict, report: dict) -> None:
 
     report.update(stop_lines=dict.fromkeys(local.STOP_FIELDS), issues=[])
     if local._read_stop_lines(read_stop, scene, report):
-        _check(report["bridge_version"] == BRIDGE_VERSION, "HUB_PREVIEW_BRIDGE_CAPABILITY", "停手线读取的桥版本发生变化")
+        _check(report["bridge_version"] == bridge_version, "HUB_PREVIEW_BRIDGE_CAPABILITY", "停手线读取的桥版本发生变化")
         return
     if any(local._nat(value) and value > 0 for value in report["stop_lines"].values()):
         raise PreviewError("HUB_PREVIEW_STOP_LINE", "桥实读缺水、缺电或倒灌，停止预演流程")
     raise PreviewError("HUB_PREVIEW_STOP_LINES_UNAVAILABLE", "桥未证实四项停手线全为 0")
 
 
-def inspect_native(status: int, reply: Any, request: dict) -> list[str]:
+def inspect_native(status: int, reply: Any, request: dict, *, definition_baseline: dict | None = None) -> list[str]:
     """只认可完整同场证据；保留拒绝回执供诊断。"""
     reply = local._dict(reply)
     hub = local._dict(reply.get("hubJoint"))
@@ -290,8 +292,10 @@ def inspect_native(status: int, reply: Any, request: dict) -> list[str]:
             or coverage.get("sameTempScene") is not (request["mode"] == "joint")
             or request["kind"] == "seaway" and hub.get("navigationStatus") != SEA_NAVIGATION):
         errors.append("HUB_NATIVE_PROOF_SCOPE_UNVERIFIED")
-    if (unchanged.get("status") != "PASS" or hub.get("cleanupVerified") is not True
-            or not all(_zero(local._dict(unchanged.get("residue")).get(key)) for key in RESIDUE)):
+    cleanup = (definition_evidence.preview_scope(reply, before=definition_baseline, state=request["expected"]) is not None
+               if definition_baseline is not None else unchanged.get("status") == "PASS"
+               and all(_zero(local._dict(unchanged.get("residue")).get(key)) for key in RESIDUE))
+    if not cleanup or hub.get("cleanupVerified") is not True:
         errors.append("HUB_NATIVE_CLEANUP_UNVERIFIED")
     if (coverage.get("gameValidated") is not True or reply.get("verdict") != "pass" or hub.get("ok") is not True
             or reply.get("ok") is not True):
@@ -572,16 +576,33 @@ def inspect(mode: str, plan_path: Path, draft_path: Path | None, request: Any, t
 
     ping = read("/ping")
     caps = ping.get("capabilities")
+    version = ping.get("version")
+    cleanup_window = version == sim_hold.CLEANUP_WINDOW_VERSION
+    scoped_definitions = version == definition_evidence.BRIDGE_VERSION
     report["handshake"] = {"version": ping.get("version"), "capability": CAPABILITY,
                            "advertised": isinstance(caps, list) and CAPABILITY in caps}
-    _check(ping.get("version") == BRIDGE_VERSION and report["handshake"]["advertised"],
+    _check(version in sim_hold.NATIVE_PAUSE_VERSIONS and report["handshake"]["advertised"]
+           and (not cleanup_window or sim_hold.CLEANUP_WINDOW_CAPABILITY in caps)
+           and (not scoped_definitions or definition_evidence.CAPABILITY in caps),
            "HUB_PREVIEW_BRIDGE_CAPABILITY", "现用桥未明确声明本版原生枢纽联合预演")
     expected = body["expected"]
     before = report["before"] = _scene(read("/state"), expected, city, economy_mode)
     report["stop_lines_before"] = {}
-    _stops(read, before, report["stop_lines_before"])
-    report["tools_before"] = read("/build/tools/status")
-    _check_idle(report["tools_before"], before=True)
+    _stops(read, before, report["stop_lines_before"], version)
+    sample = {"sample": "cleanup"} if cleanup_window or scoped_definitions else {}
+    report["tools_before"] = read("/build/tools/status", **sample)
+    baseline = None
+    if scoped_definitions:
+        _check(report["tools_before"].get("hubPreviewCleanupNeedsReload") is not True, "HUB_PREVIEW_CLEANUP_RELOAD_REQUIRED",
+               "原生桥记录清场需要重新载入，由施工总控另行处理")
+        baseline = definition_evidence.tool_baseline(report["tools_before"], state=expected, handshake=ping)
+        report["definition_baseline"] = baseline
+        _check(baseline is not None, "HUB_PREVIEW_TOOLS_BUSY", "没有与预演暂停帧绑定的原生定义基线或工具尚未清场")
+    elif cleanup_window and report["tools_before"].get("hubPreviewCleanupNeedsReload") is not True:
+        _check(sim_hold.preview_can_wait_for_cleanup(report["tools_before"], expected),
+               "HUB_PREVIEW_TOOLS_BUSY", "原生后置清理窗未证实，同帧零残留前桥不会生成")
+    else:
+        _check_idle(report["tools_before"], before=True)
     ready = _scene(read("/state"), expected, city, economy_mode)
     _check(ready["identity"] == before["identity"], "HUB_PREVIEW_SCENE_CHANGED", "预演发送前原生载入身份发生变化")
     route = bridge_guard.HUB_JOINT_PREVIEW
@@ -594,16 +615,28 @@ def inspect(mode: str, plan_path: Path, draft_path: Path | None, request: Any, t
         errors.append("HUB_NATIVE_OUTCOME_UNKNOWN")
     else:
         report["native"] = {"http_status": status, "body": reply, "result_received": True}
-        errors.extend(inspect_native(status, reply, body))
+        errors.extend(inspect_native(status, reply, body, definition_baseline=baseline))
     report["native_validation_errors"] = errors
 
     # 即使 HTTP 异常或证明不全，正常清场后也需要读回，且任一阳性立即停止取证。
     after = report["after"] = _scene(read("/state"), expected, city, economy_mode)
     _check(after["identity"] == before["identity"], "HUB_PREVIEW_SCENE_CHANGED", "清场读回的原生载入身份发生变化")
     report["stop_lines_after"] = {}
-    _stops(read, after, report["stop_lines_after"])
-    report["tools_after"] = read("/build/tools/status")
-    _check_idle(report["tools_after"], before=False)
+    _stops(read, after, report["stop_lines_after"], version)
+    report["tools_after"] = read("/build/tools/status", **sample)
+    if scoped_definitions:
+        _check(report["tools_after"].get("hubPreviewCleanupNeedsReload") is not True, "HUB_PREVIEW_CLEANUP_RELOAD_REQUIRED",
+               "原生桥记录清场需要重新载入，由施工总控另行处理")
+        after_baseline = definition_evidence.tool_baseline(report["tools_after"], state=expected, handshake=ping)
+        report["definition_after"] = after_baseline
+        _check(definition_evidence.same_baseline(baseline, after_baseline)
+               and definition_evidence.newer_sample(report["tools_before"], report["tools_after"]),
+               "HUB_PREVIEW_CLEANUP_UNVERIFIED", "预演后缺新鲜同帧定义基线，或基线／清场状态已变")
+    else:
+        _check_idle(report["tools_after"], before=False)
+    if cleanup_window:
+        _check(sim_hold.cleanup_sample_matches(report["tools_after"], expected),
+               "HUB_PREVIEW_CLEANUP_UNVERIFIED", "原生后置清理窗与预演现场不一致")
     final = _scene(read("/state"), expected, city, economy_mode)
     _check(final["identity"] == before["identity"], "HUB_PREVIEW_SCENE_CHANGED", "末次读回时原生载入身份发生变化")
     _check(not errors, "HUB_PREVIEW_NATIVE_UNVERIFIED", "联合预演的原生证据未通过，请查看同一回执内的校验原因")

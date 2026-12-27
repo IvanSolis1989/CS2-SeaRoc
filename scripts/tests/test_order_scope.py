@@ -2,6 +2,7 @@ import copy
 import math
 import sys
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -10,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import order_scope as scope
 import plan_executor as pe
-from test_plan_executor import ExecutorCase, FakeCity
+from test_plan_executor import SLOT, ExecutorCase, FakeCity, now
 
 
 WHO = {"save_id": "acceptance", "run_id": "current", "synthetic": False, "revision": 9}
@@ -32,6 +33,40 @@ def entity(index, version=1):
     return {"index": index, "version": version}
 
 
+def native_growable_overlap(manual=False):
+    ref = entity(1942)
+    prefab = "EU_ResidentialLow01_L2_2x5"
+    position = {"x": 193, "y": 10, "z": 12}
+    obj = {**ref, "prefab": prefab, "position": position, "building": True}
+    original = {"entity": ref, "state": "EXISTING", "building": True, "owner": None, "ownerComponent": False,
+                "prefab": {"entity": entity(300), "status": "OBSERVED", "name": prefab},
+                "nativeFlags": {"temporary": False, "deleted": False, "hidden": False, "warning": True,
+                                "override": True, "overridden": False, "error": False},
+                "protection": {"buildingFlags": "None", "historicalBuilding": False, "signaturePrefab": False,
+                               "spawnableBuildingPrefab": True, "placeableZonedBuildingPrefab": False,
+                               "placeableZonedInstance": manual, "uniquePrefab": False, "uniqueInstance": False,
+                               "nativeComponent": False, "projectProtection": "UNVERIFIED"}}
+
+    def rows(items):
+        return {"count": len(items), "detailLimit": 20, "truncated": False, "complete": True, "items": items}
+
+    total = {"count": 1, "directWillDemolishCount": 1, "unknownTargetCount": 0,
+             "missingTargetCount": 0, "staleTargetCount": 0, "nonExistingTargetCount": 0}
+    impact = {"scope": "SAME_PREVIEW_NATIVE_TEMP_OVERRIDE_WARNING", "diagnosticOnly": True,
+              "willHide": rows([original]), "modified": rows([]),
+              "willDemolishBuildings": rows([{"original": copy.deepcopy(original), "willHideCount": 1, "modifiedCount": 0,
+                                              "directWarningCount": 1, "directWarningTypes": {"OverlapExisting": 1}}]),
+              "warnings": {**total, "detailLimit": 20, "truncated": False, "typeCountsComplete": True, "unknownTypeCount": 0,
+                           "targetMatch": "EXACT_VERSIONED_NATIVE_WARNING_TARGET", "byType": {"OverlapExisting": total}}}
+    preview = {"operation": "place_building", "preview": True, "applied": False, "verdict": "needs_approval",
+               "errorCount": 0, "warningCount": 1, "willHide": 1, "coverage": {"gameValidated": True},
+               "warnings": [{"type": "OverlapExisting", "entity": obj}], "unchanged": {"status": "PASS", "changed": []},
+               "willDemolish": {"count": 1, "buildings": 1, "items": [obj], "truncated": False},
+               "result": {"modified": 0, "deletedCount": 0, "deleted": [], "deletedTruncated": False},
+               "buildingPreviewImpact": impact}
+    return preview, {"entity": ref, "position": position, "prefab": prefab, "kind": "residential"}
+
+
 def road(index, start, end):
     return {"road": entity(index), "startNode": start, "endNode": end}
 
@@ -50,6 +85,69 @@ def traffic_fixture(summary, alarm_index):
 
 
 class ScopedAuditTests(unittest.TestCase):
+    def test_15_pause_handoff_requires_fresh_unchanged_definition_samples(self):
+        import definition_evidence
+
+        state = {"cityName": "Fixture", "cityLoaded": True, "isLoading": False,
+                 "simulation": {"paused": True, "frameIndex": 30, "selectedSpeed": 0, "effectiveSpeed": 0,
+                                "forcedPause": None, "forcedPauseKnown": True, "autoPauseTargetFrame": 0},
+                 "session": {"sessionGuid": "01234567-89ab-cdef-0123-456789abcdef", "loadGeneration": 2,
+                             "editsSinceCheckpoint": 0}}
+        baseline = {**state["session"], "frameIndex": 30, "count": 0, "sha256": "a" * 64, "definitionsSha256": "d" * 64}
+        first = {"samplePhase": "cleanup", "updateSequence": 10, "activeTool": "DefaultToolSystem",
+                 "tools": [{"tool": name, "stage": "Idle", "active": False} for name in definition_evidence.WATCHED_TOOLS],
+                 "hubPreviewCleanupPending": False, "hubPreviewCleanupNeedsReload": False,
+                 "residue": {"temp": 0, "errorMarkers": 0, "definitions": 0},
+                 "definitionBaseline": {"schemaVersion": 1, "status": "OBSERVED", "scene": baseline,
+                                        "activeUpdated": 0, "ownedRemaining": 0}}
+        fresh = {**first, "updateSequence": 11}
+        changed = {**fresh, "definitionBaseline": {**fresh["definitionBaseline"],
+                                                     "scene": {**baseline, "definitionsSha256": "e" * 64}}}
+        bridge = Mock()
+        ping = {"ok": True, "version": definition_evidence.BRIDGE_VERSION, "capabilities": [definition_evidence.CAPABILITY]}
+
+        def four_lines(_read, _scene, report):
+            report["bridge_version"] = definition_evidence.BRIDGE_VERSION
+            return True
+
+        with patch.object(pe.local_traffic_observe, "_read_stop_lines", side_effect=four_lines):
+            for last in (fresh, first, changed):
+                with self.subTest(sequence=last["updateSequence"], baseline=last["definitionBaseline"]["scene"]["definitionsSha256"]):
+                    bridge.reset_mock()
+                    bridge.read.side_effect = [state, ping, first, last, state]
+                    call = lambda: pe._require_safe_paused_scene(bridge, {"city_name": "Fixture"}, pe._paused_scene(state),
+                                                               bridge_version=definition_evidence.BRIDGE_VERSION)
+                    if last is fresh:
+                        self.assertEqual(call(), (state, definition_evidence.BRIDGE_VERSION))
+                    else:
+                        with self.assertRaises(pe.Halt) as exc:
+                            call()
+                        self.assertEqual(exc.exception.code, "PAUSE_DEFINITIONS_UNVERIFIED")
+                    self.assertEqual([args.kwargs for args in bridge.read.call_args_list if args.args[0] == "/build/tools/status"],
+                                     [{"sample": "cleanup"}, {"sample": "cleanup"}])
+            bridge.read.side_effect = [state, ping, first, fresh, state]
+            self.assertEqual(pe._require_safe_paused_scene(bridge, {"city_name": "Fixture"}, pe._paused_scene(state)),
+                             (state, definition_evidence.BRIDGE_VERSION))
+            nonzero = {**first, "residue": {**first["residue"], "definitions": 3},
+                       "definitionBaseline": {**first["definitionBaseline"], "status": "NONZERO_DEFAULT_RESTORE_UNVERIFIED",
+                                              "scene": {**baseline, "count": 3}}}
+            bridge.read.side_effect = [state, ping, nonzero]
+            with self.assertRaises(pe.Halt) as unsafe:
+                pe._require_safe_paused_scene(bridge, {"city_name": "Fixture"}, pe._paused_scene(state),
+                                              bridge_version=definition_evidence.BRIDGE_VERSION)
+            self.assertEqual(unsafe.exception.code, "TOOLS_BUSY")
+            for changes, code in (({"forcedPause": "popup"}, "PAUSE_SCENE_CHANGED"),
+                                  ({"forcedPauseKnown": False}, "PAUSE_OWNERSHIP_UNVERIFIED"),
+                                  ({"autoPauseTargetFrame": 31}, "PAUSE_OWNERSHIP_UNVERIFIED")):
+                with self.subTest(changes=changes):
+                    interrupted = {**state, "simulation": {**state["simulation"], **changes}}
+                    bridge.read.side_effect = [state, ping, first, fresh, interrupted]
+                    with self.assertRaises(pe.Halt) as refusal:
+                        pe._require_safe_paused_scene(bridge, {"city_name": "Fixture"}, pe._paused_scene(state),
+                                                      bridge_version=definition_evidence.BRIDGE_VERSION)
+                    self.assertEqual(refusal.exception.code, code)
+                    self.assertEqual(bridge.read.call_args.args[0], "/state")
+
     def test_preserves_full_verdict_and_fails_closed_for_other_reasons(self):
         summary = full()
         before = copy.deepcopy(summary)
@@ -209,6 +307,13 @@ class ScopedAuditTests(unittest.TestCase):
             job.identify_building(expected, entity(8), exact_entity=True)
         self.assertEqual(exc.exception.code, "DEMOLISH_UNREADABLE")
         job.site.capable.assert_not_called()
+        job.site.buildings_at.return_value = [{**same_name, "entity": entity(8)}]
+        job.site.buildings = [{"op_id": "known-hand-placement", "state": "ok",
+                               "expect": {"prefab": prefab, "at": [0, 0]}, "result": {"placed_at": [0, 0]}}]
+        with self.assertRaises(pe.Halt) as manual:
+            job.identify_building(expected, entity(8), exact_entity=True)
+        self.assertEqual(manual.exception.code, "DEMOLISH_PROTECTED")
+        self.assertEqual(manual.exception.reason["placed_by"], "known-hand-placement")
 
     def test_native_13_counts_only_reconciled_with_complete_exact_growable_impact(self):
         ref, prefab = entity(10), "EU_ResidentialLow01_L2_2x5"
@@ -217,8 +322,9 @@ class ScopedAuditTests(unittest.TestCase):
                     "nativeFlags": {"temporary": False, "deleted": False, "hidden": False, "warning": True,
                                     "override": True, "overridden": False, "error": False},
                     "protection": {"buildingFlags": "None", "historicalBuilding": False, "signaturePrefab": False,
-                                   "spawnableBuildingPrefab": True, "placeableZonedBuildingPrefab": False,
-                                   "nativeComponent": False, "projectProtection": "UNVERIFIED"}}
+                                   "spawnableBuildingPrefab": True, "placeableZonedBuildingPrefab": False, "placeableZonedInstance": False,
+                                   "uniquePrefab": False, "uniqueInstance": False, "nativeComponent": False,
+                                   "projectProtection": "UNVERIFIED"}}
         temporary = {"entity": entity(21), "state": "TEMPORARY", "nativeFlags": {"temporary": True, "deleted": False, "error": False}}
 
         def rows(item):
@@ -259,6 +365,11 @@ class ScopedAuditTests(unittest.TestCase):
             ("wrong version", lambda body: body["buildingPreviewImpact"]["willHide"]["items"][0].update(entity=entity(10, 2))),
             ("unlisted", lambda body: body["buildingPreviewImpact"]["modified"]["items"][0]["original"].update(entity=entity(11))),
             ("protected", lambda body: body["buildingPreviewImpact"]["willHide"]["items"][0]["protection"].update(historicalBuilding=True)),
+            ("manual prefab", lambda body: body["buildingPreviewImpact"]["willHide"]["items"][0]["protection"].update(placeableZonedBuildingPrefab=True)),
+            ("manual entity", lambda body: body["buildingPreviewImpact"]["willHide"]["items"][0]["protection"].update(placeableZonedInstance=True)),
+            ("manual marker unread", lambda body: body["buildingPreviewImpact"]["willHide"]["items"][0]["protection"].pop("placeableZonedInstance")),
+            ("unique prefab", lambda body: body["buildingPreviewImpact"]["willHide"]["items"][0]["protection"].update(uniquePrefab=True)),
+            ("unique entity unread", lambda body: body["buildingPreviewImpact"]["willHide"]["items"][0]["protection"].update(uniqueInstance=None)),
             ("truncated", lambda body: body["buildingPreviewImpact"]["modified"].update(truncated=True)),
             ("unknown warning", lambda body: body["buildingPreviewImpact"]["warnings"].update(unknownTargetCount=1)),
             ("extra temp", lambda body: body["result"].update(modified=2)),
@@ -306,6 +417,7 @@ class ScopedAuditTests(unittest.TestCase):
                           "apply_impact": {"demolition": ((10, 1),), "will_hide": (), "overlaps": ((10, 1, 0),),
                                            "reported_modified": 0, "temp_deleted": 0}}
         job.bridge, job.site, job.save, job.settle, job.note_before = (Mock() for _ in range(5))
+        job.placement_bridge = {"ok": True, "version": "0.9.0-searoc.13", "capabilities": []}
         step = {"op_id": "P", "source": "P", "state": "pending", "attempts": 0, "expect": {"kind": "building"},
                 "params": {"prefab": "CityPark03"}, "route": "/build/place", "result": {"others": []}}
         params = {**step["params"], "allowDemolish": True}
@@ -398,6 +510,7 @@ class ScopedAuditTests(unittest.TestCase):
 
     def test_diagnostic_preserves_initial_rejection_when_independent_reads_fail(self):
         job = pe._Run.__new__(pe._Run)
+        job.parking_step = None
         job.park_scope = {"binding": {"wo_id": "P"}, "report": {"step": "P"}, "scene": {"frame": 30}}
         job.save = Mock()
         reply = {"result": {"modified": 1}, "willHide": 2, "unchanged": {"status": "RESIDUE"}}
@@ -463,6 +576,15 @@ class ScopedAuditTests(unittest.TestCase):
 
 class ParkRunTests(ExecutorCase):
     def test_normal_analyst_verify_then_builder_run_sends_only_the_missing_park(self):
+        self.exercise_approved_park()
+
+    def test_15_park_preserves_2088_foreign_definitions_across_verify_and_apply(self):
+        self.exercise_approved_park(stable_count=2088)
+
+    def exercise_approved_park(self, *, stable_count=0):
+        from contextlib import nullcontext
+        import definition_evidence
+
         class ParkCity(FakeCity):
             def get(self, path, query):
                 if path == "/build/tools/status":
@@ -502,17 +624,35 @@ class ParkRunTests(ExecutorCase):
                              "coverage": {"gameValidated": True}, "unchanged": {"status": "PASS", "changed": []},
                              "willDemolish": {"count": 0, "items": [], "truncated": False},
                              "result": {"modified": 0, "deletedCount": 0, "deleted": [], "deletedTruncated": False}}
+        bridge_version = "test"
+        native_get, native_post = nullcontext(), nullcontext()
+        if stable_count:
+            self.proof = {"report": {"step": "PKG-02"}}
+            native_get, native_post = ParkingRunTests.configure_definition_placement(self, stable_count=stable_count)
+            native = self.proof["scene"]
+            bridge_version = definition_evidence.BRIDGE_VERSION
         self.city.posts.clear()
         # Use the production command flow, lock and actual building transport.
         # The fake graph does not model game-side lane geometry or ECS water edges.
-        with patch.object(scope, "_park_scene", return_value=native), patch.object(scope, "_park_site", return_value=(site, (42, 1))), \
-                patch.object(scope, "_read_checked", return_value={"bridge_version": "test"}), \
+        with native_get, native_post, patch.object(scope, "_park_scene", return_value=native), \
+                patch.object(scope, "_park_site", return_value=(site, (42, 1))), \
+                patch.object(scope, "_read_checked", return_value={"bridge_version": bridge_version}), \
                 patch.object(scope, "_finish"), patch.object(scope, "_park_water") as water, \
                 patch.object(scope, "_separate_traffic", return_value=[]), patch.object(scope.jr, "affected_junctions", return_value=({}, [], [])), \
                 patch.object(scope.pilot, "revalidate_live"):
             evidence = pe.verify_park_water(order, "PKG-02", "snapshot-analyst", transport=self.city)
             self.assertTrue(evidence["native"]["native_water_fixture"])
             self.assertFalse(self.city.posts)
+            if stable_count:
+                result = self.run_order(2, park_water=evidence, settle=False)
+                self.assertEqual(result["code"], "PHASE_DONE", result)
+                self.assertEqual([p for p, _ in self.city.posts], ["/build/preview/place", "/build/place"])
+                self.assertEqual(self.city.posts[-1][1]["approvedDefinitionBaseline"], "a" * 64)
+                placed = next(step for step in self.order(2)["steps"] if step["op_id"] == "PKG-02")
+                definitions = placed["result"]["placement_definition_readback"]["tools_baseline"]
+                self.assertEqual((definitions["count"], definitions["definitionsSha256"]), (stable_count, "d" * 64))
+                self.assertEqual(len(placed["result"]["order_scope"]["verified_peers"]), 12)
+                return
             good = copy.deepcopy(self.city.preview)
             doomed = {"index": 1942, "version": 1, "building": True, "prefab": "EU_ResidentialLow01_L2_2x5",
                       "position": {"x": 45, "y": 10, "z": 100}}
@@ -561,15 +701,21 @@ class ParkRunTests(ExecutorCase):
 
 
 class ParkingRunTests(ExecutorCase):
-    def setUp(self):
-        super().setUp()
+    parking_target = "parking-a"
+
+    def fixture_parking_plan(self):
         plan = self.small_plan()
         plan["phases"][1]["growth_window_hours"] = 0
         asset = {"building": {"lotMeters": {"width": 8, "depth": 8}}}
         plan["prefabs"].update(ParkingHall02=asset, ParkingHall04=asset)
         plan["facilities"] = [{"id": name, "phase": 2, "prefab": prefab, "place": "free", "x": x, "z": 12,
                                "rotation": 180, "service": "parking"} for name, prefab, x in
-                              (("parking-a", "ParkingHall02", 192), ("parking-b", "ParkingHall04", 208))]
+                              ((self.parking_target, "ParkingHall02", 192), ("parking-b", "ParkingHall04", 208))]
+        return plan
+
+    def setUp(self):
+        super().setUp()
+        plan = self.fixture_parking_plan()
         self.start(plan)
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
         self.compile(2)
@@ -589,8 +735,8 @@ class ParkingRunTests(ExecutorCase):
                              "willDemolish": {"count": 0, "items": [], "truncated": False},
                              "result": {"modified": 0, "deletedCount": 0, "deleted": [], "deletedTruncated": False}}
         self.city.posts.clear()
-        self.proof = {"report": {"step": "parking-a"}, "scene": {"frame": order["snapshot_frame"]},
-                      "binding": scope._park_binding(order, scope.parking_pending(order, "parking-a"))}
+        self.proof = {"report": {"step": self.parking_target}, "scene": {"frame": order["snapshot_frame"]},
+                      "binding": scope._park_binding(order, scope.parking_pending(order, self.parking_target))}
 
     def run_parking(self):
         return self.run_order(2, parking_step="parking-a", parking_utilities={"placeholder": "fake native evidence"},
@@ -627,11 +773,246 @@ class ParkingRunTests(ExecutorCase):
         self.city.preview["result"].update(modified=2, deletedTruncated=True)
         with patch.object(scope, "parking_evidence", return_value=self.proof):
             result = self.run_parking()
-        self.assertEqual(result["code"], "ORDER_SCOPE_PREVIEW", result)
+        self.assertEqual(result["code"], "DEMOLISH_TRUNCATED", result)
         self.assertEqual(result["reason"]["result"]["modified"], 2)
         self.assertTrue(result["reason"]["result"]["deletedTruncated"])
         self.assertEqual(result["sent"], 0)
         self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place"])
+
+    @contextmanager
+    def configure_growable_placement(self, manual=False, version="0.9.0-searoc.14", *, removal_proof=True):
+        self.city.preview, instance = native_growable_overlap(manual)
+        self.city.buildings.append(instance)
+        self.proof["report"]["bridge_version"] = version
+        self.proof["scene"]["identity"] = {"sessionGuid": "01234567-89ab-cdef-0123-456789abcdef",
+                                           "loadGeneration": 2, "editsSinceCheckpoint": 0}
+        before, before_post = self.city.get, self.city.post
+
+        def get(path, query):
+            if path == "/ping":
+                return {"version": version, "capabilities": [scope.PARK_APPLY_CAPABILITY, scope.GROWABLE_PROTECTION_CAPABILITY,
+                                                             scope.sim_hold.CLEANUP_WINDOW_CAPABILITY]}
+            if path == "/build/tools/status" and query.get("sample") == "cleanup":
+                stamp = {**self.proof["scene"]["identity"], "frameIndex": self.city.frame}
+                return {"tools": [{"stage": "Idle"}], "residue": {"temp": 0, "errorMarkers": 0, "definitions": 0},
+                        "hubPreviewCleanupPending": False, "hubPreviewCleanupNeedsReload": False,
+                        "samplePhase": "cleanup", "updateSequence": 1, "definitionObservation": {
+                            "status": "OBSERVED_NATIVE_DEFINITION_COMPONENTS", "paused": True, "sameFrame": True,
+                            "before": stamp, "after": stamp, "evidence": {"total": 0, "complete": True}}}
+            return before(path, query)
+
+        def post(path, query):
+            result = before_post(path, query)
+            if path != "/build/place" or "approvedDemolition" not in query:
+                return result
+            if not removal_proof:
+                return {**result, "applied": True}
+            self.city.buildings.remove(instance)
+            return {**result, "applied": True, "scopedDemolitionReadback": {
+                "complete": True, "count": 1, "items": [{"entity": instance["entity"], "state": "ABSENT"}]}}
+
+        with patch.object(self.city, "get", side_effect=get), patch.object(self.city, "post", side_effect=post):
+            yield
+
+    def test_scoped_parking_places_only_the_approved_step_using_exact_native_growables(self):
+        with self.configure_growable_placement(), patch.object(scope, "parking_evidence", return_value=self.proof), \
+                patch.object(scope, "confirm_park_scene"), patch.object(scope, "parking_idle"), \
+                patch.object(scope, "retest_parking", return_value={"building": entity(42), "service_status": "RETEST_PENDING"}):
+            result = self.run_parking()
+        self.assertEqual(result["code"], "PARKING_STEP_DONE", result)
+        self.assertEqual(result["parking_readback"]["service_status"], "RETEST_PENDING")
+        preview, apply = self.city.posts
+        self.assertEqual(preview[0], "/build/preview/place")
+        self.assertEqual(apply[0], "/build/place")
+        self.assertEqual(apply[1]["approvedDemolition"], "1942:1")
+        self.assertEqual(apply[1]["approvedWillHide"], "1942:1")
+        self.assertEqual(apply[1]["approvedOverlapCounts"], "1942:1:1")
+
+    def test_scoped_placement_with_unproven_actual_removal_does_not_count_or_repeat(self):
+        with self.configure_growable_placement(removal_proof=False), patch.object(scope, "parking_evidence", return_value=self.proof), \
+                patch.object(scope, "confirm_park_scene"), patch.object(scope, "parking_idle"):
+            result = self.run_parking()
+            self.assertEqual(self.run_parking()["code"], "ORDER_SCOPE_WORK")
+        self.assertEqual(result["code"], "STEP_UNKNOWN", result)
+        self.assertEqual(result["demolished"], [])
+        self.assertTrue(any(b["entity"] == entity(1942) for b in self.city.buildings))
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place", "/build/place"])
+
+    def test_scoped_parking_cannot_replace_a_manually_placeable_versioned_entity(self):
+        with self.configure_growable_placement(manual=True), patch.object(scope, "parking_evidence", return_value=self.proof):
+            result = self.run_parking()
+        self.assertEqual(result["code"], "ORDER_SCOPE_PREVIEW", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place"])
+
+    def test_ordinary_approved_facility_consumes_one_native_preview_through_same_apply(self):
+        summary = pe.load_json(str(self.summary_path))
+        self.audit(**{**summary, "build_allowed": True, "build_blockers": []})
+        with self.configure_growable_placement(), patch.object(scope, "ordinary_placement_scope", return_value=self.proof), \
+                patch.object(scope, "confirm_park_scene"):
+            result = self.run_order(2, max_ops=1, settle=False)
+        self.assertEqual(result["code"], "LIMIT_REACHED", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place", "/build/place"])
+        self.assertEqual(self.city.posts[-1][1]["approvedDemolition"], "1942:1")
+
+    def test_green_legacy_bridge_without_native_impact_does_not_send_ordinary_auto_demolition(self):
+        self.audit(**{**pe.load_json(str(self.summary_path)), "build_allowed": True, "build_blockers": []})
+        with self.configure_growable_placement(version="0.9.0-searoc.12"), patch.object(scope, "ordinary_placement_scope") as prepare:
+            self.city.preview.pop("buildingPreviewImpact")
+            native = self.city.get.side_effect
+            self.city.get.side_effect = lambda path, query: {"version": "0.9.0-searoc.12"} if path == "/ping" else native(path, query)
+            result = self.run_order(2, max_ops=1, settle=False)
+            prepare.assert_not_called()
+        self.assertEqual(result["code"], "ORDER_SCOPE_NATIVE_IMPACT", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place"])
+
+    def test_separately_approved_ordinary_demolition_keeps_its_legacy_scope(self):
+        self.audit(**{**pe.load_json(str(self.summary_path)), "build_allowed": True, "build_blockers": []})
+        with self.configure_growable_placement(), patch.object(scope, "ordinary_placement_scope") as prepare:
+            self.city.preview["zoning"] = {"occupiedCells": 0}
+            order = self.order(2)
+            step = next(row for row in order["steps"] if row["op_id"] == "parking-a")
+            step["demolish_approval"] = {"approved_by": "approver", "evidence": "exact previously approved impact",
+                                          "items": self.city.preview["willDemolish"]["items"]}
+            pe._save(self.wo, order)
+            result = self.run_order(2, max_ops=1, settle=False)
+            prepare.assert_not_called()
+        self.assertEqual(result["code"], "LIMIT_REACHED", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place", "/build/place"])
+        self.assertNotIn("approvedDemolition", self.city.posts[-1][1])
+
+    def configure_definition_placement(self, *, mode="preserved", stable_count=0):
+        import definition_evidence
+
+        native = {"sessionGuid": "01234567-89ab-cdef-0123-456789abcdef", "loadGeneration": 2,
+                  "instigatorGuid": "0f123456-89ab-cdef-0123-456789abcdef", "loadedFrameIndex": 0,
+                  "editsSinceCheckpoint": 0}
+        saved = {"name": SLOT, "cityName": "新港", "local": True, "lastModified": now(days=1)}
+        self.city.saves = [saved]
+        order = self.order(2)
+        slot = {**{k: order[k] for k in ("save_id", "synthetic", "wo_id", "revision")},
+                "session_guid": native["sessionGuid"], "saved_at": saved["lastModified"]}
+        ledger = pe.work_order_lock.ledger_path(self.lock_path)
+        ledger.parent.mkdir(exist_ok=True)
+        pe.dump_json({"cities": {}, "slots": {SLOT: slot}, "pending": None, "history": []}, str(ledger))
+        scene = {"city_name": "新港", "city_loaded": True, "loading": False, "paused": True,
+                 "frame": self.city.frame, "identity": native.copy()}
+        self.proof["scene"] = scene
+        self.proof["report"]["bridge_version"] = definition_evidence.BRIDGE_VERSION
+        definition_count = stable_count or (3 if mode == "nonzero_unverified" else 0)
+        baseline = {**{key: native[key] for key in ("sessionGuid", "loadGeneration", "editsSinceCheckpoint")},
+                    "frameIndex": self.city.frame, "count": definition_count, "sha256": "a" * 64, "definitionsSha256": "d" * 64}
+        ownership = {"schemaVersion": 1, "status": "PRESERVED", "before": baseline, "after": baseline,
+                     "activeUpdatedBefore": 0, "activeUpdatedAfter": 0, "ownedRemaining": 0, "baselineUnchanged": True}
+        isolation = {"isolation": definition_evidence.STABLE_ISOLATION} if stable_count else {}
+        ownership.update(isolation)
+        self.city.preview["definitionScope"] = ownership
+        self.city.preview["unchanged"]["residue"] = {"temp": 0, "errorMarkers": 0, "definitions": definition_count}
+        original_get, original_post = self.city.get, self.city.post
+        edits = 0
+
+        def get(path, query):
+            if path == "/ping":
+                capabilities = [definition_evidence.CAPABILITY] + ([definition_evidence.STABLE_CAPABILITY] if stable_count else [])
+                return {"ok": True, "version": definition_evidence.BRIDGE_VERSION, "capabilities": capabilities}
+            if path == "/state":
+                state = original_get(path, query)
+                return {**state, "session": {**native, "editsSinceCheckpoint": edits},
+                        "simulation": {**state["simulation"], "effectiveSpeed": 0}}
+            if path == "/build/tools/status" and query.get("sample") == "cleanup":
+                current = {**baseline, "editsSinceCheckpoint": edits, "sha256": "c" * 64 if edits else baseline["sha256"]}
+                if mode == "changed_before_send" and self.city.posts:
+                    current["sha256"] = "b" * 64
+                    current["definitionsSha256"] = "e" * 64
+                if mode == "changed_after_apply" and edits:
+                    current["definitionsSha256"] = "e" * 64
+                return {"activeTool": "DefaultToolSystem", "samplePhase": "cleanup", "updateSequence": len(self.city.posts),
+                        "tools": [{"tool": name, "stage": "Idle", "active": False} for name in definition_evidence.WATCHED_TOOLS],
+                        "hubPreviewCleanupPending": False, "hubPreviewCleanupNeedsReload": False,
+                        "residue": {"temp": 0, "errorMarkers": 0, "definitions": definition_count},
+                        "definitionBaseline": {"schemaVersion": 1,
+                                               "status": "NONZERO_DEFAULT_RESTORE_UNVERIFIED" if definition_count and not stable_count else "OBSERVED",
+                                               "scene": current,
+                                               "activeUpdated": 0, "ownedRemaining": 0, **isolation}}
+            return original_get(path, query)
+
+        def post(path, query):
+            nonlocal edits
+            response = original_post(path, query)
+            if path == "/build/place":
+                edits += 1
+                return {**response, "applied": None if mode == "unknown_apply" else True, "definitionScope": ownership}
+            return response
+
+        return patch.object(self.city, "get", side_effect=get), patch.object(self.city, "post", side_effect=post)
+
+    def test_15_parking_binds_native_zero_definition_baseline_and_reads_back_next_edit(self):
+        get, post = self.configure_definition_placement()
+        with get, post, patch.object(scope, "parking_evidence", return_value=self.proof), \
+                patch.object(scope, "confirm_park_scene"), patch.object(scope, "retest_parking", return_value={"building": entity(42)}), \
+                patch.object(scope, "_finish"):
+            result = self.run_parking()
+        self.assertEqual(result["code"], "PARKING_STEP_DONE", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place", "/build/place"])
+        self.assertEqual(self.city.posts[-1][1]["approvedDefinitionBaseline"], "a" * 64)
+        step = next(s for s in self.order(2)["steps"] if s["op_id"] == "parking-a")
+        confirmed = step["result"]["placement_definition_readback"]["tools_baseline"]
+        self.assertEqual(confirmed["count"], 0)
+        self.assertEqual(confirmed["editsSinceCheckpoint"], 1)
+        self.assertEqual(confirmed["sha256"], "c" * 64)
+        self.assertEqual(confirmed["definitionsSha256"], "d" * 64)
+
+    def test_15_parking_rejects_nonzero_definitions_without_native_restore_proof(self):
+        get, post = self.configure_definition_placement(mode="nonzero_unverified")
+        with get, post, patch.object(scope, "parking_evidence", return_value=self.proof):
+            result = self.run_parking()
+        self.assertEqual(result["code"], "ORDER_SCOPE_DEFINITIONS", result)
+        self.assertIn("NONZERO_DEFAULT_RESTORE_UNVERIFIED", repr(result["reason"]))
+        self.assertEqual(self.city.posts, [])
+
+    def test_15_parking_preserves_manually_placed_instance_before_apply(self):
+        self.city.preview, instance = native_growable_overlap(manual=True)
+        self.city.buildings.append(instance)
+        get, post = self.configure_definition_placement()
+        with get, post, patch.object(scope, "parking_evidence", return_value=self.proof), patch.object(scope, "_finish"):
+            result = self.run_parking()
+        self.assertEqual(result["code"], "ORDER_SCOPE_PREVIEW", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place"])
+
+    def test_15_ordinary_placement_does_not_send_on_changed_native_definition_baseline(self):
+        self.audit(**{**pe.load_json(str(self.summary_path)), "build_allowed": True, "build_blockers": []})
+        get, post = self.configure_definition_placement(mode="changed_before_send")
+        with get, post:
+            result = self.run_order(2, max_ops=1, settle=False)
+        self.assertEqual(result["code"], "ORDER_SCOPE_DEFINITIONS", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place"])
+
+    def test_15_ordinary_placement_requires_definition_proof_even_without_demolition(self):
+        self.audit(**{**pe.load_json(str(self.summary_path)), "build_allowed": True, "build_blockers": []})
+        get, post = self.configure_definition_placement()
+        with get, post, patch.object(scope, "_finish"):
+            result = self.run_order(2, max_ops=1, settle=False)
+        self.assertEqual(result["code"], "LIMIT_REACHED", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place", "/build/place"])
+        self.assertEqual(self.city.posts[-1][1]["approvedDefinitionBaseline"], "a" * 64)
+        self.assertNotIn("approvedDemolition", self.city.posts[-1][1])
+
+    def test_15_ordinary_placement_does_not_repeat_an_unconfirmed_apply(self):
+        self.audit(**{**pe.load_json(str(self.summary_path)), "build_allowed": True, "build_blockers": []})
+        get, post = self.configure_definition_placement(mode="unknown_apply")
+        with get, post:
+            for _ in range(2):
+                result = self.run_order(2, max_ops=1, settle=False)
+                self.assertEqual(result["code"], "STEP_UNKNOWN", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place", "/build/place"])
+
+    def test_15_changed_definition_contents_after_confirmed_apply_is_not_complete(self):
+        self.audit(**{**pe.load_json(str(self.summary_path)), "build_allowed": True, "build_blockers": []})
+        get, post = self.configure_definition_placement(mode="changed_after_apply")
+        with get, post:
+            for _ in range(2):
+                result = self.run_order(2, max_ops=1, settle=False)
+                self.assertEqual(result["code"], "STEP_UNKNOWN", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place", "/build/place"])
 
     def test_native_frontage_receipt_is_building_and_frame_bound(self):
         order = self.order(2)

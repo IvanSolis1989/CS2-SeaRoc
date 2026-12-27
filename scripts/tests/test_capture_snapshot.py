@@ -518,8 +518,8 @@ class CaptureSnapshotTests(unittest.TestCase):
 
     def test_high_voltage_capture_requires_a_stable_paused_frame(self):
         name = sc.HIGH_VOLTAGE_EDGES_BLOCK
-        for change, error, captured in (({"loadGeneration": 4}, "loadGeneration", "CAPTURED_FULL"),
-                                        ({"editsSinceCheckpoint": 6}, "editsSinceCheckpoint", "CAPTURED_FULL"),
+        for change, error, captured in (({"loadGeneration": 4}, "loadGeneration", "CAPTURED_INCOMPLETE"),
+                                        ({"editsSinceCheckpoint": 6}, "editsSinceCheckpoint", "CAPTURED_INCOMPLETE"),
                                         ({"paused": False}, "暂停", "CAPTURED_FULL"),
                                         ({"frameIndex": 5001}, "帧号", "CAPTURED_INCOMPLETE")):
             with self.subTest(change=change):

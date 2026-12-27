@@ -44,6 +44,7 @@ import city_facts
 import city_plan
 import consultation
 import deadlock_recheck
+import definition_evidence as definitions
 import jam_tolerance
 import local_traffic_observe
 import order_scope
@@ -121,10 +122,47 @@ HELP: dict[str, tuple[str, str, str]] = {
     "SIM_UNKNOWN": ("让游戏走的请求没有回音", "施工员", "看游戏在不在走，停稳后再跑：{again}"),
     "SIM_FAILED": ("游戏不肯走", "施工员", "关掉弹窗后再跑：{again}"),
     "SIM_CONTROL_FAILED": ("暂停或放开的请求被拒", "施工员", "在游戏里手动暂停后再跑：{again}"),
-    "AUDIT_MISMATCH": ("体检摘要不是这一轮的，多半有别的体检同时在跑", "主控", "等别的体检跑完再跑：{again}"),
+    "AUDIT_MISMATCH": ("体检摘要无法对回本轮快照或工单", "主控", "核对存档、修订和快照指纹，需要时用本轮快照重跑 full 再检查"),
 }
 # 单框没放的原因 → 怎么办，写进 frames.json。
 HELP.update({
+    "PILOT_DEFINITION_SCOPE": ("同场原生定义基线未证实或已失效", "施工员与主控",
+                               "保持暂停，核对桥版本、同帧清场和定义回执；取得新的同场原生基线后再检查，已有发送记录只独立对账"),
+    "PILOT_LOCK": ("正式工单锁无法核实或与试放身份不符", "施工员与主控",
+                   "用 status 核对锁持有人和本单身份；原持锁进程确认收尾后再按正式指令办理，勿删锁或重发"),
+    "PILOT_HISTORY_INVALID": ("继承发送标记与旧完工原件无法对账", "施工员与主控",
+                              "只读核对原完工归档、指纹和现工单回执；证据补齐后重新检查原框，保留历史"),
+    "BRIDGE_PILOT_SCOPE": ("正式请求未通过单框守卫", "施工员与主控",
+                           "核对预演、工单和一次性发送凭据；已有发送记录只独立对账，不重发"),
+    "BRIDGE_ZONE_SCOPE": ("普通分区未通过隔离请求守卫", "施工员与主控",
+                         "核对本轮已放行体检、原批框线、原生预演和原子锁；有未定记录的框只独立对账"),
+    "ORDER_SCOPE_DEFINITIONS": ("原生定义基线或预演隔离未证实", "施工员",
+                                 "在当前暂停现场补原生读回，保持工单原参数；已发请求先对账"),
+    "PILOT_EVIDENCE": ("首框局部证据无法读取或验证", "采数员与主控", "按回执补齐本次原框、同帧快照和正式证据包，再检查"),
+    "PILOT_STOP_LINES": ("四条原生停手线证据不全或已触线", "施工员与主控",
+                         "保持暂停，核对实际读数并处理触线原因，四项同帧读清后再检查"),
+    "ORDER_SCOPE_STOP_LINES": ("现场四条原生停手线缺可用读数", "施工员与主控",
+                               "保持暂停，核实死锁、缺水、缺电和污水倒灌四项的原生同帧结果"),
+    "PILOT_SPILLBACK": ("原框相关道路出现回溢或原生堵塞", "路网局与主控",
+                        "按回执复核进出路及下游堵点，待局部证据符合准入要求后再检查"),
+    "PILOT_SPILLBACK_UNRESOLVED": ("下游相连路段存在排队，回溢未判清", "采数员与路网局",
+                                   "补同帧逐进口、队首等待原因及相连路段队列读数后再检查"),
+    "PILOT_EVIDENCE_IDENTITY": ("首框证据与本次计划、工单或暂停帧对不上", "采数员与主控", "以同一正式工单和原生载入重新核对证据身份"),
+    "PILOT_EVIDENCE_SCOPE": ("局部证据范围和原批框线不一致", "采数员与主控", "按原批准矩形补同帧证据，不改框线"),
+    "PILOT_EVIDENCE_UNVERIFIED": ("首框证据包缺字段或格式无效", "采数员", "用原始快照和逐进口回执重新打包，再检查"),
+    "PILOT_CELLS_ALREADY_USED": ("原框有已划或被占用的格", "用地局与主控", "核对目标区与占用状态，已有目标格先对账，异种或占用不强划"),
+    "PILOT_TRAFFIC_UNVERIFIED": ("本框逐进口和排队证据不完整", "采数员与路网局", "补同帧逐进口和排队原始读数，再核对本框通行"),
+    "PILOT_ACCESS_UNVERIFIED": ("未证实本框道路可进可出", "路网局", "在实际车道、允许转向和下游完整路网上补接入证据"),
+    "PILOT_FRONTAGE_UNVERIFIED": ("原框临街和地面道路未核齐", "采数员与路网局", "补实际道路资产宽度、高度和格面临街证据"),
+    "PILOT_ROADS_UNVERIFIED": ("原生路图范围或实体未核完整", "采数员", "补同帧完整道路图，核对点位、端点和实体版本"),
+    "PILOT_LIVE_ROADS_UNVERIFIED": ("发送前原生局部路图缺证", "施工员与采数员", "按原框重新核实局部范围、路段与路口的回读"),
+    "PILOT_LIVE_ROADS_CHANGED": ("发送前道路或信控已变", "施工员与路网局", "重新核对实际接入和下游，再取本轮同帧证据"),
+    "PILOT_LIVE_EVIDENCE_UNVERIFIED": ("发送前局部道路或交通回读不完整", "施工员与采数员", "补可复核的同帧路网及交通读数再检查"),
+    "ORDER_SCOPE_AUDIT": ("完整体检中的相关阻断尚未解决", "主控", "按回执核本工单关联的具体体检及盲区证据，再检查"),
+    "ORDER_SCOPE_IDENTITY": ("局部证据与当前正式工单身份不符", "施工员与主控", "用同一存档、修订和已批工单重新核对证据"),
+    "ORDER_SCOPE_SCENE": ("局部读回现场已变化或缺同帧证明", "施工员与采数员", "保持暂停，重新确认同载入、原生帧和编辑计数"),
+    "ORDER_SCOPE_TRAFFIC": ("本框受已报交通影响或影响范围未证实", "路网局与主控", "核实际报警对象与进出路、下游是否相交，缺证先补"),
+    "ORDER_SCOPE_UNVERIFIED": ("局部准入证据无法完整回读", "施工员与采数员", "按回执补正确的原始数据和同帧读回，再检查"),
     "PILOT_AUTHORITY": ("缺原框专项授权", "主控", "用只读模板核对正式批准后登记已取得的市长授权"),
     "PILOT_SCENE": ("现场帧或编单前提已变", "施工员", "保持停帧，从当前载入重新取得同帧证据"),
     "PILOT_ORDER_STALE": ("专项证据与当前期工单不符", "施工员", "按正常编单及现场证据核对流程处理"),
@@ -133,7 +171,7 @@ HELP.update({
     "PILOT_PREVIEW": ("试放预演未确认空格变化与清理", "施工员", "核对本次原生预演，先不发送"),
     "PREVIEW_UNAVAILABLE": ("缺正常预演能力", "施工员", "核对桥版本及原生预演入口"),
     "PILOT_CELLS_UNVERIFIED": ("未证实可划格", "采数员", "同帧核对原框临街格与实际占用"),
-    "PILOT_READBACK_UNVERIFIED": ("试放发出后格面未确认", "施工员", "保持暂停，独立查原框与发送记录"),
+    "PILOT_READBACK_UNVERIFIED": ("本框发出后现场或正式结果未确认", "施工员", "保持暂停，独立核对原框、原生回执和发送记录，勿重发"),
     "PILOT_REVIEW_REQUIRED": ("试放额度已占用或待确认", "主控", "核对原工单、原框和独立复测证据"),
     "PILOT_SENT_RETEST_REQUIRED": ("已完成单框回读，待独立复测", "主控", "取同载入新样本复测后再按现行门槛逐批检查"),
 })
@@ -296,14 +334,17 @@ class _ListRun(pe._Run):
 
     def __init__(self, path: Path, order: dict[str, Any], bridge: pe._Bridge, ready: pe._Ready,
                  *, dispatches: dict[str, dict[str, int]], pilot_claim: Callable[..., AbstractContextManager] | None = None,
-                 scoped_pilot: dict[str, Any] | None = None,
-                 **options: Any) -> None:
+                 scoped_pilot: dict[str, Any] | None = None, pilot_tools: Callable[..., dict] | None = None,
+                 definition_lock_order: dict[str, Any] | None = None, **options: Any) -> None:
         super().__init__(path, order, bridge, ready, max_ops=bc.NO_LIMIT, max_seconds=bc.NO_LIMIT, without_preview=None, receipt=None,
                          gap_approval=None, no_batch=True, keep_going=True, settle=False, **options)
         self.site: _ListSite = _ListSite(bridge, order, ready.plan)
         self.dispatches = dispatches
         self.pilot_claim = pilot_claim
         self.scoped_pilot = scoped_pilot
+        self.pilot_tools = pilot_tools
+        self.definition_lock_order = definition_lock_order if definition_lock_order is not None else order
+        self.definition_baseline: dict | None = None
         self.sending, self.quiet = False, False
 
     def _local_audit_candidate(self, step: dict[str, Any]) -> bool:
@@ -321,9 +362,18 @@ class _ListRun(pe._Run):
         attempted_before = step["attempts"] > 0
         self.sending = True
         try:
-            dispatch = self.pilot_claim(step, params) if self.pilot_claim else nullcontext()
+            before = self.definition_baseline
+            if self.pilot_claim:
+                dispatch = self.pilot_claim(step, params, definition_baseline=before)
+            else:
+                dispatch = nullcontext()
+            request = {**params, "overwrite": False} if self.pilot_claim else params
+            if before is not None:
+                request[bridge_guard.ZONE_DEFINITION_PARAM] = before["sha256"]
             with dispatch:
-                sent = super().send(step, params)
+                sent = super().send(step, request)
+            if before is not None:
+                self.confirm_definition_apply(step, before)
             if self.pilot_claim and not sent:
                 step.update(state="unknown", was_sent=True)
                 self.save()
@@ -338,18 +388,40 @@ class _ListRun(pe._Run):
                 count["retries"] += bool(count["sends"] or attempted_before)
                 count["sends"] += 1
 
+    def confirm_definition_apply(self, step: dict[str, Any], before: dict) -> None:
+        response = step["result"].get("response")
+        try:
+            after = self.pilot_tools(after_send=True)
+        except (pe.Halt, bridge_guard.BridgeGuardError) as exc:
+            after = None
+            step["result"]["definition_scope_error"] = getattr(exc, "reason", str(exc))
+        step["result"]["definition_scope_after"] = after
+        if not zp.definition_applied(response, before, after, step["expect"]):
+            step.update(state="unknown", was_sent=True)
+            self.save()
+            raise pe.Halt("STEP_UNKNOWN", "本框正式请求的原生结果或独立读回未确认，保留发送围栏")
+        self.save()
+
     def preview(self, step: dict[str, Any], params: dict[str, Any]) -> bool:
         if not self.pilot_claim:
             return super().preview(step, params)
         path = pe._preview_path(step)
         if path != "/build/preview/zone":
             raise pe.Halt("PREVIEW_UNAVAILABLE", "试放须使用原生分区预演")
-        status, body = self.dry_call(path, params)
-        if not zp.preview_passed(status, body):
+        self.definition_baseline = None
+        before = self.pilot_tools() if self.pilot_tools is not None else None
+        status, body = self.dry_call(path, {**params, "overwrite": False})
+        if not zp.preview_passed(status, body, before=before):
             raise pe.Halt("PILOT_PREVIEW", {"status": status, "body": body})
+        if before is not None:
+            after = self.pilot_tools()
+            if not definitions.same_baseline(before, after) or not definitions.newer_sample(before, after):
+                raise pe.Halt("PILOT_DEFINITION_SCOPE", "预演后缺新鲜同帧且未变的原生定义基线")
+            self.definition_baseline = after
         self.pending = []
         approved_demolition = self.judge(step, path, status, body)
-        step["result"]["preview"].update({k: body[k] for k in ("zoning", "coverage", "unchanged")})
+        fields = ("zoning", "coverage", "unchanged", "definitionScope") if before is not None else ("zoning", "coverage", "unchanged")
+        step["result"]["preview"].update({k: body[k] for k in fields})
         return approved_demolition
 
     def settle(self, step: dict[str, Any], confirmed: bool) -> bool:
@@ -463,6 +535,7 @@ class ZoneRelease(bc.Campaign):
         self.pilot_previous = Path(pilot_previous).resolve() if pilot_previous else None
         self.pilot_retest = pilot_retest
         self.pilot_world: dict[str, Any] = {}
+        self.pilot_handshake: dict[str, Any] | None = None
         self.pilot_proof: dict[str, Any] | None = None
         self.pilot_proof_sha: str | None = None
         self.pilot_history: dict | None = None
@@ -723,6 +796,10 @@ class ZoneRelease(bc.Campaign):
             prior = load_json(str(self.pilot_previous))
             before = zp.native_snapshot(prior)
             who = identity_of(prior)
+            current_version = (self.pilot_world.get(sc.CITY_FACTS_BLOCK) or {}).get("bridgeVersion")
+            prior_version = (prior.get(sc.CITY_FACTS_BLOCK) or {}).get("bridgeVersion")
+            if definitions.BRIDGE_VERSION in (current_version, prior_version) and current_version != prior_version:
+                raise zp.Rejected("PILOT_PRIOR", "前样和本次快照须采用同一 .15 桥版本")
             if (who["save_id"] != self.who["save_id"] or who["synthetic"] is not False
                     or who["revision"] != str(self.revision)
                     or any(before[k] != self.pilot_binding[k] for k in ("session_id", "load_generation", "edit_count"))
@@ -750,9 +827,11 @@ class ZoneRelease(bc.Campaign):
         except (OSError, ValueError) as exc:
             raise pe.Halt(getattr(exc, "code", "PILOT_PRIOR"), str(exc)) from exc
 
-    def pilot_scene(self, *, after_save: str | None = None, after_send: bool = False) -> dict[str, Any]:
+    def pilot_scene(self, *, after_save: str | None = None, after_send: bool = False,
+                    state: dict[str, Any] | None = None) -> dict[str, Any]:
         """锁内拒绝帧、载入、暂停状态或意外编辑变化；存基准档的清零须有原生完成结果。"""
-        state = pe._game_state(self.bridge, self.who)
+        if state is None:
+            state = pe._game_state(self.bridge, self.who)
         try:
             stamp = zp.paused_stamp(state)
         except zp.Rejected as exc:
@@ -767,6 +846,29 @@ class ZoneRelease(bc.Campaign):
         if not after_send and stamp["edit_count"] != self.pilot_live_edit:
             raise pe.Halt("PILOT_SCENE", "编辑计数变化且没有同帧基准档完成记录")
         return stamp
+
+    def pilot_uses_definition_scope(self) -> bool:
+        handshake = self.bridge.read("/ping")
+        caps = handshake.get("capabilities")
+        available = isinstance(caps, list) and definitions.CAPABILITY in caps
+        claims_isolation = isinstance(caps, list) and definitions.STABLE_CAPABILITY in caps
+        version = handshake.get("version")
+        captured = (self.pilot_world.get(sc.CITY_FACTS_BLOCK) or {}).get("bridgeVersion")
+        if version == definitions.BRIDGE_VERSION or captured == definitions.BRIDGE_VERSION or available or claims_isolation:
+            if not (version == captured == definitions.BRIDGE_VERSION and available):
+                raise pe.Halt("PILOT_DEFINITION_SCOPE", ".15 桥版本、快照和原生定义范围能力须一致")
+            self.pilot_handshake = handshake
+            return True
+        return False
+
+    def pilot_tool_baseline(self, *, after_send: bool = False) -> dict:
+        state = pe._game_state(self.bridge, self.who)
+        self.pilot_scene(after_send=after_send, state=state)
+        tools = self.bridge.read("/build/tools/status", sample="cleanup")
+        evidence = definitions.tool_baseline(tools, state=state, handshake=self.pilot_handshake)
+        if zp.approved_definition_baseline(evidence):
+            return {**evidence, "updateSequence": tools["updateSequence"]}
+        raise pe.Halt("PILOT_DEFINITION_SCOPE", "原生定义基线未证可用、空闲或同场")
 
     def pilot_sample(self, *, after_send: bool = False) -> None:
         head = self.pilot_scene(after_send=after_send)
@@ -839,6 +941,13 @@ class ZoneRelease(bc.Campaign):
                 or order.get("state") != "ok" or receipt.get("sent_frame") != old["frame"]
                 or receipt.get("sent_revision") != old["revision"] or not receipt.get("sent_at")):
             raise zp.Rejected("PILOT_REVIEW_REQUIRED", "复测缺同载入、原工单已回读及放地后至少两游戏小时的新证据")
+
+        baseline = record.get("definition_baseline")
+        facts = self.pilot_world.get(sc.CITY_FACTS_BLOCK) or {}
+        if (baseline is not None or facts.get("bridgeVersion") == definitions.BRIDGE_VERSION) and (
+                baseline is None or not self.pilot_path().with_suffix(".sent").is_file()
+                or not zp.definition_applied(receipt.get("response"), baseline, receipt.get("definition_scope_after"), step["expect"])):
+            raise zp.Rejected("PILOT_REVIEW_REQUIRED", "原 .15 发送缺可信的原生与独立定义读回")
 
         scope = record.get("order_scope")
         self.pilot_attempt_was_scoped = (isinstance(scope, dict) and scope.get("step") == old["step_id"]
@@ -1711,12 +1820,24 @@ class ZoneRelease(bc.Campaign):
         格子已经是这种分区的认成已划（重编后回到待办，或别的命令划过）；发出过、格子没变的退回待办，留着 was_sent。
         """
         changed = False
+        resolved = []
         for step in order["steps"]:
+            if step["expect"]["kind"] != "zone":
+                continue
             loose = step["state"] in ("sent", "unknown")
-            if step["expect"]["kind"] != "zone" or not (loose or step["state"] == "pending" and (pe._was_sent(step) or step["op_id"] in self.phase_no)):
+            fenced = zp.isolated_zone_fenced(bridge_guard.DEFAULT_LOCK_PATH, order, self.proposal, step)
+            if not (fenced or loose or step["state"] == "pending" and (pe._was_sent(step) or step["op_id"] in self.phase_no)):
                 continue
             found = self.on_sheet(step, order["phase"])
+            if fenced and (found != "built" or not step["result"].get("placement_definition_readback")):
+                step.update(state="unknown", was_sent=True)
+                self.state.setdefault("skips", {})[step["op_id"]] = (
+                    "STEP_UNKNOWN", "原生隔离划区仍待独立对账，禁止重发")
+                changed = True
+                continue
             if found == "built":
+                if fenced:
+                    resolved.append(step)
                 step["state"], changed = "ok", True
                 step["result"].pop("blocked", None)
                 step.pop("was_built", None)
@@ -1726,6 +1847,11 @@ class ZoneRelease(bc.Campaign):
                 changed = True
         if changed:
             pe._save(self.order_path(order["phase"]), order)
+        for step in resolved:
+            if not bridge_guard.complete_isolated_zone(order, step, read=self.bridge.read, lock_order=self.who):
+                step.update(state="unknown", was_sent=True)
+                pe._save(self.order_path(order["phase"]), order)
+                raise pe.Halt("STEP_UNKNOWN", "原生隔离划区仍待独立对账，禁止重发")
 
     def idle(self) -> bool:
         return pe._Run.tools_idle(self)  # 只用到 bridge
@@ -1934,6 +2060,7 @@ class ZoneRelease(bc.Campaign):
                 raise pe.Halt("AUDIT_MISMATCH", "体检与本次试放快照的来源指纹不符")
             self.pilot_audit = current
         scoped_pilot = batch[0] if len(batch) == 1 and not self.pilot_retest and self.pilot_scope_candidate(current) else None
+        pilot_tools = self.pilot_tool_baseline if self.pilot and self.pilot_uses_definition_scope() else None
         for phase in phases:
             order = self.orders_of[phase]
             plan, held = self.checked[1][phase]
@@ -1942,14 +2069,16 @@ class ZoneRelease(bc.Campaign):
             job = self.jobs[phase] = _ListRun(self.order_path(phase), order, self.bridge, ready,
                                               dispatches=self.state["dispatches"],
                                               pilot_claim=partial(self.claim_pilot, token) if self.pilot else None,
-                                              scoped_pilot=scoped_pilot,
+                                              scoped_pilot=scoped_pilot, pilot_tools=pilot_tools,
+                                              definition_lock_order=self.who.copy(),
                                               bottlenecks_max=self.bottleneck_cap(order), housing_night=bc.night_basis(self.approval))
             job.site.sheet = self.sheet
             if lost := job.rolled_back():
                 raise pe.Halt("SAVE_ROLLED_BACK", f"第 {phase} 期上次完成的 {lost} 现场已不在，可能读回了旧档")
             job.traffic = self.frame, self.seen
 
-    def claim_pilot(self, token: str, step: dict[str, Any], params: dict[str, Any]) -> AbstractContextManager:
+    def claim_pilot(self, token: str, step: dict[str, Any], params: dict[str, Any],
+                    *, definition_baseline: dict | None = None) -> AbstractContextManager:
         from pilot_evidence import revalidate_live
 
         bound = self.pilot_binding
@@ -2003,10 +2132,16 @@ class ZoneRelease(bc.Campaign):
                 historical[zp.HISTORY_FIELD] = self.pilot_history
             details = {"baseline_slot": self.pilot_slot, "rect": step["expect"]["rect"], "zone": step["expect"]["zone"],
                        "proof_sha256": self.pilot_proof_sha, "native_send_stamp": self.pilot_scene(), **historical}
+            if definition_baseline is not None:
+                live_baseline = self.pilot_tool_baseline()
+                if (not definitions.same_baseline(definition_baseline, live_baseline)
+                        or not definitions.newer_sample(definition_baseline, live_baseline)):
+                    raise zp.Rejected("PILOT_DEFINITION_SCOPE", "临发送时原生定义基线已变")
+                details["definition_baseline"] = definition_baseline
             _, held = pe._check_order(self.orders_of[phase])
             if why := held.get(step["source"]):
                 raise pe.Halt(pe.MAYOR_HOLD, why)
-            if admission is not None:
+            if admission is not None or definition_baseline is not None:
                 return bridge_guard._scoped_zoning_dispatch(
                     token, bound, details, full, self.plan_path, self.approval_path, self.zones_path,
                     admission=admission)
@@ -2159,12 +2294,18 @@ class ZoneRelease(bc.Campaign):
         if not waiting[0][0].tools_idle():
             raise pe.Halt("STEP_UNKNOWN", f"有 {len(waiting)} 框发出去了，桥工具一直没有空闲，还不知道划上没有")
         self.read_grid()
-        retryable = []
+        retryable, resolved, unresolved = [], [], []
         for job, step in waiting:
             job.quiet = True
             found = job.site.find(step)
-            if found == "built":
+            isolated = step["result"].get("isolated_zone_dispatch")
+            if isolated and (found != "built" or not step["result"].get("placement_definition_readback")):
+                step.update(state="unknown", was_sent=True)
+                unresolved.append(step["op_id"])
+            elif found == "built":
                 job.done(step)
+                if isolated:
+                    resolved.append((job, step))
             elif step["attempts"] >= pe.MAX_ATTEMPTS:
                 step.update(state="failed", was_sent=True)
                 job.note_blocked([step], pe.Halt("READBACK_MISMATCH", f"桥回了成功，格子却没全变成 {step['expect']['zone']}（{found}），发过 {step['attempts']} 次"))
@@ -2174,6 +2315,13 @@ class ZoneRelease(bc.Campaign):
         for job in self.jobs.values():
             job.quiet = False
             job.save()
+        for job, step in resolved:
+            if not bridge_guard.complete_isolated_zone(job.order, step, read=self.bridge.read, lock_order=self.who):
+                step.update(state="unknown", was_sent=True)
+                job.save()
+                unresolved.append(step["op_id"])
+        if unresolved:
+            raise pe.Halt("STEP_UNKNOWN", {"isolated_zones": unresolved, "message": "原生隔离划区仍待独立对账，禁止重发"})
         if retry and retryable:
             if self.stop_on_deadlock:
                 self.read_city()
@@ -2364,7 +2512,11 @@ class ZoneRelease(bc.Campaign):
 
     def receipt(self, result: dict[str, Any]) -> list[str]:
         """不超过 12 行。"""
-        what, who, then = explain(result["code"], self.again)
+        isolated_unknown = result["code"] == "STEP_UNKNOWN" and (
+            self.pilot or any(step["state"] == "unknown" and step["result"].get("isolated_zone_dispatch")
+                              for order in self.orders_of.values() for step in order["steps"]))
+        help_code = "PILOT_READBACK_UNVERIFIED" if isolated_unknown else result["code"]
+        what, who, then = explain(help_code, self.again)
         sim, reason = result["simulation"], result["reason"]
         closed = sum(p["milestones"] + p["signature_unlocks"] for p in self.bridge.popups)
         if self.stop_on_deadlock and result["code"] == "STOP_LINE":

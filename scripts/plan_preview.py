@@ -42,6 +42,7 @@ from typing import Any, Callable, Iterable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bridge_guard  # noqa: E402
 import city_plan  # noqa: E402
+import definition_evidence  # noqa: E402
 import plan_executor as pe  # noqa: E402
 import plan_rework  # noqa: E402
 import sim_hold  # noqa: E402
@@ -116,6 +117,7 @@ _ACCESS_HINT = _allow("requiresRoad", "pipeConnection", "reachesRoad", "advice",
 _ACCESS_PARAMS = _allow("prefab", "x", "y", "z", "rotation", "x1", "z1", "x2", "z2", "e1", "e2", "cx", "cz", "snap", "radius", "force")
 _ACCESS_REQUEST = _allow(params=_ACCESS_PARAMS, body=_allow(segments=[_allow("id", "prefab", "snap", start=_POSITION, end=_POSITION,
                                                                            controls=[_POSITION])]))
+_DEFINITION_STAMP = _allow(*definition_evidence.CLOCK, "count", "sha256", "definitionsSha256")
 _ACCESS_REPLY = _allow(
     "preview", "applied", "ok", "verdict", "operation", "error", "errorCount", "warningCount", "ignoreErrorsEnabled",
     "willHide", "gameValidated", "dryRun", "note", position=_POSITION,
@@ -127,6 +129,9 @@ _ACCESS_REPLY = _allow(
                                  facesLandToward=_POSITION, roadAccess=_ACCESS_HINT)),
     unchanged=_allow("status", "moneyChecked", "touchedChecked", changed=[None],
                      residue=_allow("temp", "errorMarkers", "definitions")),
+    definitionScope=_allow("schemaVersion", "status", "reason", "isolation", "baselineUnchanged", "activeUpdatedBefore",
+                           "activeUpdatedAfter", "ownedRemaining", before=_DEFINITION_STAMP, after=_DEFINITION_STAMP),
+    definitionRecovery=_allow("source", "retiredCount", before=_DEFINITION_STAMP, after=_DEFINITION_STAMP),
     result=_allow("modified", "createdCount", "createdTruncated", "deletedCount", "deletedTruncated", created=[_ENTITY], deleted=[_ENTITY]),
     willDemolish=_allow("count", "buildings", "truncated", items=[_ENTITY]),
     demolition=_allow("collateralCount", "collateralBuildings", "rebuiltRoadCount", "truncated", target=[_ENTITY],
@@ -173,6 +178,20 @@ def _pause_evidence(simulation: dict[str, Any], session: Any = None, city_name: 
     values.update({key: session.get(key) for key in ("sessionGuid", "loadGeneration", "loadedFrameIndex", "editsSinceCheckpoint")})
     values.update(source="state_before_previews", cityName=city_name)
     return _access_projection(values, dict.fromkeys(values))[0]
+
+
+def _access_handshake(bridge: _Gate) -> dict[str, Any] | None:
+    try:
+        ping = bridge.read("/ping")
+    except (pe.Halt, bridge_guard.BridgeGuardError):
+        return None  # 可选诊断的握手失败不阻断预演。
+    capabilities = ping.get("capabilities")
+    projected, incomplete = _access_projection({
+        "ok": ping.get("ok"), "version": ping.get("version"), "capabilities": [
+            capability for capability in (definition_evidence.CAPABILITY, definition_evidence.STABLE_CAPABILITY)
+            if isinstance(capabilities, list) and capability in capabilities],
+    }, _allow("ok", "version", capabilities=[None]))
+    return None if incomplete else projected
 
 
 class Stop(Exception):
@@ -393,7 +412,8 @@ class _Gate(pe._Bridge):
         self.from_cache = False
         if method != "GET" and path not in self.posts:
             raise pe.Halt("NOT_A_PREVIEW", f"{path} 不是预演路由，没有发送")
-        if path in ("/state", "/build/tools/status", "/city/vehicles", "/city/facts", "/ping", *SIM_POSTS):
+        if path in ("/state", "/build/tools/status", "/city/vehicles", "/city/facts", "/city/notifications", "/entity/inspect",
+                    "/ping", *SIM_POSTS):
             return super().call(method, path, params, body=body, timeout=timeout)
         key = json.dumps([method, path, params, body], sort_keys=True, default=str)
         if key not in self.seen:
@@ -455,6 +475,8 @@ class _Look:
         self.bridge, self.hold, self.deadline, self.no_batch = bridge, hold, deadline, False
         self.frame = 0
         self.access_entry: dict[str, Any] | None = None
+        self.access_handshake: dict[str, Any] | None = None
+        self.access_handshake_read = False
         self.access_calls = access_calls
         self.observed_pause: dict[str, Any] | None = None
         self.did_preview = False
@@ -534,7 +556,9 @@ class _Look:
         time.sleep(pe.BREATH_S)
         simulation = hold.pause()
         frame = simulation["frameIndex"]
-        self.observed_pause = _pause_evidence(simulation) if self.access_entry is not None else None
+        state = hold.paused_state or {}
+        self.observed_pause = (_pause_evidence(simulation, state.get("session"), state.get("cityName"))
+                               if self.access_entry is not None else None)
         self.bridge.seen.clear()
         if frame < self.frame:
             raise pe.Halt("SAVE_ROLLED_BACK", "游戏帧号变小了，说明中途读回了旧档")
@@ -574,6 +598,10 @@ class _Look:
             return
         request, request_incomplete = _access_projection({"params": params, "body": body}, _ACCESS_REQUEST)
         captured, reply_incomplete = _access_projection(reply if status else None, _ACCESS_REPLY)
+        if (not self.access_handshake_read and isinstance(captured, dict)
+                and ("definitionScope" in captured or "definitionRecovery" in captured)):
+            self.access_handshake_read = True
+            self.access_handshake = _access_handshake(self.bridge)
         missing = ["NATIVE_RESPONSE_IDENTITY", "NATIVE_RESPONSE_FRAME", "HUB_AND_ACCESS_SHARED_TEMPORARY_SCENE"]
         if path in ACCESS_PLACE:
             missing.extend(["NATIVE_FACILITY_ROAD_PORT", "NATIVE_BUILT_IN_TRACK_INTERSECTION"])
@@ -586,6 +614,7 @@ class _Look:
             "attempt": attempt, "op_ids": [step["op_id"] for step in batch], "request": request, "reply": captured,
             "projection_incomplete": request_incomplete or reply_incomplete, "missing_evidence": missing,
             "observed_pause": self.observed_pause, "native_identity": None, "native_frame": None,
+            "bridge_handshake": self.access_handshake,
             "received_at": now_iso() if status else None,
             "audit_identity": {name: self.order[name] for name in ("save_id", "run_id", "revision", "synthetic")},
         })
@@ -631,8 +660,15 @@ class _Look:
     def alone(self, step: dict[str, Any]) -> None:
         path, self.site.passed = PREVIEWS[step["route"]], set()
         found = self.site.find(step)
+        if obstacle := self.site.facility_obstacle(step):
+            self.put(step, UNKNOWN if obstacle.code == "FACILITY_UNVERIFIED" else FAIL,
+                     _say(obstacle), facility_state=obstacle.reason, placement_preview_sent=False)
+            return
         if found == "built":
-            return self.done(step)
+            self.done(step)
+            if state := self.site.facility_states.get(step["op_id"]):
+                self.rows[step["op_id"]].update(facility_state=state, placement_preview_sent=False)
+            return
         if found == "deviated" and step["expect"]["kind"] in SOLID:  # 执行器遇到就停，不往下预演
             if waits := self.changed_first(step):
                 self.put(step, UNKNOWN, f"现场和方案对不上，要等 {_names(waits)} 先做完才准")

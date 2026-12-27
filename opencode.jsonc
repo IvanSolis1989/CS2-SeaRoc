@@ -159,6 +159,36 @@
     },
     {
       "action": "shell",
+      "resource": "*python*/construction_precheck.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\construction_precheck.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* construction_precheck.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/running_observation.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\running_observation.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* running_observation.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
       "resource": "*python*/prefab_info.py* --catalog*",
       "effect": "deny"
     },
@@ -640,6 +670,36 @@
         {
           "action": "shell",
           "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* running_observation.py*",
           "effect": "deny"
         },
         {
@@ -1129,6 +1189,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
@@ -1613,6 +1703,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
@@ -2093,6 +2213,36 @@
         {
           "action": "shell",
           "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* running_observation.py*",
           "effect": "deny"
         },
         {
@@ -2582,6 +2732,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
@@ -3063,6 +3243,36 @@
         {
           "action": "shell",
           "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* running_observation.py*",
           "effect": "deny"
         },
         {
@@ -3552,6 +3762,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
@@ -4033,6 +4273,36 @@
         {
           "action": "shell",
           "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* running_observation.py*",
           "effect": "deny"
         },
         {
@@ -4522,6 +4792,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
@@ -5003,6 +5303,36 @@
         {
           "action": "shell",
           "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* running_observation.py*",
           "effect": "deny"
         },
         {
@@ -5492,6 +5822,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/prefab_info.py* --catalog*",
           "effect": "deny"
         },
@@ -5973,6 +6333,36 @@
         {
           "action": "shell",
           "resource": "*python* capture_snapshot.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* construction_precheck.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\running_observation.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* running_observation.py*",
           "effect": "deny"
         },
         {

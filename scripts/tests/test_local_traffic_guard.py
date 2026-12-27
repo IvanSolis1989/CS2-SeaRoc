@@ -54,6 +54,23 @@ class LocalTrafficGuardTests(unittest.TestCase):
                         self.auth("POST", target, lock)
         self.assertFalse(self.path.exists())
 
+    def test_exact_local_replacement_can_prove_its_definition_baseline(self):
+        digest = "a" * 64
+        url = f"{REPLACE}?{QUERY}&approvedDefinitionBaseline={digest}"
+        options = {"local_traffic_execution": True, "local_traffic_definition_baseline": digest}
+        with self.lock() as lock:
+            self.assertTrue(self.auth("POST", url, lock, **options)["allowed"])
+            for target in (url.replace(REPLACE, PREVIEW), url.replace(digest, "b" * 64),
+                           url.replace("invert=false", "invert=true"), url + "&force=true"):
+                with self.subTest(target=target), self.assertRaises(bg.BridgeLockError):
+                    self.auth("POST", target, lock, **options)
+            with self.assertRaises(bg.BridgeLockError):
+                self.auth("POST", url, lock, local_traffic_execution=True)
+            with self.assertRaises(bg.BridgeLockError):
+                self.auth("POST", url, lock, local_traffic_definition_baseline=digest)
+        with self.lock(None) as lock, self.assertRaises(bg.BridgeLockError):
+            self.auth("POST", url, lock, **options)
+
     def test_generic_bridge_does_not_send_scoped_preview_or_replacement(self):
         with self.lock() as lock, patch.object(bg, "DEFAULT_LOCK_PATH", self.path), patch.object(bg, "_urllib_transport") as send:
             for target in (f"{PREVIEW}?{QUERY}", f"{REPLACE}?{QUERY}"):

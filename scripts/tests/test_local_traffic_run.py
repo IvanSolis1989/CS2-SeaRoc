@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import local_traffic_run as local  # noqa: E402
+import test_definition_evidence as definition_fixture  # noqa: E402
 import test_local_traffic_admission as evidence_fixture  # noqa: E402
 import test_local_traffic_observe as scene_fixture  # noqa: E402
 import test_rollback_slots as saves_fixture  # noqa: E402
@@ -38,6 +39,31 @@ class LocalGame(saves_fixture.FakeGame):
         self.drop_reply = False
         self.left_hand_traffic = False
         self.gets = []
+        self.definition_count = None
+        self.definition_set_digest = "a" * 64
+        self.definition_capabilities = definition_fixture.stable_handshake()
+        self.definition_capabilities["capabilities"].append("scopedRoadDefinitions")
+        self.edit_definition_status = lambda status: None
+        self.edit_definition_preview = lambda response: None
+        self.edit_definition_apply = lambda response: None
+
+    def get(self, path):
+        response = super().get(path)
+        if path == "/state" and self.definition_count is not None and isinstance(response.get("simulation"), dict):
+            response["simulation"]["effectiveSpeed"] = response["simulation"]["selectedSpeed"]
+        return response
+
+    def definition_status(self):
+        proof = definition_fixture.tool_status(local.definitions.scene_stamp(self.get("/state")),
+                                               count=self.definition_count, isolated=True,
+                                               sha=local.pe._sha256([self.definition_set_digest, self.edits]),
+                                               set_sha=self.definition_set_digest)
+        self.edit_definition_status(proof)
+        return proof
+
+    def definition_scope(self):
+        native = self.definition_status()["definitionBaseline"]["scene"]
+        return definition_fixture.preserved({**native, "isolation": local.definitions.STABLE_ISOLATION})
 
     @staticmethod
     def translate(point):
@@ -75,8 +101,10 @@ class LocalGame(saves_fixture.FakeGame):
             self.gets.append((route, query))
             if route in self.read_status:
                 status, value = self.read_status[route], {}
+            elif route == "/ping":
+                value = self.definition_capabilities
             elif route == "/build/tools/status":
-                value = {"tools": [{"stage": "Idle"}]}
+                value = self.definition_status() if query.get("sample") == "cleanup" else {"tools": [{"stage": "Idle"}]}
             elif route == "/city/facts" and query["sections"] == "settings":
                 value = {**self.scene.facts, "sections": {"settings": {"ok": True, "data": {"leftHandTraffic": self.left_hand_traffic}}}}
             else:
@@ -87,11 +115,16 @@ class LocalGame(saves_fixture.FakeGame):
         else:
             self.posts.append((route, query))
             if route == local.PREVIEW_ROUTE:
+                value = copy.deepcopy(self.preview_body)
+                if self.definition_count is not None:
+                    value["definitionScope"] = self.definition_scope()
+                    value["unchanged"]["residue"] = {"definitions": self.definition_count, "temp": 0, "errorMarkers": 0}
+                    self.edit_definition_preview(value)
                 self.after_preview()
-                value = self.preview_body
                 status = self.preview_status
             elif route == local.ROUTE:
                 self.capture_send = local._load(self.fixture.wo)
+                scope = self.definition_scope() if self.definition_count is not None else None
                 self.scene = self.site(after=True)
                 self.edits += 1
                 self.after_replace()
@@ -99,6 +132,9 @@ class LocalGame(saves_fixture.FakeGame):
                     raise local.bridge_guard.BridgeTransportError("BRIDGE_TIMEOUT", "假桥写成后回复丢失")
                 value = {"replaced": 1, "prefab": self.target["prefab"], "inverted": self.target["invert"],
                          "roads": [{"road": self.scene.roads[0]["road"]}]}
+                if scope is not None:
+                    value.update(applied=True, resultVerified=True, nativeDefaultContinuity=True, definitionScope=scope)
+                    self.edit_definition_apply(value)
             else:
                 raise AssertionError(f"unexpected POST: {route}")
         return {"status": status, "body": json.dumps(value)}
@@ -167,6 +203,10 @@ class RunFixture(unittest.TestCase):
         self.write_scope()
         return observation
 
+    def use_scoped_definitions(self):
+        self.game.definition_count = 2088
+        self.use_native_utility(bridge_version=local.definitions.BRIDGE_VERSION)
+
     def execute(self, **kwargs):
         output = local.run(*self.inputs, transport=self.game, **kwargs)
         self.assertFalse(self.lock_path.exists())
@@ -183,6 +223,122 @@ class RunFixture(unittest.TestCase):
 
 
 class RunTests(RunFixture):
+    def test_scoped_definitions_keep_exact_preview_and_bind_only_formal_post(self):
+        self.use_scoped_definitions()
+        output = self.execute()
+        self.assertEqual(output["code"], "UTILITY_POSTCHECK_REQUIRED", output)
+        self.assertEqual(self.sent_routes, ["/game/save", local.PREVIEW_ROUTE, local.ROUTE])
+        native = self.saved_step["result"]["local_traffic"]
+        baseline = native["preview"]["definition_baseline"]
+        original_query = {key: str(value).lower() if isinstance(value, bool) else value for key, value in native["params"].items()}
+        self.assertEqual(self.game.posts[1][1], original_query)
+        self.assertEqual(self.game.posts[2][1], {**original_query, "approvedDefinitionBaseline": baseline["sha256"]})
+        self.assertEqual(baseline["count"], 2088)
+        self.assertTrue(local.definitions.same_baseline(baseline, native["after"]["definition_baseline"], edit_delta=1))
+        self.assertEqual(self.execute()["code"], "LOCAL_ORDER_ALREADY_USED")
+        self.assertTrue(self.execute(verify_only=True)["utility_postcheck_required"])
+        self.assertEqual(self.sent_routes.count(local.ROUTE), 1)
+
+    def test_scoped_definitions_refuse_unknown_or_active_native_state_before_preview(self):
+        self.use_scoped_definitions()
+        handshake = copy.deepcopy(self.game.definition_capabilities)
+        self.game.definition_capabilities["capabilities"].remove(local.definitions.STABLE_CAPABILITY)
+        refused = self.execute()
+        self.assertEqual(refused["code"], "LOCAL_ROAD_DEFINITION_CAPABILITY_UNVERIFIED", refused)
+        self.game.definition_capabilities = handshake
+        self.game.edit_definition_status = lambda status: status["residue"].update(temp=1)
+        refused = self.execute()
+        self.assertEqual(refused["code"], "LOCAL_DEFINITION_BASELINE_UNVERIFIED", refused)
+        self.assertEqual(self.sent_routes, ["/game/save"])
+        self.assertEqual(self.saved_step["attempts"], 0)
+
+    def test_same_dot15_version_without_road_capability_cannot_save_or_preview(self):
+        self.use_scoped_definitions()
+        self.game.definition_capabilities["capabilities"].remove("scopedRoadDefinitions")
+        result = self.execute()
+        self.assertEqual(result["code"], "LOCAL_ROAD_DEFINITION_CAPABILITY_UNVERIFIED", result)
+        result = local.run(self.fixture.wo, None, self.tia_file, self.evidence_file, preview_only=True, transport=self.game)
+        self.assertEqual(result["code"], "LOCAL_ROAD_DEFINITION_CAPABILITY_UNVERIFIED", result)
+        self.assertEqual(self.sent_routes, [])
+        self.assertEqual(self.saved_step["attempts"], 0)
+        self.assertFalse(self.lock_path.exists())
+
+    def test_dot13_keeps_legacy_road_parameters_without_road_capability(self):
+        self.use_native_utility(bridge_version="0.9.0-searoc.13")
+        self.game.definition_capabilities["capabilities"] = []
+        result = self.execute()
+        self.assertEqual(result["code"], "UTILITY_POSTCHECK_REQUIRED", result)
+        self.assertEqual(self.sent_routes, ["/game/save", local.PREVIEW_ROUTE, local.ROUTE])
+        self.assertEqual(self.game.posts[1][1], self.game.posts[2][1])
+        self.assertNotIn("approvedDefinitionBaseline", self.game.posts[2][1])
+
+    def test_scoped_definitions_refuse_stale_preview_and_same_count_different_set(self):
+        self.use_scoped_definitions()
+
+        def old_scope(reply):
+            for phase in ("before", "after"):
+                reply["definitionScope"][phase]["frameIndex"] -= 1
+
+        self.game.edit_definition_preview = old_scope
+        output = self.execute()
+        self.assertEqual(output["code"], "LOCAL_DEFINITION_PREVIEW_UNVERIFIED", output)
+        self.game.edit_definition_preview = lambda response: None
+        self.game.after_preview = lambda: setattr(self.game, "definition_set_digest", "b" * 64)
+        output = self.execute()
+        self.assertEqual(output["code"], "LOCAL_DEFINITION_BASELINE_CHANGED", output)
+        self.assertEqual(self.sent_routes.count(local.PREVIEW_ROUTE), 2)
+        self.assertNotIn(local.ROUTE, self.sent_routes)
+        self.assertEqual(self.saved_step["attempts"], 0)
+
+    def test_scoped_definitions_dont_accept_success_when_owned_definitions_remain(self):
+        self.use_scoped_definitions()
+        self.game.edit_definition_apply = lambda body: body["definitionScope"].update(ownedRemaining=1)
+        output = self.execute()
+        self.assertEqual(output["code"], "LOCAL_DEFINITION_APPLY_UNVERIFIED", output)
+        self.assertEqual(self.saved_step["state"], "unknown")
+        self.assertEqual(self.execute()["code"], "LOCAL_ORDER_ALREADY_USED")
+        self.assertEqual(self.execute(verify_only=True)["code"], "LOCAL_DEFINITION_APPLY_UNVERIFIED")
+        self.assertEqual(self.sent_routes.count(local.ROUTE), 1)
+
+    def test_scoped_definition_readback_requires_every_native_apply_field(self):
+        self.use_scoped_definitions()
+        output = self.execute()
+        self.assertEqual(output["code"], "UTILITY_POSTCHECK_REQUIRED", output)
+        original = local._load(self.fixture.wo)
+        for field in ("applied", "resultVerified", "nativeDefaultContinuity", "definitionScope"):
+            with self.subTest(field=field):
+                changed = copy.deepcopy(original)
+                trace = changed["steps"][0]["result"]
+                del trace["response"]["body"][field]
+                trace["trace_sha256"] = local.trace_digest(trace)
+                evidence_fixture.write(self.fixture.wo, changed)
+                output = self.execute(verify_only=True)
+                self.assertEqual(output["code"], "LOCAL_DEFINITION_APPLY_UNVERIFIED", output)
+        self.assertEqual(self.sent_routes.count(local.ROUTE), 1)
+
+    def test_scoped_definitions_dont_finish_when_post_apply_live_set_differs(self):
+        self.use_scoped_definitions()
+        self.game.after_replace = lambda: setattr(self.game, "definition_set_digest", "b" * 64)
+        output = self.execute()
+        self.assertEqual(output["code"], "LOCAL_DEFINITION_APPLY_UNVERIFIED", output)
+        self.assertEqual(self.saved_step["state"], "unknown")
+        self.assertEqual(self.sent_routes.count(local.ROUTE), 1)
+
+    def test_scoped_definitions_cannot_override_first_stop_line_or_missing_apply_receipt(self):
+        self.use_scoped_definitions()
+        self.game.after_preview = lambda: self.game.scene.vehicles["deadlocks"].update(count=1)
+        self.assertEqual(self.execute()["code"], "LOCAL_STOP_LINE")
+        self.assertEqual(self.saved_step["attempts"], 0)
+        self.assertNotIn(local.ROUTE, self.sent_routes)
+
+        self.game.after_preview = lambda: None
+        self.game.scene.vehicles["deadlocks"]["count"] = 0
+        self.game.drop_reply = True
+        self.assertEqual(self.execute()["code"], "LOCAL_DEFINITION_APPLY_UNVERIFIED")
+        self.assertEqual(self.saved_step["state"], "unknown")
+        self.assertEqual(self.execute()["code"], "LOCAL_ORDER_ALREADY_USED")
+        self.assertEqual(self.sent_routes.count(local.ROUTE), 1)
+
     def test_native_preview_only_has_no_baseline_or_formal_send_without_manual_proof(self):
         observation = self.use_native_utility()
         observation["road_utility_observation"] = native_readback(observation)

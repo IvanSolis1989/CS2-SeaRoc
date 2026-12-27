@@ -21,7 +21,7 @@ def _state(bridge: Any) -> dict[str, Any]:
 
 
 def clear(bridge: Any, *, keep_paused: bool, sim: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """游戏被弹窗按住时关掉它，返回关了什么（同时记进 bridge.popups）；没有弹窗返回 None。
+    """游戏被弹窗按住时关掉它；首个成功回执即记进 bridge.popups，后续成功并入同一条。
 
     弹窗记着原来在跑，一关就自己恢复速度：keep_paused 为真时关完随即暂停。须持锁。
     """
@@ -36,8 +36,11 @@ def clear(bridge: Any, *, keep_paused: bool, sim: dict[str, Any] | None = None) 
         status, body = bridge.call("POST", "/ui/popups/dismiss", {})
         if status != 200:
             raise sim_hold.HoldError("POPUP_NEEDS_MAYOR", f"关弹窗的请求被拒（{status} {body}），请市长在游戏里处理后再运行")
+        first = record["milestones"] == record["signature_unlocks"] == 0
         record["milestones"] += int(milestone)
         record["signature_unlocks"] += signature
+        if first:
+            bridge.popups.append(record)
         time.sleep(sim_hold.SETTLE_S)
     left = True
     for attempt in range(sim_hold.SETTLE_TRIES):
@@ -54,7 +57,6 @@ def clear(bridge: Any, *, keep_paused: bool, sim: dict[str, Any] | None = None) 
         status, body = bridge.call("POST", "/sim/control", {"paused": True})
         if status != 200:
             raise sim_hold.HoldError("GAME_NOT_PAUSED", f"弹窗关掉后暂停请求被拒（{status} {body}），请市长在游戏里暂停后再试")
-    bridge.popups.append(record)
     return record
 
 

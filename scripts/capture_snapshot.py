@@ -24,6 +24,8 @@ import re
 import sys
 import tempfile
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -33,6 +35,7 @@ from urllib.parse import urlencode
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bridge_guard  # noqa: E402
 import city_facts  # noqa: E402
+import definition_evidence  # noqa: E402
 import sim_hold  # noqa: E402
 import source_contract as sc  # noqa: E402
 import validate_snapshot_schema  # noqa: E402
@@ -43,6 +46,8 @@ ROLE = "snapshot-analyst"
 DEFAULT_OUT = REPO_ROOT / "logs" / "snapshot" / "raw_latest.json"
 SWEEP_HALF_M = sc.SWEEP_HALF_M
 MAX_CALLS = 5000
+BRIEF_SWEEP_WORKERS = 4
+BRIEF_NATIVE_PAUSE_VERSIONS = sim_hold.NATIVE_PAUSE_VERSIONS
 MIN_TILE_HALF_M = sc.MIN_TILE_HALF_M
 ROAD_GRAPH_LIMIT = sc.ROAD_GRAPH_LIMIT
 
@@ -122,14 +127,18 @@ def _entity_key(item: Any, field: str) -> tuple[int, int]:
 
 
 class Collector:
-    def __init__(self, fetch: Callable[..., dict[str, Any]] = guarded_fetch) -> None:
+    def __init__(self, fetch: Callable[..., dict[str, Any]] = guarded_fetch, *, sweep_workers: int = 1) -> None:
         self._fetch = fetch
         self.calls = 0
+        self.sweep_workers = sweep_workers
 
     def get(self, path: str, **params: Any) -> dict[str, Any]:
         self.calls += 1
         if self.calls > MAX_CALLS:
             raise CaptureError(f"请求次数超过上限 {MAX_CALLS}")
+        return self._read(path, params)
+
+    def _read(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
         try:
             return self._fetch(path, params)
         except bridge_guard.BridgeTransportError as exc:
@@ -146,27 +155,45 @@ class Collector:
         """用一组圆覆盖全图；某个圆命中数超过单次上限就把它的方块四分后重取。"""
         stack = sc.sweep_tiles(SWEEP_HALF_M, max_radius)
         found: dict[tuple[int, int], dict[str, Any]] = {}
-        while stack:
-            if reserve_calls and self.calls >= MAX_CALLS - reserve_calls:
-                raise CaptureError(f"{path} 扫描超过请求预算（预留 {reserve_calls} 次）")
-            tile = stack.pop()
-            request = {**sc.sweep_circle(tile), "limit": limit, **extra}
-            page = self.get(path, **request)
-            if check_page is not None:
-                check_page(page, request)
-            items, matched = page.get(list_key), page.get(matched_key)
-            if not isinstance(items, list) or not isinstance(matched, int):
-                raise CaptureError(f"{path} 缺少 {list_key} 或 {matched_key}")
-            if matched > len(items):
-                cx, cz, h = tile
-                if h / 2 < MIN_TILE_HALF_M:
-                    raise CaptureError(f"{path} 在 ({cx:.0f},{cz:.0f}) 附近无法继续细分")
-                stack.extend(sc.sweep_children(tile))
-                continue
-            for item in items:
-                found[_entity_key(item, entity_field)] = item
-            if on_page is not None:
-                on_page(page)
+        # 保持原来的深度优先合并顺序。只提前发独立圆的 GET，退出段落前等待全部在途读取。
+        pool = (ThreadPoolExecutor(max_workers=self.sweep_workers)
+                if self.sweep_workers > 1 and check_page is None else nullcontext())
+        with pool as executor:
+            prefetched: dict[tuple[float, float, float], Future[dict[str, Any]]] = {}
+            while stack:
+                tile = stack.pop()
+                request = {**sc.sweep_circle(tile), "limit": limit, **extra}
+                if tile not in prefetched:
+                    remaining = MAX_CALLS - reserve_calls - self.calls
+                    if reserve_calls and remaining <= 0:
+                        raise CaptureError(f"{path} 扫描超过请求预算（预留 {reserve_calls} 次）")
+                    slots = min(self.sweep_workers - len(prefetched), remaining)
+                    if executor is not None and slots > 1:
+                        for candidate in (tile, *reversed(stack[-(slots - 1):])):
+                            if candidate in prefetched:
+                                continue
+                            params = {**sc.sweep_circle(candidate), "limit": limit, **extra}
+                            prefetched[candidate] = executor.submit(self._read, path, params)
+                            self.calls += 1
+                if tile in prefetched:
+                    page = prefetched.pop(tile).result()
+                else:
+                    page = self.get(path, **request)
+                if check_page is not None:
+                    check_page(page, request)
+                items, matched = page.get(list_key), page.get(matched_key)
+                if not isinstance(items, list) or not isinstance(matched, int):
+                    raise CaptureError(f"{path} 缺少 {list_key} 或 {matched_key}")
+                if matched > len(items):
+                    cx, cz, h = tile
+                    if h / 2 < MIN_TILE_HALF_M:
+                        raise CaptureError(f"{path} 在 ({cx:.0f},{cz:.0f}) 附近无法继续细分")
+                    stack.extend(sc.sweep_children(tile))
+                    continue
+                for item in items:
+                    found[_entity_key(item, entity_field)] = item
+                if on_page is not None:
+                    on_page(page)
         return found
 
     def listed(self, path: str, list_key: str, *, limit: int, sweep_path: str | None = None,
@@ -224,14 +251,18 @@ class Collector:
         return {**block, "returned": len(merged), "lines": list(merged.values())}
 
 
+def _loaded_city_state(state: dict[str, Any]) -> dict[str, Any]:
+    if state.get("isLoading") or not state.get("cityLoaded"):
+        raise BridgeUnavailable("游戏没有载入城市，或仍在加载存档")
+    return state
+
+
 def _live_state(collector: Collector) -> dict[str, Any]:
     try:
         state = collector.get("/state")
     except CaptureError as exc:
         raise BridgeUnavailable(str(exc)) from exc
-    if state.get("isLoading") or not state.get("cityLoaded"):
-        raise BridgeUnavailable("游戏没有载入城市，或仍在加载存档")
-    return state
+    return _loaded_city_state(state)
 
 
 def _frame(state: dict[str, Any]) -> Any:
@@ -320,28 +351,35 @@ def _high_voltage_edges(collector: Collector, state: dict[str, Any]) -> dict[str
                         check_page=check_page, entity_field="road", nets=query["nets"], query=query["query"],
                         reserve_calls=4)  # 后面还要复核建筑、道路、公交站数量及收尾帧。
         edges = list(seen.values())
-        if issue := sc.high_voltage_scan_error({**block, "edges": edges}):
-            raise CaptureError(issue)
         block.update(status="OBSERVED", edges=edges)
     except (CaptureError, BridgeUnavailable) as exc:
         block["error"] = str(exc)
     return block
 
 
-def _edits_during_capture(collector: Collector, snapshot: dict[str, Any]) -> list[str]:
-    """暂停时帧号不动，边采边施工只能从总数和两份道路清单的差异看出来。"""
+def _count_changes(collector: Collector, snapshot: dict[str, Any]) -> list[str]:
+    """复读采集结束时的原生总数，查暂停期间是否施工。"""
     changed = []
     for name, path in (("buildings", "/city/buildings"), ("roads", "/city/roads"), ("transit_stops", "/transit/stops")):
         before = (snapshot.get(name) or {}).get("totalMatches")
         after = collector.get(path, limit=1).get("totalMatches") if before is not None else None
         if after != before:
             changed.append(f"{name} {before} → {after}")
-    listed = {_entity_key(r, "entity") for r in (snapshot.get("roads") or {}).get("roads") or []}
-    graph = {_entity_key(r, "road") for r in (snapshot.get("road_graph") or {}).get("roads") or []
-             if not r.get("partOfBuilding")}
-    if listed and graph - listed:
-        changed.append(f"路网图里有 {len(graph - listed)} 条路不在道路清单中")
     return changed
+
+
+def _road_membership_changes(snapshot: dict[str, Any]) -> list[str]:
+    """对比已收到的两份道路清单，查总数相同但成员不一致的情况。"""
+    road_rows = (snapshot.get("roads") or {}).get("roads")
+    graph_rows = (snapshot.get("road_graph") or {}).get("roads")
+    if not isinstance(road_rows, list) or not isinstance(graph_rows, list):
+        raise CaptureError("道路清单或路网图缺少成员，无法对照")
+    listed = {_entity_key(r, "entity") for r in road_rows}
+    graph = {_entity_key(r, "road") for r in graph_rows if not r.get("partOfBuilding")}
+    missing = graph - listed
+    if missing:
+        return [f"路网图里有 {len(missing)} 条路不在道路清单中"]
+    return []
 
 
 class ShortPause:
@@ -353,6 +391,18 @@ class ShortPause:
         self.hold = sim_hold.Hold(self._call)
         self.since: float | None = None  # 发出暂停的时刻；恢复过了就清掉
         self.report: dict[str, Any] | None = None
+        self.native = None
+        self.stops: dict[str, Any] = {}
+        self.original_definitions: int | None = None
+        self.initial_tools: dict[str, Any] | None = None
+        self.definition_baseline: dict[str, Any] | None = None
+        self.definition_baseline_after: dict[str, Any] | None = None
+        self.bridge_version: str | None = None
+        self.scoped_definitions = False
+        self.bridge_handshake: dict[str, Any] | None = None
+        self.tools: dict[str, Any] | None = None
+        self.tools_read = False
+        self.last_state: dict[str, Any] | None = None
 
     def _call(self, method: str, path: str, params: dict[str, Any]) -> tuple[int, Any]:
         reply = bridge_guard.guarded_request(
@@ -365,27 +415,192 @@ class ShortPause:
             pass  # 不是 JSON 就原样留给人看
         return reply["status"], body
 
-    def pause(self) -> None:
+    def pause(self) -> dict[str, Any]:
         lock = bridge_guard.validate_work_order_lock(self.lock_token)
         if lock["save_id"] != self.save_id or lock["synthetic"]:
             raise sim_hold.HoldError("LOCK_MISMATCH", f"工单锁属于 {lock['save_id']}，不能替 {self.save_id} 停下游戏采集")
-        _live_state(Collector(self.fetch))  # 没有城市、正在加载或桥不通时照旧报离线，一个写请求也不发
+        state = _live_state(Collector(self.fetch))  # 没有城市或正在加载，一个写请求也不发
+        simulation = state.get("simulation") or {}
+        if "autoPauseTargetFrame" in simulation or "forcedPauseKnown" in simulation:
+            # 先加载事实判定模块并确认桥版本；.15 的定义基线留到双零停稳后采。
+            import plan_executor as pe
+
+            self.native = pe
+            if simulation.get("paused") is not True:
+                timer = simulation.get("autoPauseTargetFrame")
+                if (type(timer) is not int or timer != 0 or simulation.get("forcedPauseKnown") is not True
+                        or "forcedPause" not in simulation or simulation["forcedPause"] is not None
+                        or any(type(simulation.get(key)) not in (float, int) or not 0 < simulation[key] <= 8
+                               for key in ("selectedSpeed", "effectiveSpeed"))
+                        or pe._loaded_identity(state) is None):
+                    raise sim_hold.HoldError("PAUSE_OWNERSHIP_UNVERIFIED", "当前由界面、定时器或未知状态控制，未发送暂停或恢复")
+                try:
+                    collector = Collector(self.fetch)
+                    ping = self.bridge_handshake = collector.get("/ping")
+                    self.bridge_version = ping.get("version")
+                    caps = ping.get("capabilities")
+                    self.scoped_definitions = (self.bridge_version == definition_evidence.BRIDGE_VERSION
+                                               and isinstance(caps, list) and definition_evidence.CAPABILITY in caps)
+                    if self.bridge_version != definition_evidence.BRIDGE_VERSION:
+                        self.original_definitions = self._idle_definitions(collector.get("/build/tools/status"))
+                except CaptureError:
+                    pass  # 无基线时只能沿用全部残留为零的验收
         self.since = time.monotonic()
         try:
-            self.hold.pause()
+            self.hold.pause(state=state, require_zero_speed=self.scoped_definitions)
         except bridge_guard.BridgeAuthError:
             self.since = None  # 守卫没放行，暂停没有发出
             raise
+        if self.native is None and self.hold.pause_observation is not None:
+            import plan_executor as pe
 
-    def resume(self) -> None:
+            self.native = pe
+        assert self.hold.paused_state is not None  # Hold 已核实两次相同的暂停帧号
+        if self.hold.was_running and self.scoped_definitions:
+            try:
+                self.initial_tools = Collector(self.fetch).get("/build/tools/status", sample="cleanup")
+                self.definition_baseline = definition_evidence.tool_baseline(self.initial_tools, state=self.hold.paused_state,
+                                                                             handshake=self.bridge_handshake)
+            except (CaptureError, BridgeUnavailable):
+                pass  # 缺 .15 初始基线时允许留采集回执，禁止自动复速。
+        return _loaded_city_state(self.hold.paused_state)
+
+    @staticmethod
+    def _idle_definitions(tools: dict[str, Any] | None) -> int | None:
+        if not tools or tools.get("activeTool") != "DefaultToolSystem":
+            return None
+        watched = tools.get("tools")
+        known = {"BridgeToolSystem", "BridgeRoadToolSystem", "BridgeTransitToolSystem", "BridgeAreaToolSystem"}
+        if (not isinstance(watched, list) or len(watched) != len(known)
+                or not all(isinstance(tool, dict) and isinstance(tool.get("tool"), str) and tool.get("active") is False
+                           for tool in watched) or {tool["tool"] for tool in watched} != known):
+            return None
+        residue = tools.get("residue")
+        definitions = residue.get("definitions") if isinstance(residue, dict) else None
+        if type(definitions) is not int or definitions < 0:
+            return None
+        return definitions if sim_hold.tools_clear({**tools, "residue": {**residue, "definitions": 0}}) else None
+
+    def observe_stops(self, state: dict[str, Any], vehicles: dict[str, Any],
+                      take_facts: Callable[[], dict[str, Any]]) -> None:
+        local = self.native.local_traffic_observe
+        report = {"stop_lines": dict.fromkeys(local.STOP_FIELDS), "issues": []}
+        self.stops = report
+        frame = _frame(state)
+        deadlocks = vehicles.get("deadlocks")
+        vehicle_frame = vehicles.get("frameIndex", frame)
+        count = deadlocks.get("count") if isinstance(deadlocks, dict) else None
+        known = ("area" in vehicles and vehicles["area"] is None and type(vehicle_frame) is int and vehicle_frame == frame
+                 and type(count) is int and count >= 0 and not vehicles.get("stalenessWarning")
+                 and (count > 0 or deadlocks.get("items") == []))
+        if known:
+            report["stop_lines"]["deadlocks"] = count
+        else:
+            report["issues"].append("VEHICLE_STOP_LINE_UNVERIFIED")
+
+        def notify() -> None:
+            print(json.dumps({"code": "STOP_LINE", "frame": frame, "stop_lines": report["stop_lines"],
+                              "deadlock_sample": report.get("deadlock_sample")}, ensure_ascii=False), file=sys.stderr)
+
+        if known and count > 0:
+            report["deadlock_sample"] = deadlocks.get("items")
+            notify()
+        facts = take_facts()
+        utilities = {"stop_lines": dict.fromkeys(local.STOP_FIELDS), "issues": report["issues"]}
+        local._read_stop_lines(lambda path, **_: {} if path == "/city/vehicles" else facts,
+                               {"city_name": state.get("cityName"), "frame": frame}, utilities)
+        utilities["stop_lines"].pop("deadlocks")
+        report["stop_lines"].update(utilities["stop_lines"])
+        report.update({key: utilities.get(key) for key in ("game_version", "bridge_version")})
+        if any(type(value) is int and value > 0 for value in utilities["stop_lines"].values()):
+            notify()
+
+    def read_handoff_tools(self, collector: Collector) -> None:
+        if (self.native and self.hold.was_running
+                and (self.hold.pause_observation or {}).get("transition") == "ACTIVE_TO_SELECTED_PAUSE" and not self.tools_read
+                and self.stops.get("stop_lines") and all(value == 0 for value in self.stops["stop_lines"].values())):
+            self.tools_read = True
+            try:
+                params = {"sample": "cleanup"} if self.stops.get("bridge_version") == definition_evidence.BRIDGE_VERSION else {}
+                self.tools = collector.get("/build/tools/status", **params)
+            except (CaptureError, BridgeUnavailable) as exc:
+                self.stops["issues"].append(f"TOOL_STATUS: {exc}")
+
+    def _native_handoff(self, final: dict[str, Any] | None, *, capture_complete: bool, changed: bool) -> None:
+        pe = self.native
+        scene = pe._paused_scene(self.hold.paused_state, settled_speed=False)
+        stops = self.stops.get("stop_lines") or {}
+        if any(type(value) is int and value > 0 for value in stops.values()):
+            raise sim_hold.HoldError("STOP_LINE", "已记录本次读到的原生故障，交由对应专项处置")
+        if (changed or scene is None or pe._loaded_identity(self.hold.first_state) != scene[:3]
+                or (self.hold.pause_observation or {}).get("transition") != "ACTIVE_TO_SELECTED_PAUSE"):
+            raise sim_hold.HoldError("PAUSE_OWNERSHIP_UNVERIFIED", "已停现场与本次原生暂停归属尚未证实")
+        facts_version = self.stops.get("bridge_version")
+        if (not stops or any(value != 0 for value in stops.values()) or facts_version not in BRIEF_NATIVE_PAUSE_VERSIONS
+                or self.bridge_version is not None and facts_version != self.bridge_version):
+            raise sim_hold.HoldError("STOP_LINES_UNVERIFIED", "未证实同帧四项停手线均为零")
+        check_after_failure = final is None and not self.tools_read
+        if check_after_failure:
+            collector = Collector(self.fetch)
+            self.read_handoff_tools(collector)
+        if check_after_failure:
+            final = self.last_state = _live_state(collector)
+        if facts_version == definition_evidence.BRIDGE_VERSION:
+            self.definition_baseline_after = (definition_evidence.tool_baseline(self.tools, state=final, handshake=self.bridge_handshake)
+                                              if final is not None else None)
+            if (not definition_evidence.same_baseline(self.definition_baseline, self.definition_baseline_after)
+                    or not definition_evidence.newer_sample(self.initial_tools, self.tools)):
+                raise sim_hold.HoldError("TOOLS_NOT_CLEAR", "缺新鲜同帧原生定义基线，或工具、清场状态、基线内容已变")
+        else:
+            definitions = self._idle_definitions(self.tools)
+            if definitions != 0 and (not capture_complete or definitions is None or definitions != self.original_definitions):
+                raise sim_hold.HoldError("TOOLS_NOT_CLEAR", "工具、Temp、错误标记、清场状态或既有定义尚未核实")
+        before, after = (_observation_clock(state)["load_identity"]
+                         for state in (self.hold.first_state, final or {}))
+        synced, differences = sc.compare_capture_sessions(before, after)
+        if not synced or differences or pe._paused_scene(final) != scene:
+            raise sim_hold.HoldError("PAUSE_SCENE_CHANGED", "载入、原帧、场景、双零速或界面暂停已变化")
+        speed = pe._native_pause_speed(self.hold.pause_observation, scene, final)
+        if speed is None:
+            raise sim_hold.HoldError("PAUSE_OWNERSHIP_UNVERIFIED", "没有本次从运行到暂停的原生回执，或原停/定时器已介入")
+        self.hold.speed = speed
+
+    def resume(self, *, final: dict[str, Any] | None = None, capture_complete: bool = False,
+               changed: bool = False) -> None:
         """可以重复调用。恢复失败只记进 report 和标准错误，不盖掉正在抛出的原错误。"""
         if self.since is None or not (self.hold.was_running or self.hold.since is not None):
             return
+        self.last_state = final
+        observation = self.hold.pause_observation
         try:
-            report = self.hold.restore()
+            if self.native and self.hold.was_running:
+                try:
+                    self._native_handoff(final, capture_complete=capture_complete, changed=changed)
+                except (sim_hold.HoldError, BridgeUnavailable, CaptureError, bridge_guard.BridgeGuardError) as exc:
+                    report = {"paused": ((self.last_state or {}).get("simulation") or {}).get("paused"), "restored": False,
+                              "code": getattr(exc, "code", "PAUSE_HANDOFF_UNVERIFIED"), "note": str(exc)}
+                else:
+                    report = self.hold.restore()
+                    report["restored"] = report["paused"] is False
+            elif self.native:
+                simulation = ((final or {}).get("simulation") or {})
+                report = {"paused": simulation.get("paused"), "restored": False,
+                          "note": "开始时已暂停，未发送恢复指令"}
+            else:
+                report = self.hold.restore()
         except (sim_hold.HoldError, bridge_guard.BridgeGuardError) as exc:
             report = {"paused": None, "error": f"恢复没有成功，游戏可能还停着，请在游戏里查看：{exc}"}
             print(report["error"], file=sys.stderr)
+        if self.native:
+            report.update(origin=self.hold.origin, pause_observation=observation, stop_observation=self.stops)
+            if self.stops.get("bridge_version") == definition_evidence.BRIDGE_VERSION:
+                report["definition_baseline"] = self.definition_baseline
+                report["definition_baseline_after"] = self.definition_baseline_after
+            if self.last_state is not None:
+                simulation = self.last_state.get("simulation") or {}
+                report["last_state"] = {**_observation_clock(self.last_state), **{
+                    key: simulation.get(key) for key in ("selectedSpeed", "effectiveSpeed", "forcedPause",
+                                                         "forcedPauseKnown", "autoPauseTargetFrame")}}
         if self.hold.was_running:
             report["paused_seconds"] = round(time.monotonic() - self.since, 1)
         self.since, self.report = None, report
@@ -497,11 +712,12 @@ def layout(fetch: Callable[..., dict[str, Any]] = guarded_fetch) -> dict[str, An
 
 def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., dict[str, Any]] = guarded_fetch,
             release: Callable[[], None] | None = None, zoning_cells: bool = False,
-            high_voltage_edges: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
+            high_voltage_edges: bool = False, paused_start: dict[str, Any] | None = None,
+            sweep_workers: int = 1, brief: ShortPause | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """返回 (快照, 回执)。桥接不可用时抛 BridgeUnavailable。release 在最后一次读取之后调用。"""
     started = time.monotonic()
-    collector = Collector(fetch)
-    state = _live_state(collector)
+    collector = Collector(fetch, sweep_workers=sweep_workers)
+    state = _loaded_city_state(paused_start) if paused_start is not None else _live_state(collector)
     snapshot: dict[str, Any] = {
         "schema_version": 2, "source": "cs2mcp-bridge", "captured_at": now_iso(),
         "collector": Path(__file__).name, "collector_version": COLLECTOR_VERSION,
@@ -519,8 +735,17 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
             failed.append(name)
             (problems if required else notes).append(f"{name}: {exc}")
 
+    def take_facts() -> dict[str, Any]:
+        take(sc.CITY_FACTS_BLOCK, lambda: collector.get("/city/facts", lists="true", limit=5000), required=False)
+        return snapshot.get(sc.CITY_FACTS_BLOCK, {})
+
+    native_brief = brief is not None and brief.native is not None
+    if native_brief:
+        take("vehicles", lambda: collector.get("/city/vehicles", limit=100))
+        brief.observe_stops(state, snapshot.get("vehicles", {}), take_facts)
     for name, (path, params) in REQUIRED_SIMPLE.items():
-        take(name, lambda path=path, params=params: collector.get(path, **params))
+        if not native_brief or name != "vehicles":
+            take(name, lambda path=path, params=params: collector.get(path, **params))
     take("gridmaps", lambda: {layer: collector.get("/city/gridmap", layer=layer) for layer in GRID_LAYERS})
     take("roads", lambda: collector.listed("/city/roads", "roads", limit=500))
     take("buildings", lambda: _buildings(collector))
@@ -556,7 +781,8 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
     # 路网图只收有交通量的道路；轨道单独取一份，总规用它查平交和净空。
     take(sc.RAIL_GRAPH_BLOCK, lambda: collector.road_graph(nets="all", query="Track"), required=False)
     # 只有带城市事实分区的候选桥才有这个端点；旧桥返回 404，盲区照旧等人工确认。
-    take(sc.CITY_FACTS_BLOCK, lambda: collector.get("/city/facts", lists="true", limit=5000), required=False)
+    if not native_brief:
+        take_facts()
     # 界面面板的读数，供 city_facts.py reconcile 对账；旧桥返回 404，照旧人工对表。
     take(sc.PANEL_READINGS_BLOCK, lambda: collector.get("/city/panels"), required=False)
     readings = _bridge_readings(collector, snapshot.get(sc.CITY_FACTS_BLOCK), failed, notes)
@@ -571,29 +797,51 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
     changed: list[str] = []
     edits_issue = None
     try:
-        changed = _edits_during_capture(collector, snapshot)
+        changed = _count_changes(collector, snapshot)
     except CaptureError as exc:
         edits_issue = f"无法复核采集期间是否施工：{exc}"
-    if changed:
+
+    def check_road_membership() -> None:
+        nonlocal edits_issue
+        if edits_issue is None:
+            try:
+                changed.extend(_road_membership_changes(snapshot))
+            except CaptureError as exc:
+                edits_issue = f"无法复核采集期间是否施工：{exc}"
+
+    if native_brief:
+        check_road_membership()
+    if native_brief and not changed and not edits_issue:
+        brief.read_handoff_tools(collector)
+    end_state = _live_state(collector)
+    before, after = _observation_clock(state), _observation_clock(end_state)
+    _, session_changes = sc.compare_capture_sessions(before["load_identity"], after["load_identity"])
+    if session_changes:
+        problems.append(f"采集期间读档身份或桥施工计数变化（{', '.join(session_changes)}），请重新采集")
+    if brief:
+        brief.resume(final=end_state, capture_complete=not problems and not changed and edits_issue is None,
+                     changed=bool(changed or edits_issue or session_changes))
+    elif release:
+        release()  # 原生数量和首尾帧号都读完了，之后只在本地校验和整理
+    if not native_brief:
+        check_road_membership()
+    if changed and edits_issue is None:
         edits_issue = f"采集期间城市被改动（{'；'.join(changed)}），请暂停施工后重采"
     if edits_issue:
         problems.append(edits_issue)
-    end_state = _live_state(collector)
-    if release:
-        release()  # 施工复核和首尾帧号都读完了，之后只在本地校验和整理，游戏不用停着
     first, last = _frame(state), _frame(end_state)
     if end_state.get("cityName") != state.get("cityName"):
         problems.append("采集中途换了城市，请重新采集")
     elif first is None or first != last:
         problems.append(f"采集期间模拟在推进（帧 {first} → {last}），请先在游戏里暂停再重采")
-    before, after = _observation_clock(state), _observation_clock(end_state)
     if high_voltage_edges:
         voltage = snapshot[sc.HIGH_VOLTAGE_EDGES_BLOCK]
         observation = voltage["observation"]
         observation["snapshot"] = {key: snapshot[key] for key in ("save_id", "run_id", "revision", "synthetic")}
         observation["end"] = after
         observation["load_identity_verified"], issue = _voltage_observation_issue(observation["start"], observation["end"])
-        issue = "；".join(dict.fromkeys(filter(None, (voltage.get("error"), issue, edits_issue))))
+        scan_issue = sc.high_voltage_scan_error(voltage) if voltage["status"] == "OBSERVED" else voltage.get("error")
+        issue = "；".join(dict.fromkeys(filter(None, (scan_issue, issue, edits_issue))))
         if issue:
             voltage.update(status=sc.UNOBSERVABLE, edges=None, error=issue)
             failed.append(sc.HIGH_VOLTAGE_EDGES_BLOCK)
@@ -681,11 +929,11 @@ def main(argv: list[str] | None = None) -> int:
     short = ShortPause(args.lock_token, save_id) if args.brief else None
     try:
         try:
-            if short:
-                short.pause()
+            paused_start = short.pause() if short else None
             snapshot, receipt = capture(save_id=save_id, run_id=run_id, revision=revision, zoning_cells=args.zoning_cells,
                                         high_voltage_edges=args.high_voltage_edges,
-                                        **({"fetch": short.fetch, "release": short.resume} if short else {}))
+                                        **({"fetch": short.fetch, "brief": short, "paused_start": paused_start,
+                                            "sweep_workers": BRIEF_SWEEP_WORKERS} if short else {}))
         finally:
             if short:
                 short.resume()  # 采到一半出错、断线、Ctrl+C 也放开

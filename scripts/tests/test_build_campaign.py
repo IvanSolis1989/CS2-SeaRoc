@@ -58,7 +58,9 @@ class CampaignCity(FakeCity):
 
     def get(self, path: str, q: dict):
         reply = super().get(path, q)
-        if path == "/state":
+        if path == "/ping":
+            reply.update(version="0.9.0-searoc.12", capabilities=[*reply["capabilities"], "hubJointPreview"])
+        elif path == "/state":
             reply["simulation"]["effectiveSpeed"] = self.speed
             reply["session"] = self.session_stamp()
         elif path == "/build/tools/status":
@@ -1545,9 +1547,9 @@ class PaceTests(PaceCase):
         readings = []
         real = pe._city_readings
 
-        def jumping(bridge):  # 每次读数堵在另一处
+        def jumping(bridge, **options):  # 每次读数堵在另一处
             readings.append(1)
-            return {**real(bridge), "slow_queues": 1, "slow_places": [len(readings)]}
+            return {**real(bridge, **options), "slow_queues": 1, "slow_places": [len(readings)]}
         self.pace(interval_hours=2)
         with patch.object(pe, "_city_readings", jumping):
             done = self.campaign()
@@ -1556,7 +1558,11 @@ class PaceTests(PaceCase):
     def test_the_same_jam_holds_and_old_approvals_count_a_single_reading(self):
         self.prepare()
         real = pe._city_readings
-        with patch.object(pe, "_city_readings", lambda bridge: {**real(bridge), "slow_queues": 1, "slow_places": [7]}):
+
+        def same_road(bridge, **options):
+            return {**real(bridge, **options), "slow_queues": 1, "slow_places": [7]}
+
+        with patch.object(pe, "_city_readings", same_road):
             self.pace(interval_hours=2)
             stopped = self.campaign()
         self.assertEqual((stopped["code"], stopped["reason"]["not_met"]), ("RELEASE_WAIT", ["低速长排队"]), stopped)

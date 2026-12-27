@@ -893,12 +893,15 @@ class StopTests(ZoneCase):
         self.build_city(frames=8)
         self.zone_list(self.frames_of(8))
         self.city.speed, self.city.stride = 1, 100
-        read = pe._outages
+        read = self.city.get
 
-        def water_outage(bridge):
-            return {**read(bridge), "no_water": int(len(self.zoned()) >= 3)}
+        def water_outage(path, query):
+            reply = read(path, query)
+            if path == "/city/facts" and query.get("sections") == "water,electricity":
+                reply["sections"]["water"]["data"]["buildingsWithoutWater"] = int(len(self.zoned()) >= 3)
+            return reply
 
-        with self.jam_during_send(3), patch.object(pe, "_outages", water_outage):
+        with patch.object(self.city, "get", water_outage), self.jam_during_send(3):
             done = self.release()
         self.assertEqual((done["code"], done["simulation"]["released"], len(self.zoned())), ("STOP_LINE", False, 3), done)
         self.assertIn("缺水建筑 1", " ".join(done["reason"]["reasons"]))

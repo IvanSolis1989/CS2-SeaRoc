@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 from typing import Any
 
+import definition_evidence
 from _common import dump_json, load_json
 
 
@@ -179,6 +180,29 @@ def _coordinate(value: Any) -> bool:
     return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
+def _per_call_definition_baseline(call: dict, reply: dict) -> dict | None:
+    """Use the retained native proof for one call only; there is no independent apply baseline here."""
+    ping, observed = _object(call.get("bridge_handshake")), _object(call.get("observed_pause"))
+    capabilities = ping.get("capabilities")
+    stamp = definition_evidence.scene_stamp(observed)
+    if (call.get("scope") != "single_native_request" or type(call.get("http_status")) is not int
+            or call["http_status"] != 200 or call.get("projection_incomplete") is not False
+            or call.get("route") != "/build/preview/place" or reply.get("operation") != "place_building"
+            or len(_items(call.get("op_ids"))) != 1
+            or ping.get("ok") is not True or ping.get("version") != definition_evidence.BRIDGE_VERSION
+            or not isinstance(capabilities, list) or definition_evidence.CAPABILITY not in capabilities
+            or observed.get("source") != "state_before_previews" or stamp is None or observed.get("paused") is not True
+            or not all(_coordinate(observed.get(field)) and observed[field] == 0 for field in ("selectedSpeed", "effectiveSpeed"))):
+        return None
+    scope = _object(reply.get("definitionScope"))
+    if definition_evidence.supports_stable_isolation(ping):
+        if scope.get("isolation") != definition_evidence.STABLE_ISOLATION:
+            return None
+        baseline = {**_object(scope.get("before")), "isolation": definition_evidence.STABLE_ISOLATION}
+        return definition_evidence.preview_scope(reply, before=baseline, state=stamp)
+    return definition_evidence.preview_scope(reply, state=stamp)
+
+
 def _native_cleanup(rows: list[dict]) -> list:
     cleanup = []
     for row in rows:
@@ -186,20 +210,27 @@ def _native_cleanup(rows: list[dict]) -> list:
             reply = _object(call.get("reply"))
             unchanged = _object(reply.get("unchanged"))
             residue = _object(unchanged.get("residue"))
-            verified = (
+            eligible = (
                 reply.get("preview") is True and reply.get("applied") is False
                 and unchanged.get("status") == "PASS" and unchanged.get("changed") == []
-                and call.get("projection_incomplete") is not True
-                and all(type(residue.get(k)) is int and residue[k] == 0
-                        for k in ("temp", "errorMarkers", "definitions"))
+                and (call.get("projection_incomplete") is None or call["projection_incomplete"] is False)
             )
+            version = _object(call.get("bridge_handshake")).get("version")
+            scoped = ("definitionScope" in reply or "definitionRecovery" in reply
+                      or version == definition_evidence.BRIDGE_VERSION and call.get("route") == "/build/preview/place")
+            baseline = _per_call_definition_baseline(call, reply) if eligible and scoped else None
             status = "PER_CALL_UNVERIFIED"
-            if verified:
+            if baseline is not None:
+                status = "PER_CALL_BRIDGE_ISOLATED" if baseline.get("isolation") else "PER_CALL_BRIDGE_CLEAN"
+            elif eligible and not scoped and all(type(residue.get(k)) is int and residue[k] == 0
+                                                  for k in ("temp", "errorMarkers", "definitions")):
                 status = "PER_CALL_BRIDGE_CLEAN"
             elif unchanged.get("status") in ("CHANGED", "RESIDUE"):
                 status = "PER_CALL_BRIDGE_CHANGED_OR_RESIDUE"
-            cleanup.append({"source": row["source"], "route": call.get("route"), "status": status,
-                            "native_unchanged": unchanged or None})
+            item = {"source": row["source"], "route": call.get("route"), "status": status, "native_unchanged": unchanged or None}
+            if baseline is not None:
+                item["native_definition_baseline"] = baseline
+            cleanup.append(item)
     return cleanup
 
 
@@ -263,7 +294,7 @@ def check(paths: list[Path], facility: str, facility_no: int, road: str, road_no
                 "status": "REPORTED_IMPACT_OR_STOP" if impact or stops else "UNVERIFIED",
                 "reported_impacts": impact, "reported_stops": stops,
                 "native_cleanup": _native_cleanup([*chosen, *roads]),
-                "reason": "单调用的原生清理结果可复核；同场仍须核完整影响、保护对象、四项停手线及清场。",
+                "reason": "单调用可复核本次清场和经原生证明保全的定义；同场仍须核完整影响、保护对象、四项停手线及清场。",
             },
         },
         "required_native_evidence": [

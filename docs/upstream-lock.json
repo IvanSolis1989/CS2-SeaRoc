@@ -474,6 +474,79 @@
         "terraform_offline_checks": 22
       },
       "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
+    },
+    "cs2_native_definition_cleanup_window": {
+      "candidate_base": {
+        "component": "cs2_mcp",
+        "commit": "d035511273b912bf505aece3f31355f8d370f22d",
+        "applies_after": "patches/cs2mcp/cs2-scoped-building-apply.patch",
+        "base_source_tree": "e09a3b9a9c6cb0851e92ee700ac4fefdd3f52b93"
+      },
+      "patch": "patches/cs2mcp/cs2-native-definition-cleanup-window.patch",
+      "patch_sha256": "c657a661b1a3f352f2a8869eb2b09e72620f6f74b6d39e46875cf0f031889b23",
+      "candidate_source_tree": "042cb343434257ce3343a92b542ae8c781cc5117",
+      "bridge_version": "0.9.0-searoc.14",
+      "scope": "在原生 Cleanup 后只读完整定义计数与分桶。既有设施、分区与枢纽预演可有界等待同一暂停场景的真实零；接管生成前与预演回执再次核对。非零背景没有放行。",
+      "offline_validation": {
+        "installed_steam_build_id": "26983845",
+        "game_dll_sha256": "7e90cbafeccca140f70e91fd7f57c5c4bda5c1a7797187eb01bc05f6593b2760",
+        "build": "Release, SkipDeploy=true, DeployToGame=false",
+        "candidate_dll_sha256": "f77c33af77b80d64ec86e11795063a2b1b2e775425854676f8aef70fa361154e",
+        "candidate_pdb_sha256": "820c241eaf693d0e341b15114835ab8a45d2c424d1aa7d6587f344faf32ca0f3",
+        "definition_cleanup_checks": 14
+      },
+      "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
+    },
+    "cs2_scoped_building_growable_protection": {
+      "candidate_base": {
+        "component": "cs2_mcp",
+        "commit": "d035511273b912bf505aece3f31355f8d370f22d",
+        "applies_after": "patches/cs2mcp/cs2-native-definition-cleanup-window.patch",
+        "base_source_tree": "042cb343434257ce3343a92b542ae8c781cc5117"
+      },
+      "patch": "patches/cs2mcp/cs2-scoped-building-growable-protection.patch",
+      "patch_sha256": "6301f36d6464a40042f399da2ab922a3b8396450b8a40d1f4f812e1fd415909e",
+      "candidate_source_tree": "3b3d9c343263fa77c5dcff24185ac479c59f176e",
+      "bridge_version": "0.9.0-searoc.14",
+      "scope": "名单限定的建筑放置排除原生手放分区 prefab、实例及独特资产，并保留原有保护、证据与拒绝检查。Prefab 类别不证明实例创建经过。",
+      "offline_validation": {
+        "installed_steam_build_id": "26983845",
+        "game_dll_sha256": "7e90cbafeccca140f70e91fd7f57c5c4bda5c1a7797187eb01bc05f6593b2760",
+        "build": "Release, SkipDeploy=true, DeployToGame=false",
+        "candidate_dll_sha256": "8183655ff58bdf5d78478b260a540b9730e996faf404381ecb065bbce67d9ef8",
+        "candidate_pdb_sha256": "82e4f795296a8eebb2998baefe0084a061e67281036c514515545a6a9eb95a65",
+        "scoped_apply_checks": 43
+      },
+      "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
+    },
+    "cs2_owned_definition_baseline": {
+      "candidate_base": {
+        "component": "cs2_mcp",
+        "commit": "d035511273b912bf505aece3f31355f8d370f22d",
+        "applies_after": "patches/cs2mcp/cs2-scoped-building-growable-protection.patch",
+        "base_source_tree": "3b3d9c343263fa77c5dcff24185ac479c59f176e"
+      },
+      "patch": "patches/cs2mcp/cs2-owned-definition-baseline.patch",
+      "patch_sha256": "f6c1e78cd74d25353efdc1506b8b91e82edc0bf808a77ac558d272f37a633c85",
+      "candidate_source_tree": "f4362d9238d109a93db7f0627ee8564082875190",
+      "bridge_version": "0.9.0-searoc.15",
+      "scope": "建筑、分区、枢纽和已登记道路、区域、公交路径复用同帧许可与请求自有定义标记。两个原生后置读窗证实外部定义集合与内容稳定、无 Updated、Temp 或原生 Apply 标记时，非零基线保留 Default 工具不切换，已核实本单材料才执行原生清理或应用相位。Default 正在 Clear 或 Apply、真实活跃、未知组件或变化仍拒。实际零基线保留原工具入口。最终同帧在原生 Cleanup 后复核外部集合、本单标记及真实应用结果，未决保留写围栏，不推断可重发。正式许可指纹绑定现场，独立内容摘要用于后验读回。",
+      "offline_validation": {
+        "installed_steam_build_id": "26983845",
+        "game_dll_sha256": "7e90cbafeccca140f70e91fd7f57c5c4bda5c1a7797187eb01bc05f6593b2760",
+        "build": "Release, SkipDeploy=true, DeployToGame=false",
+        "candidate_dll_sha256": "3604295723d8d0c4a7e0d0aa3461f659d985b2c274e03efb091175750b79e388",
+        "candidate_pdb_sha256": "0309ca55f3f6c83aa4bc6f9e9a952066fa29666e8f7a97126a50cad01c004cd5",
+        "bridge_rule_checks": 1568,
+        "owned_definition_baseline_checks_included": 36,
+        "stable_foreign_definition_checks_included": 28,
+        "scoped_road_checks_included": 22,
+        "scoped_area_checks_included": 22,
+        "scoped_transit_checks_included": 32,
+        "additional_shared_operation_checks_included": 24,
+        "terraform_offline_checks": 22
+      },
+      "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
     }
   },
   "upstream_observation": {

@@ -180,7 +180,8 @@ class FakeCity:
     def get(self, path: str, q: dict):
         x, z, radius = (float(q.get(k, 0)) for k in ("x", "z", "radius"))
         if path == "/ping":
-            return {"ok": True, "capabilities": ["buildingHistorical"] if self.historical_buildings is not None else []}
+            return {"ok": True, "version": "0.9.0-searoc.10",
+                    "capabilities": ["buildingHistorical"] if self.historical_buildings is not None else []}
         if path == "/buildings/policies" and self.historical_buildings is not None:
             return {"historical": {"value": self.historical_buildings.get(int(q["index"]))}}
         if path == "/state":
@@ -204,6 +205,12 @@ class FakeCity:
             near = [b for b in self.buildings if q.get("query", "") in (b["prefab"] or "")
                     and math.dist((x, z), (b["position"]["x"], b["position"]["z"])) <= radius]
             return {"matched": len(near) + self.near_hidden, "buildings": near}
+        if path == "/entity/inspect":
+            who = {"index": int(q["index"]), "version": int(q["version"])}
+            match = next((b for b in self.buildings if b.get("entity") == who), None)
+            if match is None:
+                return 404, {"error": "entity does not exist"}
+            return {"flags": ["building"], **match}
         if path == "/transit/stops":
             return {"stops": [s for s in self.stops if s["type"] == q["type"]
                               and math.dist((x, z), (s["position"]["x"], s["position"]["z"])) <= radius]}
@@ -2837,7 +2844,7 @@ class GrowableTests(NewBridgeCase):
         self.houses((7, FACTORY, "industrial", (-300, 5)))
         self.assertEqual((self.run_order()["code"], self.city.formal()), ("PREVIEW_BLOCKED", []))
 
-    def test_facility_step_clears_too(self):
+    def test_facility_does_not_clear_objects_when_legacy_preview_cannot_apply(self):
         plan = self.small_plan(facilities=[{"id": "GB", "phase": 1, "service": "garbage", "prefab": "Landfill01",
                                             "place": "free", "rotation": 0, "x": 100, "z": 60}])
         plan["prefabs"]["Landfill01"] = {"building": {"lotMeters": {"width": 40, "depth": 40}}, "service": {"garbageCapacity": 1}}
@@ -2855,7 +2862,9 @@ class GrowableTests(NewBridgeCase):
             return post(path, q)
         with patch.object(self.city, "post", placing):
             stopped = self.run_order()
-        self.assertEqual((self.torn(), [p for p, _ in self.city.formal() if p == "/build/place"]), (["7"], ["/build/place"]), stopped)
+        self.assertEqual((stopped["code"], self.torn(), [p for p, _ in self.city.formal() if p == "/build/place"]),
+                         ("PREVIEW_BLOCKED", [], []), stopped)
+        self.assertEqual(stopped["reason"]["preview"]["body"]["willDemolish"]["items"][0]["index"], 7)
 
     def test_transit_line_lost_while_clearing_is_still_caught(self):
         self.start()
@@ -2932,6 +2941,289 @@ class DriftTests(ExecutorCase):
         stopped = self.run_order()
         self.assertEqual((stopped["code"], stopped["op_id"], len(self.city.formal())), ("SIM_ADVANCED", "L2#1", 1), stopped)
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+
+
+class Definition15BuildTests(ExecutorCase):
+    def ready_isolated(self, *, shoreline=False, outcome="applied", wrong_version=False, family=None, native_group=True, count=2088):
+        import definition_evidence as definitions
+        from test_definition_evidence import preserved, tool_status
+
+        if family == "dezone":
+            self.city = DezoneCity()
+            self.city.buildings = []
+            for cell in self.city.cells:
+                cell[2] = 0 if tuple(cell[:2]) in ((4, 4), (4, 12)) else -1
+            plan = self.small_plan(dezones=[DezoneRunTests.dezone(self, demolish=False)])
+            self.route = "/build/zone"
+        elif family == "roads":
+            plan = self.small_plan()
+            self.route = "/build/network"
+        elif family == "area":
+            self.city.placeholders = [{"name": LIVESTOCK, "type": "agriculture", "locked": False, "maxRadius": 400}]
+            self.city.extra = {"specialized_areas": {"placeholders": self.city.placeholders, "existingAreas": []}}
+            self.city.lot_verdict = "pass"
+            plan = ExtractionTests.lot_plan(self)
+            self.route = "/build/specialized-area"
+        elif family in ("stop", "line"):
+            plan = self.small_plan(facilities=[
+                {"id": f"B{i}", "phase": 1, "service": "bus", "place": "stop", "link": "L1", "side": "right", "t": 0.3 * i}
+                for i in (1, 2)] + [{"id": "BD", "phase": 1, "service": "bus_depot", "prefab": "BusDepot01", "place": "roadside",
+                                    "link": "L2", "side": "left", "t": 0.5}],
+                transit=[{"id": "T", "phase": 1, "type": "bus", "stops": ["B1", "B2"], "depot": "BD"}])
+            self.route = "/transit/stops/place" if family == "stop" else "/transit/lines/create"
+        elif shoreline:
+            facility = {"id": "S1", "phase": 1, "service": "sewage", "prefab": "SewageOutlet01", "place": "shoreline",
+                        "x": 100, "z": -500}
+            plan = self.small_plan(facilities=[facility])
+            plan["prefabs"]["SewageOutlet01"] = {"building": {"lotMeters": {"width": 24, "depth": 32}},
+                "placement": {"offset": {"z": -4}}, "service": {"sewageCapacity": 1}}
+            self.route = "/build/place/shoreline"
+        else:
+            plan = self.small_plan(zones=[{"id": "Z1", "phase": 1, "zone": "Residential Low", "density": "low", "rect": [0, 0, 80, 40]}])
+            self.route = "/build/zone"
+        if family == "dezone":
+            write_signed_plan(self, plan, (1, 2))
+            self.compile()
+        else:
+            self.start(plan)
+        if family not in ("roads", "dezone"):
+            self.run_order(max_ops=2)
+            self.next_revision()
+            if family == "line":
+                self.run_order(max_ops=3)
+                self.next_revision()
+        self.edit_order(lambda order: order.update(synthetic=False))
+        self.audit(synthetic=False)
+        self.city.posts.clear()
+        order = self.order()
+        session = {"sessionGuid": "01234567-89ab-cdef-0123-456789abcdef", "loadGeneration": 2,
+                   "instigatorGuid": "12345678-89ab-cdef-0123-456789abcdef", "loadedFrameIndex": 0, "editsSinceCheckpoint": 0}
+        saved = {"name": SLOT, "cityName": order["city_name"], "local": True, "lastModified": now(days=1)}
+        self.city.saves = [saved]
+        ledger = work_order_lock.ledger_path(self.lock_path)
+        ledger.parent.mkdir(exist_ok=True)
+        ledger.write_text(json.dumps({"cities": {}, "pending": None, "history": [], "slots": {SLOT: {
+            **{key: order[key] for key in ("save_id", "synthetic", "wo_id", "revision")},
+            "session_guid": session["sessionGuid"], "saved_at": saved["lastModified"]}}}), encoding="utf-8")
+
+        def tool_scene():
+            edits = session["editsSinceCheckpoint"]
+            packet = tool_status({**{k: session[k] for k in ("sessionGuid", "loadGeneration", "editsSinceCheckpoint")},
+                                     "frameIndex": self.city.frame}, count=count, sha=chr(ord("a") + edits) * 64,
+                                 set_sha="d" * 64, sequence=len(self.city.posts) + 1)
+            proof = packet["definitionBaseline"]
+            proof.pop("passiveNativeCleanupOnly", None)
+            proof.pop("terminalRecoverableCount", None)
+            proof.update(status="OBSERVED", isolation=definitions.STABLE_ISOLATION)
+            return packet
+
+        initial = tool_scene()
+        self.city.preview = {"preview": True, "applied": False, "verdict": "pass", "coverage": {"gameValidated": shoreline},
+                             "unchanged": {"status": "PASS", "changed": [], "residue": initial["residue"]}}
+        get_base, post_base = self.city.get, self.city.post
+
+        def get(path, args):
+            if path == "/ping":
+                caps = [definitions.CAPABILITY, definitions.STABLE_CAPABILITY]
+                if family and family != "dezone" and native_group:
+                    caps.append({"roads": "scopedRoadDefinitions", "area": "scopedAreaDefinitions",
+                                 "stop": "scopedTransitDefinitions", "line": "scopedTransitDefinitions"}[family])
+                return {"ok": True, "version": "0.9.0-searoc.14" if wrong_version else definitions.BRIDGE_VERSION,
+                        "capabilities": [definitions.STABLE_CAPABILITY] if wrong_version else caps}
+            if path == "/state":
+                value = get_base(path, args)
+                return {**value, "session": session.copy(), "simulation": {**value["simulation"], "effectiveSpeed": 0}}
+            if path == "/build/tools/status" and args.get("sample") == "cleanup":
+                status = tool_scene()
+                if outcome == "changed_before_send" and self.city.posts:
+                    status["definitionBaseline"]["scene"].update(sha256="c" * 64, definitionsSha256="e" * 64)
+                return status
+            if path == "/city/vehicles":
+                return {**get_base(path, args), "area": None}
+            if path == "/city/zoning/cells" and family == "dezone":
+                return {**get_base(path, args), "cellSize": 8, "area": None, "truncated": False}
+            if path == "/city/facts":
+                return {"schemaVersion": 1, "gameVersion": "native-fixture", "bridgeVersion": definitions.BRIDGE_VERSION,
+                        "frameIndex": self.city.frame, "cityName": order["city_name"], "simulationPaused": True,
+                        "stalenessWarning": None, "sections": {"water": {"ok": True, "data": {
+                            "buildingsWithoutWater": 0, "buildingsWithSewageBackup": 0}},
+                            "electricity": {"ok": True, "data": {"buildingsWithoutPower": 0}}}}
+            return get_base(path, args)
+
+        def post(path, args):
+            native = {**preserved(tool_scene()["definitionBaseline"]["scene"]), "isolation": definitions.STABLE_ISOLATION}
+            reply = post_base(path, args)
+            preview = "/build/preview/" + self.route.removeprefix("/build/").removeprefix("/")
+            if path == preview and native_group and isinstance(reply, dict):
+                if outcome == "changed_source_zone":
+                    self.city.cells[0][2] = 1
+                return {**reply, "unchanged": self.city.preview["unchanged"], "definitionScope": native}
+            if path != self.route:
+                return reply
+            session["editsSinceCheckpoint"] += 1
+            if not native_group:
+                return reply
+            if outcome == "unknown":
+                return 409, {"error": "scoped_creation_definitions_refused", "applied": None}
+            if path == "/build/zone":
+                x0, z0, x1, z1 = (float(args[key]) for key in ("x1", "z1", "x2", "z2"))
+                dezone = args["zone"] == "None"
+                changed_cells = 2 if dezone else 1
+                if dezone and outcome == "partial_dezone":
+                    self.city.cells[0][2] = 0
+                    changed_cells = 1
+                reply = {**reply, "zoned": True, "dezone": dezone, "errorsIgnored": False,
+                         "zone": "native-unzoned" if dezone else args["zone"], "changedCellCount": changed_cells,
+                         "corners": [{"x": x, "z": z} for x, z in ((x0, z0), (x1, z0), (x1, z1), (x0, z1))]}
+            return {**reply, "applied": True, "definitionScope": native}
+
+        for key, action in (("get", get), ("post", post)):
+            patcher = patch.object(self.city, key, side_effect=action)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_green_ordinary_zone_isolated_request_and_real_grid_readback(self):
+        self.ready_isolated()
+        result = self.run_order(settle=False)
+        self.assertEqual(result["code"], "PHASE_DONE", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/zone", "/build/zone"])
+        self.assertEqual(self.city.posts[-1][1]["approvedDefinitionBaseline"], "a" * 64)
+        placed = next(step for step in self.order()["steps"] if step["route"] == self.route)
+        self.assertTrue(placed["result"]["isolated_zone_dispatch"])
+        self.assertEqual(placed["result"]["placement_definition_readback"]["tools_baseline"]["count"], 2088)
+
+    def test_ordinary_zone_unconfirmed_apply_is_not_retried(self):
+        self.ready_isolated(outcome="unknown")
+        for _ in range(2):
+            result = self.run_order(settle=False)
+            self.assertEqual(result["code"], "STEP_UNKNOWN", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/zone", "/build/zone"])
+
+    def test_ordinary_zone_archive_failure_preserves_unknown_and_sends_once(self):
+        self.ready_isolated()
+        failure = bridge_guard.BridgeLockError("ARCHIVE_UNVERIFIED", "fixture archive failed")
+        with patch.object(bridge_guard, "complete_isolated_zone", side_effect=failure):
+            result = self.run_order(settle=False)
+        self.assertEqual(result["code"], "STEP_UNKNOWN", result)
+        saved = next(step for step in self.order()["steps"] if step["route"] == self.route)
+        self.assertEqual(saved["state"], "unknown")
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/zone", "/build/zone"])
+
+    def test_ordinary_zone_can_finish_fence_after_stop_between_saved_ok_and_archive(self):
+        self.ready_isolated()
+        with patch.object(bridge_guard, "complete_isolated_zone", side_effect=SystemExit(17)), self.assertRaises(SystemExit):
+            self.run_order(settle=False)
+        saved = next(step for step in self.order()["steps"] if step["route"] == self.route)
+        self.assertEqual(saved["state"], "ok")
+        self.assertEqual(self.run_order(settle=False)["code"], "PHASE_DONE")
+        self.assertEqual(self.run_order(settle=False)["code"], "PHASE_DONE")
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/zone", "/build/zone"])
+
+    def test_shoreline_uses_exact_nonzero_definition_baseline(self):
+        self.ready_isolated(shoreline=True)
+        result = self.run_order(settle=False)
+        self.assertEqual(result["code"], "PHASE_DONE", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place/shoreline", self.route])
+        self.assertEqual(self.city.posts[-1][1]["approvedDefinitionBaseline"], "a" * 64)
+
+    def test_shoreline_changed_definition_baseline_cannot_be_sent(self):
+        self.ready_isolated(shoreline=True, outcome="changed_before_send")
+        result = self.run_order(settle=False)
+        self.assertEqual(result["code"], "ORDER_SCOPE_DEFINITIONS", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place/shoreline"])
+
+    def test_stable_only_capability_cannot_downgrade_facility_or_zone(self):
+        self.ready_isolated(wrong_version=True)
+        result = self.run_order(settle=False)
+        self.assertEqual(result["code"], "ORDER_SCOPE_DEFINITIONS", result)
+        self.assertEqual(self.city.posts, [])
+
+    def test_frozen_native_bridge_disagrees_with_legacy_handshake_before_preview(self):
+        self.ready_isolated()
+        order = self.order()
+        path = self.dir / "current-full-with-native-facts.json"
+        pe.dump_json({**{k: order[k] for k in ("save_id", "synthetic", "revision")},
+                      "state": {"simulation": {"frameIndex": self.city.frame}},
+                      "city_facts": {"frameIndex": self.city.frame, "bridgeVersion": "0.9.0-searoc.15"}}, str(path))
+        self.audit(synthetic=False, input=str(path))
+        get = self.city.get.side_effect
+        self.city.get.side_effect = lambda p, q: {"ok": True, "version": "0.9.0-searoc.12", "capabilities": []} if p == "/ping" else get(p, q)
+        result = self.run_order(settle=False)
+        self.assertEqual(result["code"], "ORDER_SCOPE_DEFINITIONS", result)
+        self.assertIn("冻结", result["reason"])
+        self.assertEqual(self.city.posts, [])
+
+    def test_native_network_batch_uses_one_scoped_preview_and_one_apply(self):
+        self.ready_isolated(family="roads")
+        result = self.run_order(settle=False)
+        self.assertEqual(result["code"], "PHASE_DONE", result)
+        preview, applied = self.city.posts
+        self.assertEqual((preview[0], applied[0]), ("/build/preview/network", "/build/network"))
+        self.assertEqual(preview[1]["segments"], applied[1]["segments"])
+        self.assertEqual(applied[1]["approvedDefinitionBaseline"], "a" * 64)
+        self.assertEqual([step["result"]["placement_definition_readback"]["tools_baseline"]["count"] for step in self.order()["steps"]],
+                         [2088, 2088])
+
+    def test_unknown_native_network_batch_never_falls_back_to_single_road_writes(self):
+        self.ready_isolated(family="roads", outcome="unknown")
+        for _ in range(2):
+            result = self.run_order(settle=False)
+            self.assertEqual(result["code"], "STEP_UNKNOWN", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/network", "/build/network"])
+
+    def test_unsupported_batch_requires_real_zero_and_does_not_require_new_reply_fields_at_zero(self):
+        self.ready_isolated(family="roads", native_group=False)
+        fenced = self.run_order(settle=False)
+        self.assertEqual(fenced["code"], "ORDER_SCOPE_DEFINITIONS", fenced)
+        self.assertEqual(self.city.posts, [])
+        self.setUp()
+        self.ready_isolated(family="roads", native_group=False, count=0)
+        done = self.run_order(settle=False)
+        self.assertEqual(done["code"], "PHASE_DONE", done)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/network", "/build/network"])
+        self.assertNotIn("approvedDefinitionBaseline", self.city.posts[-1][1])
+
+    def test_native_specialized_area_stop_and_line_use_their_real_scoped_paths(self):
+        for family in ("area", "stop", "line"):
+            with self.subTest(family=family):
+                self.setUp()
+                self.ready_isolated(family=family)
+                result = self.run_order(settle=False, max_ops=1)
+                self.assertIn(result["code"], ("PHASE_DONE", "LIMIT_REACHED"), result)
+                preview = "/build/preview/" + self.route.removeprefix("/build/").removeprefix("/")
+                self.assertEqual([path for path, _ in self.city.posts], [preview, self.route])
+                self.assertEqual(self.city.posts[-1][1]["approvedDefinitionBaseline"], "a" * 64)
+
+    def test_native_dezone_respects_original_source_and_uses_existing_none_query(self):
+        self.ready_isolated(family="dezone")
+        result = self.run_order(settle=False, max_ops=1)
+        self.assertEqual(result["code"], "LIMIT_REACHED", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/zone", "/build/zone"])
+        post = self.city.posts[-1][1]
+        self.assertEqual(post["zone"], "None")
+        self.assertEqual(post["approvedDefinitionBaseline"], "a" * 64)
+        self.assertNotIn("allowDemolish", post)
+        self.assertNotIn("dezone", post)
+
+    def test_native_dezone_rechecks_original_source_after_preview(self):
+        self.ready_isolated(family="dezone", outcome="changed_source_zone")
+        result = self.run_order(settle=False, max_ops=1)
+        self.assertEqual(result["code"], "DEZONE_MISMATCH", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/zone"])
+
+    def test_native_dezone_partial_independent_grid_does_not_archive_or_resend(self):
+        import zoning_pilot
+
+        self.ready_isolated(family="dezone", outcome="partial_dezone")
+        for _ in range(2):
+            result = self.run_order(settle=False, max_ops=1)
+            self.assertEqual(result["code"], "STEP_UNKNOWN", result)
+        order = self.order()
+        frame = next(s for s in order["steps"] if s["expect"]["kind"] == "dezone")
+        pending = zoning_pilot.isolated_zone_attempt_path(self.lock_path, order, frame)
+        self.assertTrue(pending.is_file())
+        self.assertFalse(zoning_pilot.isolated_zone_resolved_path(pending).exists())
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/zone", "/build/zone"])
 
 
 class ZoningGateTests(ExecutorCase):

@@ -9,6 +9,7 @@ import unittest
 import urllib.error
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bridge_guard as bg  # noqa: E402
@@ -90,6 +91,138 @@ class WorkOrderGuardTests(unittest.TestCase):
             audit = {"save_id": "s", "revision": 2, "synthetic": False, "build_allowed": True, "build_scope": "NORMAL"}
             self.summary.write_text(json.dumps(audit), encoding="utf-8")
             self.assertTrue(self.authorize("POST", "/build/zone?zone=EU", lock.token)["allowed"])
+            self.denied("BRIDGE_ZONE_SCOPE", "POST",
+                        "/build/zone?zone=EU&ApprovedDefinitionBaseline=" + "a" * 64, lock.token)
+
+    def dezone_context(self, lock, *, build_allowed=True):
+        import definition_evidence as definitions
+        import plan_executor as pe
+
+        self.enterContext(patch.object(bg, "DEFAULT_LOCK_PATH", self.lock_path))
+        self.enterContext(patch.object(bg.work_order_lock, "DEFAULT_AUDIT_SUMMARY", self.summary))
+        self.enterContext(patch.object(pe, "_check_order", return_value=({}, {})))
+        audit = {"save_id": "s", "run_id": "r", "revision": 2, "synthetic": False,
+                 "audit_scope": "full", "build_scope": "NORMAL", "build_allowed": build_allowed}
+        self.summary.write_text(json.dumps(audit), encoding="utf-8")
+        approval = self.summary.with_name("official.approval.json")
+        approval.write_text("{}", encoding="utf-8")
+        step = {"op_id": "DZ1", "source": "DZ1", "route": "/build/zone", "state": "sent",
+                "params": {"zone": "None", "x1": 0, "z1": 0, "x2": 32, "z2": 32},
+                "expect": {"kind": "dezone", "rect": [0, 0, 32, 32], "from": ["EU Residential Low"]},
+                "resolve": {"kind": "dezone"}, "result": {}}
+        order = {"save_id": "s", "run_id": "r", "wo_id": "w", "revision": 2, "synthetic": False,
+                 "plan_sha256": "d" * 64, "proposal_id": "accepted", "approval": str(approval), "steps": [step]}
+        scene = {"sessionGuid": "dezone-session", "loadGeneration": 4, "frameIndex": 100,
+                 "editsSinceCheckpoint": 3, "instigatorGuid": "load-1", "loadedFrameIndex": 1}
+        baseline = {**definitions.scene_stamp(scene), "count": 2088, "sha256": "a" * 64, "definitionsSha256": "b" * 64,
+                    "isolation": definitions.STABLE_ISOLATION}
+        grid = {"cellSize": 8, "count": 2, "zones": ["EU Residential Low", "EU Commercial Low"],
+                "cells": [[4, 4, 0, 0], [12, 12, 0, 0]]}
+
+        def read(path):
+            if path == "/state":
+                return {"cityLoaded": True, "isLoading": False, "session": scene,
+                        "simulation": {"frameIndex": scene["frameIndex"], "paused": True,
+                                       "selectedSpeed": 0, "effectiveSpeed": 0}}
+            self.assertEqual(path, "/city/zoning/cells")
+            return grid
+
+        def dispatch(params):
+            return bg._isolated_zone_dispatch(lock.token, order, step, params, baseline=baseline, summary=audit, read=read)
+
+        return order, step, baseline, scene, grid, read, dispatch
+
+    def test_dezone_uses_the_exact_approved_geometry_and_archives_one_apply(self):
+        import zoning_pilot as zp
+
+        with self.lock() as lock:
+            order, step, baseline, scene, grid, read, dispatch = self.dezone_context(lock)
+            params = {**step["params"], bg.ZONE_DEFINITION_PARAM: baseline["sha256"]}
+            target = "/build/zone?" + urlencode(params)
+            native = {"applied": True, "zoned": True, "dezone": True, "zone": "Native Internal Zone Prefab", "errorsIgnored": False,
+                      "changedCellCount": 2, "corners": [{"x": x, "z": z} for x, z in ((0, 0), (0, 32), (32, 0), (32, 32))],
+                      "definitionScope": {"schemaVersion": 1, "status": "PRESERVED", "baselineUnchanged": True,
+                                         "activeUpdatedBefore": 0, "activeUpdatedAfter": 0, "ownedRemaining": 0,
+                                         "isolation": baseline["isolation"], "before": baseline, "after": baseline}}
+            transport = Mock(return_value={"status": 200, "body": json.dumps(native)})
+            with dispatch(params):
+                bg.guarded_request("POST", target, role="builder-ops", lock_token=lock.token, transport=transport)
+                with self.assertRaises(bg.BridgeLockError):
+                    bg.guarded_request("POST", target, role="builder-ops", lock_token=lock.token, transport=transport)
+            self.assertEqual(transport.call_count, 1)
+            path = zp.isolated_zone_attempt_path(self.lock_path, order, step)
+            self.assertEqual(zp.read_attempt(path)["dezone_cells"]["possibleCells"], 2)
+            step["state"] = "ok"  # The executor has independently verified the whole cleared rectangle.
+            scene["editsSinceCheckpoint"] += 1
+            current = {**baseline, "editsSinceCheckpoint": scene["editsSinceCheckpoint"], "sha256": "c" * 64}
+            step["result"].update(isolated_zone_dispatch=True, placement_definition_baseline=baseline,
+                                  placement_definition_readback={"definition_scope": baseline, "tools_baseline": current,
+                                                                 "scene": current},
+                                  sent_frame=baseline["frameIndex"], sent_revision=2,
+                                  response={"status": 200, "body": native})
+            native["changedCellCount"] = 3
+            self.assertFalse(bg.complete_isolated_zone(order, step, read=read))
+            self.assertTrue(path.is_file())
+            native["changedCellCount"] = 2
+            self.assertTrue(bg.complete_isolated_zone(order, step, read=read))
+            self.assertFalse(path.exists())
+            self.assertTrue(zp.isolated_zone_resolved_path(path).is_file())
+
+    def test_dezone_rechecks_foreign_zone_and_occupied_cells_right_before_transport(self):
+        import zoning_pilot as zp
+
+        with self.lock() as lock:
+            order, step, baseline, _scene, grid, _read, dispatch = self.dezone_context(lock)
+            params = {**step["params"], bg.ZONE_DEFINITION_PARAM: baseline["sha256"]}
+            target = "/build/zone?" + urlencode(params)
+            transport = Mock()
+            for cell, code in (([4, 4, 1, 0], "DEZONE_MISMATCH"), ([4, 4, 0, 1], "NEEDS_APPROVAL")):
+                grid["cells"][0] = [4, 4, 0, 0]
+                with self.subTest(cell=cell), dispatch(params), self.assertRaises(bg.BridgeLockError) as caught:
+                    grid["cells"][0] = cell
+                    bg.guarded_request("POST", target, role="builder-ops", lock_token=lock.token, transport=transport)
+                self.assertEqual(caught.exception.code, code)
+                self.assertFalse(zp.isolated_zone_attempt_path(self.lock_path, order, step).exists())
+            transport.assert_not_called()
+            for modified in ({**params, "zone": "EU Residential Low"}, {**params, "allowDemolish": True},
+                             {**params, "x2": 64}, {**params, "dezone": True}):
+                with self.subTest(modified=modified), self.assertRaises(bg.BridgeLockError):
+                    with dispatch(modified):
+                        self.fail("the guard must not enter a modified dezone dispatch")
+
+    def test_dezone_rounded_boundary_refuses_same_count_foreign_zone(self):
+        import zoning_pilot as zp
+
+        with self.lock() as lock:
+            order, step, baseline, _scene, grid, _read, dispatch = self.dezone_context(lock)
+            step["expect"]["rect"] = [0.2, 0, 16.4, 32]
+            step["params"].update(x1=0.2, x2=16.4)
+            params = {**step["params"], bg.ZONE_DEFINITION_PARAM: baseline["sha256"]}
+            target = "/build/zone?" + urlencode(params)
+            transport = Mock(return_value={"status": 200, "body": "{}"})
+            # A real x=0.3 can report x=0; x=16.45 can report x=16.
+            # The nominal integer-in-rectangle row count stays two in both variants.
+            grid.update(count=3, cells=[[0, 4, 1, 0], [8, 4, 0, 0], [16, 4, 0, 0]])
+            with dispatch(params), self.assertRaises(bg.BridgeLockError) as caught:
+                bg.guarded_request("POST", target, role="builder-ops", lock_token=lock.token, transport=transport)
+            self.assertEqual(caught.exception.code, "DEZONE_MISMATCH")
+            transport.assert_not_called()
+            grid["cells"][0][2] = 0
+            with dispatch(params):
+                bg.guarded_request("POST", target, role="builder-ops", lock_token=lock.token, transport=transport)
+            self.assertEqual(transport.call_count, 1)
+            path = zp.isolated_zone_attempt_path(self.lock_path, order, step)
+            cells = zp.read_attempt(path)["dezone_cells"]
+            self.assertEqual((cells["certainCells"], cells["possibleCells"], cells["from"]), (1, 3, ["EU Residential Low"]))
+
+    def test_dezone_definition_scope_cannot_use_a_local_red_audit_exception(self):
+        with self.lock() as lock:
+            _order, step, baseline, _scene, _grid, _read, dispatch = self.dezone_context(lock, build_allowed=False)
+            params = {**step["params"], bg.ZONE_DEFINITION_PARAM: baseline["sha256"]}
+            with self.assertRaises(bg.BridgeLockError) as caught:
+                with dispatch(params):
+                    self.fail("ordinary approved dezone cannot borrow a red audit exception")
+            self.assertEqual(caught.exception.code, "BRIDGE_BUILD_SCOPE")
 
     def ledger(self, pending=None, floor: int = 0) -> None:
         path = self.lock_path.parent / "rollback" / "ledger.json"

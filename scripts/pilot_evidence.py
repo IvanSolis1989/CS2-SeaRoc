@@ -21,7 +21,7 @@ _BINDING_FIELDS = (
     "save_id", "run_id", "snapshot_run_id", "revision", "synthetic", "session_id", "load_generation", "frame",
     "edit_count", "approval_sha256", "plan_sha256", "list_sha256", "batch_id", "step_id", "wo_id",
 )
-_SPLIT_LENGTH_PRECISION_BRIDGES = {"0.9.0-searoc.12", pc.BRIDGE_VERSION}
+_SPLIT_LENGTH_PRECISION_BRIDGES = ("0.9.0-searoc.12", *pc.NATIVE_CONTINUITY_VERSIONS)
 
 
 class PilotEvidenceError(ValueError):
@@ -150,8 +150,9 @@ def _graph(snapshot: dict, review: dict) -> tuple[dict, dict, list[int]]:
     return by_node, edges, route
 
 
-def _traffic_facts(snapshot: dict) -> dict:
-    scene = local._scene(snapshot["state"])
+def _traffic_facts(snapshot: dict, scene: dict | None = None) -> dict:
+    if scene is None:
+        scene = local._scene(snapshot["state"])
     facts = snapshot.get(sc.CITY_FACTS_BLOCK)
     _require(isinstance(facts, dict), "PILOT_TRAFFIC_UNVERIFIED", "缺当前全域原生逐段排队列表")
     try:
@@ -160,16 +161,18 @@ def _traffic_facts(snapshot: dict) -> dict:
         raise PilotEvidenceError("PILOT_TRAFFIC_UNVERIFIED", str(exc)) from exc
 
 
-def _same_native_length_source(snapshot: dict, *observations: dict) -> bool:
+def _same_native_length_source(snapshot: dict, *observations: dict, scene: dict | None = None) -> bool:
     if snapshot.get("source") != "cs2mcp-bridge" or snapshot.get("collector") != "capture_snapshot.py":
         return False
     facts = snapshot.get(sc.CITY_FACTS_BLOCK) or {}
     version, frame = facts.get("gameVersion"), snapshot["state"]["simulation"]["frameIndex"]
     bridge = facts.get("bridgeVersion")
+    current_frame = frame if scene is None else scene["frame"]
     return (bridge in _SPLIT_LENGTH_PRECISION_BRIDGES and isinstance(version, str) and bool(version) and bool(observations)
+            and _same(facts.get("frameIndex"), frame)
             and all(isinstance(row, dict) and row.get("bridgeVersion") == bridge
-                    and row.get("gameVersion") == version and _same(row.get("frameIndex"), frame)
-                    for row in (facts, *observations)))
+                    and row.get("gameVersion") == version and _same(row.get("frameIndex"), current_frame)
+                    for row in observations))
 
 
 def _same_length(approach: Any, graph: Any, *, rounded: bool) -> bool:
@@ -177,15 +180,16 @@ def _same_length(approach: Any, graph: Any, *, rounded: bool) -> bool:
         return False
     if not rounded:
         return math.isclose(approach, graph, abs_tol=0.11)
-    # Both .12 endpoints read the same Curve.m_Length. RoadGraph rounds to metres;
+    # Both endpoints read the same Curve.m_Length. RoadGraph rounds to metres;
     # the approach endpoint rounds to tenths. Compare the implied intervals.
     arm, edge = Decimal(str(approach)), Decimal(str(graph))
     return (arm.as_tuple().exponent >= -1 and edge == edge.to_integral_value()
             and abs(arm - edge) <= Decimal("0.55"))
 
 
-def _traffic(snapshot: dict, review: dict, nodes: dict, edges: dict, route: list[int], *, rounded_lengths: bool = False) -> dict:
-    queues = _traffic_facts(snapshot)
+def _traffic(snapshot: dict, review: dict, nodes: dict, edges: dict, route: list[int], *,
+             rounded_lengths: bool = False, scene: dict | None = None) -> dict:
+    queues = _traffic_facts(snapshot, scene)
     listed = city_facts.sections(snapshot)["traffic"]["queues"]["items"]
     queue_rows = jr._native_rows(listed, "road", "排队")
     roads = {ref: edge for node in route for ref, edge in edges[node].items()}
@@ -410,7 +414,7 @@ def validate(path: Path, bindings: dict, snapshot: dict, step: dict, *, plan: di
         continuity, continuity_proof = {}, {}
         if pc.FIELD in sample:
             _require(rounded and pc.native_version(snapshot.get(sc.CITY_FACTS_BLOCK)), pc.ContinuityError.code,
-                     "只有同版同帧 .13 原生事实可证明二度车道转接")
+                     "只有支持二度车道转接的同版同帧原生事实可作证明")
             records = sample[pc.FIELD]
             continuity, fingerprint = pc.verify(records, nodes, edges, sample["scene"])
             continuity_proof[pc.FIELD] = {"nodes": sorted(pc.node_ref(row) for row in records), "sha256": fingerprint}
@@ -429,7 +433,8 @@ def validate(path: Path, bindings: dict, snapshot: dict, step: dict, *, plan: di
             "intersections": {j["intersection_id"]: j["node"]["index"] for j in review["junctions"]}}
 
 
-def _live_graph(read: Callable, snapshot: dict, route: list[int]) -> dict:
+def _live_graph(read: Callable, snapshot: dict, route: list[int], *,
+                unrelated_new_road: Callable[[dict, dict], bool] | None = None) -> dict:
     original = snapshot["road_graph"]
     old_nodes, old_edges = jr._index_graph(original)
     before = {ref: road for index in route for ref, road in old_edges[index].items()}
@@ -458,6 +463,9 @@ def _live_graph(read: Callable, snapshot: dict, route: list[int]) -> dict:
     fields = ("road", "prefab", "startNode", "endNode", "start", "end", "length", "controls", "partOfBuilding")
     for ref, live in by_ref.items():
         old = original_roads.get(ref, {})
+        if (not old and unrelated_new_road is not None and live.get("startNode") in nodes and live.get("endNode") in nodes
+                and unrelated_new_road(live, before)):
+            continue
         _require(bool(old) and all(old.get(key) == live.get(key) for key in fields), "PILOT_LIVE_ROADS_CHANGED",
                  f"现场局部道路 {_ref_text(ref)} 是新增实体或三维路形已变")
     for index in route:
@@ -471,12 +479,17 @@ def _live_graph(read: Callable, snapshot: dict, route: list[int]) -> dict:
 
 
 def revalidate_live(read: Callable[..., dict], proof: dict, snapshot: dict, *,
-                    collect_continuity: tuple[pc.Ref, ...] = ()) -> dict | None:
+                    collect_continuity: tuple[pc.Ref, ...] = (), current_scene: dict | None = None,
+                    check_graph: Callable[[dict], None] | None = None,
+                    unrelated_new_road: Callable[[dict, dict], bool] | None = None) -> dict | None:
     """Re-read only the approved local road, queue and traffic evidence under the caller's lock."""
     try:
         route = proof["route_nodes"]
-        graph = _live_graph(read, snapshot, route)
-        scene = local._scene(snapshot["state"])
+        graph = (_live_graph(read, snapshot, route, unrelated_new_road=unrelated_new_road)
+                 if unrelated_new_road is not None else _live_graph(read, snapshot, route))
+        if check_graph is not None:
+            check_graph(graph)
+        scene = local._scene(snapshot["state"]) if current_scene is None else current_scene
         fetched = {}
 
         def tracked(path: str, **params: Any) -> dict:
@@ -495,12 +508,14 @@ def revalidate_live(read: Callable[..., dict], proof: dict, snapshot: dict, *,
         review = {"junctions": [{"intersection_id": name, "node": nodes[index]["node"], "position": nodes[index]["position"],
                                   "readings": [readings[name]]} for name, index in intersections.items()]}
         live_facts = fetched["/city/facts"]
-        rounded = _same_native_length_source(snapshot, live_facts)
-        _traffic({**snapshot, sc.CITY_FACTS_BLOCK: live_facts}, review, nodes, edges, route, rounded_lengths=rounded)
+        rounded = _same_native_length_source(snapshot, live_facts, scene=current_scene)
+        _require(current_scene is None or rounded, "PILOT_TRAFFIC_UNVERIFIED", "施工帧排队读数与原快照的游戏或桥版本不一致")
+        _traffic({**snapshot, sc.CITY_FACTS_BLOCK: live_facts}, review, nodes, edges, route, rounded_lengths=rounded,
+                 scene=current_scene)
         continuity = {}
         native_seal = None
         if pc.FIELD in proof or collect_continuity:
-            _require(rounded and pc.native_version(live_facts), pc.ContinuityError.code, "临发送没有同版 .13 原生证据")
+            _require(rounded and pc.native_version(live_facts), pc.ContinuityError.code, "临发送没有同版二度节点原生证据")
             before = local._scene(read("/state"))
             identity = {key: value for key, value in scene["identity"].items() if key != "editsSinceCheckpoint"}
             _require(local._scene_ready(before) and before["frame"] == scene["frame"]

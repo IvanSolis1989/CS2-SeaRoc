@@ -352,6 +352,44 @@ class PilotEvidenceTests(unittest.TestCase):
         self.snapshot[city_facts.BLOCK]["bridgeVersion"] = "0.9.0-searoc.12"
         self.denied(pc.ContinuityError.code)
 
+    def test_native_bridge_versions_use_same_length_and_two_road_contract(self):
+        self.add_native_two_road_connector()
+        facts = self.snapshot[city_facts.BLOCK]
+        stop_lines = self.artifact["junction_review"]["samples"][0]["observation"]["stop_lines"]
+        for version in ("0.9.0-searoc.13", "0.9.0-searoc.14", "0.9.0-searoc.15"):
+            with self.subTest(version=version):
+                facts["bridgeVersion"] = version
+                for sample in stop_lines.values():
+                    sample["facts"]["bridgeVersion"] = version
+                proof = self.validate()
+                self.assertEqual(proof[pc.FIELD]["nodes"], [(2, 1)])
+                pilot.revalidate_live(self.native_read, proof, self.snapshot)
+        facts["bridgeVersion"] = "0.9.0-searoc.16"
+        for sample in stop_lines.values():
+            sample["facts"]["bridgeVersion"] = facts["bridgeVersion"]
+        self.denied(pc.ContinuityError.code)
+
+    def test_bridge_15_later_scene_checks_current_frame_and_exact_bridge_version(self):
+        proof = self.validate()
+        facts = self.snapshot[city_facts.BLOCK]
+        facts["bridgeVersion"] = "0.9.0-searoc.15"
+        current = local._scene(self.snapshot["state"])
+        current["frame"] += 18
+        traffic_overrides = {"frameIndex": current["frame"]}
+
+        def fresh_native(path, **params):
+            result = self.native_read(path, **params)
+            return {**result, **traffic_overrides} if path == "/city/facts" else result
+
+        pilot.revalidate_live(fresh_native, proof, self.snapshot, current_scene=current)
+        for overrides in ({"frameIndex": facts["frameIndex"]}, {"bridgeVersion": "0.9.0-searoc.14"},
+                          {"bridgeVersion": "0.9.0-searoc.16"}, {"gameVersion": "different-game"}):
+            with self.subTest(overrides=overrides), self.assertRaises(pilot.PilotEvidenceError) as caught:
+                traffic_overrides = {"frameIndex": current["frame"], **overrides}
+                pilot.revalidate_live(fresh_native, proof, self.snapshot, current_scene=current)
+            self.assertEqual(caught.exception.code, "PILOT_TRAFFIC_UNVERIFIED" if "frameIndex" not in overrides
+                             else "PILOT_LIVE_EVIDENCE_UNVERIFIED")
+
     def test_initial_read_uses_exact_version_and_preserves_real_junction_sample(self):
         expected = self.add_native_two_road_connector()
         case = self

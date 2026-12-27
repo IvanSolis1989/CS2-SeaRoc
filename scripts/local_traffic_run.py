@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 
 import bridge_guard
 import city_facts
+import definition_evidence as definitions
 import local_traffic_admission as admission
 import local_traffic_observe as observe
 import plan_executor as pe
@@ -28,6 +29,7 @@ TRACE_FIELDS = ("sent_revision", "sent_at", "sent_frame", "response", "local_tra
 ASSET_GAME_RELEASE = admission.NATIVE_UTILITY_GAME_RELEASE
 ASSET_BRIDGE_VERSION = "0.9.0-searoc.8"
 ASSET_BRIDGE_VERSIONS = (ASSET_BRIDGE_VERSION, *admission.NATIVE_UTILITY_BRIDGE_VERSIONS)
+ROAD_DEFINITION_CAPABILITY = "scopedRoadDefinitions"
 # The locked native RoadReplacePreviewImpact labels have distinct fields.
 _PREVIEW_ENTITY_TYPES = frozenset((
     "AREA", "ATTACHED_OBJECT", "BUILDING", "CONNECTION_LANE", "EDGE_LANE", "JUNCTION_CONTROL", "NET_AGGREGATE", "NET_EDGE",
@@ -43,10 +45,15 @@ _PREVIEW_ENTRY_REASONS = frozenset((
 ))
 
 
-def _local_post(bridge: pe._Bridge, path: str, params: dict) -> tuple[int, Any]:
-    query = urlencode({**params, "invert": str(params["invert"]).lower()})
+def _local_post(bridge: pe._Bridge, path: str, params: dict, *, definition_baseline: dict | None = None) -> tuple[int, Any]:
+    request = {**params, "invert": str(params["invert"]).lower()}
+    approved = definition_baseline["sha256"] if definition_baseline is not None else None
+    if approved is not None:
+        request["approvedDefinitionBaseline"] = approved
+    query = urlencode(request)
     response = bridge_guard.guarded_request("POST", f"{path}?{query}", role=bridge.role, lock_token=bridge.token,
-                                           transport=bridge.transport, return_http_error=True, local_traffic_execution=True)
+                                           transport=bridge.transport, return_http_error=True, local_traffic_execution=True,
+                                           local_traffic_definition_baseline=approved)
     body = response.get("body")
     try:
         body = json.loads(body)
@@ -211,6 +218,30 @@ def _state(bridge: pe._Bridge, order: dict, accepted: dict, *, edits: int | None
         raise pe.Halt("LOCAL_STATE_CHANGED", {"session": clock, "paused": simulation.get("paused"),
                                              "edits_since_checkpoint": session.get("editsSinceCheckpoint")})
     return state
+
+
+def _definition_handshake(bridge: pe._Bridge) -> dict:
+    handshake = bridge.read("/ping")
+    if (not definitions.supports_stable_isolation(handshake)
+            or ROAD_DEFINITION_CAPABILITY not in handshake["capabilities"]):
+        raise pe.Halt("LOCAL_ROAD_DEFINITION_CAPABILITY_UNVERIFIED", "当前桥未确认道路换型的稳定定义隔离能力")
+    return handshake
+
+
+def _read_definition_baseline(bridge: pe._Bridge, order: dict, accepted: dict, edits: int) -> dict:
+    handshake = _definition_handshake(bridge)
+    state = _state(bridge, order, accepted, edits=edits)
+    status = bridge.read("/build/tools/status", sample="cleanup")
+    sampled = definitions.tool_baseline(status, state=state, handshake=handshake)
+    if sampled is None or sampled.get("isolation") != definitions.STABLE_ISOLATION:
+        proof = status.get("definitionBaseline")
+        native_status = proof.get("status") if isinstance(proof, dict) else None
+        raise pe.Halt("LOCAL_DEFINITION_BASELINE_UNVERIFIED", {
+            "reason": "当前暂停场景没有经稳定隔离认证的原生定义基线",
+            "native_status": native_status if native_status in ("OBSERVED", definitions.PASSIVE_STATUS) else None,
+        })
+    _state(bridge, order, accepted, edits=edits)
+    return sampled
 
 
 def _baseline(bridge: pe._Bridge, order: dict, accepted: dict, lock_path: Path) -> dict:
@@ -463,11 +494,34 @@ def verify_after(bridge: pe._Bridge, order: dict, accepted: dict, evidence: dict
     acknowledged = _confirmed(response, after["observed_road"], accepted["target"])
     if not acknowledged and not acknowledgement_lost(response):
         raise pe.Halt("LOCAL_RESPONSE_UNCONFIRMED", {"response": response, "after": after})
+    edits = after["edits_since_checkpoint"]
+    if edits != before["edits_since_checkpoint"] + 1:
+        raise pe.Halt("LOCAL_RESPONSE_UNCONFIRMED", {"response": response, "after": after})
+    if accepted["bridge_version"] == definitions.BRIDGE_VERSION:
+        step, = order["steps"]
+        preview = (step["result"].get("local_traffic") or {}).get("preview") or {}
+        saved = preview.get("definition_baseline")
+        scoped_preview = definitions.preview_scope(preview.get("body"), before=saved, state=before["scene_before"])
+        body = response.get("body")
+        if (not isinstance(saved, dict) or saved.get("isolation") != definitions.STABLE_ISOLATION
+                or scoped_preview != saved or preview.get("params") != admission.replacement_params(accepted["target"])
+                or not acknowledged or body.get("applied") is not True or body.get("resultVerified") is not True
+                or body.get("nativeDefaultContinuity") is not True
+                or definitions.operation_scope(body, before=saved) is None):
+            raise pe.Halt("LOCAL_DEFINITION_APPLY_UNVERIFIED", {"response": response, "after": after})
+        current = _read_definition_baseline(bridge, order, accepted, edits)
+        if not definitions.same_baseline(saved, current, edit_delta=1):
+            raise pe.Halt("LOCAL_DEFINITION_APPLY_UNVERIFIED", {
+                "reason": "正式应用后原生定义集合、场景或操作计数不符", "after": after,
+                "expected_baseline": saved, "observed_baseline": current,
+            })
+        after["definition_baseline"] = current
+        after["response_status"] = "ACKNOWLEDGED"
+        return after
     tools = bridge.read("/build/tools/status").get("tools")
-    if (not isinstance(tools, list) or not tools or any(not isinstance(tool, dict) or tool.get("stage") != "Idle" for tool in tools)
-            or after["edits_since_checkpoint"] != before["edits_since_checkpoint"] + 1):
+    if not isinstance(tools, list) or not tools or any(not isinstance(tool, dict) or tool.get("stage") != "Idle" for tool in tools):
         raise pe.Halt("LOCAL_RESPONSE_UNCONFIRMED", {"response": response, "after": after, "tools": tools})
-    _state(bridge, order, accepted, edits=after["edits_since_checkpoint"])
+    _state(bridge, order, accepted, edits=edits)
     after["response_status"] = "ACKNOWLEDGED" if acknowledged else "NO_ACKNOWLEDGEMENT_SITE_CONFIRMED"
     return after
 
@@ -480,6 +534,14 @@ def utilities_confirmed(after: dict) -> bool:
 
 def _send(path: Path, order: dict, accepted: dict, evidence: dict, bridge: pe._Bridge,
           params: dict, baseline: dict, before: dict, preview: dict) -> dict:
+    definition_baseline = preview.get("definition_baseline")
+    if accepted["bridge_version"] == definitions.BRIDGE_VERSION:
+        current = _read_definition_baseline(bridge, order, accepted, before["edits_since_checkpoint"])
+        if not definitions.same_baseline(definition_baseline, current):
+            raise pe.Halt("LOCAL_DEFINITION_BASELINE_CHANGED", {
+                "reason": "原生定义基线在真预演与正式发送之间发生变化",
+                "expected_baseline": definition_baseline, "observed_baseline": current,
+            })
     step, = order["steps"]
     local = {"admission_sha256": accepted["sha256"], "session": accepted["session"], "baseline": baseline,
              "before": before, "preview": preview, "params": params}
@@ -490,7 +552,7 @@ def _send(path: Path, order: dict, accepted: dict, evidence: dict, bridge: pe._B
 
     try:
         _state(bridge, order, accepted, edits=before["edits_since_checkpoint"])
-        status, body = _local_post(bridge, ROUTE, params)
+        status, body = _local_post(bridge, ROUTE, params, definition_baseline=definition_baseline)
         result["response"] = {"status": status, "body": body}
     except (pe.Halt, bridge_guard.BridgeGuardError, KeyboardInterrupt) as exc:
         result["response"] = {**_problem(exc), "transport_error": isinstance(exc, bridge_guard.BridgeTransportError)}
@@ -513,6 +575,9 @@ def _send(path: Path, order: dict, accepted: dict, evidence: dict, bridge: pe._B
 
 
 def _preview(bridge: pe._Bridge, order: dict, accepted: dict, evidence: dict, params: dict, before: dict) -> tuple[dict, dict]:
+    baseline = None
+    if accepted["bridge_version"] == definitions.BRIDGE_VERSION:
+        baseline = _read_definition_baseline(bridge, order, accepted, before["edits_since_checkpoint"])
     try:
         status, preview = _local_post(bridge, PREVIEW_ROUTE, params)
     except (bridge_guard.BridgeGuardError, KeyboardInterrupt) as exc:
@@ -533,14 +598,19 @@ def _preview(bridge: pe._Bridge, order: dict, accepted: dict, evidence: dict, pa
                                    frame=accepted["session"]["frame"], bridge_version=accepted["bridge_version"])
         if "utility_target_prefab" in accepted and preview["roadUtilityStructure"]["targetPrefab"] != accepted["utility_target_prefab"]:
             raise pe.Halt("LOCAL_PREVIEW_ASSET_CHANGED", "持锁真预演的目标资产实体与局部准入回执不符")
+        if baseline is not None and definitions.preview_scope(preview, before=baseline, state=checked["scene_before"]) is None:
+            raise pe.Halt("LOCAL_DEFINITION_PREVIEW_UNVERIFIED", "持锁真预演未证明清除本单定义并保留原生定义集合")
     except (admission.Denied, pe.Halt) as exc:
         raise _PreviewFailure(exc, _preview_diagnostic("preview_rejected", status, preview, order, accepted)) from exc
     try:
         _same_before(before, checked)
     except pe.Halt as exc:
         raise _PreviewFailure(exc, _preview_diagnostic("post_preview_readback_failed", status, preview, order, accepted)) from exc
-    return {"session": accepted["session"], "edits_since_checkpoint": checked["edits_since_checkpoint"], "route": PREVIEW_ROUTE,
-            "status": status, "params": params, "body": preview}, checked
+    report = {"session": accepted["session"], "edits_since_checkpoint": checked["edits_since_checkpoint"], "route": PREVIEW_ROUTE,
+              "status": status, "params": params, "body": preview}
+    if baseline is not None:
+        report["definition_baseline"] = baseline
+    return report, checked
 
 
 def run(order_path: str | Path, receipt_path: str | Path | None, tia_path: str | Path, evidence_path: str | Path, *,
@@ -579,6 +649,8 @@ def run(order_path: str | Path, receipt_path: str | Path | None, tia_path: str |
             _lane_counts(initial["observed_road"])
             before = initial
             if not preview_only:
+                if accepted["bridge_version"] == definitions.BRIDGE_VERSION:
+                    _definition_handshake(bridge)
                 baseline = _baseline(bridge, order, accepted, lock_path)
                 before = _observed(bridge, order, accepted, evidence)
                 _same_before(initial, before, saved=True)

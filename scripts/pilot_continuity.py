@@ -6,6 +6,7 @@ import json
 from typing import Any, Callable, Iterable
 
 BRIDGE_VERSION = "0.9.0-searoc.13"
+NATIVE_CONTINUITY_VERSIONS = (BRIDGE_VERSION, "0.9.0-searoc.14", "0.9.0-searoc.15")
 FIELD = "vehicle_continuity"
 ROAD_GRAPH = "/city/road-graph"
 Ref = tuple[int, int]
@@ -29,7 +30,7 @@ def eligible(node: dict, connected: dict) -> bool:
 
 
 def native_version(facts: Any) -> bool:
-    return isinstance(facts, dict) and facts.get("bridgeVersion") == BRIDGE_VERSION
+    return isinstance(facts, dict) and facts.get("bridgeVersion") in NATIVE_CONTINUITY_VERSIONS
 
 
 def read_nodes(read: Callable[..., dict], refs: Iterable[Ref]) -> list[dict]:

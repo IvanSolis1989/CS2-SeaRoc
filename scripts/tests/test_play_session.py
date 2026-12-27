@@ -51,11 +51,15 @@ class PlaySessionTests(unittest.TestCase):
                         "py scripts/rollback_slots.py save", ".\\scripts\\capture_snapshot.py", "uv run scripts/junction_review.py sample",
                         "PYTHONUTF8=1 python \\\n scripts/plan_executor.py observe", "python scripts/capture_snapshot.py; python x.py --help",
                         "python scripts/plan_executor.py preview --plan p --phase 1 --out f",
-                        "python scripts/bridge_guard.py GET /state --execute"):
+                        "python scripts/bridge_guard.py GET /state --execute",
+                        "python scripts/construction_precheck.py --lock-token sample",
+                        "python -B scripts/construction_precheck.py --lock-token sample --require-paused",
+                        "python scripts/running_observation.py"):
             self.assertTrue(play_session.runs_live_script(command), command)
         for command in ("python scripts/capture_snapshot.py --help", "python scripts/capture_snapshot.py -h",
                         "python scripts/plan_executor.py compile --plan p", "python scripts/rollback_slots.py status",
-                        "python scripts/plan_executor.py preview --help",
+                        "python scripts/plan_executor.py preview --help", "python scripts/construction_precheck.py --help",
+                        "python scripts/running_observation.py --help",
                         "python -m unittest scripts/tests/test_capture_snapshot.py", "python -m py_compile scripts/capture_snapshot.py",
                         "ruff check scripts/capture_snapshot.py", "grep -rn python scripts/capture_snapshot.py",
                         "git log --grep python -- scripts/capture_snapshot.py", "pytest scripts/tests/test_rollback_slots.py -k save"):

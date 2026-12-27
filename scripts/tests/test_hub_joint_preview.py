@@ -14,6 +14,7 @@ from test_junction_brief import BriefBridge
 import bridge_guard
 import hub_joint_preview as hub
 import work_order_lock
+from test_definition_evidence import preserved, recovered_tool_status, tool_status
 
 
 def entity(index):
@@ -118,6 +119,10 @@ class HubBridge(BriefBridge):
         self.failure = False
         self.cleanup_pending = False
         self.cleanup_needs_reload = False
+        self.definition_digest = "a" * 64
+        self.definition_sequence = 0
+        self.definitions_retire_in_get = False
+        self.stable_definitions = False
 
     def ping(self, query):
         return {"ok": True, "version": self.bridge_version, "capabilities": self.capabilities}
@@ -133,8 +138,28 @@ class HubBridge(BriefBridge):
         return packet
 
     def build_tools_status(self, query):
-        return {"tools": [{"stage": "Idle"}], "residue": dict(self.residue),
-                "hubPreviewCleanupPending": self.cleanup_pending, "hubPreviewCleanupNeedsReload": self.cleanup_needs_reload}
+        if self.bridge_version == hub.definition_evidence.BRIDGE_VERSION and query.get("sample") == "cleanup":
+            self.definition_sequence += 1
+            stamp = hub.definition_evidence.scene_stamp(self.state({}))
+            if self.definitions_retire_in_get and self.residue["definitions"]:
+                status = recovered_tool_status(stamp, retired=self.residue["definitions"],
+                                               sequence=self.definition_sequence, sha=self.definition_digest)
+                self.residue["definitions"] = 0
+            else:
+                status = tool_status(stamp, count=self.residue["definitions"], sha=self.definition_digest,
+                                     sequence=self.definition_sequence, isolated=self.stable_definitions)
+            status.update(residue=dict(self.residue), hubPreviewCleanupPending=self.cleanup_pending,
+                          hubPreviewCleanupNeedsReload=self.cleanup_needs_reload)
+            return status
+        status = {"tools": [{"stage": "Idle"}], "residue": dict(self.residue), "activeTool": "DefaultToolSystem",
+                  "hubPreviewCleanupPending": self.cleanup_pending, "hubPreviewCleanupNeedsReload": self.cleanup_needs_reload}
+        if query.get("sample") == "cleanup":
+            status.update(samplePhase="cleanup", updateSequence=72, definitionObservation={
+                "status": "OBSERVED_NATIVE_DEFINITION_COMPONENTS", "sameFrame": True, "paused": True,
+                "before": self.clock, "after": self.clock,
+                "evidence": {"complete": True, "total": self.residue["definitions"]},
+            })
+        return status
 
     @property
     def clock(self):
@@ -438,6 +463,102 @@ class HubJointPreviewTests(unittest.TestCase):
         result = self.inspect()
         self.assertEqual(result["code"], "HUB_PREVIEW_CLEANUP_UNVERIFIED")
         self.assertEqual(len(self.bridge.posts), 1)
+
+    def test_14_waits_for_native_cleanup_without_promoting_nonzero_residue(self):
+        self.bridge.bridge_version = hub.sim_hold.CLEANUP_WINDOW_VERSION
+        self.bridge.capabilities.append(hub.sim_hold.CLEANUP_WINDOW_CAPABILITY)
+        self.bridge.residue["definitions"] = 22
+
+        def reached_native_zero(packet):
+            complete_native(packet, self.bridge.posts[-1])
+            self.bridge.residue["definitions"] = 0
+            packet["unchanged"]["residue"]["definitions"] = 0
+
+        self.bridge.native_action = reached_native_zero
+        result = self.inspect()
+        self.assertEqual(result["status"], "PROBE_OBSERVED")
+        self.assertEqual(result["tools_before"]["residue"]["definitions"], 22)
+        self.assertEqual(result["tools_after"]["residue"]["definitions"], 0)
+        self.assertEqual(len(self.bridge.posts), 1)
+
+    def test_14_needs_advertised_window_and_final_raw_zero(self):
+        self.bridge.bridge_version = hub.sim_hold.CLEANUP_WINDOW_VERSION
+        self.assertEqual(self.inspect()["code"], "HUB_PREVIEW_BRIDGE_CAPABILITY")
+        self.assertEqual(self.bridge.posts, [])
+        self.bridge.capabilities.append(hub.sim_hold.CLEANUP_WINDOW_CAPABILITY)
+        self.bridge.residue["definitions"] = 22
+        result = self.inspect()
+        self.assertEqual(result["code"], "HUB_PREVIEW_CLEANUP_UNVERIFIED")
+        self.assertEqual(len(self.bridge.posts), 1)
+
+    def test_15_requires_native_scope_and_fresh_same_set_readback(self):
+        definitions = hub.definition_evidence
+        self.bridge.bridge_version = definitions.BRIDGE_VERSION
+        self.bridge.capabilities.append(definitions.CAPABILITY)
+        self.bridge.residue["definitions"] = 874
+        blocked = self.inspect()
+        self.assertEqual(blocked["code"], "HUB_PREVIEW_TOOLS_BUSY", blocked)
+        self.assertEqual(self.bridge.posts, [])
+        self.bridge.definitions_retire_in_get = True
+
+        def native(packet):
+            complete_native(packet, self.bridge.posts[-1])
+            stamp = self.bridge.posts[-1]["expected"]
+            packet["definitionScope"] = preserved({**stamp, "count": 0, "sha256": "a" * 64, "definitionsSha256": "a" * 64})
+            packet["unchanged"]["residue"]["definitions"] = 0
+
+        self.bridge.native_action = native
+        result = self.inspect()
+        self.assertEqual(result["status"], "PROBE_OBSERVED", result)
+        self.assertEqual(result["definition_baseline"], result["definition_after"])
+        self.assertEqual(result["tools_before"]["definitionRecovery"]["retiredCount"], 874)
+
+        def changed(packet):
+            native(packet)
+            self.bridge.definition_digest = "b" * 64
+
+        self.bridge.native_action = changed
+        result = self.inspect()
+        self.assertEqual(result["code"], "HUB_PREVIEW_CLEANUP_UNVERIFIED", result)
+        self.assertEqual(len(self.bridge.posts), 2)
+
+    def test_new_15_previews_with_2088_unchanged_definitions_but_rejects_warnings_and_changed_set(self):
+        definitions = hub.definition_evidence
+        self.bridge.bridge_version = definitions.BRIDGE_VERSION
+        self.bridge.capabilities.extend([definitions.CAPABILITY, definitions.STABLE_CAPABILITY])
+        self.bridge.stable_definitions = True
+        self.bridge.residue["definitions"] = 2088
+
+        def native(packet):
+            complete_native(packet, self.bridge.posts[-1])
+            stamp = self.bridge.posts[-1]["expected"]
+            packet["definitionScope"] = preserved({**stamp, "count": 2088, "sha256": "a" * 64,
+                                                   "definitionsSha256": "a" * 64, "isolation": definitions.STABLE_ISOLATION})
+            packet["unchanged"]["residue"]["definitions"] = 2088
+
+        self.bridge.native_action = native
+        result = self.inspect()
+        self.assertEqual(result["status"], "PROBE_OBSERVED", result)
+        self.assertEqual(result["definition_baseline"], result["definition_after"])
+        self.assertEqual(result["definition_after"]["count"], 2088)
+
+        def warning(packet):
+            native(packet)
+            packet.update(warningCount=1, warnings=[{"type": "OverlapExisting"}])
+
+        self.bridge.native_action = warning
+        result = self.inspect()
+        self.assertEqual(result["code"], "HUB_PREVIEW_NATIVE_UNVERIFIED", result)
+        self.assertIn("HUB_NATIVE_ERRORS_OR_WARNINGS", result["native_validation_errors"])
+
+        def changed(packet):
+            native(packet)
+            self.bridge.definition_digest = "b" * 64
+
+        self.bridge.native_action = changed
+        result = self.inspect()
+        self.assertEqual(result["code"], "HUB_PREVIEW_CLEANUP_UNVERIFIED", result)
+        self.assertEqual(len(self.bridge.posts), 3)
 
     def test_native_reload_required_cannot_clear_from_idle_or_empty_tools(self):
         self.bridge.cleanup_needs_reload = True
