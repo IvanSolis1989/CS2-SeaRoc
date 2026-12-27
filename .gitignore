@@ -29,6 +29,7 @@ logs/city-facts-verification.json
 logs/city-facts-source-approval.json
 logs/plans/
 logs/work-orders/
+logs/release-tools/
 logs/rollback/
 
 # ---- Python / Node / build caches ----

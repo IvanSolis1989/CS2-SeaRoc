@@ -27,17 +27,25 @@ SKILLS = "cs2-"
 OUT = "要开发仓库或用通用助手，请另开一个不碰游戏的会话"
 # Codex 的派单工具带命名空间前缀（桌面版是 collaboration），只认结尾。
 CODEX_RESUME = ("followup_task", "send_message", "send_input", "resume_agent")
+Z3_ENTRY = "release-tools/z3/run.py"
 # 会连到游戏的脚本，和其中真正联机的子命令或选项；None 表示怎么跑都联机。看帮助、查进度、离线编工单不算。
 LIVE = {
     "capture_snapshot.py": None,
+    "construction_precheck.py": None,
+    "running_observation.py": None,
     "prefab_info.py": {"--plan", "--names", "--catalog"},  # --find、--catalog-from-logs 不联机
     "plan_executor.py": {"run", "observe", "verify", "preview"},
+    "local_traffic_finalize.py": None,
+    "local_traffic_observe.py": None,
+    "local_traffic_run.py": None,
+    "hub_joint_preview.py": {"probe", "joint"},
     "build_campaign.py": {"run"},
     "rollback_slots.py": {"save", "restore", "wait", "rebind", "resolve"},
     "bridge_guard.py": {"--execute"},
     "junction_review.py": {"sample"},
     "find_buildable_zone.py": {"--review-live"},
     "city_query.py": {"--live"},
+    Z3_ENTRY: None,
 }
 # 脚本名前面只有这些词，才算真的在运行它；grep、ruff、python -m unittest 后面跟着脚本名的不算。
 LAUNCHER = re.compile(r"\w+=.*|\$[\w:.]+(=.*)?|=|&|!|nice|timeout|time|env|uv|run|nohup|exec|if|then|while|do|else|start|/[A-Za-z]+|"
@@ -144,6 +152,11 @@ def _assign(words: list[str], sep: str, env: dict[str, str]) -> None:
 def _ours(script: str, cwd: str | None) -> bool:
     """script 是不是本仓库 scripts/ 下的；认不出在哪里的当作是。"""
     path, home = absolute(script, cwd), f"{ROOT.as_posix()}/scripts/".casefold()
+    if _script_key(script) == Z3_ENTRY:
+        if path is not None and "$" not in path:
+            return path.casefold() == home + Z3_ENTRY
+        written = script.replace("\\", "/").casefold()
+        return ("/" + written).endswith(f"/scripts/{Z3_ENTRY}")
     if path is None:
         return True
     fixed, unknown, _ = path.casefold().partition("$")
@@ -158,10 +171,14 @@ def _code_ours(code: str, script: str, cwd: str | None) -> bool:
     def fill(value: str) -> str:
         return re.sub(r"\{(\w+)\}", lambda m: names.get(m[1], "$"), value)
 
-    before = re.search(rf"""\b(\w+)\)*\s*/\s*(?:['"]scripts['"]\s*/\s*)?['"]{re.escape(script)}['"]""", code)
+    before = re.search(rf"""\b(\w+)\)*\s*/\s*(['"]scripts['"]\s*/\s*)?['"]{re.escape(script)}['"]""", code)
     if before:
-        return _ours(f"{names.get(before[1], '$')}/scripts/{re.split(r'[/\\]', script)[-1]}", cwd)
-    if not re.search(r"[/\\]", script):  # 拼出来的路径，看不出在哪里
+        if _script_key(script) == Z3_ENTRY:
+            tail = f"scripts/{script}" if before[2] else script
+        else:
+            tail = "scripts/" + re.split(r"[/\\]", script)[-1]
+        return _ours(f"{names.get(before[1], '$')}/{tail}", cwd)
+    if not re.search(r"[/\\]", script) and _script_key(script) != Z3_ENTRY:  # 拼出来的路径，看不出在哪里
         return True
     base = re.search(rf"(?:\bcwd\s*[=:]\s*|chdir\(\s*)(?:{text}|(\w+))", code)
     if base:
@@ -170,28 +187,33 @@ def _code_ours(code: str, script: str, cwd: str | None) -> bool:
     return _ours(fill(script), absolute(fill(inside[1]), cwd) if inside else cwd)
 
 
-def _script(words: list[str]) -> str:
-    """words 里第一个联机脚本，按原来写的路径。"""
-    return next(word for word in words if re.split(r"[/\\]", word)[-1] in LIVE)
+def _script_key(word: str) -> str:
+    """按脚本名选规则，通用名 run.py 后续必须核对仓内完整路径。"""
+    name = re.split(r"[/\\]", word)[-1]
+    return Z3_ENTRY if name.casefold() == "run.py" else name
 
 
-def _live(words: list[str]) -> bool:
-    """words 里第一个联机脚本是不是带着联机的子命令或选项。"""
-    at = next((i for i, word in enumerate(words) if re.split(r"[/\\]", word)[-1] in LIVE), None)
+def _live(words: list[str]) -> tuple[int, str] | None:
+    """第一个联机脚本的位置和规则名，若命令或选项实际走联机路径。"""
+    at = next((i for i, word in enumerate(words) if _script_key(word) in LIVE), None)
     if at is None or {"-h", "--help"} & set(words):
-        return False
-    needs = LIVE[re.split(r"[/\\]", words[at])[-1]]
-    return needs is None or any(word in needs or word.startswith("--") and len(word) > 2 and any(need.startswith(word) for need in needs)
-                                for word in (word.split("=", 1)[0] for word in words[at + 1:]))  # 参数名可以缩写
+        return None
+    key = _script_key(words[at])
+    needs = LIVE[key]
+    if needs is None or any(word in needs or word.startswith("--") and len(word) > 2 and any(need.startswith(word) for need in needs)
+                            for word in (word.split("=", 1)[0] for word in words[at + 1:])):  # 参数名可以缩写
+        return at, key
+    return None
 
 
-def _code_runs_live(code: str, cwd: str | None = ROOT.as_posix()) -> bool:
+def _code_live_script(code: str, cwd: str | None) -> str | None:
     """python、js 代码里起子进程跑联机脚本：取引号里的字符串来认。"""
     if not (re.search(r"subprocess|os\.system|os\.popen|child_process|execSync|spawnSync", code)
             and re.search(r"python|sys\.executable|(?<![.\w])py(?!\w)", code)):
-        return False
+        return None
     words = " ".join(a or b for a, b in re.findall(r"""'([^'\n]*)'|"([^"\n]*)\"""", code)).split()
-    return _live(words) and _code_ours(code, _script(words), cwd)
+    match = _live(words)
+    return match[1] if match and _code_ours(code, words[match[0]], cwd) else None
 
 
 def _segments(command: str) -> Iterator[tuple[list[str], list[str], str]]:
@@ -231,8 +253,8 @@ def _runs(head: str) -> str | None:
     return "shell" if any(SHELL_HOST.fullmatch(word) for word in words) else None
 
 
-def runs_live_script(command: str, cwd: str | None = ROOT.as_posix()) -> bool:
-    """command 有没有跑本仓库的联机脚本。cwd 是执行时的目录，None 表示不知道。"""
+def _live_scripts(command: str, cwd: str | None) -> Iterator[str]:
+    """逐条识别执行的联机脚本。cwd 为 None 表示不知道。"""
     command = known(command.replace("\r\n", "\n"))
     bodies: list[tuple[str, str]] = []
 
@@ -258,14 +280,18 @@ def runs_live_script(command: str, cwd: str | None = ROOT.as_posix()) -> bool:
         marked = re.findall(r"\x03(\d+)\x03", " ".join(words))
         words = [re.sub(r"\x03\d+\x03", "", w) for w in words]
         for kind, body in (bodies[int(n)] for n in marked):
-            if runs_live_script(body, cwd) or kind == "python" and _code_runs_live(body, cwd):
-                return True
-        if any(runs_live_script(expand(text, env), cwd) for text in inner):
-            return True
-        if any(map(SHELL_HOST.fullmatch, words)) and any(runs_live_script(expand(w, env), cwd) for w in words if re.search(r"\s", w)):
-            return True  # bash -c "…"、pwsh -Command "…"
-        if "-c" in words[:-1] and any(map(PYTHON.fullmatch, words)) and _code_runs_live(expand(words[words.index("-c") + 1], env), cwd):
-            return True
+            yield from _live_scripts(body, cwd)
+            if kind == "python" and (script := _code_live_script(body, cwd)):
+                yield script
+        for nested in inner:
+            yield from _live_scripts(expand(nested, env), cwd)
+        if any(map(SHELL_HOST.fullmatch, words)):
+            for word in words:
+                if re.search(r"\s", word):
+                    yield from _live_scripts(expand(word, env), cwd)  # bash -c "…"、pwsh -Command "…"
+        if "-c" in words[:-1] and any(map(PYTHON.fullmatch, words)):
+            if script := _code_live_script(expand(words[words.index("-c") + 1], env), cwd):
+                yield script
         flat: list[str] = []
         skip = False
         for i, word in enumerate(words):
@@ -284,31 +310,45 @@ def runs_live_script(command: str, cwd: str | None = ROOT.as_posix()) -> bool:
         if any(word.lower() in ("start-process", "saps") for word in flat):
             parts = re.split(r"""[\s,"']+""", " ".join(flat))
             base = next((b for a, b in zip(parts, parts[1:]) if re.fullmatch(r"(?i)-work\w*", a)), ".")
-            if _live(parts) and _ours(expand(_script(parts), env), absolute(expand(base, env), cwd)):
-                return True
+            match = _live(parts)
+            if match and _ours(expand(parts[match[0]], env), absolute(expand(base, env), cwd)):
+                yield match[1]
             continue
-        at = next((i for i, word in enumerate(flat) if re.split(r"[/\\]", word)[-1] in LIVE), None)
-        if at is not None and all(map(LAUNCHER.fullmatch, flat[:at])) and _live(flat):
-            if "PYTHONPATH" in env and "-m" in words or _ours(expand(flat[at], env).lstrip("&"), cwd):
-                return True
+        if match := _live(flat):
+            at, key = match
+            if all(map(LAUNCHER.fullmatch, flat[:at])):
+                module_search = key != Z3_ENTRY and "PYTHONPATH" in env and "-m" in words
+                if module_search or _ours(expand(flat[at], env).lstrip("&"), cwd):
+                    yield key
         move = next((i for i, word in enumerate(flat) if not LAUNCHER.fullmatch(word)), None)
         if move is not None and flat[move].lower() in CD:
             cwd = moved([expand(word, env) for word in flat[move:]], cwd)
         closed = sum(word.count(")") - word.count("(") for word in words) + (len(words[0]) - len(words[0].lstrip("(")) if words else 0)
         for _ in range(min(closed, len(outer))):
             cwd = outer.pop()
-    return False
 
 
-def runs_live(given: dict[str, Any], cwd: str = "") -> bool:
+def runs_live_script(command: str, cwd: str | None = ROOT.as_posix()) -> bool:
+    """command 有没有跑本仓库的联机脚本。"""
+    return next(_live_scripts(command, cwd), None) is not None
+
+
+def live_scripts(given: dict[str, Any], cwd: str = "") -> Iterator[str]:
     """钩子收到的工具参数里有没有联机命令，cwd 是会话当前目录。批量工具逐条看，非 shell 语言的代码按代码看。"""
     where = absolute(str(given.get("workdir") or given.get("cwd") or "."), absolute(cwd or ".", ROOT.as_posix()))
     if isinstance(given.get("commands"), list):
-        return any(runs_live_script(str(c.get("command") or "") if isinstance(c, dict) else str(c), where) for c in given["commands"])
+        for command in given["commands"]:
+            yield from _live_scripts(str(command.get("command") or "") if isinstance(command, dict) else str(command), where)
+        return
     text = str(given.get("command") or given.get("script") or given.get("code") or "")
     if str(given.get("language") or "shell").lower() in ("shell", "bash", "sh", "powershell", "pwsh"):
-        return runs_live_script(text, where)
-    return _code_runs_live(text, where)
+        yield from _live_scripts(text, where)
+    elif script := _code_live_script(text, where):
+        yield script
+
+
+def runs_live(given: dict[str, Any], cwd: str = "") -> bool:
+    return next(live_scripts(given, cwd), None) is not None
 
 
 def _name_file(session: str, name: str, folder: Path | None) -> Path:

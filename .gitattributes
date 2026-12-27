@@ -1,2 +1,11 @@
 # 补丁按字节锁定在 docs/upstream-lock.json，检出时不转换换行。
 *.patch -text
+
+# 角色和权限配置的同步检查按生成内容逐字节比对。
+/.claude/agents/*.md text eol=lf
+/.claude/settings.json text eol=lf
+/.codex/agents/*.toml text eol=lf
+/.codex/hooks.json text eol=lf
+/.opencode/agents/*.md text eol=lf
+/opencode.jsonc text eol=lf
+/docs/agents/REGISTRY.json text eol=lf

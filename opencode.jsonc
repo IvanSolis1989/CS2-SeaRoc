@@ -516,6 +516,36 @@
       "action": "shell",
       "resource": "*python* city_query.py* --live*",
       "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*release-tools/z3/run.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "py *release-tools/z3/run.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "* py *release-tools/z3/run.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*py.exe *release-tools/z3/run.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*cd *scripts/release-tools/z3*&&*py* run.py*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
+      "effect": "deny"
     }
   ],
   "agents": {
@@ -1030,6 +1060,36 @@
         {
           "action": "shell",
           "resource": "*python* city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*py.exe *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*&&*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
           "effect": "deny"
         }
       ]
@@ -1546,6 +1606,36 @@
           "action": "shell",
           "resource": "*python* city_query.py* --live*",
           "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*py.exe *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*&&*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
+          "effect": "deny"
         }
       ]
     },
@@ -2060,6 +2150,36 @@
           "action": "shell",
           "resource": "*python* city_query.py* --live*",
           "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*py.exe *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*&&*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
+          "effect": "deny"
         }
       ]
     },
@@ -2573,6 +2693,36 @@
         {
           "action": "shell",
           "resource": "*python* city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*py.exe *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*&&*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
           "effect": "deny"
         }
       ]
@@ -3089,6 +3239,36 @@
           "action": "shell",
           "resource": "*python* city_query.py* --live*",
           "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*py.exe *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*&&*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
+          "effect": "deny"
         }
       ]
     },
@@ -3603,6 +3783,36 @@
         {
           "action": "shell",
           "resource": "*python* city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*py.exe *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*&&*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
           "effect": "deny"
         }
       ]
@@ -4119,6 +4329,36 @@
           "action": "shell",
           "resource": "*python* city_query.py* --live*",
           "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*py.exe *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*&&*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
+          "effect": "deny"
         }
       ]
     },
@@ -4633,6 +4873,36 @@
         {
           "action": "shell",
           "resource": "*python* city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*py.exe *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*&&*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
           "effect": "deny"
         }
       ]
@@ -5149,6 +5419,36 @@
           "action": "shell",
           "resource": "*python* city_query.py* --live*",
           "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*py.exe *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*&&*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
+          "effect": "deny"
         }
       ]
     },
@@ -5663,6 +5963,36 @@
         {
           "action": "shell",
           "resource": "*python* city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*py.exe *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*&&*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
           "effect": "deny"
         }
       ]
@@ -6179,6 +6509,36 @@
           "action": "shell",
           "resource": "*python* city_query.py* --live*",
           "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*py.exe *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*&&*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
+          "effect": "deny"
         }
       ]
     },
@@ -6693,6 +7053,36 @@
         {
           "action": "shell",
           "resource": "*python* city_query.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*py.exe *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*&&*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
           "effect": "deny"
         }
       ]
@@ -10211,6 +10601,36 @@
           "effect": "deny"
         },
         {
+          "action": "shell",
+          "resource": "*python*release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*py.exe *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*&&*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
+          "effect": "deny"
+        },
+        {
           "action": "cs2_cs2_ping",
           "resource": "*",
           "effect": "allow"
@@ -10743,6 +11163,36 @@
         {
           "action": "shell",
           "resource": "*8000 + 642*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "* py *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*py.exe *release-tools/z3/run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*&&*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
           "effect": "deny"
         },
         {

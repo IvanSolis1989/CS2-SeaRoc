@@ -1,5 +1,7 @@
 # CS2MCP 三端接入备忘
 
+> 新电脑先看[施工工具迁移指南](construction-portability.md)。本仓施工基线为 `0.9.0-searoc.8`，配套原版 83 工具服务。下文保留各版部署历史，§1 的上游原版桥、§11 以后的候选桥都不属于本次施工安装。
+
 > 文中 `<REPO_ROOT>`、`<CS2_GAME_DIR>`、`%USERPROFILE%` 为本机环境占位符；不要把真实用户名或绝对路径写入公开仓库。
 
 - 部署日期：2026-12-19
@@ -207,9 +209,9 @@ npm --prefix (Join-Path $cs2FactsCheckout 'mcp-server') test
 
 报「当前桥没有真预演，什么都没建」说明游戏里仍是旧 DLL，不要改用原路由重试。预演中断后看 `cs2_tool_status` 的 `residue.errorMarkers`，工具空闲时不为 0 就停止施工：残留标记会让下一次建造拆掉那栋楼。
 
-## 10. 换装 searoc.8（现在还没装）
+## 10. 换装 searoc.8
 
-现用桥仍是 `0.9.0-searoc.5`。`0.9.0-searoc.8` 只离线编译和测试过，**未实机验证**。它包含 searoc.6、searoc.7 的全部改动，换一次 DLL、重启一次游戏即可。构建与补丁见上游锁的 `cs2_junction_controls`、`cs2_city_actions`。
+`0.9.0-searoc.8` 已用于实机点名建设和划区。以下是从旧版升级的操作记录，首次安装没有旧文件时跳过备份步骤。新机器须单独确认游戏版本、实际载入的桥和存档。构建与补丁见上游锁的 `cs2_junction_controls`、`cs2_city_actions`。
 
 换之前先确认主仓库里的脚本已经带上本批改动（守卫清单、采集、体检）。脚本是旧的，新接口会被守卫拦下。
 
@@ -235,18 +237,19 @@ if (-not (Test-Path "$bak\CS2MCP.dll")) { Copy-Item "$mod\CS2MCP.dll","$mod\CS2M
 Get-FileHash "$bak\CS2MCP.dll","$new\CS2MCP.dll"
 ```
 
-已经有备份时这段不会再覆盖它，可以重跑。两个哈希应当是（不分大小写）：
+已经有备份时这段不会再覆盖它。下表是原机升级记录（不分大小写），仅适合核对原机同一批文件。
 
 | 文件 | SHA-256 |
 |---|---|
-| 备份（现装 searoc.5） | `ad261419563f18d2546b94bc92c72e22603fd5f59e35d6ec54ab6251fe22743a` |
+| 历史备份（searoc.5） | `ad261419563f18d2546b94bc92c72e22603fd5f59e35d6ec54ab6251fe22743a` |
 | 新 DLL（searoc.8） | `286f9879b0a0569bbd29b29118fd848164448e4d87be562e616ca92ff264e00d` |
 
-对不上就停下，别换。对得上再执行，然后再核一次：
+同批文件对不上就停下。新机从源码重建时，编译路径可能改变二进制哈希，按[迁移指南](construction-portability.md)核对锁定源码树、构建版本和本次产物。经批准并确认游戏已退出后，核对安装前后 DLL 和 PDB 与本次产物一致。
 
 ```powershell
-Copy-Item "$new\CS2MCP.dll","$new\CS2MCP.pdb" $mod -Force
-Get-FileHash "$mod\CS2MCP.dll"
+New-Item -ItemType Directory -Force $mod | Out-Null
+Copy-Item "$new\CS2MCP.dll","$new\CS2MCP.pdb" -Destination $mod -Force
+Get-FileHash "$new\CS2MCP.dll","$mod\CS2MCP.dll","$new\CS2MCP.pdb","$mod\CS2MCP.pdb"
 ```
 
 ### 10.3 开游戏后确认版本

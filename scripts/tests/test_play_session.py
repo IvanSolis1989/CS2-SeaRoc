@@ -1,7 +1,6 @@
 """派单锁：碰过游戏的会话只许派编制内的角色，开发会话不受限。Claude 和 Codex 走钩子的真实入口，OpenCode 查权限规则。"""
 from __future__ import annotations
 
-import fnmatch
 import json
 import re
 import sys
@@ -45,6 +44,35 @@ class PlaySessionTests(unittest.TestCase):
         self.assertIn("不能在动态工作流里派", self.ask("Workflow", script="agent('x', {agentType: 'builder-ops'})"))
         self.assertIsNone(self.ask("Workflow", script="agent('审查 docs/agents/builder-ops.md', {agentType: 'sonnet-agent'})"))
         self.assertFalse(self.state.exists())  # 以上都没有锁定
+
+    def test_z3_is_a_builder_only_live_entry_at_its_repository_path(self):
+        path = "scripts/release-tools/z3/run.py"
+        command = f"python {path} 104 PK-W1 --proposal example"
+        for shell in (command, r"python scripts\release-tools\z3\run.py 104 PK-W1",
+                      f'python "{play_session.ROOT.as_posix()}/{path}" 104 PK-W1',
+                      f"cd $WORKDIR; {command}",
+                      f"py -3 {path} 104 PK-W1",
+                      "cd scripts/release-tools/z3 && python run.py 104 PK-W1",
+                      "cd scripts/release-tools/z3; py -3 run.py 104 PK-W1",
+                      f"pwsh -Command 'python {path} 104 PK-W1'",
+                      f"python scripts/capture_snapshot.py; {command}"):
+            self.assertIn(play_session.Z3_ENTRY, play_session.live_scripts({"command": shell}), shell)
+        self.assertIn(play_session.Z3_ENTRY, play_session.live_scripts({"commands": ["python scripts/capture_snapshot.py", command]}))
+        for shell in (f"python {path} --help", f"Get-Content {path}", "python scripts/run.py 104 PK-W1",
+                      "python scripts/other/release-tools/z3/run.py 104 PK-W1", "python run.py 104 PK-W1",
+                      "cd $WORKDIR; python run.py 104 PK-W1", f"cd $WORKDIR; python {path} --help",
+                      f"cd C:/unrelated && {command}"):
+            self.assertFalse(play_session.runs_live({"command": shell}), shell)
+        for codex in (False, True):
+            for role in ("", "snapshot-analyst", "carto-visual-inspector", "road-network-agent"):
+                out = sync_agents.evaluate_claude_hook(
+                    {"session_id": "non-builder", "agent_type": role, "tool_name": "Bash", "tool_input": {"command": command}},
+                    play_state=self.state, codex=codex,
+                )
+                self.assertIn("只有 builder-ops", out["hookSpecificOutput"]["permissionDecisionReason"])
+            builder = {"session_id": f"builder-{codex}", "agent_type": "builder-ops", "tool_name": "Bash", "tool_input": {"command": command}}
+            self.assertIsNone(sync_agents.evaluate_claude_hook(builder, play_state=self.state, codex=codex))
+            self.assertTrue(play_session.locked(builder["session_id"], self.state))
 
     def test_which_commands_count_as_running_a_live_script(self):
         for command in ("python scripts/capture_snapshot.py --out x", f"cd {play_session.ROOT} && nice -n 19 timeout 590 python -u -B scripts/plan_executor.py run --wo w",
@@ -231,8 +259,15 @@ class PlaySessionTests(unittest.TestCase):
             self.assertEqual(ask("plan-reviewer" if "city_plan" in command else road, "Bash", True, command=command), wanted, command)
 
     def test_opencode_only_the_director_can_reach_the_game_and_only_through_the_roster(self):
+        def matches(value, pattern):
+            # OpenCode 只展开 *、?，把 [::1] 当作字面值，并统一路径分隔符。
+            expr = re.escape(pattern.replace("\\", "/")).replace(r"\*", ".*").replace(r"\?", ".")
+            if expr.endswith(r"\ .*"):
+                expr = expr[:-4] + "( .*)?"
+            return re.fullmatch(expr, value.replace("\\", "/")) is not None
+
         def effect(rules, action, resource):
-            found = [r["effect"] for r in rules if fnmatch.fnmatchcase(action, r["action"]) and fnmatch.fnmatchcase(resource, r["resource"])]
+            found = [r["effect"] for r in rules if matches(action, r["action"]) and matches(resource, r["resource"])]
             return found[-1] if found else "allow"  # 用户的全局配置默认放行，项目规则排在后面
         head = sync_agents._render_opencode_director().split("---")[1]
         director = [dict(zip(("action", "resource", "effect"), map(json.loads, found))) for found in
@@ -254,8 +289,18 @@ class PlaySessionTests(unittest.TestCase):
         for command in ("python -m unittest scripts/tests/test_capture_snapshot.py", "git diff scripts/capture_snapshot.py",
                         "python scripts/plan_executor.py status --wo w", "python scripts/sync_agents.py --check"):
             self.assertEqual(effect(project, "shell", command), "allow", command)
-        builder = sync_agents._build_opencode_config({n: {"tools": ["Bash"]} for n in sync_agents.ALL_NAMES})["agents"]["builder-ops"]
+        agents = sync_agents._build_opencode_config({n: {"tools": ["Bash"]} for n in sync_agents.ALL_NAMES})["agents"]
+        builder = agents["builder-ops"]
         self.assertEqual(effect(project + builder["permissions"], "shell", "python scripts/plan_executor.py run --wo w"), "allow")
+        for command in ("python scripts/release-tools/z3/run.py 104 PK-W1", r"python scripts\release-tools\z3\run.py 104 PK-W1",
+                        "py -3 scripts/release-tools/z3/run.py 104 PK-W1", r"py.exe scripts\release-tools\z3\run.py 104 PK-W1",
+                        "cd scripts/release-tools/z3 && python run.py 104 PK-W1", "cd scripts/release-tools/z3; py -3 run.py 104 PK-W1"):
+            for role in ("build", "snapshot-analyst", "carto-visual-inspector"):
+                self.assertEqual(effect(project + agents[role]["permissions"], "shell", command), "deny", (role, command))
+            self.assertEqual(effect(project + builder["permissions"], "shell", command), "allow", command)
+        self.assertEqual(effect(project, "shell", "python scripts/run.py 104 PK-W1"), "allow")
+        self.assertEqual(effect(project, "shell", "cd scripts/test && py run.py 104 PK-W1"), "allow")
+        self.assertEqual(effect(project + builder["permissions"], "shell", "curl http://[::1]:8642/state"), "deny")
         seat = sync_agents._opencode_rules_for("plan-reviewer", {"tools": ["Bash"]})
         validate = "python scripts/city_plan.py validate --plan p --snapshot s"
         self.assertEqual(effect(seat, "shell", validate), "allow")
