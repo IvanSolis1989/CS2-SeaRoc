@@ -89,7 +89,7 @@ result.removed），已是目标记完成不发，回读相等才算完成。它
   plan_executor.py run --wo W --lock-token T --baseline pre_wo_slot_1 [--max-ops 40] [--max-seconds 90]
                        [--without-preview "依据"] [--tia-receipt R] [--gap-fill-approval G] [--no-batch]
                        [--skip 步骤编号 … --skip-reason 原因] [--zone-anyway "依据"] [--brief]
-  plan_executor.py observe --wo W --lock-token T --hours H --out F [--interval 1.0] [--max-seconds 90] [--population-add-max N]
+ plan_executor.py observe --wo W --lock-token T --hours H --out F [--interval 1.0] [--max-seconds 90] [--population-add-max N] [--stop-on-faults | --keep-observing-faults]
                            [--brief]
   plan_executor.py verify --wo W (--role snapshot-analyst | --lock-token T) [--snapshot 施工前快照]
   plan_executor.py status --wo W
@@ -130,6 +130,7 @@ import plan_clearance  # noqa: E402
 import plan_review  # noqa: E402
 import plan_rework  # noqa: E402
 import record_metrics  # noqa: E402
+import repair_incidents  # noqa: E402
 import rework_run  # noqa: E402
 import sim_hold  # noqa: E402
 import source_contract as sc  # noqa: E402
@@ -2088,16 +2089,37 @@ def _sim(bridge: _Bridge, **params: Any) -> None:
         raise Halt("SIM_FAILED", {"status": status, "body": body})
 
 
-def _outages(bridge: _Bridge) -> dict[str, Any]:
+def _outages(bridge: _Bridge, *, sources: dict[str, Any] | None = None, native_zero_required: bool = False) -> dict[str, Any]:
     """缺水、污水倒灌、缺电的楼数。城市事实分区读不到（旧桥、读档后旧值）就数告警图标；仍读不到记 None。"""
     try:
         status, body = bridge.call("GET", "/city/facts", {"sections": "water,electricity"})
     except bridge_guard.BridgeTransportError:
         status, body = 0, None
     facts = city_facts.sections({city_facts.BLOCK: body}) if status == 200 else {}
-    water, power = facts.get("water") or {}, facts.get("electricity") or {}
-    out = {"no_water": water.get("buildingsWithoutWater"), "sewage_backup": water.get("buildingsWithSewageBackup"),
-           "no_power": power.get("buildingsWithoutPower")}
+    fields = repair_incidents.UTILITY_FIELDS
+    out = {key: (facts.get(section) or {}).get(field) for key, (section, field, _) in fields.items()}
+    if sources is not None:
+        if isinstance(body, dict) and (stale := body.get("stalenessWarning")):
+            sources.update({key: {"endpoint": "/city/facts", "staleness_warning": stale} for key in fields})
+            return out
+        missing = []
+        for key, (section, field, _) in fields.items():
+            if type(out[key]) is int and out[key] >= 0:
+                sources[key] = {"endpoint": "/city/facts", "field": f"{section}.{field}", "unit": "buildings",
+                                "native_frame": body.get("frameIndex")}
+            else:
+                missing.append(key)
+                out[key] = None
+        if missing:
+            try:
+                notes = bridge.read("/city/notifications", limit=1000)
+            except Halt as halt:
+                sources.update({key: {"endpoint": "/city/notifications", "read_error": halt.reason} for key in missing})
+            else:
+                counts, evidence = repair_incidents.notification_counts(notes, missing)
+                out.update({key: value for key, value in counts.items() if value > 0 or not native_zero_required})
+                sources.update(evidence)
+        return out
     if any(type(value) is not int for value in out.values()):
         notes = bridge.read("/city/notifications", limit=1000)
         rows = notes.get("notifications")
@@ -2110,10 +2132,17 @@ def _outages(bridge: _Bridge) -> dict[str, Any]:
 
 def _deadlock_places(vehicles: dict[str, Any]) -> list[dict[str, Any]]:
     """死锁卡在哪几段路，最多三圈；停手时要直接告诉施工员去哪处理。"""
-    return [{"vehicles": loop.get("vehiclesQueued"),
-             "at": [{key: where.get(key) for key in ("kind", "prefab", "position", "entity")}
-                    for where in (loop.get("locations") or [])[:4]]}
-            for loop in ((vehicles.get("deadlocks") or {}).get("items") or [])[:3]]
+    block = vehicles.get("deadlocks")
+    rows = block.get("items") if isinstance(block, dict) else None
+    places = []
+    for loop in rows[:3] if isinstance(rows, list) else []:
+        if not isinstance(loop, dict):
+            continue
+        locations = loop.get("locations")
+        nearby = [{key: where.get(key) for key in ("kind", "prefab", "position", "entity")}
+                  for where in (locations[:4] if isinstance(locations, list) else []) if isinstance(where, dict)]
+        places.append({"vehicles": loop.get("vehiclesQueued"), "vehicles_in_loop": loop.get("vehiclesInLoop"), "at": nearby})
+    return places
 
 
 def _deadlock_text(reading: dict[str, Any]) -> str:
@@ -2122,12 +2151,30 @@ def _deadlock_text(reading: dict[str, Any]) -> str:
     return f"，在 {'、'.join(dict.fromkeys(spots))}" if spots else ""
 
 
-def _city_readings(bridge: _Bridge, *, vehicles: dict | None = None, outages: dict | None = None) -> dict[str, Any]:
+def _city_readings(bridge: _Bridge, *, vehicles: dict | None = None, outages: dict | None = None,
+                   incident_sources: bool = False, repair_observe: bool = False) -> dict[str, Any]:
     """推进中暂停下来读的一组数。排队记录可能没有实体编号。"""
-    overview = bridge.read("/city/overview")
-    traffic = bridge.read("/city/traffic", limit=20)
+    errors = {}
+    sources = {} if incident_sources else None
+
+    def read(path: str, **params: Any) -> dict[str, Any]:
+        try:
+            return bridge.read(path, **params)
+        except Halt as halt:
+            if not repair_observe and not (incident_sources and path == "/city/vehicles"):
+                raise
+            errors[path] = halt.reason
+            return {}
+
+    if repair_observe:
+        if vehicles is None:
+            vehicles = read("/city/vehicles", limit=20)
+        if outages is None:
+            outages = _outages(bridge, sources=sources, native_zero_required=True)
+    overview = read("/city/overview")
+    traffic = read("/city/traffic", limit=20)
     if vehicles is None:
-        vehicles = bridge.read("/city/vehicles", limit=20)
+        vehicles = read("/city/vehicles", limit=20)
     queues = []
     # 05 §3.6：低于 25% 且排队不少于 10 辆的路段。
     slow = {road["road"]["index"] for road in traffic.get("worstRoads") or [] if road.get("flowPercent", 100) < 25}
@@ -2137,15 +2184,24 @@ def _city_readings(bridge: _Bridge, *, vehicles: dict | None = None, outages: di
         queues.append({"vehiclesQueued": head.get("vehiclesQueued") or 0,
                        **{key: where.get(key) for key in ("kind", "prefab", "position", "entity")}})
     stuck = [q["entity"]["index"] for q in queues if q["vehiclesQueued"] >= 10 and (q["entity"] or {}).get("index") in slow]
+    deadlocks = vehicles.get("deadlocks")
+    places = _deadlock_places(vehicles)
+    if sources is not None:
+        sources["deadlocks"] = {"endpoint": "/city/vehicles", "field": "deadlocks.count", "unit": "reported_loops",
+                                "native_frame": vehicles.get("frameIndex"), "locations_reported": places}
+        if "/city/vehicles" in errors:
+            sources["deadlocks"]["read_error"] = errors["/city/vehicles"]
     return {"at": now_iso(), "game_time": overview.get("gameDateTime"), "population": overview.get("population"),
             "population_with_move_in": overview.get("populationWithMoveIn"),
             "bottlenecks": (traffic.get("bottlenecks") or {}).get("count"),
-            "deadlocks": (vehicles.get("deadlocks") or {}).get("count"), "deadlock_places": _deadlock_places(vehicles),
+            "deadlocks": deadlocks.get("count") if isinstance(deadlocks, dict) else None, "deadlock_places": places,
             "traffic_flow_percent": traffic.get("cityTrafficFlowPercent"), "stopped_vehicles": vehicles.get("stoppedVehicles"),
             "driving_vehicles": vehicles.get("drivingVehicles"),
             "slow_queues": len(stuck), "slow_places": sorted(set(stuck)),  # 路段编号，用来认两次读数是不是同一处
             "queues": sorted(queues, key=lambda q: -q["vehiclesQueued"])[:10],
-            **(_outages(bridge) if outages is None else outages)}
+            **(_outages(bridge, sources=sources) if outages is None else outages),
+            **({"incident_sources": sources} if sources is not None else {}),
+            **({"read_errors": errors} if errors else {})}
 
 
 def _stop_lines(plan: dict[str, Any], phase: int, written: dict[str, Any] | None,
@@ -2194,12 +2250,13 @@ def _stuck(streak: list[list[int]], frame: int, count: int, lines: dict[str, Any
     return count >= streak[0][1]
 
 
-def _breaches(reading: dict[str, Any], base: dict[str, Any], lines: dict[str, Any], streak: list[list[int]]) -> list[str]:
+def _breaches(reading: dict[str, Any], base: dict[str, Any], lines: dict[str, Any], streak: list[list[int]], *,
+              stop_on_faults: bool = True) -> list[str]:
     """触到的停手线。读不到的项按触线算，不当正常。"""
     cap = lines["population_add_max"]
     needed = ["bottlenecks", "deadlocks", "no_water", "sewage_backup", "no_power"]
     needed += ["population_with_move_in"] if cap is not None else []
-    unread = [key for key in needed if type(reading.get(key)) is not int]
+    unread = [key for key in needed if type(reading.get(key)) is not int or reading[key] < 0]
     if cap is not None and type(base.get("population")) is not int:
         unread.append("开始时的 population")
     if unread:
@@ -2214,6 +2271,8 @@ def _breaches(reading: dict[str, Any], base: dict[str, Any], lines: dict[str, An
     if _stuck(streak, reading["frame"], reading["bottlenecks"], lines):
         found.append(f"瓶颈 {reading['bottlenecks']} 处，已连续 {lines['bottlenecks_hours']} 游戏小时不少于 "
                      f"{lines['bottlenecks_min']} 处且没有减少")
+    if not stop_on_faults:
+        return found
     for key, what in (("deadlocks", deadlock_recheck.LINE), ("no_water", "缺水建筑"), ("sewage_backup", "污水倒灌建筑"), ("no_power", "缺电建筑")):
         limit = lines[f"{key}_max"]
         if reading[key] > limit:
@@ -2247,9 +2306,15 @@ def _recheck_gear(bridge: _Bridge, order: dict[str, Any], book: dict[str, Any], 
         frames_per_hour=FRAMES_PER_HOUR, slack=SIM_SLACK_FRAMES, clear=lambda sim, still: popups.clear(bridge, keep_paused=still, sim=sim))
 
 
+def _bounded_observe_hours(frames: int, segment_h: float) -> float:
+    """桥向下取整到帧，选择不越过目标的毫游戏小时数。"""
+    hours = math.floor(min((frames + 1) / FRAMES_PER_HOUR, segment_h) * 1000) / 1000
+    return (round(hours - 0.001, 3) if int(hours * FRAMES_PER_HOUR) > frames else hours)
+
+
 def _advance(bridge: _Bridge, order: dict[str, Any], clock: dict[str, Any], segment_h: float, spent: Callable[[], bool],
              watch: Callable[[], list[str]], params: dict[str, Any] | None = None, *,
-             list_recheck: bool = False) -> tuple[bool, list[str]]:
+             list_recheck: bool = False, preserve_observe_pause: bool = False) -> tuple[bool, list[str]]:
     """把模拟推进到 clock 的目标帧，每段不超过 segment_h；每次暂停下来先读停手线。返回 (到时没有, 触到的停手线)。
 
     到时、额度用完或被游戏卡住都先暂停再退出；目标帧由调用方落盘，续办只补剩下的时间。
@@ -2263,6 +2328,10 @@ def _advance(bridge: _Bridge, order: dict[str, Any], clock: dict[str, Any], segm
         left = clock["target_frame"] - sim["frameIndex"]
         if sim["frameIndex"] < clock["start_frame"]:
             raise Halt("SAVE_ROLLED_BACK", "游戏帧号比推进开始时还小，说明读回了旧档")
+        if preserve_observe_pause and sim.get("forcedPause"):
+            if sim["paused"] is True and (found := watch()):
+                return False, found
+            raise Halt("SIM_HELD", {"forced_pause": sim["forcedPause"], "message": "保持游戏界面和原停止帧"})
         if not list_recheck and popups.held(sim):
             # 关弹窗可能恢复原来那段推进，先判停手线，死锁照旧立即停。
             if found := watch():
@@ -2285,12 +2354,20 @@ def _advance(bridge: _Bridge, order: dict[str, Any], clock: dict[str, Any], segm
             found = watch()
             if found:
                 return False, found
+            if preserve_observe_pause and spent():
+                raise Halt("LIMIT_REACHED", {"observed": True, "message": "读数后已到本次时间上限，保持暂停"})
             if list_recheck:
                 sim = _game_state(bridge, order)["simulation"]  # 死锁重读会多走几帧
                 left = clock["target_frame"] - sim["frameIndex"]
                 if left <= SIM_SLACK_FRAMES:
                     return True, []
-            hours = round(max(0.1, min(left / FRAMES_PER_HOUR, segment_h)), 3)
+            remaining = min(left / FRAMES_PER_HOUR, segment_h)
+            if preserve_observe_pause:
+                hours = _bounded_observe_hours(left, segment_h)
+                if hours < 0.1:
+                    raise Halt("OBSERVE_WINDOW_BELOW_MIN", {"remaining_frames": left, "message": "余量不足原生最短 0.1 游戏小时，保持暂停"})
+            else:
+                hours = round(max(0.1, remaining), 3)
             _sim(bridge, hours=hours, **(params or {}))  # 不给倍速时桥用 4 倍
             segment_end = sim["frameIndex"] + int(hours * FRAMES_PER_HOUR)
         elif segment_end is None or sim["frameIndex"] > segment_end + SIM_SLACK_FRAMES:
@@ -5257,7 +5334,8 @@ def _forced_note(sim: dict[str, Any]) -> dict[str, Any]:
 
 
 def _hand_back(hold: sim_hold.Hold, code: str, blocked: Callable[[], str | None] | None, stopped: bool,
-               hours: Callable[[], float] = lambda: sim_hold.RUN_ON_H) -> dict[str, Any]:
+               hours: Callable[[], float] = lambda: sim_hold.RUN_ON_H, *, keep_original_pause: bool = False,
+               release_deadline: float | None = None) -> dict[str, Any]:
     """短暂停的收尾，返回回执里的 simulation。blocked 为 None 表示这个停工代码须保持暂停。
 
     这里出的错只记在返回值里，不盖掉原来的停工代码。
@@ -5269,7 +5347,16 @@ def _hand_back(hold: sim_hold.Hold, code: str, blocked: Callable[[], str | None]
         if blocked is not None:
             why = blocked()
             if why is None:
-                return {"released": True, **hold.release(hours())}
+                if keep_original_pause:
+                    sim = hold.simulation()
+                    if sim.get("forcedPause") or sim["paused"] is not True:
+                        return {"released": False, "why": "游戏暂停状态已变化，交由现场确认", **_forced_note(sim)}
+                    if not hold.was_running:
+                        return {"released": False, "why": "开始前游戏已暂停", **hold.restore()}
+                duration = hours()
+                if release_deadline is not None and time.monotonic() >= release_deadline:
+                    return {"released": False, "why": "已到本次观察时间上限"}
+                return {"released": True, **hold.release(duration)}
         # 别人取消了暂停、或推进中途读写失败时游戏可能还在跑。SIM_HELD 不动：本段的停止帧要等解除后走完。
         keep = code in ("SIM_HELD", "POPUP_NEEDS_MAYOR")  # 再发暂停会清掉本段停止帧
         return {"released": False, "why": why, **({} if keep else _forced_note(hold.pause()))}
@@ -5546,21 +5633,29 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
 
 def observe(wo_path: str | Path, lock_token: str, out_path: str | Path, *, hours: float, interval: float = GROWTH_SEGMENT_H,
             max_seconds: float = 90.0, population_add_max: int | None = None, brief: bool = False,
-            sim_params: dict[str, Any] | None = None, settle: bool = True,
+            sim_params: dict[str, Any] | None = None, settle: bool = True, stop_on_faults: bool = True,
+            handoff_on_faults: bool = False, preserve_pause: bool = False,
             transport: Callable[..., Any] | None = None) -> dict[str, Any]:
-    """持锁推进并按间隔读数，触线即停；读数写到 out。不施工。额度用完时用同一个 out 再跑会接着走。
+    """持锁按规定时间观察，不施工。额度用完时用同一个 out 再跑会接着走。
 
+    独立命令默认把新增阳性立即交回给调用方。同一 out 续办时沿用原目标帧；已在报告中的持续阳性不反复交回。
+    施工调用方默认仍按四项触线停止，缺读始终停。
     人口上限的起点以工单为准：工单里有起点的，每次读数都把起点和读到哪一帧写回工单，下次不管是谁接着跑都从这里算；
     没有起点的（还没放地，或在等放量条件）只记在 out 里，不写回。
     """
     order, out = load_json(str(wo_path)), Path(out_path)
     bridge = _Bridge(bridge_guard.WRITER_ROLE, lock_token, transport)
     log = load_json(str(out)) if out.is_file() else {}
-    if log.get("wo_id") != order["wo_id"]:
+    identity = {key: order[key] for key in ("save_id", "run_id", "synthetic", "revision")}
+    if log.get("wo_id") != order["wo_id"] or preserve_pause and log.get("work_order_identity") != identity:
         log = {}
     if not log or log.get("finished"):  # 接连几次短观察也要能凑满瓶颈的连续时段
         streak = log.get("bottleneck_streak", order.get("bottleneck_streak", []))
         log = {"wo_id": order["wo_id"], "hours": hours, "readings": [], "bottleneck_streak": list(streak)}
+    if preserve_pause:
+        log["work_order_identity"] = identity
+    log["fault_handling"] = ("STOP_ON_FAULTS" if stop_on_faults else
+                             "REPORT_AND_HANDOFF" if handoff_on_faults else "REPORT_AND_OBSERVE")
     deadline = time.monotonic() + max_seconds
     hold = sim_hold.Hold(bridge.call) if brief else None
     try:
@@ -5568,8 +5663,17 @@ def observe(wo_path: str | Path, lock_token: str, out_path: str | Path, *, hours
             raise Halt("SYNTHETIC_WORK_ORDER", "演练工单不能推进真实游戏")
         if not hours > 0 or not interval > 0:
             raise Halt("BAD_INPUT", "--hours 和 --interval 须大于 0")
+        if preserve_pause and (not math.isfinite(hours) or not math.isfinite(interval) or min(hours, interval) < 0.1):
+            raise Halt("BAD_INPUT", "--hours 和 --interval 须为有限值且不少于原生最短 0.1 游戏小时")
+        if preserve_pause and (not math.isfinite(max_seconds) or max_seconds < 0):
+            raise Halt("BAD_INPUT", "--max-seconds 须为非负有限值")
         _check_lock(order, bridge)
-        sim = _settle_initial_popup(bridge, order, hold)["simulation"]
+        if preserve_pause:
+            sim = _game_state(bridge, order)["simulation"]
+            if hold and not sim.get("forcedPause"):
+                sim = hold.pause(sim)
+        else:
+            sim = _settle_initial_popup(bridge, order, hold)["simulation"]
         if "target_frame" not in log:
             if sim["paused"] is not True:
                 raise Halt("GAME_NOT_PAUSED", "须先暂停游戏再开始观察")
@@ -5582,15 +5686,30 @@ def observe(wo_path: str | Path, lock_token: str, out_path: str | Path, *, hours
         # 没走完的读数文件里的起点，只有工单里没有、且紧接着那次观察时才用；隔了一阵再来的，那是别的分期带人之前的数。
         if "growth_base" in order or not (log["readings"] and _still_watched(log["readings"][-1]["frame"], sim["frameIndex"])):
             log.pop("base", None)
-        if settle and "base" not in log:
+        settle_before_base = settle and "base" not in log
+        if settle_before_base and not preserve_pause:
             settle_growth(bridge, order)
         log["growth_own"] = order.get("growth_own")
 
         def watch() -> list[str]:
-            reading = {**_city_readings(bridge), "frame": _game_state(bridge, order)["simulation"]["frameIndex"]}
-            base = _growth_base(log, "base", reading, order.get("growth_base"), log["growth_own"])
+            nonlocal settle_before_base
+            reading = _city_readings(bridge, incident_sources=True, repair_observe=preserve_pause)
+            sim = _game_state(bridge, order)["simulation"]
+            reading["frame"] = sim["frameIndex"]
+            prior = log["readings"][-1] if log["readings"] else {}
             log["readings"].append(reading)
-            found = _breaches(reading, base, lines, log.setdefault("bottleneck_streak", []))
+            incidents = repair_incidents.observed(reading)
+            log.setdefault("last_positive_incidents", {}).update(incidents)
+            if preserve_pause and settle_before_base:
+                try:
+                    settle_growth(bridge, order)
+                except (Halt, bridge_guard.BridgeGuardError):
+                    _save(out, log)
+                    raise
+                log["growth_own"] = order.get("growth_own")
+                settle_before_base = False
+            base = _growth_base(log, "base", reading, order.get("growth_base"), log["growth_own"])
+            found = _breaches(reading, base, lines, log.setdefault("bottleneck_streak", []), stop_on_faults=stop_on_faults)
             _save(out, log)
             city_base = _keep_city_growth(order, reading)
             saved = {CITY_GROWTH_BASE: city_base} if city_base else {}
@@ -5598,10 +5717,17 @@ def observe(wo_path: str | Path, lock_token: str, out_path: str | Path, *, hours
                 saved.update(growth_base=base, growth_own=log["growth_own"] or {})
             if saved:
                 _save(Path(wo_path), {**load_json(str(wo_path)), **saved})
+            if handoff_on_faults and not found and not sim.get("forcedPause"):
+                new = [key for key in incidents if type(prior.get(key)) is not int or prior[key] <= 0]
+                if new:
+                    raise Halt("REPAIR_INCIDENT", {"new": new, "message": "已记录故障和处置方向，交回安排抢修与独立工单"})
             return found
 
+        params = sim_params
+        if preserve_pause and hold and hold.was_running:
+            params = {**(sim_params or {}), "speed": hold.speed}
         _, reasons = _advance(bridge, order, log, min(interval, GROWTH_SEGMENT_H), lambda: time.monotonic() >= deadline,
-                              watch, sim_params)
+                              watch, params, preserve_observe_pause=preserve_pause)
         stop = {"code": "STOP_LINE", "reason": reasons} if reasons else {"code": "OBSERVE_DONE", "reason": "观察时间走完"}
     except (Halt, sim_hold.HoldError) as halt:
         stop = {"code": halt.code, "reason": halt.reason}
@@ -5610,20 +5736,42 @@ def observe(wo_path: str | Path, lock_token: str, out_path: str | Path, *, hours
     held = {}
     if hold:
         try:
-            if stop["code"] == "LIMIT_REACHED" and (found := watch()):  # 看到一半，放开前再读一次停手线
+            already_read = isinstance(stop["reason"], dict) and stop["reason"].get("observed") is True
+            if stop["code"] == "LIMIT_REACHED" and not already_read and (found := watch()):
                 stop = {"code": "STOP_LINE", "reason": found}
         except Halt as halt:
             stop = {"code": halt.code, "reason": halt.reason}
         except bridge_guard.BridgeGuardError as exc:
             stop = {"code": exc.code, "reason": str(exc)}
-        free = (lambda: None) if stop["code"] in ("OBSERVE_DONE", "LIMIT_REACHED") else None
-        held["simulation"] = _hand_back(hold, stop["code"], free, hold.since is not None, lambda: (
-            _segment_left(log, bridge, order) if stop["code"] == "LIMIT_REACHED" else sim_hold.RUN_ON_H))
+        release_hours = sim_hold.RUN_ON_H
+
+        def can_release() -> str | None:
+            nonlocal release_hours
+            if preserve_pause and stop["code"] == "OBSERVE_DONE":
+                return "已到原观察目标帧"
+            if preserve_pause and time.monotonic() >= deadline:
+                return "已到本次观察时间上限"
+            if preserve_pause and hold.was_running:
+                frame = _game_state(bridge, order)["simulation"]["frameIndex"]
+                release_hours = _bounded_observe_hours(log["target_frame"] - frame, min(interval, GROWTH_SEGMENT_H))
+                if release_hours < 0.1:
+                    return "原观察窗口已到或余量不足 0.1 游戏小时"
+            elif stop["code"] == "LIMIT_REACHED":
+                release_hours = _segment_left(log, bridge, order)
+            return None
+
+        free = can_release if stop["code"] in ("OBSERVE_DONE", "LIMIT_REACHED", "REPAIR_INCIDENT") else None
+        held["simulation"] = _hand_back(hold, stop["code"], free, hold.since is not None, lambda: release_hours,
+                                        keep_original_pause=preserve_pause,
+                                        release_deadline=deadline if preserve_pause else None)
     if bridge.popups:
         log["popups"] = [*log.get("popups", []), *bridge.popups]
-    log.update(stop=stop, finished=stop["code"] in ("OBSERVE_DONE", "STOP_LINE"))
+    finished = stop["code"] in ("OBSERVE_DONE", "STOP_LINE") or (
+        stop["code"] == "REPAIR_INCIDENT" and log["readings"][-1]["frame"] >= log["target_frame"] - SIM_SLACK_FRAMES)
+    log.update(stop=stop, finished=finished)
     _save(out, log)
-    return {"ok": stop["code"] in ("OBSERVE_DONE", "LIMIT_REACHED"), "wo_id": order["wo_id"], **stop, "out": str(out),
+    return {"ok": stop["code"] in ("OBSERVE_DONE", "LIMIT_REACHED", "REPAIR_INCIDENT"), "wo_id": order["wo_id"], **stop, "out": str(out),
+            "fault_handling": log["fault_handling"], "last_positive_incidents": log.get("last_positive_incidents", {}),
             **(growth_note(order, plan) if "growth_own" in log else {}),
             "readings": len(log["readings"]), "last": log["readings"][-1] if log["readings"] else None, **held, **popups.receipt(bridge)}
 
@@ -6076,14 +6224,17 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--skip-reason", default=None, help="跳过的原因，记进工单")
     r.add_argument("--brief", action="store_true", help="短暂停：自己停下游戏，做完马上放开")
     r.add_argument("--zone-anyway", default=None, metavar="依据", help="有瓶颈、读不到路况或在 0–8 点仍要划区的依据，对本次运行都有效；有死锁时无效")
-    o = sub.add_parser("observe", help="持锁推进模拟并读数，触到停手线就停，不施工")
+    o = sub.add_parser("observe", help="持锁按时观察，不施工；报告死锁及水电污故障，其他停手线照常生效")
     o.add_argument("--lock-token", required=True)
     o.add_argument("--hours", type=float, required=True, help="游戏小时")
-    o.add_argument("--out", required=True, help="读数写到这个文件；额度用完后用同一个文件续办")
+    o.add_argument("--out", required=True, help="读数写到这个文件；故障交回或额度用完后可用同一个文件续办")
     o.add_argument("--interval", type=float, default=GROWTH_SEGMENT_H, help="每段游戏小时数，不超过 1")
     o.add_argument("--max-seconds", type=float, default=90.0)
     o.add_argument("--population-add-max", type=int, default=None, help="人口增量上限，只能比方案的更严")
-    o.add_argument("--brief", action="store_true", help="短暂停：自己停下游戏，看完放开")
+    o.add_argument("--brief", action="store_true", help="可从运行中接管观察；原本运行时提前交回最多恢复一段，到点暂停")
+    faults = o.add_mutually_exclusive_group()
+    faults.add_argument("--stop-on-faults", action="store_true", help="要求死锁及水电污故障也按工单停手线停止")
+    faults.add_argument("--keep-observing-faults", action="store_true", help="记录故障后继续本次定时观察；默认新故障立即交回")
     v = sub.add_parser("verify", help="按坐标核对现场，只读；核对划区时须保持暂停")
     v.add_argument("--role", choices=("builder-ops", "snapshot-analyst"), default="builder-ops")
     v.add_argument("--lock-token", default=None, help="builder-ops 必填")
@@ -6119,7 +6270,9 @@ def main(argv: list[str] | None = None) -> int:
                          no_batch=args.no_batch, skip=args.skip, skip_reason=args.skip_reason, brief=args.brief, zone_anyway=args.zone_anyway)
         elif args.command == "observe":
             result = observe(args.wo, args.lock_token, args.out, hours=args.hours, interval=args.interval,
-                             max_seconds=args.max_seconds, population_add_max=args.population_add_max, brief=args.brief)
+                             max_seconds=args.max_seconds, population_add_max=args.population_add_max, brief=args.brief,
+                             stop_on_faults=args.stop_on_faults, handoff_on_faults=not (args.stop_on_faults or args.keep_observing_faults),
+                             preserve_pause=True)
         elif args.command == "verify":
             if args.park_water:
                 result = verify_park_water(load_json(args.wo), args.park_water, args.role, args.snapshot, args.lock_token)
