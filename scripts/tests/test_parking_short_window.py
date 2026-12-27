@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import ExitStack
 from datetime import datetime, timezone
+from math import hypot
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -259,12 +260,26 @@ class ParkingShortWindowTests(unittest.TestCase):
     def test_pk_w1_37_step_order_dispatches_with_2088_preserved_native_definitions(self):
         self.exercise_named_parking_window(stable_count=2088)
 
-    def exercise_named_parking_window(self, *, stable_count=0):
+    def test_pk_w1_37_step_order_dispatches_once_with_19_definitions_and_ui_handoff(self):
+        self.exercise_named_parking_window(stable_count=19, ui_handoff=True)
+
+    def test_pk_w1_ui_handoff_retains_the_unrelated_deadlock_and_original_pause(self):
+        self.exercise_named_parking_window(stable_count=19, ui_handoff=True, incident=True)
+
+    def test_pk_w1_dispatch_keeps_the_real_remote_deadlock_and_does_not_resume(self):
+        self.exercise_named_parking_window(stable_count=2088, incident=True)
+
+    def test_pk_w1_refuses_a_deadlock_that_reaches_its_frontage_after_verify(self):
+        self.exercise_named_parking_window(stable_count=2088, incident=True, changes_to_frontage=True)
+
+    def exercise_named_parking_window(self, *, stable_count=0, incident=False, changes_to_frontage=False, ui_handoff=False):
         class LargeParkingPhase(existing.ParkingRunTests):
             parking_target = "PK-W1"
 
             def fixture_parking_plan(self):
                 plan = super().fixture_parking_plan()
+                if incident:
+                    plan["prefabs"]["Highway"] = {"network": {"width": 24}}
                 plan["facilities"] += [{"id": f"PK-fixture-{i:02}", "phase": 2, "prefab": "ParkingHall04", "place": "free",
                                         "x": 16 + 23 * (i % 17), "z": -12 if i < 17 else 12, "rotation": 180,
                                         "service": "parking"} for i in range(34)]
@@ -284,6 +299,7 @@ class ParkingShortWindowTests(unittest.TestCase):
             for frame_state in (old_state, current):
                 frame_state["session"].update(sessionGuid=native_utility.SESSION_GUID, instigatorGuid=native_utility.INSTIGATOR_GUID)
         slot = "pre_wo_slot_1"
+        version = definition_evidence.UI_HANDOFF_BRIDGE_VERSION if ui_handoff else definition_evidence.BRIDGE_VERSION
         current["session"]["lastSave"]["name"] = slot
         raw = {**snapshot(), "state": old_state, "road_graph": {"roads": [{"road": existing.entity(42)}]},
                "terrain": {"resolution": 256}, scope.sc.CITY_FACTS_BLOCK: {}}
@@ -293,8 +309,30 @@ class ParkingShortWindowTests(unittest.TestCase):
             traffic.setUp()
             continuity = traffic.add_native_two_road_connector()
             raw["road_graph"] = traffic.snapshot["road_graph"]
+            if incident:
+                graph = raw["road_graph"]
+                points = {698604: 820, 698605: 900, 698593: 1060, 698594: 1140}
+                for edge, start, end in ((514958, 698604, 698605), (126972, 698605, 698593), (516515, 698593, 698594)):
+                    start_x, end_x = points[start], points[end]
+                    length = end_x - start_x
+                    graph["roads"].append({"road": existing.entity(edge), "prefab": "Large Road",
+                                           "startNode": start, "endNode": end, "partOfBuilding": False, "length": length,
+                                           "start": native_traffic.position(start_x, 240), "end": native_traffic.position(end_x, 240),
+                                           "controls": [start_x + length / 3, 100, 240, end_x - length / 3, 100, 240],
+                                           "volume": 2, "flowPercent": 100})
+                for node, x in points.items():
+                    degree = 2 if node in (698605, 698593) else 1
+                    graph["junctions"].append({"node": existing.entity(node), "position": native_traffic.position(x, 240),
+                                               "roadsConnected": degree, "segmentsConnected": degree, "trafficLights": False,
+                                               "roundabout": False, "outsideConnection": False, "partOfBuilding": False})
+                graph["roadsMatched"] = len(graph["roads"])
+                # This is the .15 payload shape at the warm-up incident. It has no native vehicle frame field.
+                incident_item = {"vehiclesInLoop": 2, "vehiclesQueued": 2, "locations": [
+                    {"kind": "road", "entity": existing.entity(126972), "prefab": "Large Road",
+                     "trafficLights": False, "position": {"x": 980, "z": 240}}]}
+                traffic.snapshot["vehicles"] = {"area": None, "deadlocks": {"count": 1, "items": [incident_item]}}
             facts = traffic.snapshot[scope.sc.CITY_FACTS_BLOCK]
-            facts.update(cityName=order["city_name"], frameIndex=second, bridgeVersion=definition_evidence.BRIDGE_VERSION)
+            facts.update(cityName=order["city_name"], frameIndex=second, bridgeVersion=version)
             sections = facts["sections"]
             sections.setdefault("electricity", {"ok": True, "data": {}})["data"].update(
                 buildingsWithoutPower=0, production=20, consumption=10, fulfilledConsumption=10, **{"import": 0, "export": 0})
@@ -331,15 +369,15 @@ class ParkingShortWindowTests(unittest.TestCase):
         native_samples = []
         traffic_reads = []
         capabilities = [definition_evidence.CAPABILITY] + ([definition_evidence.STABLE_CAPABILITY] if stable_count else [])
-        handshake = {"ok": True, "version": definition_evidence.BRIDGE_VERSION, "capabilities": capabilities}
+        handshake = native_definition.handoff_handshake() if ui_handoff else {"ok": True, "version": version, "capabilities": capabilities}
 
         def tools():
             stamp = definition_evidence.scene_stamp(current)
             edits = stamp["editsSinceCheckpoint"]
             sequence = len(native_samples) + 1
             if stable_count:
-                sample = native_definition.tool_status(stamp, count=remaining, sha=("b" if edits else "a") * 64,
-                                                        set_sha="d" * 64, sequence=sequence)
+                read_tools = native_definition.ui_tool_status if ui_handoff else native_definition.tool_status
+                sample = read_tools(stamp, count=remaining, sha=("b" if edits else "a") * 64, set_sha="d" * 64, sequence=sequence)
                 probe = sample["definitionBaseline"]
                 for key in ("passiveNativeCleanupOnly", "terminalRecoverableCount"):
                     probe.pop(key, None)
@@ -348,6 +386,8 @@ class ParkingShortWindowTests(unittest.TestCase):
                     probe.pop("isolation")
                 if scenario == "owned_foreign":
                     probe["ownedRemaining"] = 1
+                if scenario == "unverified_clear":
+                    del sample["definitionObservation"]["defaultTool"]["controlOverWorld"]
                 return sample
             if remaining:
                 return native_definition.tool_status(stamp, count=remaining, sha="c" * 64, terminal=True, sequence=sequence)
@@ -363,6 +403,9 @@ class ParkingShortWindowTests(unittest.TestCase):
             ownership["isolation"] = definition_evidence.STABLE_ISOLATION
         fixture.city.preview["definitionScope"] = ownership
         fixture.city.preview["unchanged"]["residue"] = clean["residue"]
+        handoff = {"isolationVariant": definition_evidence.UI_HANDOFF_VARIANT, "nativeToolHandoffVerified": True,
+                   "nativeDefaultContinuity": False} if ui_handoff else {}
+        fixture.city.preview.update(handoff)
         prior_get, prior_post = fixture.city.get, fixture.city.post
 
         def get(path, query):
@@ -376,7 +419,18 @@ class ParkingShortWindowTests(unittest.TestCase):
                     return {"area": None, "bottlenecks": {"count": 0, "items": []}}
                 typed = {key: float(value) if key in ("x", "z", "radius") else int(value)
                          if key in ("continuityNodeIndex", "continuityNodeVersion") else value for key, value in query.items()}
-                return copy.deepcopy(traffic.native_read(path, **typed))
+                response = copy.deepcopy(traffic.native_read(path, **typed))
+                if path == "/city/road-graph" and "continuityNodeIndex" in typed:
+                    response["editsSinceCheckpoint"] = current["session"]["editsSinceCheckpoint"]
+                if incident and path == "/city/road-graph" and "x" in typed:
+                    # Straight fixture roads have the same Bezier midpoint as their endpoint average.
+                    roads = [road for road in response["roads"] if hypot(
+                        (road["start"]["x"] + road["end"]["x"]) / 2 - typed["x"],
+                        (road["start"]["z"] + road["end"]["z"]) / 2 - typed["z"]) <= typed["radius"]]
+                    ends = {road[key] for road in roads for key in ("startNode", "endNode")}
+                    response.update(roads=roads, roadsMatched=len(roads), curves=[road["controls"] for road in roads],
+                                    junctions=[node for node in response["junctions"] if node["node"]["index"] in ends])
+                return response
             ping = {**handshake, "capabilities": [definition_evidence.CAPABILITY]} if scenario == "old_capabilities" else handshake
             responses = {"/state": current, "/game/saves": catalog, "/city/terrain": raw["terrain"],
                          "/city/road-utility-evidence": native_receipt if stable_count else {"test_native": True}, "/ping": ping}
@@ -386,11 +440,14 @@ class ParkingShortWindowTests(unittest.TestCase):
             result = prior_post(path, query)
             if path == "/build/preview/place" and scenario == "mixed_preview":
                 result = copy.deepcopy(result)
-                result["definitionScope"].pop("isolation")
+                if ui_handoff:
+                    result["nativeToolHandoffVerified"] = False
+                else:
+                    result["definitionScope"].pop("isolation")
             if path == "/build/place":
                 fixture.city.buildings[-1]["facingDegrees"] = float(query["rotation"])
                 current["session"]["editsSinceCheckpoint"] += 1
-                result = {**result, "applied": True, "definitionScope": ownership}
+                result = {**result, **handoff, "applied": True, "definitionScope": ownership}
             return result
 
         with ExitStack() as stack:
@@ -415,13 +472,16 @@ class ParkingShortWindowTests(unittest.TestCase):
                 return pe.verify_park_water(order, target, "snapshot-analyst", transport=fixture.city,
                                             parking=True, parking_short_window=True)
 
-            if stable_count:
-                for scenario in ("old_capabilities", "mixed_tool", "owned_foreign"):
+            if stable_count and not incident:
+                variants = ("old_capabilities", "mixed_tool", "owned_foreign")
+                if ui_handoff:
+                    variants += ("unverified_clear",)
+                for scenario in variants:
                     with self.subTest(scenario=scenario), self.assertRaises(pe.Halt) as rejected:
                         verify()
                     self.assertEqual(rejected.exception.code, "ORDER_SCOPE_DEFINITIONS")
                 scenario = "complete"
-            else:
+            elif not stable_count:
                 for _ in range(2):
                     with self.assertRaises(pe.Halt) as rejected:
                         verify()
@@ -435,21 +495,38 @@ class ParkingShortWindowTests(unittest.TestCase):
             if stable_count:
                 self.assertEqual({name: receipt["native"]["networks"][name]["status"] for name in scope.PARKING_NETWORKS},
                                  dict.fromkeys(scope.PARKING_NETWORKS, "CONNECTED"))
-            self.assertTrue(definition_evidence.newer_sample(native_samples[-2], native_samples[-1]))
+            if incident:
+                self.assertEqual(receipt["stop_lines"]["deadlocks"], 1)
+                separated = receipt["separated_deadlocks"]
+                self.assertEqual(separated["disposition"], "REPAIR_REQUIRED_OUTSIDE_ORDER")
+                self.assertEqual(separated["items"], [incident_item])
+                self.assertEqual(separated["roads"], [{"road": existing.entity(126972),
+                                                       "endpoints": [existing.entity(698605), existing.entity(698593)]}])
+            else:
+                self.assertTrue(definition_evidence.newer_sample(native_samples[-2], native_samples[-1]))
             self.assertEqual(fixture.city.posts, [])
 
             def dispatch():
                 return pe.run(fixture.wo, lock["token"], slot, parking_step=target, parking_utilities=receipt,
-                              parking_short_window=True, transport=fixture.city, settle=False)
+                              parking_short_window=True, transport=fixture.city)
 
-            if stable_count:
+            if changes_to_frontage:
+                incident_item["locations"] = [{"kind": "road", "entity": existing.entity(10), "prefab": "Small Road",
+                                               "trafficLights": False, "position": {"x": -50, "z": 0}}]
+                failed = dispatch()
+                self.assertFalse(failed["ok"], failed)
+                self.assertEqual((failed["code"], failed["sent"], fixture.city.posts), ("STOP_LINE", 0, []), failed)
+                self.assertEqual(failed["reason"]["deadlock_sample"], [incident_item])
+                self.assertEqual(fixture.order(2)["steps"], order["steps"])
+                return
+            if stable_count and not incident:
                 scenario = "mixed_preview"
                 mixed = dispatch()
                 self.assertEqual(mixed["code"], "ORDER_SCOPE_DEFINITIONS", mixed)
                 self.assertEqual([p for p, _ in fixture.city.posts], ["/build/preview/place"])
                 fixture.city.posts.clear()
                 scenario = "complete"
-            else:
+            elif not stable_count:
                 remaining = 37
                 self.assertEqual(dispatch()["code"], "ORDER_SCOPE_DEFINITIONS")
                 self.assertEqual(fixture.city.posts, [])
@@ -470,8 +547,19 @@ class ParkingShortWindowTests(unittest.TestCase):
             self.assertEqual([s for s in fixture.order(2)["steps"] if s["op_id"] != target],
                              [s for s in order["steps"] if s["op_id"] != target])
             if stable_count:
-                self.assertTrue(all(sample["residue"]["definitions"] == 2088 for sample in native_samples))
+                self.assertTrue(all(sample["residue"]["definitions"] == stable_count for sample in native_samples))
                 self.assertIn(("/city/road-graph", {"continuityNodeIndex": "2", "continuityNodeVersion": "1"}), traffic_reads)
+            if ui_handoff:
+                self.assertEqual(observed["isolationVariant"], definition_evidence.UI_HANDOFF_VARIANT)
+            if incident:
+                readback = result["parking_readback"]
+                self.assertEqual(readback["stop_lines"]["deadlocks"], 1)
+                self.assertEqual(readback["separated_deadlocks"]["items"], [incident_item])
+                self.assertEqual(readback["separated_deadlocks"]["disposition"], "REPAIR_REQUIRED_OUTSIDE_ORDER")
+                self.assertEqual(placed["result"]["order_scope"]["stop_lines"]["deadlocks"], 1)
+                self.assertTrue(definition_evidence.newer_sample(native_samples[-2], native_samples[-1]))
+                self.assertEqual(traffic.snapshot["vehicles"]["deadlocks"], {"count": 1, "items": [incident_item]})
+                self.assertEqual((current["simulation"]["frameIndex"], current["simulation"]["effectiveSpeed"]), (second, 0))
             self.assertEqual(dispatch()["code"], "ORDER_SCOPE_WORK")
             self.assertEqual(len(fixture.city.posts), 2)
 

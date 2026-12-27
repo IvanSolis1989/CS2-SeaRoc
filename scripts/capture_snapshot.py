@@ -422,7 +422,7 @@ class ShortPause:
         state = _live_state(Collector(self.fetch))  # 没有城市或正在加载，一个写请求也不发
         simulation = state.get("simulation") or {}
         if "autoPauseTargetFrame" in simulation or "forcedPauseKnown" in simulation:
-            # 先加载事实判定模块并确认桥版本；.15 的定义基线留到双零停稳后采。
+            # 先确认桥版本，原生定义基线留到双零停稳后采。
             import plan_executor as pe
 
             self.native = pe
@@ -438,10 +438,8 @@ class ShortPause:
                     collector = Collector(self.fetch)
                     ping = self.bridge_handshake = collector.get("/ping")
                     self.bridge_version = ping.get("version")
-                    caps = ping.get("capabilities")
-                    self.scoped_definitions = (self.bridge_version == definition_evidence.BRIDGE_VERSION
-                                               and isinstance(caps, list) and definition_evidence.CAPABILITY in caps)
-                    if self.bridge_version != definition_evidence.BRIDGE_VERSION:
+                    self.scoped_definitions = self.bridge_version in definition_evidence.BRIDGE_VERSIONS
+                    if not self.scoped_definitions:
                         self.original_definitions = self._idle_definitions(collector.get("/build/tools/status"))
                 except CaptureError:
                     pass  # 无基线时只能沿用全部残留为零的验收
@@ -462,7 +460,7 @@ class ShortPause:
                 self.definition_baseline = definition_evidence.tool_baseline(self.initial_tools, state=self.hold.paused_state,
                                                                              handshake=self.bridge_handshake)
             except (CaptureError, BridgeUnavailable):
-                pass  # 缺 .15 初始基线时允许留采集回执，禁止自动复速。
+                pass  # 缺原生初始基线时允许留采集回执，禁止自动复速。
         return _loaded_city_state(self.hold.paused_state)
 
     @staticmethod
@@ -521,7 +519,7 @@ class ShortPause:
                 and self.stops.get("stop_lines") and all(value == 0 for value in self.stops["stop_lines"].values())):
             self.tools_read = True
             try:
-                params = {"sample": "cleanup"} if self.stops.get("bridge_version") == definition_evidence.BRIDGE_VERSION else {}
+                params = {"sample": "cleanup"} if self.stops.get("bridge_version") in definition_evidence.BRIDGE_VERSIONS else {}
                 self.tools = collector.get("/build/tools/status", **params)
             except (CaptureError, BridgeUnavailable) as exc:
                 self.stops["issues"].append(f"TOOL_STATUS: {exc}")
@@ -545,7 +543,7 @@ class ShortPause:
             self.read_handoff_tools(collector)
         if check_after_failure:
             final = self.last_state = _live_state(collector)
-        if facts_version == definition_evidence.BRIDGE_VERSION:
+        if facts_version in definition_evidence.BRIDGE_VERSIONS:
             self.definition_baseline_after = (definition_evidence.tool_baseline(self.tools, state=final, handshake=self.bridge_handshake)
                                               if final is not None else None)
             if (not definition_evidence.same_baseline(self.definition_baseline, self.definition_baseline_after)
@@ -593,7 +591,7 @@ class ShortPause:
             print(report["error"], file=sys.stderr)
         if self.native:
             report.update(origin=self.hold.origin, pause_observation=observation, stop_observation=self.stops)
-            if self.stops.get("bridge_version") == definition_evidence.BRIDGE_VERSION:
+            if self.stops.get("bridge_version") in definition_evidence.BRIDGE_VERSIONS:
                 report["definition_baseline"] = self.definition_baseline
                 report["definition_baseline_after"] = self.definition_baseline_after
             if self.last_state is not None:

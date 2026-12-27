@@ -1,0 +1,1096 @@
+diff --git a/CS2MCP.Bridge/BridgeAreaToolSystem.Scoped.cs b/CS2MCP.Bridge/BridgeAreaToolSystem.Scoped.cs
+index 2dab3d10c7f66fbefdd84c77fb51ef1a490afa12..481c0a6a7b129848c7b510711323fbcab266093e 100644
+--- a/CS2MCP.Bridge/BridgeAreaToolSystem.Scoped.cs
++++ b/CS2MCP.Bridge/BridgeAreaToolSystem.Scoped.cs
+@@ -35,6 +35,7 @@ namespace CS2MCP
+         private bool OwnsDefinitions => m_PendingRequest?.OwnedDefinitionBaseline != null;
+         private bool DefaultDefinitionScopeBusy => m_PendingRequest?.DefaultDefinitionStamp != null && IsBusy;
+         bool IBridgeDefaultDefinitionParticipant.DefaultDefinitionScopeBusy => DefaultDefinitionScopeBusy;
++        BridgeRequest IBridgeDefaultDefinitionParticipant.ScopeRequest => m_PendingRequest;
+         bool IBridgeDefaultDefinitionParticipant.DefinitionScopeBlockingWrites => OwnsDefinitions || m_AreaHandback != null;
+
+         private bool CanQueue(BridgeRequest request)
+@@ -219,6 +220,11 @@ namespace CS2MCP
+         {
+             applyMode = ApplyMode.None;
+             BridgeRequest request = m_PendingRequest;
++            if (!m_Applied && request.UiClearHandoff?.RefusalDeliveredBeforeTransfer == true)
++            {
++                Deactivate(restoreTool: false);
++                return;
++            }
+             var recovery = new AreaHandback
+             {
+                 Baseline = request.OwnedDefinitionBaseline,
+diff --git a/CS2MCP.Bridge/BridgeDefaultScopedDriver.cs b/CS2MCP.Bridge/BridgeDefaultScopedDriver.cs
+index 32734f15bb6179e1aa2ba2d704410169aec18cb2..5fbdcaa14cb5df94292c7dfff695c0eafdc5d081 100644
+--- a/CS2MCP.Bridge/BridgeDefaultScopedDriver.cs
++++ b/CS2MCP.Bridge/BridgeDefaultScopedDriver.cs
+@@ -24,15 +24,27 @@ namespace CS2MCP
+                 active = participant;
+             }
+             if (active == null) return;
++            BridgeRequest request = active.ScopeRequest;
++            if (request?.DefaultDefinitionStamp?.UiClear == true)
++            {
++                var lease = request.UiClearHandoff;
++                if (!CanRunUiGuard(lease)) return;
++                // On a bound failed lease, Matches is always false. The participant can retire its queued stage
++                // through its own verified rejection branch, without invoking any native Clear or Apply phase.
++            }
+             UpdateSystem updates = World.GetExistingSystemManaged<UpdateSystem>();
+             Dependency = active.AdvanceUnderDefault(updates, Dependency);
+         }
++
++        internal static bool CanRunUiGuard(BridgeUiClearHandoffSystem.Lease lease)
++            => lease != null && !lease.Completed && (lease.Transferred || lease.Failure != null);
+     }
+
+     internal interface IBridgeDefaultDefinitionParticipant
+     {
+         bool DefaultDefinitionScopeBusy { get; }
+         bool DefinitionScopeBlockingWrites { get; }
++        BridgeRequest ScopeRequest { get; }
+         Unity.Jobs.JobHandle AdvanceUnderDefault(UpdateSystem updates, Unity.Jobs.JobHandle deps);
+         void FinishAfterCleanup();
+     }
+@@ -49,11 +61,24 @@ namespace CS2MCP
+
+         internal static bool BlocksWrites(World world)
+         {
++            if (world.GetExistingSystemManaged<BridgeUiClearHandoffSystem>()?.BlocksWrites == true) return true;
+             foreach (IBridgeDefaultDefinitionParticipant participant in In(world))
+                 if (participant.DefinitionScopeBlockingWrites) return true;
+             return false;
+         }
+
++        internal static bool OwnsRequest(World world, BridgeRequest request)
++        {
++            int matching = 0;
++            foreach (IBridgeDefaultDefinitionParticipant participant in In(world))
++            {
++                if (!participant.DefaultDefinitionScopeBusy) continue;
++                if (!ReferenceEquals(participant.ScopeRequest, request)) return false;
++                matching++;
++            }
++            return matching == 1;
++        }
++
+         internal static List<string> ActiveNames(World world)
+         {
+             var names = new List<string>();
+@@ -103,6 +128,8 @@ namespace CS2MCP
+         private readonly DefaultToolSystem m_Tool;
+         private readonly Entity m_Selected, m_Raycast;
+         private readonly int m_SelectedIndex;
++        private World m_UiWorld;
++        private BridgeUiClearHandoffSystem.Lease m_UiLease;
+
+         private NativeDefaultDefinitionStamp(DefaultToolSystem tool, Entity selected, Entity raycast, int index)
+         {
+@@ -113,6 +140,30 @@ namespace CS2MCP
+         }
+
+         internal static bool Supported => typeof(DefaultToolSystem).Assembly.ManifestModule.ModuleVersionId == GameModule;
++        internal bool UiClear => m_UiWorld != null;
++        internal DefaultToolSystem Tool => m_Tool;
++        internal int SelectedIndex => m_SelectedIndex;
++
++        internal void Attach(BridgeUiClearHandoffSystem.Lease lease) => m_UiLease = lease;
++        internal static object ToolLastSeen(ToolSystem tools) => LastTool?.GetValue(tools);
++
++        internal static NativeDefaultDefinitionStamp ReadAny(World world, ToolSystem tools)
++            => Read(tools) ?? ReadUiClear(world, tools);
++
++        internal static NativeDefaultDefinitionStamp ReadUiClear(World world, ToolSystem tools)
++        {
++            if (tools?.applyMode != ApplyMode.Clear || !BridgeUiClearHandoffSystem.ReadUiGate(world).safe) return null;
++            NativeDefaultDefinitionStamp stamp = Read(tools, allowEmptyWindowClear: true);
++            if (stamp == null || stamp.m_Selected != Entity.Null || stamp.m_Raycast != Entity.Null) return null;
++            stamp.m_UiWorld = world;
++            return stamp;
++        }
++
++        internal bool IsOriginalUiDefault(ToolSystem tools)
++        {
++            NativeDefaultDefinitionStamp current = UiClear ? ReadUiClear(m_UiWorld, tools) : null;
++            return Same(current);
++        }
+
+         internal static bool ShouldSwitchTool(bool uninterrupted) => !uninterrupted;
+
+@@ -132,23 +183,31 @@ namespace CS2MCP
+                 return null;
+             var status = CreationDefinitionEvidence.ReadDefault(current);
+             if (status.state != "Default" || (status.applyMode != "None" && (!allowEmptyWindowClear || status.applyMode != "Clear"))
+-                || !status.raycastFieldKnown
+-                || !(EffectiveAction(current, Apply, DefaultApply) is IProxyAction apply) || IsActive(apply)
+-                || !(EffectiveAction(current, Cancel, DefaultCancel) is IProxyAction cancel) || IsActive(cancel)) return null;
++                || !status.raycastFieldKnown || !NoWorldInput(current)) return null;
+             return new NativeDefaultDefinitionStamp(current, tools.selected, status.raycast ?? Entity.Null, tools.selectedIndex);
+         }
+
+         internal bool Matches(ToolSystem tools)
+         {
+-            NativeDefaultDefinitionStamp current = Read(tools);
+-            return current != null && current.m_Tool == m_Tool && current.m_Selected == m_Selected
+-                && current.m_Raycast == m_Raycast && current.m_SelectedIndex == m_SelectedIndex;
++            if (m_UiLease != null)
++                return m_UiLease.Completed ? IsOriginalUiDefault(tools)
++                    : m_UiLease.Failure == null && m_UiLease.CarrierContinues(tools) && tools.applyMode == ApplyMode.None
++                    && BridgeUiClearHandoffSystem.ReadUiGate(m_UiWorld).safe && NoWorldInput(m_UiLease.Carrier);
++            return UiClear ? IsOriginalUiDefault(tools) : Same(Read(tools));
+         }
+
++        private bool Same(NativeDefaultDefinitionStamp current)
++            => current != null && current.m_Tool == m_Tool && current.m_Selected == m_Selected
++                && current.m_Raycast == m_Raycast && current.m_SelectedIndex == m_SelectedIndex;
++
++        internal static bool NoWorldInput(ToolBaseSystem tool)
++            => EffectiveAction(tool, Apply, DefaultApply) is IProxyAction apply && !IsActive(apply)
++                && EffectiveAction(tool, Cancel, DefaultCancel) is IProxyAction cancel && !IsActive(cancel);
++
+         internal static bool IsActive(IProxyAction action) => action != null &&
+             (action.IsPressed() || action.IsInProgress() || action.WasPressedThisFrame() || action.WasReleasedThisFrame());
+
+-        private static IProxyAction EffectiveAction(DefaultToolSystem tool, FieldInfo current, FieldInfo fallback)
++        private static IProxyAction EffectiveAction(ToolBaseSystem tool, FieldInfo current, FieldInfo fallback)
+             => current == null || fallback == null ? null : (current.GetValue(tool) ?? fallback.GetValue(tool)) as IProxyAction;
+     }
+ }
+diff --git a/CS2MCP.Bridge/BridgeDefinitionCleanupObserver.cs b/CS2MCP.Bridge/BridgeDefinitionCleanupObserver.cs
+index 11cb9bb63339e6295a30a9a97bf69beb6043090a..ae306650397a6e063f93e57614d854478931e273 100644
+--- a/CS2MCP.Bridge/BridgeDefinitionCleanupObserver.cs
++++ b/CS2MCP.Bridge/BridgeDefinitionCleanupObserver.cs
+@@ -51,6 +51,7 @@ namespace CS2MCP
+                 if (!DefaultDefinitionParticipants.Ambiguous(World))
+                     foreach (IBridgeDefaultDefinitionParticipant participant in DefaultDefinitionParticipants.In(World))
+                         participant.FinishAfterCleanup();
++                World.GetExistingSystemManaged<BridgeUiClearHandoffSystem>()?.FinishAfterCleanup();
+             }
+             catch (Exception e) { Mod.Log.Warn($"Native definition handback read failed: {e.Message}"); }
+             ReadAtCleanup(ref m_Status, preview: false);
+@@ -86,7 +87,10 @@ namespace CS2MCP
+                     }
+                     var defaultStatus = CreationDefinitionEvidence.ReadDefault(activeDefault);
+                     bool blockingResidue = item.OwnedScope ? bridge.HasMaterialDefinitionResidue : bridge.HasHubResidue;
+-                    if (item.OwnedScope && (blockingResidue || item.PreviousTerminal != null && defaultStatus.applyMode != "None"))
++                    bool scopedUiClear = item.OwnedScope && !blockingResidue
++                        && NativeDefaultDefinitionStamp.ReadUiClear(World, tools) != null;
++                    if (item.OwnedScope && (blockingResidue
++                        || item.PreviousTerminal != null && defaultStatus.applyMode != "None" && !scopedUiClear))
+                     {
+                         slot = null;
+                         item.Request.Complete(Refusal("NATIVE_TERMINAL_WINDOW_HAS_ACTIVITY", scoped: true));
+@@ -95,7 +99,7 @@ namespace CS2MCP
+                     bool emptyWindowCanClear = defaultStatus.applyMode == "Clear" && !bridge.HasHubResidue
+                         && !bridge.HasMaterialDefinitionResidue && NativeDefaultDefinitionStamp.EmptyNativeWindowHasNoInput(tools);
+                     PreviewReadiness readiness = Readiness(defaultStatus.state,
+-                        emptyWindowCanClear ? "None" : defaultStatus.applyMode, blockingResidue, item.Checks);
++                        emptyWindowCanClear || scopedUiClear ? "None" : defaultStatus.applyMode, blockingResidue, item.Checks);
+                     if (readiness == PreviewReadiness.RefuseActivity)
+                     {
+                         slot = null;
+@@ -145,17 +149,21 @@ namespace CS2MCP
+                                 return;
+                             }
+                         }
+-                        else if (RequestHandlers.RequiresUninterruptedDefaultScope(item.Request.Path))
++                        else
+                         {
+-                            var emptyStamp = NativeDefaultDefinitionStamp.Read(tools);
+-                            if (emptyStamp == null)
++                            item.Request.DefaultDefinitionStamp = NativeDefaultDefinitionStamp.ReadUiClear(World, tools);
++                            if (item.Request.DefaultDefinitionStamp == null && RequestHandlers.RequiresUninterruptedDefaultScope(item.Request.Path))
+                             {
+-                                slot = null;
+-                                item.Request.Complete(Refusal("SCOPED_TOOL_REQUIRES_UNINTERRUPTED_DEFAULT", scoped: true));
+-                                return;
++                                item.Request.DefaultDefinitionStamp = NativeDefaultDefinitionStamp.Read(tools);
++                                if (item.Request.DefaultDefinitionStamp == null)
++                                {
++                                    slot = null;
++                                    item.Request.Complete(Refusal("SCOPED_TOOL_REQUIRES_UNINTERRUPTED_DEFAULT", scoped: true));
++                                    return;
++                                }
+                             }
+-                            item.Request.DefaultDefinitionStamp = emptyStamp;
+                         }
++                        if (item.Request.DefaultDefinitionStamp?.UiClear == true) baseline = baseline.ForUiClear();
+                         if (item.Request.Query.TryGetValue("approvedDefinitionBaseline", out string approved) && approved != baseline.Digest)
+                         {
+                             slot = null;
+@@ -163,18 +171,21 @@ namespace CS2MCP
+                             return;
+                         }
+                         item.Request.OwnedDefinitionBaseline = baseline;
+-                        if (item.InitialTerminal != null && item.InitialTerminal.Count > baseline.Count)
+-                            item.Request.DefinitionRecovery = new
+-                            {
+-                                source = "NATIVE_CLEANUP_PASSIVE_ONLY", before = item.InitialTerminal.Report,
+-                                after = baseline.Report, retiredCount = item.InitialTerminal.Count - baseline.Count,
+-                            };
++                        item.Request.DefinitionRecovery = CreateDefinitionRecovery(item.InitialTerminal, baseline,
++                            item.Request.DefaultDefinitionStamp?.UiClear == true);
+                     }
+                     // Admission is based on this read, never an earlier GET sample.
+                     item.Request.DefinitionPreviewScene = item.Scene;
+                 }
+                 slot = null;
+-                BridgeResponse response = item.Read();
++                BridgeResponse response;
++                if (preview && item.Request.DefaultDefinitionStamp?.UiClear == true)
++                {
++                    var handoff = World.GetExistingSystemManaged<BridgeUiClearHandoffSystem>();
++                    response = handoff != null ? handoff.Start(item.Request, item.Read)
++                        : Refusal("native_ui_clear_handoff_unavailable", scoped: true);
++                }
++                else response = item.Read();
+                 if (response == null && preview) return; // The existing tool now owns completion.
+                 if (!preview && response != null && item.Request.DefinitionRecovery != null)
+                     response = response.With("definitionRecovery", item.Request.DefinitionRecovery);
+@@ -198,7 +209,7 @@ namespace CS2MCP
+                 && !DefaultDefinitionParticipants.BlocksWrites(World) && watchdog?.AllIdle == true && tools?.activeTool is DefaultToolSystem activeDefault)
+             {
+                 var state = CreationDefinitionEvidence.ReadDefault(activeDefault);
+-                if (state.state == "Default" && state.applyMode == "None"
++                if (state.state == "Default" && (state.applyMode == "None" || NativeDefaultDefinitionStamp.ReadUiClear(World, tools) != null)
+                     && bridge.ReadDefinitionBaseline(item.Scene, out var observed, out int owned) == null && owned == 0)
+                     baseline = observed;
+             }
+@@ -214,23 +225,37 @@ namespace CS2MCP
+                 item.Request.Complete(Refusal("STABLE_FOREIGN_DEFINITION_WINDOW_CHANGED", scoped: false));
+                 return true;
+             }
+-            if (baseline != null && item.InitialTerminal != null && item.InitialTerminal.Count > baseline.Count)
+-                item.Request.DefinitionRecovery = new
+-                {
+-                    source = "NATIVE_CLEANUP_PASSIVE_ONLY", before = item.InitialTerminal.Report,
+-                    after = baseline.Report, retiredCount = item.InitialTerminal.Count - baseline.Count,
+-                };
+             if (baseline?.Count > 0)
+             {
+-                if (ConfirmStableNonzero(item, baseline, tools, out string error)) return false;
++                if (ConfirmStableNonzero(item, baseline, tools, out string error))
++                {
++                    item.Request.DefinitionRecovery = CreateDefinitionRecovery(item.InitialTerminal, baseline,
++                        item.Request.DefaultDefinitionStamp?.UiClear == true);
++                    return false;
++                }
+                 if (error == null) return true;
+                 slot = null;
+                 item.Request.Complete(Refusal(error, scoped: false));
+                 return true;
+             }
++            if (baseline?.Count == 0)
++                item.Request.DefaultDefinitionStamp = NativeDefaultDefinitionStamp.ReadUiClear(World, tools);
++            item.Request.DefinitionRecovery = CreateDefinitionRecovery(item.InitialTerminal, baseline,
++                item.Request.DefaultDefinitionStamp?.UiClear == true);
+             return false;
+         }
+
++        internal static object CreateDefinitionRecovery(PreviewDefinitionBaseline before, PreviewDefinitionBaseline after, bool uiClear)
++        {
++            if (before == null || after == null || before.Count <= after.Count) return null;
++            if (uiClear) { before = before.ForUiClear(); after = after.ForUiClear(); }
++            return new
++            {
++                source = "NATIVE_CLEANUP_PASSIVE_ONLY", before = before.Report,
++                after = after.Report, retiredCount = before.Count - after.Count,
++            };
++        }
++
+         private static bool TrackTerminalTransition(Observation item, PreviewDefinitionBaseline baseline, ToolSystem tools, out string error)
+         {
+             error = null;
+@@ -261,12 +286,12 @@ namespace CS2MCP
+             return true;
+         }
+
+-        private static bool ConfirmStableNonzero(Observation item, PreviewDefinitionBaseline baseline, ToolSystem tools, out string error)
++        private bool ConfirmStableNonzero(Observation item, PreviewDefinitionBaseline baseline, ToolSystem tools, out string error)
+         {
+             error = null;
+             if (item.StableCandidate == null)
+             {
+-                item.DefaultStamp = NativeDefaultDefinitionStamp.Read(tools);
++                item.DefaultStamp = NativeDefaultDefinitionStamp.ReadAny(World, tools);
+                 if (item.DefaultStamp == null) error = "NATIVE_DEFAULT_CONTINUITY_UNVERIFIED";
+                 else item.StableCandidate = baseline;
+                 return false;
+diff --git a/CS2MCP.Bridge/BridgePreview.cs b/CS2MCP.Bridge/BridgePreview.cs
+index 4846cf1ca864474f5ec5e6ef05919b969998db56..5ee7864c825f3e2736397e59cbbb80fd4571f98f 100644
+--- a/CS2MCP.Bridge/BridgePreview.cs
++++ b/CS2MCP.Bridge/BridgePreview.cs
+@@ -921,6 +921,7 @@ namespace CS2MCP
+             if (HasMaterialResidue) problem ??= "DEFINITION_SCOPE_MATERIAL_RESIDUE";
+             if (owned != 0) problem ??= "OWNED_DEFINITION_RESIDUE";
+             verified = problem == null;
++            if (m_OwnedBaseline.UiClearPermit && after != null) after = after.ForUiClear();
+             return PreviewDefinitionBaseline.Receipt(m_OwnedBaseline, after, problem, owned);
+         }
+
+diff --git a/CS2MCP.Bridge/BridgeRequest.cs b/CS2MCP.Bridge/BridgeRequest.cs
+index db610651a2c5083f0e3bc63fa934204fc1d07cac..421f1bd15a203929144185d5d598d2e0ada5bd98 100644
+--- a/CS2MCP.Bridge/BridgeRequest.cs
++++ b/CS2MCP.Bridge/BridgeRequest.cs
+@@ -27,6 +27,7 @@ namespace CS2MCP
+         internal HubPreviewIdentity? DefinitionPreviewScene;
+         internal PreviewDefinitionBaseline OwnedDefinitionBaseline;
+         internal NativeDefaultDefinitionStamp DefaultDefinitionStamp;
++        internal BridgeUiClearHandoffSystem.Lease UiClearHandoff;
+         internal object DefinitionRecovery;
+         /// <summary>处理函数算出的吸附端点、岸线位置等，原样放进预演回执的 input。</summary>
+         public object PreviewNotes;
+@@ -63,6 +64,7 @@ namespace CS2MCP
+
+         public void Complete(BridgeResponse response)
+         {
++            if (UiClearHandoff?.Defer(response) == true) return;
+             if (m_Completion.TrySetResult(response)) m_WhenCompleted?.Invoke();
+         }
+
+diff --git a/CS2MCP.Bridge/BridgeRoadToolSystem.Scoped.cs b/CS2MCP.Bridge/BridgeRoadToolSystem.Scoped.cs
+index be7c5374e0a70b83b7d5a53344437da2db5af0b4..5fc8c5f366f10ae7cdabe4e102f0fccb9ab67cc7 100644
+--- a/CS2MCP.Bridge/BridgeRoadToolSystem.Scoped.cs
++++ b/CS2MCP.Bridge/BridgeRoadToolSystem.Scoped.cs
+@@ -40,6 +40,7 @@ namespace CS2MCP
+         internal bool DefinitionScopeBlockingWrites => DefaultDefinitionScopeBusy || m_ScopedRoadRecovery.HasValue;
+
+         bool IBridgeDefaultDefinitionParticipant.DefaultDefinitionScopeBusy => DefaultDefinitionScopeBusy;
++        BridgeRequest IBridgeDefaultDefinitionParticipant.ScopeRequest => m_PendingRequest;
+         bool IBridgeDefaultDefinitionParticipant.DefinitionScopeBlockingWrites => DefinitionScopeBlockingWrites;
+         JobHandle IBridgeDefaultDefinitionParticipant.AdvanceUnderDefault(UpdateSystem updates, JobHandle deps) => AdvanceUnderDefault(updates, deps);
+         void IBridgeDefaultDefinitionParticipant.FinishAfterCleanup() => FinishAfterCleanup();
+diff --git a/CS2MCP.Bridge/BridgeToolSystem.cs b/CS2MCP.Bridge/BridgeToolSystem.cs
+index a640c6f575ad2c0229adb5cedad7e1c2a1393573..7a43fb0b9003e0247ce0f35fa15b4d948166bd93 100644
+--- a/CS2MCP.Bridge/BridgeToolSystem.cs
++++ b/CS2MCP.Bridge/BridgeToolSystem.cs
+@@ -153,6 +153,7 @@ namespace CS2MCP
+         internal bool DefinitionCleanupPending => m_DefinitionHandback != null;
+         internal bool DefaultDefinitionScopeBusy => m_PendingRequest?.DefaultDefinitionStamp != null && m_Stage != Stage.Idle;
+         bool IBridgeDefaultDefinitionParticipant.DefaultDefinitionScopeBusy => DefaultDefinitionScopeBusy;
++        BridgeRequest IBridgeDefaultDefinitionParticipant.ScopeRequest => m_PendingRequest;
+         bool IBridgeDefaultDefinitionParticipant.DefinitionScopeBlockingWrites
+             => m_PendingRequest?.OwnedDefinitionBaseline != null || DefinitionCleanupPending;
+         JobHandle IBridgeDefaultDefinitionParticipant.AdvanceUnderDefault(UpdateSystem updates, JobHandle deps) => AdvanceUnderDefault(updates, deps);
+@@ -183,6 +184,7 @@ namespace CS2MCP
+         {
+             DefinitionHandback recovery = m_DefinitionHandback;
+             if (recovery == null || m_Stage != Stage.Idle) return;
++            if (BridgeUiClearHandoffSystem.Carries(World, this)) return;
+             ToolBaseSystem tool = m_ToolSystem.activeTool;
+             bool held = tool == this;
+             if (held && m_DefaultToolSystem == null) return;
+@@ -241,6 +243,7 @@ namespace CS2MCP
+
+         internal void HoldDefaultDefinitionScope(BridgeRequest request, BridgePreview integrity, bool applyUnverified, string reason)
+         {
++            if (!applyUnverified && request.UiClearHandoff?.RefusalDeliveredBeforeTransfer == true) return;
+             HubPreviewIdentity baseline = request.OwnedDefinitionBaseline.Scene;
+             var recovery = new DefinitionHandback
+             {
+@@ -469,6 +472,8 @@ namespace CS2MCP
+                 m_ToolSystem.activeTool = this;
+         }
+
++        private bool m_AdvancingDefinitionDriver;
++
+         internal JobHandle AdvanceUnderDefault(UpdateSystem updates, JobHandle inputDeps)
+         {
+             if (!DefaultDefinitionScopeBusy) return inputDeps;
+@@ -481,7 +486,12 @@ namespace CS2MCP
+                     return inputDeps;
+                 }
+                 bool generating = m_Stage == Stage.CreateDefinitions;
+-                inputDeps = OnUpdate(inputDeps);
++                try
++                {
++                    m_AdvancingDefinitionDriver = true;
++                    inputDeps = OnUpdate(inputDeps);
++                }
++                finally { m_AdvancingDefinitionDriver = false; }
+                 if (!DefaultDefinitionScopeBusy) return inputDeps;
+                 ApplyMode mode = applyMode;
+                 applyMode = ApplyMode.None;
+@@ -592,6 +602,7 @@ namespace CS2MCP
+         [Preserve]
+         protected override JobHandle OnUpdate(JobHandle inputDeps)
+         {
++            if (DefaultDefinitionScopeBusy && m_ToolSystem.activeTool == this && !m_AdvancingDefinitionDriver) return inputDeps;
+             try
+             {
+                 switch (m_Stage)
+@@ -1026,7 +1037,8 @@ namespace CS2MCP
+             m_ScopedPlacementRoot = Entity.Null;
+             m_ScopedZoneCells = null;
+             ResetAdditionalDefaultScope();
+-            if (restoreTool && !DefinitionCleanupPending && m_ToolSystem.activeTool == this)
++            if (restoreTool && !DefinitionCleanupPending && !BridgeUiClearHandoffSystem.Carries(World, this)
++                && m_ToolSystem.activeTool == this)
+             {
+                 m_ToolSystem.activeTool = m_PreviousTool != null && m_PreviousTool != this ? m_PreviousTool : m_DefaultToolSystem;
+             }
+diff --git a/CS2MCP.Bridge/BridgeTransitToolSystem.DefaultScope.cs b/CS2MCP.Bridge/BridgeTransitToolSystem.DefaultScope.cs
+index de8cbc1c5448396a58f1b2c130ff59a2e3a8dd56..5db030391b9aac645d3e1a9e6b5ddc9d1c7c0893 100644
+--- a/CS2MCP.Bridge/BridgeTransitToolSystem.DefaultScope.cs
++++ b/CS2MCP.Bridge/BridgeTransitToolSystem.DefaultScope.cs
+@@ -48,6 +48,7 @@ namespace CS2MCP
+
+         private bool DefaultDefinitionScopeBusy => m_Stage != Stage.Idle && m_PendingRequest?.DefaultDefinitionStamp != null;
+         bool IBridgeDefaultDefinitionParticipant.DefaultDefinitionScopeBusy => DefaultDefinitionScopeBusy;
++        BridgeRequest IBridgeDefaultDefinitionParticipant.ScopeRequest => m_PendingRequest;
+         bool IBridgeDefaultDefinitionParticipant.DefinitionScopeBlockingWrites => DefaultDefinitionScopeBusy || m_LocalScopeFence;
+         JobHandle IBridgeDefaultDefinitionParticipant.AdvanceUnderDefault(UpdateSystem updates, JobHandle deps)
+             => AdvanceUnderDefault(updates, deps);
+diff --git a/CS2MCP.Bridge/BridgeUiClearHandoffSystem.cs b/CS2MCP.Bridge/BridgeUiClearHandoffSystem.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0577e91c7610e655d3670b7feb70a46c6e141c19
+--- /dev/null
++++ b/CS2MCP.Bridge/BridgeUiClearHandoffSystem.cs
+@@ -0,0 +1,339 @@
++using System;
++using Game;
++using Game.Common;
++using Game.Input;
++using Game.Tools;
++using Newtonsoft.Json.Linq;
++using Unity.Entities;
++using UnityEngine.Scripting;
++
++namespace CS2MCP
++{
++    /// <summary>Returns a bridge-owned native tool to Default after Raycast, before ToolUpdate.</summary>
++    public sealed class BridgeUiClearHandoffSystem : GameSystemBase
++    {
++        internal const string Capability = "scopedNativeUiClearHandoff";
++        internal const string Variant = "NATIVE_UI_CLEAR_HANDOFF_V1";
++        private Lease m_Lease;
++
++        internal bool BlocksWrites => m_Lease != null;
++        internal bool HoldsCarrier(BridgeToolSystem carrier) => m_Lease?.Carrier == carrier;
++
++        internal static bool FlagsProveUiClear(int flags, bool? controlOverWorld)
++            => (flags & 3) == 2 && controlOverWorld == false;
++
++        internal static (int? flags, bool? controlOverWorld, bool safe) ReadUiGate(World world)
++        {
++            var raycast = world.GetExistingSystemManaged<ToolRaycastSystem>();
++            int? flags = raycast != null ? (int?)raycast.raycastFlags : null;
++            bool? control = InputManager.instance?.controlOverWorld;
++            return (flags, control, flags.HasValue && FlagsProveUiClear(flags.Value, control));
++        }
++
++        internal static bool AuxiliaryWorkIdle(World world)
++            => world.GetExistingSystemManaged<BridgeGridBuilderSystem>()?.HasPendingWork == false
++                && world.GetExistingSystemManaged<BridgeMapTileRefreshSystem>()?.HasPendingWork == false
++                && world.GetExistingSystemManaged<BridgeTransitRenameSystem>()?.HasPendingWork == false;
++
++        internal sealed class Lease
++        {
++            internal BridgeRequest Request;
++            internal BridgeToolSystem Carrier;
++            internal NativeDefaultDefinitionStamp Default;
++            internal PreviewDefinitionBaseline Baseline;
++            internal BridgeResponse Pending;
++            internal int Checks;
++            internal int? ReturnedSequence;
++            internal string Failure;
++            internal bool Delivering;
++            internal bool AcquireAttempted;
++            internal bool Transferred;
++            internal bool Completed;
++            internal bool WaitedForNativeCarrierStart;
++            internal HubPreviewIdentity? RecoveryScene;
++            internal bool RefusalDeliveredBeforeTransfer => Delivering && Failure != null && !Transferred;
++
++            internal bool CarrierContinues(ToolSystem tools)
++                => Transferred && CarrierAvailable(tools);
++
++            internal bool CarrierAvailable(ToolSystem tools)
++                => AcquireAttempted && ReturnedSequence == null && tools?.activeTool == Carrier
++                    && NativeDefaultDefinitionStamp.ToolLastSeen(tools) == Carrier && tools.selected == Entity.Null
++                    && tools.selectedIndex == Default.SelectedIndex;
++
++            internal bool Defer(BridgeResponse response)
++            {
++                if (Delivering) return false;
++                Pending = response;
++                return true;
++            }
++        }
++
++        internal static bool Carries(World world, BridgeToolSystem carrier)
++            => world.GetExistingSystemManaged<BridgeUiClearHandoffSystem>()?.HoldsCarrier(carrier) == true;
++
++        internal BridgeResponse Start(BridgeRequest request, Func<BridgeResponse> start)
++        {
++            var tools = World.GetExistingSystemManaged<ToolSystem>();
++            var carrier = World.GetExistingSystemManaged<BridgeToolSystem>();
++            var stamp = request.DefaultDefinitionStamp;
++            if (m_Lease != null || carrier == null || stamp?.UiClear != true || !stamp.Matches(tools)
++                || !AuxiliaryWorkIdle(World) || World.GetExistingSystemManaged<BridgeToolWatchdogSystem>()?.AllIdle != true)
++                return Refusal("NATIVE_UI_CLEAR_ACQUIRE_UNVERIFIED", false);
++            var lease = new Lease { Request = request, Carrier = carrier, Default = stamp, Baseline = request.OwnedDefinitionBaseline };
++            try
++            {
++                BridgeResponse refusal = start();
++                if (refusal != null) return refusal;
++                Bind(lease);
++                if (!DefaultDefinitionParticipants.OwnsRequest(World, request) || !stamp.IsOriginalUiDefault(tools))
++                {
++                    Fail(lease, "NATIVE_UI_CLEAR_ROUTE_OR_TOOL_CHANGED", noApply: true);
++                    return null;
++                }
++                lease.AcquireAttempted = true;
++                tools.activeTool = carrier;
++                if (tools.activeTool != carrier || !ReadUiGate(World).safe || tools.selected != Entity.Null)
++                {
++                    Fail(lease, "NATIVE_UI_CLEAR_ACQUIRE_INTERRUPTED", noApply: true);
++                    return null;
++                }
++                lease.Transferred = true;
++            }
++            catch (Exception e)
++            {
++                Mod.Log.Warn($"UI Clear native tool acquisition failed: {e.Message}");
++                if (m_Lease == null) Bind(lease);
++                // A synchronous event may throw after changing activeTool. Never dispatch from this lease.
++                Fail(lease, "NATIVE_UI_CLEAR_ACQUIRE_ERROR", noApply: true,
++                    allowPassiveRecovery: tools.activeTool == carrier || stamp.IsOriginalUiDefault(tools));
++            }
++            return null;
++        }
++
++        private void Bind(Lease lease)
++        {
++            m_Lease = lease;
++            lease.Request.UiClearHandoff = lease;
++            lease.Default.Attach(lease);
++        }
++
++        [Preserve]
++        protected override void OnUpdate()
++        {
++            Lease lease = m_Lease;
++            if (lease == null || lease.Failure != null && !lease.RecoveryScene.HasValue
++                || lease.ReturnedSequence.HasValue || lease.Pending == null && !lease.RecoveryScene.HasValue) return;
++            var tools = World.GetExistingSystemManaged<ToolSystem>();
++            try
++            {
++                // A setter can throw after acquiring the carrier, without ever authorizing the driver.
++                // A failed acquisition that stayed on Default needs no publication at all.
++                if (lease.RecoveryScene.HasValue && !lease.Transferred && lease.Default.IsOriginalUiDefault(tools)) return;
++                if (CanWaitForUnconsumedCarrier(lease.RecoveryScene.HasValue, lease.Transferred, lease.AcquireAttempted,
++                    tools?.activeTool == lease.Carrier, tools != null && NativeDefaultDefinitionStamp.ToolLastSeen(tools) == lease.Default.Tool,
++                    lease.WaitedForNativeCarrierStart) && SamePausedBaseline(lease))
++                {
++                    lease.WaitedForNativeCarrierStart = true;
++                    return; // Let native ToolUpdate actually enable the inert carrier once.
++                }
++                bool ownsCarrier = lease.RecoveryScene.HasValue ? lease.CarrierAvailable(tools) : lease.CarrierContinues(tools);
++                if (!ownsCarrier || !KnownEmptyMaterialAndUnchanged(lease))
++                {
++                    Fail(lease, "NATIVE_UI_CLEAR_HANDBACK_SCENE_CHANGED", noApply: false);
++                    return;
++                }
++                if (!NativeDefaultDefinitionStamp.NoWorldInput(lease.Default.Tool)
++                    || !NativeDefaultDefinitionStamp.NoWorldInput(lease.Carrier))
++                {
++                    Fail(lease, "NATIVE_UI_CLEAR_HANDBACK_INPUT_ACTIVITY", noApply: false);
++                    return;
++                }
++                if (!ReadUiGate(World).safe)
++                {
++                    if (lease.Failure == null && ++lease.Checks > PreviewVerdict.MaxClears)
++                        Fail(lease, "NATIVE_UI_CLEAR_HANDBACK_NOT_AVAILABLE", noApply: false, allowPassiveRecovery: true);
++                    return; // Keep the inert carrier; do not wake Default with an unverified flag.
++                }
++                int sequence = UnityEngine.Time.frameCount;
++                string publicationFailure = PublishWithGuard(
++                    () => tools.activeTool = lease.Default.Tool,
++                    () => tools.activeTool == lease.Default.Tool && ReadUiGate(World).safe
++                        && tools.selected == Entity.Null && NativeDefaultDefinitionStamp.NoWorldInput(lease.Default.Tool)
++                        && KnownEmptyMaterialAndUnchanged(lease),
++                    () => CancelUnconsumedDefaultPublication(lease, tools),
++                    error => Mod.Log.Warn($"UI Clear handback publication failed: {error.Message}"));
++                if (publicationFailure != null)
++                {
++                    Fail(lease, publicationFailure, noApply: false);
++                    return;
++                }
++                lease.ReturnedSequence = sequence;
++            }
++            catch (Exception e)
++            {
++                Mod.Log.Warn($"UI Clear handback unavailable: {e.Message}");
++                CancelUnconsumedDefaultPublication(lease, tools);
++                Fail(lease, "NATIVE_UI_CLEAR_HANDBACK_ERROR", noApply: false);
++            }
++        }
++
++        internal static string PublishWithGuard(Action publish, Func<bool> stillSafe, Action withdraw, Action<Exception> report)
++        {
++            bool kept = false;
++            Exception error = null;
++            try
++            {
++                publish();
++                kept = stillSafe();
++            }
++            catch (Exception e) { error = e; }
++            finally
++            {
++                // The setter can notify listeners after changing activeTool, even when a listener then throws.
++                if (!kept) withdraw();
++            }
++            if (error != null) report(error);
++            return kept ? null : error == null ? "NATIVE_UI_CLEAR_HANDBACK_INTERRUPTED" : "NATIVE_UI_CLEAR_HANDBACK_ERROR";
++        }
++
++        internal static bool CanWithdrawUnconsumedPublication(bool activeIsPublishedDefault, bool nativeLastIsCarrier)
++            => activeIsPublishedDefault && nativeLastIsCarrier;
++
++        internal static bool CanWaitForUnconsumedCarrier(bool recoveryVerified, bool transferred, bool acquireAttempted,
++            bool activeIsCarrier, bool nativeLastIsOriginalDefault, bool alreadyWaited)
++            => recoveryVerified && !transferred && acquireAttempted && activeIsCarrier && nativeLastIsOriginalDefault && !alreadyWaited;
++
++        private static void CancelUnconsumedDefaultPublication(Lease lease, ToolSystem tools)
++        {
++            if (!CanWithdrawUnconsumedPublication(tools?.activeTool == lease.Default.Tool,
++                tools != null && NativeDefaultDefinitionStamp.ToolLastSeen(tools) == lease.Carrier)) return;
++            try { tools.activeTool = lease.Carrier; }
++            catch (Exception e)
++            {
++                // The native setter updates activeTool before callbacks, including when one throws.
++                Mod.Log.Warn($"UI Clear handback publication rollback raised an event error: {e.Message}");
++            }
++            if (tools.activeTool == lease.Default.Tool)
++                Mod.Log.Error("UI Clear handback publication could not be withdrawn before the native tool update");
++        }
++
++        internal void FinishAfterCleanup()
++        {
++            Lease lease = m_Lease;
++            if (lease == null) return;
++            try
++            {
++                if (lease.Failure != null && !lease.ReturnedSequence.HasValue)
++                {
++                    HubPreviewIdentity? current = BridgeDefinitionCleanupObserver.CurrentScene(World, out bool? paused);
++                    var tools = World.GetExistingSystemManaged<ToolSystem>();
++                    if (!lease.Transferred && lease.RecoveryScene.HasValue && lease.Default.IsOriginalUiDefault(tools)
++                        && KnownEmptyMaterialAndUnchanged(lease))
++                    {
++                        lease.Completed = true;
++                        m_Lease = null;
++                        return;
++                    }
++                    if (current.HasValue && paused == true && current.Value.LoadGeneration > lease.Baseline.Scene.LoadGeneration
++                        && tools?.activeTool is DefaultToolSystem && !lease.Carrier.HasHubResidue
++                        && !lease.Carrier.HasMaterialDefinitionResidue) m_Lease = null;
++                    return;
++                }
++                if (!lease.ReturnedSequence.HasValue) return;
++                var currentTools = World.GetExistingSystemManaged<ToolSystem>();
++                if (lease.ReturnedSequence.Value != UnityEngine.Time.frameCount || !lease.Default.IsOriginalUiDefault(currentTools)
++                    || !KnownEmptyMaterialAndUnchanged(lease))
++                {
++                    Fail(lease, "NATIVE_UI_CLEAR_HANDBACK_READBACK_UNVERIFIED", noApply: false);
++                    return;
++                }
++                if (lease.Failure != null)
++                {
++                    lease.Completed = true;
++                    m_Lease = null; // The earlier refusal was already delivered. Do not repeat its callback.
++                    return;
++                }
++                BridgeResponse response = VerifiedHandoffResponse(lease.Pending);
++                lease.Completed = true;
++                lease.Delivering = true;
++                try { lease.Request.Complete(response); }
++                finally { m_Lease = null; }
++            }
++            catch (Exception e)
++            {
++                Mod.Log.Warn($"UI Clear handback completion unavailable: {e.Message}");
++                if (!lease.Completed) Fail(lease, "NATIVE_UI_CLEAR_HANDBACK_READBACK_ERROR", noApply: false);
++            }
++        }
++
++        internal static BridgeResponse VerifiedHandoffResponse(BridgeResponse response)
++        {
++            var json = JObject.Parse(System.Text.Encoding.UTF8.GetString(response.Body));
++            if (json["definitionScope"] is JObject scope) scope["isolationVariant"] = Variant;
++            else if (response.Status == 200) throw new InvalidOperationException("UI handback success without a definition scope");
++            json["nativeDefaultContinuity"] = false;
++            json["nativeToolHandoffVerified"] = true;
++            json["isolationVariant"] = Variant;
++            return BridgeResponse.Json(json, response.Status);
++        }
++
++        private bool KnownEmptyMaterialAndUnchanged(Lease lease)
++            => World.GetExistingSystemManaged<BridgeToolWatchdogSystem>()?.AllIdle == true && SamePausedBaseline(lease);
++
++        private bool SamePausedBaseline(Lease lease)
++        {
++            return BridgeToolSystem.ReadHubIdentity(World, lease.RecoveryScene ?? lease.Baseline.Scene, out HubPreviewIdentity observed)
++                && AuxiliaryWorkIdle(World)
++                && !lease.Carrier.HasMaterialDefinitionResidue
++                && lease.Carrier.ReadDefinitionBaseline(observed, out var after, out int owned) == null
++                && owned == 0 && lease.Baseline.SameContents(after);
++        }
++
++        private static BridgeResponse Refusal(string reason, bool? applied)
++            => BridgeResponse.Json(new
++            {
++                error = "scoped_creation_definitions_refused", reason, applied, nativeToolHandoffVerified = false,
++            }, 409);
++
++        private void Fail(Lease lease, string reason, bool noApply, bool allowPassiveRecovery = false)
++        {
++            lease.ReturnedSequence = null;
++            if (lease.Failure != null)
++            {
++                lease.RecoveryScene = null;
++                return;
++            }
++            lease.Failure = reason;
++            bool preview = lease.Request.PreviewOperation != null;
++            bool knownNoApply = noApply || preview || ReadExplicitUnapplied(lease.Pending);
++            lease.Delivering = true;
++            lease.Request.Complete(Refusal(reason, knownNoApply ? (bool?)false : null));
++            if (knownNoApply && allowPassiveRecovery)
++            {
++                HubPreviewIdentity? after = BridgeDefinitionCleanupObserver.CurrentScene(World, out bool? paused);
++                if (paused == true && after.HasValue
++                    && BridgeToolSystem.DefinitionHandbackCompletionMatches(lease.Baseline.Scene, after.Value, preview))
++                    lease.RecoveryScene = after;
++            }
++        }
++
++        internal static bool ReadExplicitUnapplied(BridgeResponse response)
++        {
++            if (response == null) return false;
++            try
++            {
++                JToken value = JObject.Parse(System.Text.Encoding.UTF8.GetString(response.Body))["applied"];
++                return value?.Type == JTokenType.Boolean && !value.Value<bool>();
++            }
++            catch (Newtonsoft.Json.JsonException) { return false; }
++        }
++
++        internal object Report() => m_Lease == null ? null : new
++        {
++            isolationVariant = Variant, pending = true, failure = m_Lease.Failure,
++            waitingForDefault = m_Lease.Pending != null, returnedSequence = m_Lease.ReturnedSequence,
++            passiveHandbackPossible = m_Lease.RecoveryScene.HasValue,
++        };
++    }
++}
+diff --git a/CS2MCP.Bridge/Mod.cs b/CS2MCP.Bridge/Mod.cs
+index 3e12bc35e878750dd2c40a9eecc7057c6382c1d2..14b994528563b09502ee443e493c877d6b3a4411 100644
+--- a/CS2MCP.Bridge/Mod.cs
++++ b/CS2MCP.Bridge/Mod.cs
+@@ -7,7 +7,7 @@ namespace CS2MCP
+     public sealed class Mod : IMod
+     {
+         public const string Name = "CS2MCP";
+-        public const string Version = "0.9.0-searoc.15";
++        public const string Version = "0.9.0-searoc.16";
+
+         /// <summary>脚本按这些名字探测新能力（/ping 回执）。</summary>
+         public static readonly string[] Capabilities =
+@@ -16,6 +16,7 @@ namespace CS2MCP
+             "nativeCleanupPreviewWindow", // Facility and zoning preview generation waits for a same-scene native zero.
+             "scopedCreationDefinitions", // Exact dormant foreign baseline and request-owned definition cleanup.
+             "scopedStableForeignDefinitions", // Verified nonempty baselines through the uninterrupted native Default tool.
++            BridgeUiClearHandoffSystem.Capability, // Same-render-update native handback when UI raycasts are disabled.
+             "scopedRoadDefinitions", // Connect/network/replace through the scoped native road tool.
+             "scopedAreaDefinitions", // Specialized area placement and reshape through the scoped native area tool.
+             "scopedTransitDefinitions", // Stop/route creation through the scoped native transit tool.
+@@ -64,6 +65,7 @@ namespace CS2MCP
+             updateSystem.UpdateAt<BridgeToolWatchdogSystem>(SystemUpdatePhase.ToolUpdate);
+             updateSystem.UpdateAfter<BridgeDefinitionCleanupObserver, Game.Common.CleanUpSystem>(SystemUpdatePhase.Cleanup);
+             updateSystem.UpdateBefore<BridgeDefaultScopedDriver, Game.Tools.ToolOutputSystem>(SystemUpdatePhase.ToolUpdate);
++            updateSystem.UpdateAfter<BridgeUiClearHandoffSystem, Game.Tools.OriginalDeletedSystem>(SystemUpdatePhase.PreTool);
+         }
+
+         public void OnDispose()
+diff --git a/CS2MCP.Bridge/PreviewDefinitionBaseline.cs b/CS2MCP.Bridge/PreviewDefinitionBaseline.cs
+index 6a0994cf7b6413d97335dac50211c4597dc6f7b0..f887cf3a1b448c58bb9d92faad5218c1790da5b5 100644
+--- a/CS2MCP.Bridge/PreviewDefinitionBaseline.cs
++++ b/CS2MCP.Bridge/PreviewDefinitionBaseline.cs
+@@ -19,8 +19,9 @@ namespace CS2MCP
+         private const int kMaxDefinitionBytes = 16 * 1024 * 1024;
+         internal readonly HubPreviewIdentity Scene;
+         internal readonly int Count;
+-        internal readonly string Digest;
++        internal string Digest { get; private set; }
+         internal readonly string DefinitionsDigest;
++        internal bool UiClearPermit { get; private set; }
+         internal int TerminalCount { get; private set; }
+         private Dictionary<Entity, string> TerminalRecords { get; set; }
+
+@@ -29,7 +30,17 @@ namespace CS2MCP
+             Scene = scene;
+             Count = count;
+             DefinitionsDigest = definitionsDigest;
+-            Digest = ApprovalDigest(scene, count, definitionsDigest);
++            Digest = ApprovalDigest(scene, count, definitionsDigest, uiClear: false);
++        }
++
++        internal PreviewDefinitionBaseline ForUiClear()
++        {
++            if (UiClearPermit) return this;
++            return new PreviewDefinitionBaseline(Scene, Count, DefinitionsDigest)
++            {
++                Digest = ApprovalDigest(Scene, Count, DefinitionsDigest, uiClear: true),
++                UiClearPermit = true, TerminalCount = TerminalCount, TerminalRecords = TerminalRecords,
++            };
+         }
+
+         internal object Report => new
+@@ -58,12 +69,12 @@ namespace CS2MCP
+             return true;
+         }
+
+-        private static string ApprovalDigest(HubPreviewIdentity scene, int count, string definitionsDigest)
++        private static string ApprovalDigest(HubPreviewIdentity scene, int count, string definitionsDigest, bool uiClear)
+         {
+             using (var stream = new MemoryStream())
+             using (var writer = new BinaryWriter(stream))
+             {
+-                writer.Write("CS2MCP_SCOPED_DEFINITION_APPROVAL_V1");
++                writer.Write(uiClear ? "CS2MCP_NATIVE_UI_CLEAR_HANDOFF_APPROVAL_V1" : "CS2MCP_SCOPED_DEFINITION_APPROVAL_V1");
+                 writer.Write(scene.SessionGuid);
+                 writer.Write(scene.LoadGeneration);
+                 writer.Write(scene.FrameIndex);
+diff --git a/CS2MCP.Bridge/RequestHandlers.ToolStatus.cs b/CS2MCP.Bridge/RequestHandlers.ToolStatus.cs
+index 09fa1542ba1ec43aa695a8f3b1d055459030649a..5db3c698f0d2355b4dcf55ada8a520c51ebd258e 100644
+--- a/CS2MCP.Bridge/RequestHandlers.ToolStatus.cs
++++ b/CS2MCP.Bridge/RequestHandlers.ToolStatus.cs
+@@ -44,6 +44,7 @@ namespace CS2MCP
+                 nativeApplyMarkerCount = bridgeTool.NativeApplyMarkerCount,
+                 nativeDefinitionScopes, nativeDefinitionScopeConflict = nativeDefinitionScopes.Count > 1,
+                 nativeDefinitionFences,
++                nativeUiClearHandoff = World.GetExistingSystemManaged<BridgeUiClearHandoffSystem>()?.Report(),
+                 definitionObservation = DefinitionObservation(bridgeTool, toolSystem.activeTool),
+                 definitionBaseline,
+                 definitionCleanupRecovery = bridgeTool.DescribeDefinitionRecovery() ?? (unresolvedParticipant
+@@ -68,7 +69,8 @@ namespace CS2MCP
+                 var state = CreationDefinitionEvidence.ReadDefault(defaultTool);
+                 bool emptyWindowCanClear = state.applyMode == "Clear" && !bridge.HasHubResidue
+                     && !bridge.HasMaterialDefinitionResidue && NativeDefaultDefinitionStamp.EmptyNativeWindowHasNoInput(tools);
+-                if (state.state != "Default" || state.applyMode != "None" && !emptyWindowCanClear)
++                bool provedUiClear = definitionStamp?.UiClear == true && definitionStamp.Matches(tools);
++                if (state.state != "Default" || state.applyMode != "None" && !emptyWindowCanClear && !provedUiClear)
+                     return new { schemaVersion = 1, status = "UNVERIFIED", reason = "DEFINITION_BASELINE_DEFAULT_ACTIVITY" };
+                 string reason = bridge.ReadDefinitionBaseline(scene.Value, out PreviewDefinitionBaseline baseline, out int owned);
+                 if (reason != null || owned != 0)
+@@ -80,8 +82,11 @@ namespace CS2MCP
+                     return new { schemaVersion = 1, status = "NONZERO_DEFAULT_RESTORE_UNVERIFIED", scene = baseline.Report,
+                         activeUpdated = 0, ownedRemaining = owned, terminalRecoverableCount = baseline.TerminalCount,
+                         passiveNativeCleanupOnly = baseline.TerminalCount == baseline.Count };
+-                return new { schemaVersion = 1, status = "OBSERVED", scene = baseline.Report, activeUpdated = 0, ownedRemaining = owned,
+-                    isolation = PreviewDefinitionBaseline.Isolation };
++                if (provedUiClear)
++                    return new { schemaVersion = 1, status = "OBSERVED", scene = baseline.ForUiClear().Report, activeUpdated = 0,
++                        ownedRemaining = owned, isolation = PreviewDefinitionBaseline.Isolation, isolationVariant = BridgeUiClearHandoffSystem.Variant };
++                return new { schemaVersion = 1, status = "OBSERVED", scene = baseline.Report, activeUpdated = 0,
++                    ownedRemaining = owned, isolation = PreviewDefinitionBaseline.Isolation };
+             }
+             catch (Exception e)
+             {
+@@ -104,10 +109,19 @@ namespace CS2MCP
+                 HubPreviewIdentity? after = BridgeDefinitionCleanupObserver.CurrentScene(World, out _);
+                 bool sameFrame = after.HasValue && before.Value.Matches(after.Value);
+                 var tools = World.GetExistingSystemManaged<ToolSystem>();
++                var ui = BridgeUiClearHandoffSystem.ReadUiGate(World);
++                bool uiClearCandidate = sameFrame && defaultStatus.applyMode == "Clear"
++                    && NativeDefaultDefinitionStamp.ReadUiClear(World, tools) != null
++                    && !bridgeTool.HasMaterialDefinitionResidue && !DefaultDefinitionParticipants.BlocksWrites(World)
++                    && !TerraformActive && !bridgeTool.HubCleanupPending && !bridgeTool.HubCleanupNeedsReload
++                    && World.GetExistingSystemManaged<BridgeToolWatchdogSystem>()?.AllIdle == true
++                    && BridgeUiClearHandoffSystem.AuxiliaryWorkIdle(World)
++                    && bridgeTool.ReadDefinitionBaseline(before.Value, out _, out int marked) == null && marked == 0;
+                 string scopePrecheck = !sameFrame || !evidence.complete ? "NATIVE_DEFINITION_OBSERVATION_UNVERIFIED"
+                     : activeTool is not DefaultToolSystem ? "NATIVE_DEFAULT_TOOL_NOT_ACTIVE"
+                     : defaultStatus.state != "Default" ? "NATIVE_DEFAULT_STATE_NOT_IDLE"
+-                    : defaultStatus.applyMode == "Clear" ? (!bridgeTool.HasHubResidue && !bridgeTool.HasMaterialDefinitionResidue
++                    : defaultStatus.applyMode == "Clear" ? (uiClearCandidate ? "NATIVE_UI_CLEAR_HANDOFF_CANDIDATE"
++                        : !bridgeTool.HasHubResidue && !bridgeTool.HasMaterialDefinitionResidue
+                         && NativeDefaultDefinitionStamp.EmptyNativeWindowHasNoInput(tools)
+                             ? "NATIVE_EMPTY_BASELINE_CLASSIC_WINDOW" : "NATIVE_DEFAULT_CLEAR_OUTPUT_ACTIVE")
+                     : defaultStatus.applyMode != "None" ? "NATIVE_DEFAULT_OUTPUT_NOT_IDLE"
+@@ -127,6 +141,8 @@ namespace CS2MCP
+                         defaultStatus.state, defaultStatus.applyMode, lastRaycastEntity = raycast,
+                         stateKnown = defaultStatus.state != null, applyModeKnown = defaultStatus.applyMode != null,
+                         lastRaycastFieldKnown = defaultStatus.raycastFieldKnown,
++                        raycastFlags = ui.flags, raycastDisableFlags = ui.flags & 3, controlOverWorld = ui.controlOverWorld,
++                        clearOrigin = defaultStatus.applyMode == "Clear" ? ui.safe ? "UI_DISABLED" : "UNVERIFIED_CLEAR" : null,
+                     } : null,
+                     evidence,
+                 };
+diff --git a/tests/stable-foreign-definition-regressions.ps1 b/tests/stable-foreign-definition-regressions.ps1
+index 037eaca2a816dd8f460ddd291b72d389ae4753ba..1120fcad22c1aaa17d9e1297e02d16f7d6877188 100644
+--- a/tests/stable-foreign-definition-regressions.ps1
++++ b/tests/stable-foreign-definition-regressions.ps1
+@@ -29,6 +29,7 @@ $demolitionState = $preview.GetMethod('ScopedDemolitionState', $static)
+ $structWrite = $baseline.GetMethod('Write', $static).MakeGenericMethod($creation)
+ $same = $baseline.GetMethod('Matches', $instance)
+ $receipt = $baseline.GetMethod('Receipt', $static)
++$uiPermit = $baseline.GetMethod('ForUiClear', $instance)
+ $constructor = $baseline.GetConstructors($instance)[0]
+ $count = 3284
+ $script:checks = 0
+@@ -106,4 +107,13 @@ Assert-Equal 'PRESERVED' $preserved.status 'stable native nonzero proof is not r
+ Assert-Equal 'STABLE_NATIVE_DEFINITION_BASELINE_V1' $preserved.isolation 'stable isolation is explicit in the receipt'
+ Assert-Equal 3284 $preserved.after.count 'native foreign count remains 3284'
+ Assert-Equal 0 $preserved.ownedRemaining 'only request-owned residue was released'
++$uiBefore = $uiPermit.Invoke($before, @())
++$uiAfter = $uiPermit.Invoke($after, @())
++$uiChanged = $uiPermit.Invoke($changed, @())
++$uiScope = $receipt.Invoke($null, [object[]]@($uiBefore, $uiAfter, $null, 0))
++Assert-Equal 3284 $uiScope.before.count 'UI handback keeps the real 3284-row baseline'
++Assert-Equal $uiScope.before.sha256 $uiScope.after.sha256 'unchanged UI handback scene and bytes retain the sealed permit'
++Assert-Equal $preserved.before.definitionsSha256 $uiScope.before.definitionsSha256 'the same native bytes retain the content-only digest across branches'
++Assert-Equal $false ($preserved.before.sha256 -ceq $uiScope.before.sha256) 'None and UI Clear scene permits cannot be interchanged'
++Assert-Equal $false ($same.Invoke($uiBefore, @($uiChanged))) 'UI scope detects changed last native row, not just count'
+ "$checks stable foreign-definition checks passed. Serialization fixture ms: $($first.milliseconds), $($repeat.milliseconds), $($diff.milliseconds); excludes ECS enumeration."
+diff --git a/tests/ui-clear-handoff-regressions.ps1 b/tests/ui-clear-handoff-regressions.ps1
+new file mode 100644
+index 0000000000000000000000000000000000000000..b4814e21acbdd77c89bfa1098c853744a3766089
+--- /dev/null
++++ b/tests/ui-clear-handoff-regressions.ps1
+@@ -0,0 +1,130 @@
++param([Parameter(Mandatory)] [string] $BridgeDll, [Parameter(Mandatory)] [string] $GamePath)
++
++$ErrorActionPreference = 'Stop'
++$managed = Join-Path $GamePath 'Cities2_Data/Managed'
++$null = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Unity.Entities.dll'))
++$null = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Unity.Mathematics.dll'))
++$game = [Reflection.Assembly]::LoadFrom((Join-Path $managed 'Game.dll'))
++$bridge = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $BridgeDll).Path)
++$system = $bridge.GetType('CS2MCP.BridgeUiClearHandoffSystem', $true)
++$leaseType = $bridge.GetType('CS2MCP.BridgeUiClearHandoffSystem+Lease', $true)
++$requestType = $bridge.GetType('CS2MCP.BridgeRequest', $true)
++$responseType = $bridge.GetType('CS2MCP.BridgeResponse', $true)
++$baselineType = $bridge.GetType('CS2MCP.PreviewDefinitionBaseline', $true)
++$observerType = $bridge.GetType('CS2MCP.BridgeDefinitionCleanupObserver', $true)
++$driver = $bridge.GetType('CS2MCP.BridgeDefaultScopedDriver', $true)
++$sceneType = $bridge.GetType('CS2MCP.HubPreviewIdentity', $true)
++$static = [Reflection.BindingFlags]'Static, NonPublic'
++$instance = [Reflection.BindingFlags]'Instance, NonPublic'
++$flags = $system.GetMethod('FlagsProveUiClear', $static)
++$publish = $system.GetMethod('PublishWithGuard', $static)
++$canCancel = $system.GetMethod('CanWithdrawUnconsumedPublication', $static)
++$canWaitCarrier = $system.GetMethod('CanWaitForUnconsumedCarrier', $static)
++$unapplied = $system.GetMethod('ReadExplicitUnapplied', $static)
++$verified = $system.GetMethod('VerifiedHandoffResponse', $static)
++$recovery = $observerType.GetMethod('CreateDefinitionRecovery', $static)
++$uiPermit = $baselineType.GetMethod('ForUiClear', $instance)
++$report = $baselineType.GetProperty('Report', $instance)
++$canRunUiGuard = $driver.GetMethod('CanRunUiGuard', $static)
++$script:checks = 0
++$script:published = $false
++$script:withdrawn = 0
++$script:reports = 0
++$script:completions = 0
++
++function Assert-Equal($Expected, $Actual, [string] $Case) {
++    if (-not [object]::Equals($Expected, $Actual)) { throw "$Case expected '$Expected', got '$Actual'" }
++    $script:checks++
++}
++
++function NativeReply([string] $Body, [int] $Status = 200) {
++    $response = [Activator]::CreateInstance($responseType)
++    $response.Body = [Text.Encoding]::UTF8.GetBytes($Body)
++    $response.Status = $Status
++    return $response
++}
++
++Assert-Equal $true ($flags.Invoke($null, @([int]2, $false))) 'exact UI-disabled branch with world control off'
++Assert-Equal $true ($flags.Invoke($null, @([int]279554, $false))) 'normal higher raycast flags do not reinterpret UI disable'
++Assert-Equal $false ($flags.Invoke($null, @([int]3, $false))) 'debug disable is not consent to handback'
++Assert-Equal $false ($flags.Invoke($null, @([int]0, $false))) 'no-hit default Clear cannot qualify'
++Assert-Equal $false ($flags.Invoke($null, @([int]2, $true))) 'active world control refuses publication'
++Assert-Equal $false ($flags.Invoke($null, [object[]]@([int]2, $null))) 'unknown world control remains unsafe'
++
++$putDefault = [Action]{ $script:published = $true }
++$eventThrows = [Action]{ $script:published = $true; throw 'listener failed after native setter' }
++$okay = [Func[bool]]{ $true }
++$changed = [Func[bool]]{ $false }
++$withdraw = [Action]{ $script:withdrawn++; $script:published = $false }
++$log = [Action[Exception]]{ param($ErrorSeen) $script:reports++ }
++Assert-Equal $null ($publish.Invoke($null, @($putDefault, $okay, $withdraw, $log))) 'successful publication retains the guarded Default'
++Assert-Equal 0 $script:withdrawn 'successful publication does not withdraw'
++Assert-Equal 'NATIVE_UI_CLEAR_HANDBACK_INTERRUPTED' ($publish.Invoke($null, @($putDefault, $changed, $withdraw, $log))) 'synchronous UI flag flip withdraws unconsumed actor'
++Assert-Equal $false $script:published 'unexpected event cannot leave the newly written tool published'
++Assert-Equal 'NATIVE_UI_CLEAR_HANDBACK_ERROR' ($publish.Invoke($null, @($eventThrows, $okay, $withdraw, $log))) 'throw after native setter still takes withdrawal path'
++Assert-Equal 2 $script:withdrawn 'both failures retract once'
++Assert-Equal 1 $script:reports 'native callback error preserved'
++Assert-Equal $true ($canCancel.Invoke($null, @($true, $true))) 'retract only a published Default before native consumption'
++Assert-Equal $false ($canCancel.Invoke($null, @($false, $true))) 'do not steal a player selected actor'
++Assert-Equal $false ($canCancel.Invoke($null, @($true, $false))) 'do not reverse an already started native Default'
++Assert-Equal $true ($canWaitCarrier.Invoke($null, @($true, $false, $true, $true, $true, $false))) 'a failed setter can await the only unconsumed inert carrier update'
++Assert-Equal $false ($canWaitCarrier.Invoke($null, @($true, $false, $true, $true, $true, $true))) 'unconsumed acquisition does not wait indefinitely'
++Assert-Equal $false ($canWaitCarrier.Invoke($null, @($true, $false, $true, $false, $true, $false))) 'do not wait to take back a player selected third tool'
++Assert-Equal $false ($canWaitCarrier.Invoke($null, @($false, $false, $true, $true, $true, $false))) 'unknown same-scene evidence cannot continue acquisition recovery'
++$acquiring = [Activator]::CreateInstance($leaseType, $true)
++Assert-Equal $false ($canRunUiGuard.Invoke($null, @($acquiring))) 'an unpublished native acquisition never reaches the participant'
++$leaseType.GetField('Failure', $instance).SetValue($acquiring, 'NATIVE_UI_CLEAR_ACQUIRE_ERROR')
++Assert-Equal $true ($canRunUiGuard.Invoke($null, @($acquiring))) 'a failed lease can retire its queued stage with a false Matches guard'
++$leaseType.GetField('Completed', $instance).SetValue($acquiring, $true)
++Assert-Equal $false ($canRunUiGuard.Invoke($null, @($acquiring))) 'a completed failed lease can never advance again'
++
++$request = [Activator]::CreateInstance($requestType)
++$lease = [Activator]::CreateInstance($leaseType, $true)
++$requestType.GetField('UiClearHandoff', $instance).SetValue($request, $lease)
++$requestType.GetMethod('WhenCompleted', $instance).Invoke($request, @([Action]{ $script:completions++ }))
++$reply = NativeReply '{"applied":true,"definitionScope":{"status":"PRESERVED"}}'
++$request.Complete($reply)
++Assert-Equal 0 $script:completions 'native Apply receipt does not increment edit on first deferral'
++Assert-Equal $null ($request.WaitForResponse(0)) 'HTTP result is not published before same-round native handback'
++Assert-Equal $reply ($leaseType.GetField('Pending', $instance).GetValue($lease)) 'actual response preserved for handback'
++$actual = $verified.Invoke($null, @($reply))
++$body = [Text.Encoding]::UTF8.GetString($actual.Body) | ConvertFrom-Json
++Assert-Equal $true $body.nativeToolHandoffVerified 'verified native tool handback explicit'
++Assert-Equal $false $body.nativeDefaultContinuity 'temporary activation is not uninterrupted Default'
++Assert-Equal 'NATIVE_UI_CLEAR_HANDOFF_V1' $body.isolationVariant 'capability branch in outer receipt'
++Assert-Equal $body.isolationVariant $body.definitionScope.isolationVariant 'capability branch also inside scope'
++$unverifiedSuccessRejected = $false
++try { $null = $verified.Invoke($null, @((NativeReply '{"applied":true}'))) }
++catch { $unverifiedSuccessRejected = $_.Exception.ToString().Contains('without a definition scope') }
++Assert-Equal $true $unverifiedSuccessRejected 'native Apply reply without its scope proof cannot be promoted by handback'
++$leaseType.GetField('Delivering', $instance).SetValue($lease, $true)
++$request.Complete($actual)
++$request.Complete($actual)
++Assert-Equal 1 $script:completions 'same request completes and accounts only once'
++Assert-Equal $actual ($request.WaitForResponse(0)) 'only verified receipt becomes visible'
++$alreadyRefused = $leaseType.GetProperty('RefusalDeliveredBeforeTransfer', $instance)
++Assert-Equal $false ($alreadyRefused.GetValue($lease)) 'success does not suppress independent recovery'
++$leaseType.GetField('Failure', $instance).SetValue($lease, 'NATIVE_UI_CLEAR_ACQUIRE_ERROR')
++Assert-Equal $true ($alreadyRefused.GetValue($lease)) 'the delivered pre-transfer refusal owns the only recovery fence'
++$leaseType.GetField('Transferred', $instance).SetValue($lease, $true)
++Assert-Equal $false ($alreadyRefused.GetValue($lease)) 'a transferred scope does not suppress an unverified operation fence'
++
++Assert-Equal $true ($unapplied.Invoke($null, @((NativeReply '{"applied":false}' 409)))) 'explicit not-applied evidence allows passive handback considered'
++Assert-Equal $false ($unapplied.Invoke($null, @((NativeReply '{"applied":null}' 409)))) 'unknown native Apply cannot passively release'
++Assert-Equal $false ($unapplied.Invoke($null, @((NativeReply '{"applied":true}')))) 'confirmed Apply does not authorize blind recovery'
++Assert-Equal $false ($unapplied.Invoke($null, @((NativeReply '{}' 409)))) 'missing application state remains unknown'
++
++$scene = $sceneType.GetConstructors($instance)[0].Invoke(@('b97285fe-f9c0-45be-b4ac-101d17bd0531', 4, [uint32]24900001, 0))
++$ctor = $baselineType.GetConstructors($instance)[0]
++$base = $ctor.Invoke(@($scene, 3284, ('a' * 64)))
++$after = $ctor.Invoke(@($scene, 3283, ('b' * 64)))
++$ui = $uiPermit.Invoke($after, @())
++$classicReport = $report.GetValue($after)
++$uiReport = $report.GetValue($ui)
++$passive = $recovery.Invoke($null, @($base, $after, $true))
++Assert-Equal $uiReport.sha256 $passive.after.sha256 'partial native retirement emits after SHA in the selected UI permit domain'
++Assert-Equal $classicReport.definitionsSha256 $uiReport.definitionsSha256 'UI branch leaves raw object content digest unchanged'
++Assert-Equal $false ($classicReport.sha256 -ceq $uiReport.sha256) 'request cannot pass from None to UI Clear with a classic permission token'
++Assert-Equal 1 $passive.retiredCount 'partial observed natural reduction is counted without reporting zero'
++
++"$checks native UI Clear handback checks passed."

@@ -120,6 +120,7 @@ _ACCESS_REQUEST = _allow(params=_ACCESS_PARAMS, body=_allow(segments=[_allow("id
 _DEFINITION_STAMP = _allow(*definition_evidence.CLOCK, "count", "sha256", "definitionsSha256")
 _ACCESS_REPLY = _allow(
     "preview", "applied", "ok", "verdict", "operation", "error", "errorCount", "warningCount", "ignoreErrorsEnabled",
+    "isolationVariant", "nativeToolHandoffVerified", "nativeDefaultContinuity",
     "willHide", "gameValidated", "dryRun", "note", position=_POSITION,
     coverage=_allow("gameValidated", "scope", notChecked=[None]),
     input=_allow("prefab", "rotationDegrees", "length", "segments", "pieces", "junctions",
@@ -129,7 +130,7 @@ _ACCESS_REPLY = _allow(
                                  facesLandToward=_POSITION, roadAccess=_ACCESS_HINT)),
     unchanged=_allow("status", "moneyChecked", "touchedChecked", changed=[None],
                      residue=_allow("temp", "errorMarkers", "definitions")),
-    definitionScope=_allow("schemaVersion", "status", "reason", "isolation", "baselineUnchanged", "activeUpdatedBefore",
+    definitionScope=_allow("schemaVersion", "status", "reason", "isolation", "isolationVariant", "baselineUnchanged", "activeUpdatedBefore",
                            "activeUpdatedAfter", "ownedRemaining", before=_DEFINITION_STAMP, after=_DEFINITION_STAMP),
     definitionRecovery=_allow("source", "retiredCount", before=_DEFINITION_STAMP, after=_DEFINITION_STAMP),
     result=_allow("modified", "createdCount", "createdTruncated", "deletedCount", "deletedTruncated", created=[_ENTITY], deleted=[_ENTITY]),
@@ -188,7 +189,7 @@ def _access_handshake(bridge: _Gate) -> dict[str, Any] | None:
     capabilities = ping.get("capabilities")
     projected, incomplete = _access_projection({
         "ok": ping.get("ok"), "version": ping.get("version"), "capabilities": [
-            capability for capability in (definition_evidence.CAPABILITY, definition_evidence.STABLE_CAPABILITY)
+            capability for capability in definition_evidence.CAPABILITIES
             if isinstance(capabilities, list) and capability in capabilities],
     }, _allow("ok", "version", capabilities=[None]))
     return None if incomplete else projected
@@ -481,6 +482,7 @@ class _Look:
         self.observed_pause: dict[str, Any] | None = None
         self.did_preview = False
         self.cleanup_pending = False
+        self.preview_handshake: dict[str, Any] | None = None
         self.rehearsal = rehearsal
 
     def use(self, plan: dict[str, Any], full_plan: dict[str, Any], order: dict[str, Any], rows: dict[str, Row],
@@ -620,8 +622,32 @@ class _Look:
         })
         self.access_calls += 1
 
+    def definition_sample(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        state = pe._game_state(self.bridge, self.order)
+        scene = pe._paused_scene(state)
+        if scene is None or scene[-2] != self.frame or pe._paused_scene(self.hold.paused_state, settled_speed=False) != scene:
+            raise pe.Halt("PAUSE_SCENE_CHANGED", "预演的原生定义采样不在当前稳定暂停帧")
+        tools = self.bridge.read("/build/tools/status", sample="cleanup")
+        baseline = definition_evidence.tool_baseline(tools, state=state, handshake=self.preview_handshake)
+        if baseline is None or pe._paused_scene(pe._game_state(self.bridge, self.order)) != scene:
+            raise pe.Halt("TOOLS_BUSY", "预演缺同一暂停现场的原生定义基线或工具清场证据")
+        return baseline, tools
+
     def dry_call(self, path: str, params: dict[str, Any], body: Any = None, *, batch: list[dict[str, Any]] | None = None) -> tuple[int, Any]:
         """完成后才允许放开游戏；请求超时或桥未确认清场时，保留暂停和已知结果。"""
+        if self.preview_handshake is None:
+            self.preview_handshake = self.bridge.read("/ping")
+        ping = self.preview_handshake
+        scoped_version = ping.get("version") == definition_evidence.UI_HANDOFF_BRIDGE_VERSION
+        caps = ping.get("capabilities")
+        if scoped_version or isinstance(caps, list) and definition_evidence.UI_HANDOFF_CAPABILITY in caps:
+            if not definition_evidence.supports_ui_handoff(ping):
+                raise pe.Halt("PREVIEW_BRIDGE_UNVERIFIED", "桥版本与原生工具交还能力声明不一致")
+            route = path.replace("/build/preview", "" if path.startswith("/build/preview/transit/") else "/build", 1)
+            has_scope = route in pe._DEFINITION_CORE_ROUTES or pe._DEFINITION_TOOL_GROUP.get(route) in caps
+            baseline, before_tools = self.definition_sample()
+            if not has_scope and (baseline["count"] != 0 or baseline.get("isolationVariant") is not None):
+                raise pe.Halt("TOOLS_BUSY", "该原生预演入口未声明适用的定义隔离能力")
         for attempt in (1, 2):
             self.did_preview = self.cleanup_pending = True
             try:
@@ -639,6 +665,8 @@ class _Look:
                 raise pe.Halt("TOOLS_BUSY", f"桥的工具一直没有空闲：{reply}")
             if status == 0:
                 raise pe.Halt("PREVIEW_CLEANUP_UNKNOWN", {"path": path, "reply": reply})
+            if scoped_version:
+                raise pe.Halt("PREVIEW_CLEANUP_UNKNOWN", {"path": path, "reply": reply})
             self.cleanup_pending = False  # 忙拒绝且工具空闲，本次没有待清理的请求
             if attempt == 2:
                 raise pe.Halt("BRIDGE_BUSY", f"桥一直在忙别的：{reply.get('error') if isinstance(reply, dict) else reply}")
@@ -652,6 +680,13 @@ class _Look:
                 or status == 200 and info.get("verdict") not in ("pass", "blocked", "needs_approval", "failed") and result != "PASS"
                 or (status >= 500 or not isinstance(reply, dict)) and result != "PASS"):
             raise pe.Halt("PREVIEW_CLEANUP_UNKNOWN", {"path": path, "status": status, "reply": reply})
+        if scoped_version:
+            after, after_tools = self.definition_sample()
+            if (not definition_evidence.same_baseline(baseline, after)
+                    or not definition_evidence.newer_sample(before_tools, after_tools)
+                    or has_scope and status == 200 and definition_evidence.preview_scope(info, before=baseline) is None
+                    or baseline.get("isolationVariant") is not None and status != 200):
+                raise pe.Halt("PREVIEW_CLEANUP_UNKNOWN", {"path": path, "status": status, "reply": reply})
         self.cleanup_pending = False
         return status, reply
 

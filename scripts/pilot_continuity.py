@@ -5,8 +5,7 @@ import hashlib
 import json
 from typing import Any, Callable, Iterable
 
-BRIDGE_VERSION = "0.9.0-searoc.13"
-NATIVE_CONTINUITY_VERSIONS = (BRIDGE_VERSION, "0.9.0-searoc.14", "0.9.0-searoc.15")
+from sim_hold import BASE_NATIVE_PAUSE_VERSION as BRIDGE_VERSION, NATIVE_PAUSE_VERSIONS as NATIVE_CONTINUITY_VERSIONS
 FIELD = "vehicle_continuity"
 ROAD_GRAPH = "/city/road-graph"
 Ref = tuple[int, int]

@@ -621,7 +621,7 @@ def _scoped_zoning_dispatch(token, binding, details, full, plan_path, approval_p
     baseline = details.get("definition_baseline")
     if admission is None:
         if baseline is None:
-            raise _pilot_reject("a scoped live admission or a .15 zone definition baseline is required")
+            raise _pilot_reject("a scoped live admission or a native zone definition baseline is required")
     elif type(admission) is not order_scope.ScopedZoneAdmission or not admission.matches(full, binding):
         raise _pilot_reject("a matching process-local live admission is required")
     receipt = admission.record if admission is not None else None
@@ -675,7 +675,7 @@ def _scoped_zoning_dispatch(token, binding, details, full, plan_path, approval_p
                             "frameIndex": stamp["frame"], "editsSinceCheckpoint": stamp["edit_count"]}
             if (not zp.approved_definition_baseline(baseline)
                     or definitions.scene_stamp(baseline) != native_stamp):
-                raise _pilot_reject("the .15 definition baseline does not match the reserved pilot scene")
+                raise _pilot_reject("the native definition baseline does not match the reserved pilot scene")
             params[ZONE_DEFINITION_PARAM] = baseline["sha256"]
         query = urllib.parse.urlencode(params)
         attempt = zp.fence_path(DEFAULT_LOCK_PATH, binding, proposal)
@@ -1047,7 +1047,7 @@ def authorize_request(
         else:
             if route == "/build/zone" and any(key.casefold() == ZONE_DEFINITION_PARAM.casefold() for key, _ in
                                               urllib.parse.parse_qsl(urllib.parse.urlsplit(path).query, keep_blank_values=True)):
-                raise _isolated_zone_reject("the .15 definition baseline is only accepted for its reserved zoning dispatch")
+                raise _isolated_zone_reject("the native definition baseline is only accepted for its reserved zoning dispatch")
             blocked = work_order_lock.zoning_block(lock_summary, audit_summary) if _zones(route, path, body) else None
             if blocked:
                 raise BridgeLockError("BRIDGE_BUILD_SCOPE", blocked)

@@ -13,7 +13,7 @@ import bridge_guard
 import construction_precheck as precheck
 import rollback_slots
 import work_order_lock
-from test_definition_evidence import recovered_tool_status, stable_handshake, tool_status
+from test_definition_evidence import UI_CLEAR, handoff_handshake, recovered_tool_status, stable_handshake, tool_status, ui_tool_status
 
 
 class ConstructionPrecheckTests(unittest.TestCase):
@@ -75,6 +75,19 @@ class ConstructionPrecheckTests(unittest.TestCase):
     def codes(self, report):
         return {item["code"] for item in report["checks"]}
 
+    def running_definitions(self, *, count=19, mode="None", scope="SCOPED_PREFLIGHT_REQUIRES_STABLE_PAUSE",
+                            updated=0, deleted=0, temporary=0):
+        self.ping.update(stable_handshake())
+        self.tools["residue"]["definitions"] = count
+        observation = self.tools["definitionObservation"] = {
+            "status": "OBSERVED_NATIVE_DEFINITION_COMPONENTS", "scopePrecheck": scope,
+            "sameFrame": True, "paused": False,
+            "defaultTool": {"state": "Default", "applyMode": mode, "stateKnown": True,
+                            "applyModeKnown": mode is not None, "lastRaycastFieldKnown": True, "lastRaycastEntity": None},
+            "evidence": {"total": count, "updated": updated, "deleted": deleted, "temporary": temporary, "complete": True},
+        }
+        return observation
+
     def test_all_clear_while_running_then_stopped_externally(self):
         self.after = copy.deepcopy(self.state)
         self.after["simulation"]["frameIndex"] += 300
@@ -102,8 +115,7 @@ class ConstructionPrecheckTests(unittest.TestCase):
 
     def test_15_defers_running_definitions_then_accepts_a_same_frame_paused_baseline(self):
         definitions = precheck.definition_evidence
-        self.ping.update(version=definitions.BRIDGE_VERSION, capabilities=[definitions.CAPABILITY])
-        self.tools["residue"]["definitions"] = 874
+        self.running_definitions(count=874, deleted=11)
         report = self.check()
         self.assertEqual(report["status"], "CHECKS_CLEAR_DIAGNOSTIC_ONLY", report)
         self.assertEqual(report["tools"]["definition_baseline"], {
@@ -118,6 +130,7 @@ class ConstructionPrecheckTests(unittest.TestCase):
         self.assertEqual(waiting["tools"]["definition_baseline"]["passive_terminal_count"], 874)
         self.assertIsNone(waiting["tools"]["definition_baseline"]["scene"])
         self.tools = recovered_tool_status(stamp)
+        self.tools["definitionBaseline"]["isolation"] = definitions.STABLE_ISOLATION
         report = self.check(paused=True)
         self.assertEqual(report["status"], "CHECKS_CLEAR_DIAGNOSTIC_ONLY", report)
         self.assertEqual(report["tools"]["definition_baseline"]["scene"]["count"], 0)
@@ -125,6 +138,70 @@ class ConstructionPrecheckTests(unittest.TestCase):
         self.assertEqual(report["reads"][2]["sample"], "cleanup")
         self.tools["definitionBaseline"]["scene"]["frameIndex"] -= 1
         self.assertIn("DEFINITION_BASELINE_UNVERIFIED", self.codes(self.check(paused=True)))
+
+    def test_r120_running_nonzero_clear_reports_same_native_block_without_short_pause(self):
+        observation = self.running_definitions(mode="Clear", scope="NATIVE_DEFAULT_CLEAR_OUTPUT_ACTIVE")
+        report = self.check()
+        self.assertEqual(report["status"], "PRECHECK_BLOCKED", report)
+        reason, = report["checks"]
+        self.assertEqual((reason["code"], reason["definition_count"], reason["default_state"], reason["apply_mode"]),
+                         ("NATIVE_DEFAULT_CLEAR_OUTPUT_ACTIVE", 19, "Default", "Clear"))
+        self.assertEqual((reason["updated"], reason["temporary"]), (0, 0))
+        self.assertIn("不要为这张单暂停", reason["advice"])
+        self.assertIn("无需等定义总数归零", reason["advice"])
+        self.assertEqual(report["tools"]["definition_baseline"]["status"], "RUNNING_PREREQUISITE_BLOCKED")
+        self.assertEqual(report["candidate_slot"], "pre_wo_slot_1")
+        self.assertEqual(self.calls, ["/ping", "/state", "/build/tools/status", "/game/saves", "/state"])
+
+        observation["paused"] = True
+        self.state["simulation"].update(paused=True, effectiveSpeed=0, selectedSpeed=0)
+        self.tools["definitionBaseline"] = {"schemaVersion": 1, "status": "UNVERIFIED", "reason": "DEFINITION_BASELINE_DEFAULT_ACTIVITY"}
+        stopped, = self.check(paused=True)["checks"]
+        self.assertEqual((stopped["code"], stopped["reason"]), ("DEFINITION_BASELINE_UNVERIFIED", "DEFINITION_BASELINE_DEFAULT_ACTIVITY"))
+
+    def test_running_nonzero_native_activity_or_uncertainty_is_reported(self):
+        cases = (
+            ({"mode": None, "scope": "NATIVE_DEFAULT_OUTPUT_NOT_IDLE"}, "NATIVE_DEFAULT_OUTPUT_NOT_IDLE"),
+            ({"mode": "Apply", "scope": "NATIVE_DEFAULT_OUTPUT_NOT_IDLE"}, "NATIVE_DEFAULT_OUTPUT_NOT_IDLE"),
+            ({"scope": "NATIVE_DEFAULT_INPUT_NOT_VERIFIED"}, "NATIVE_DEFAULT_INPUT_NOT_VERIFIED"),
+            ({"updated": 1, "scope": "FOREIGN_DEFINITION_ACTIVE"}, "FOREIGN_DEFINITION_ACTIVE"),
+            ({"temporary": 1}, "NATIVE_MATERIAL_RESIDUE_PRESENT"),
+            ({"scope": None}, "NATIVE_DEFINITION_OBSERVATION_UNVERIFIED"),
+        )
+        for options, expected in cases:
+            with self.subTest(options=options):
+                self.running_definitions(**options)
+                report = self.check()
+                self.assertEqual(report["status"], "PRECHECK_BLOCKED", report)
+                reason, = report["checks"]
+                self.assertEqual(reason["code"], expected)
+                self.assertIn("不要为这张单暂停", reason["advice"])
+        del self.tools["definitionObservation"]
+        self.assertEqual(self.codes(self.check()), {"NATIVE_DEFINITION_OBSERVATION_UNVERIFIED"})
+
+    def test_ui_clear_candidate_remains_read_only_until_native_paused_proof(self):
+        definitions = precheck.definition_evidence
+        observation = self.running_definitions(mode="Clear", scope=definitions.UI_HANDOFF_CANDIDATE)
+        observation["defaultTool"].update(UI_CLEAR)
+        self.assertIn("NATIVE_DEFAULT_CLEAR_OUTPUT_ACTIVE", self.codes(self.check()))
+        self.ping.update(handoff_handshake())
+        running = self.check()
+        self.assertFalse(running["authorization"])
+        self.assertEqual(running["status"], "CHECKS_CLEAR_DIAGNOSTIC_ONLY", running)
+        self.assertEqual(running["tools"]["definition_baseline"]["status"], "REQUIRES_PAUSED_BASELINE")
+        self.assertEqual(running["tools"]["definition_observation"]["defaultTool"]["raycastFlags"], 514)
+        self.assertIn("/build/tools/status", self.calls)
+        observation["defaultTool"]["controlOverWorld"] = True
+        self.assertIn("NATIVE_DEFAULT_CLEAR_OUTPUT_ACTIVE", self.codes(self.check()))
+        self.state["simulation"].update(paused=True, selectedSpeed=0, effectiveSpeed=0)
+        self.tools = ui_tool_status(definitions.scene_stamp(self.state), count=19)
+        verified = self.check(paused=True)
+        self.assertEqual(verified["status"], "CHECKS_CLEAR_DIAGNOSTIC_ONLY", verified)
+        self.assertEqual(verified["tools"]["definition_baseline"]["scene"]["isolationVariant"], definitions.UI_HANDOFF_VARIANT)
+        self.tools["hubPreviewCleanupPending"] = True
+        self.assertIn("DEFINITION_BASELINE_UNVERIFIED", self.codes(self.check(paused=True)))
+        self.ping["capabilities"].remove(definitions.UI_HANDOFF_CAPABILITY)
+        self.assertEqual(self.codes(self.check(paused=True)), {"BRIDGE_VERSION_UNVERIFIED"})
 
     def test_15_only_new_attested_2088_definition_set_passes_paused_precheck(self):
         definitions = precheck.definition_evidence
@@ -144,22 +221,20 @@ class ConstructionPrecheckTests(unittest.TestCase):
         unlicensed = self.check(paused=True)
         self.assertIn("DEFINITION_BASELINE_UNVERIFIED", self.codes(unlicensed), unlicensed)
 
-    def test_definition_observation_is_bounded_advisory_without_new_clear_gate(self):
-        self.ping.update(stable_handshake())
-        self.tools["residue"]["definitions"] = 2088
-        default = {"state": "Default", "applyMode": "Clear", "lastRaycastFieldKnown": False}
-        evidence = {"total": 2088, "updated": 1, "deleted": 3, "temporary": None, "complete": True}
-        self.tools["definitionObservation"] = {
-            "status": "OBSERVED_NATIVE_DEFINITION_COMPONENTS", "reason": "CURRENT_TOOL_VIEW",
-            "defaultTool": {**default, "lastRaycastEntity": {"index": 1234}},
-            "evidence": {**evidence, "samples": ["excluded-bulk-data"]},
-        }
+    def test_zero_definition_clear_keeps_original_path_with_bounded_advisory_fields(self):
+        observation = self.running_definitions(count=0, mode="Clear", scope="NATIVE_EMPTY_BASELINE_CLASSIC_WINDOW")
+        ref = {"index": 1234, "version": 2, "exists": True}
+        observation["defaultTool"]["lastRaycastEntity"] = {**ref, "unlisted": "excluded-bulk-data"}
+        observation["evidence"].update(groups={"OTHER_DEFINITION": 0, "excluded-bulk-data": 1,
+                                               "TEMP_COMPONENT_PRESENT": False}, samples=["excluded-bulk-data"])
         report = self.check()
         self.assertEqual(report["status"], "CHECKS_CLEAR_DIAGNOSTIC_ONLY", report)
-        self.assertEqual(report["tools"]["definition_observation"], {
-            "diagnostic_only": True, "status": "OBSERVED_NATIVE_DEFINITION_COMPONENTS", "reason": "CURRENT_TOOL_VIEW",
-            "defaultTool": default, "evidence": evidence,
-        })
+        diagnostic = report["tools"]["definition_observation"]
+        self.assertTrue(diagnostic["diagnostic_only"])
+        self.assertEqual(diagnostic["scopePrecheck"], "NATIVE_EMPTY_BASELINE_CLASSIC_WINDOW")
+        self.assertEqual(diagnostic["defaultTool"], {**observation["defaultTool"], "lastRaycastEntity": ref})
+        self.assertEqual(diagnostic["evidence"]["groups"], {"OTHER_DEFINITION": 0})
+        self.assertNotIn("excluded-bulk-data", str(report))
         self.assertEqual(self.calls.count("/build/tools/status"), 1)
 
     def test_native_tool_http_refusal_retains_reason_without_another_read(self):

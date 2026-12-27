@@ -121,6 +121,13 @@ def _state_evidence(raw: dict, city: dict, mode: str | None, add, label: str) ->
             "frames_since_load": frames_since_load}
 
 
+_DEFINITION_GROUPS = frozenset({
+    "TEMP_COMPONENT_PRESENT", "DELETED_AND_UPDATED", "DELETED_WITHOUT_UPDATED", "PERMANENT_FLAG_WITH_UPDATED",
+    "PERMANENT_FLAG_WITHOUT_UPDATED", "SELECTION_SHAPE_WITH_UPDATED", "SELECTION_SHAPE_WITHOUT_UPDATED",
+    "OTHER_UPDATED_DEFINITION", "OTHER_DEFINITION",
+})
+
+
 def _definition_observation(raw: Any) -> dict:
     observation = _object(raw)
     default, evidence = (_object(observation.get(key)) for key in ("defaultTool", "evidence"))
@@ -129,9 +136,61 @@ def _definition_observation(raw: Any) -> dict:
         return {key: value[key] for key, kind in allowed.items()
                 if key in value and (value[key] is None or type(value[key]) is kind)}
 
-    return {"diagnostic_only": True, **fields(observation, dict.fromkeys(("status", "reason"), str)),
-            "defaultTool": fields(default, {"state": str, "applyMode": str, "lastRaycastFieldKnown": bool}),
-            "evidence": fields(evidence, {**dict.fromkeys(("total", "updated", "deleted", "temporary"), int), "complete": bool})}
+    default_fields = fields(default, {"state": str, "applyMode": str,
+                                     "controlOverWorld": bool, "clearOrigin": str, "raycastFlags": int, "raycastDisableFlags": int,
+                                     **dict.fromkeys(("stateKnown", "applyModeKnown", "lastRaycastFieldKnown"), bool)})
+    raycast = default.get("lastRaycastEntity")
+    if isinstance(raycast, dict):
+        default_fields["lastRaycastEntity"] = fields(raycast, {"index": int, "version": int, "exists": bool})
+    elif "lastRaycastEntity" in default and raycast is None:
+        default_fields["lastRaycastEntity"] = None
+    evidence_fields = fields(evidence, {**dict.fromkeys(("total", "updated", "deleted", "temporary"), int), "complete": bool})
+    if isinstance(evidence.get("groups"), dict):
+        evidence_fields["groups"] = {name: count for name, count in evidence["groups"].items()
+                                     if name in _DEFINITION_GROUPS and _natural(count)}
+    return {"diagnostic_only": True, **fields(observation, {
+                **dict.fromkeys(("status", "reason", "scopePrecheck"), str), "sameFrame": bool, "paused": bool}),
+            "defaultTool": default_fields, "evidence": evidence_fields}
+
+
+_RUNNING_DEFINITION_REFUSALS = frozenset({
+    "NATIVE_DEFINITION_OBSERVATION_UNVERIFIED", "NATIVE_DEFAULT_TOOL_NOT_ACTIVE", "NATIVE_DEFAULT_STATE_NOT_IDLE",
+    "NATIVE_DEFAULT_CLEAR_OUTPUT_ACTIVE", "NATIVE_DEFAULT_OUTPUT_NOT_IDLE", "NATIVE_MATERIAL_RESIDUE_PRESENT",
+    "FOREIGN_DEFINITION_ACTIVE", "NATIVE_DEFAULT_INPUT_NOT_VERIFIED",
+})
+
+
+def _running_definition_refusal(observation: dict, count: int, handshake: dict | None) -> str | None:
+    """Screen a live nonzero window using the native projection, without requesting a pause."""
+    default = _object(observation.get("defaultTool"))
+    evidence = _object(observation.get("evidence"))
+    state, mode = default.get("state"), default.get("applyMode")
+    native = observation.get("scopePrecheck")
+    if _text(state) and state != "Default":
+        return "NATIVE_DEFAULT_STATE_NOT_IDLE"
+    if _text(mode) and mode not in ("None", "Clear"):
+        return "NATIVE_DEFAULT_OUTPUT_NOT_IDLE"
+    if isinstance(native, str) and native in _RUNNING_DEFINITION_REFUSALS:
+        return native
+    complete = (observation.get("status") == "OBSERVED_NATIVE_DEFINITION_COMPONENTS"
+                and observation.get("sameFrame") is True and observation.get("paused") is False
+                and evidence.get("complete") is True and _natural(evidence.get("total")) and evidence["total"] == count
+                and all(_natural(evidence.get(key)) and evidence[key] <= count for key in ("updated", "temporary")))
+    if complete and evidence["updated"]:
+        return "FOREIGN_DEFINITION_ACTIVE"
+    if complete and evidence["temporary"]:
+        return "NATIVE_MATERIAL_RESIDUE_PRESENT"
+    if mode == "Clear":
+        if count == 0 and native == "NATIVE_EMPTY_BASELINE_CLASSIC_WINDOW":
+            return None
+        if (complete and definition_evidence.supports_ui_handoff(handshake)
+                and definition_evidence.ui_clear_candidate(observation)):
+            return None
+        return "NATIVE_DEFAULT_CLEAR_OUTPUT_ACTIVE"
+    if not (complete and state == "Default" and mode == "None" and default.get("lastRaycastFieldKnown") is True
+            and native == "SCOPED_PREFLIGHT_REQUIRES_STABLE_PAUSE"):
+        return "NATIVE_DEFINITION_OBSERVATION_UNVERIFIED"
+    return None
 
 
 def _tools_evidence(raw: dict, add, *, scoped_definitions: bool = False, require_paused: bool = False,
@@ -173,11 +232,24 @@ def _tools_evidence(raw: dict, add, *, scoped_definitions: bool = False, require
         proof = _object(raw.get("definitionBaseline"))
         baseline = definition_evidence.tool_baseline(raw, state=state, handshake=handshake) if require_paused else None
         pending = definition_evidence.passive_cleanup_sample(raw, state=state) if require_paused and baseline is None else None
+        running_refusal = None
+        count = residue["definitions"]
+        observation = result.get("definition_observation", {})
+        known_clear = _object(observation.get("defaultTool")).get("applyMode") == "Clear"
+        if not require_paused and _natural(count) and (count > 0 or known_clear):
+            running_refusal = _running_definition_refusal(observation, count, handshake)
+            if running_refusal is not None:
+                default, evidence = (_object(observation.get(key)) for key in ("defaultTool", "evidence"))
+                add(running_refusal, route, definition_count=count, default_state=default.get("state"),
+                    apply_mode=default.get("applyMode"), updated=evidence.get("updated"), temporary=evidence.get("temporary"),
+                    native_scope_precheck=observation.get("scopePrecheck"),
+                    advice="当前不要为这张单暂停。保持原速，等原生工具与定义读数证实可安排短停后再复核，无需等定义总数归零。")
         if require_paused and baseline is None:
             add("DEFINITION_RECOVERY_INCOMPLETE" if pending is not None else "DEFINITION_BASELINE_UNVERIFIED", route,
                 native_status=proof.get("status"), reason=proof.get("reason"))
         result["definition_baseline"] = {
-            "status": "OBSERVED" if baseline is not None else "UNVERIFIED" if require_paused else "REQUIRES_PAUSED_BASELINE",
+            "status": ("OBSERVED" if baseline is not None else "UNVERIFIED" if require_paused else
+                       "RUNNING_PREREQUISITE_BLOCKED" if running_refusal is not None else "REQUIRES_PAUSED_BASELINE"),
             "native_status": proof.get("status"), "scene": baseline,
         }
         if isinstance(proof.get("reason"), str):
@@ -282,11 +354,11 @@ def check(lock_token: str, *, require_paused: bool = False, lock_path: Path | No
     if ping is None:
         return finish()
     version = ping.get("version")
-    scoped_definitions = version == definition_evidence.BRIDGE_VERSION
-    if (ping.get("ok") is not True or version not in (BRIDGE_VERSION, definition_evidence.BRIDGE_VERSION)
-            or scoped_definitions and (not isinstance(ping.get("capabilities"), list)
-                                       or definition_evidence.CAPABILITY not in ping["capabilities"])):
-        add("BRIDGE_VERSION_UNVERIFIED", "/ping", version=version, expected=[BRIDGE_VERSION, definition_evidence.BRIDGE_VERSION])
+    scoped_definitions = version in definition_evidence.BRIDGE_VERSIONS
+    allowed_versions = (BRIDGE_VERSION, *definition_evidence.BRIDGE_VERSIONS)
+    if (ping.get("ok") is not True or version not in allowed_versions
+            or scoped_definitions and not definition_evidence.supports_definitions(ping)):
+        add("BRIDGE_VERSION_UNVERIFIED", "/ping", version=version, expected=list(allowed_versions))
         return finish()
     before_raw = read("/state")
     if before_raw is None:

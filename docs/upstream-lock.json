@@ -547,6 +547,31 @@
         "terraform_offline_checks": 22
       },
       "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
+    },
+    "cs2_native_ui_clear_handoff": {
+      "candidate_base": {
+        "component": "cs2_mcp",
+        "commit": "d035511273b912bf505aece3f31355f8d370f22d",
+        "applies_after": "patches/cs2mcp/cs2-owned-definition-baseline.patch",
+        "base_source_tree": "f4362d9238d109a93db7f0627ee8564082875190"
+      },
+      "patch": "patches/cs2mcp/cs2-native-ui-clear-handoff.patch",
+      "patch_sha256": "b3304c28728670991faa23599c76c016e59644629c252696e0a1287e51ea03a6",
+      "candidate_source_tree": "c0982af224b887ea7ad626ce5ba05cec059d6615",
+      "bridge_version": "0.9.0-searoc.16",
+      "scope": "仅在同一暂停场景证实 Default.Clear 源于原生 UIDisable、世界输入关闭、无玩家操作、无未决任务及休眠定义集合稳定时，以现有桥工具通过公开原生生命周期接管。仅清本单定义，Clear 与 Apply 不争同轮。Raycast 后的 PreTool 同轮重新核实并发布归还，原生实际 Default 更新及 Cleanup 后核原集合再返回。GUI/None 使用不同许可摘要域，共用稳定内容摘要。已发未定与未知影响保留写围栏。保留 .15 的 Default.None 和真零路径，不改变已有写权限。",
+      "offline_validation": {
+        "installed_steam_build_id": "26983845",
+        "game_dll_sha256": "7e90cbafeccca140f70e91fd7f57c5c4bda5c1a7797187eb01bc05f6593b2760",
+        "build": "Release, SkipDeploy=true, DeployToGame=false",
+        "candidate_dll_sha256": "a8c2cdf778ef9c2551801b9f25607b33765c114b4b9235891e10bee85bae066f",
+        "candidate_pdb_sha256": "345c3b3032f8b29f0f3576ad49bc6e38b649dbf094524312b73af657e52bb865",
+        "bridge_rule_checks": 1617,
+        "stable_foreign_definition_checks_included": 33,
+        "native_ui_clear_handoff_checks_included": 44,
+        "terraform_offline_checks": 22
+      },
+      "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
     }
   },
   "upstream_observation": {

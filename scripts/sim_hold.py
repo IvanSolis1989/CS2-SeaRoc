@@ -16,13 +16,16 @@ RUN_ON_H = 6.0  # 放开后最多自己走几个游戏小时，项目初值；1 
 SETTLE_TRIES, SETTLE_S = 20, 0.25  # 发出暂停后，当前这一帧还会走完
 CLEANUP_WINDOW_VERSION = "0.9.0-searoc.14"
 BASE_NATIVE_PAUSE_VERSION = "0.9.0-searoc.13"
-NATIVE_PAUSE_VERSIONS = (BASE_NATIVE_PAUSE_VERSION, CLEANUP_WINDOW_VERSION, definition_evidence.BRIDGE_VERSION)
+NATIVE_PAUSE_VERSIONS = (BASE_NATIVE_PAUSE_VERSION, CLEANUP_WINDOW_VERSION, *definition_evidence.BRIDGE_VERSIONS)
 CLEANUP_WINDOW_CAPABILITY = "nativeCleanupPreviewWindow"
 
 
 def tools_clear(status: dict[str, Any], *, require_hub_fields: bool = True, bridge_version: str | None = None,
                 state: Any = None, baseline: Any = None, handshake: Any = None) -> bool:
-    if bridge_version == definition_evidence.BRIDGE_VERSION:
+    if bridge_version in definition_evidence.BRIDGE_VERSIONS:
+        if ((handshake is not None or bridge_version == definition_evidence.UI_HANDOFF_BRIDGE_VERSION)
+                and (not definition_evidence.supports_definitions(handshake) or handshake["version"] != bridge_version)):
+            return False
         observed = definition_evidence.tool_baseline(status, state=state, handshake=handshake) if state is not None else None
         return observed is not None and (baseline is None or definition_evidence.same_baseline(baseline, observed))
     if "definitionBaseline" in status:

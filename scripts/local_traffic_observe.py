@@ -118,6 +118,12 @@ def _read_stop_lines(read: Read, start: dict[str, Any], report: dict[str, Any]) 
         report["deadlock_sample"] = deadlocks.get("items")
         return False
 
+    return _read_outages(read, start, report) and stops["deadlocks"] == 0
+
+
+def _read_outages(read: Read, start: dict[str, Any], report: dict[str, Any]) -> bool:
+    """Read the three raw outage counts without interpreting the vehicle count."""
+    stops = report["stop_lines"]
     facts = read("/city/facts", sections="water,electricity")
     report["game_version"], report["bridge_version"] = facts.get("gameVersion"), facts.get("bridgeVersion")
     if (not _nat(facts.get("frameIndex")) or facts["frameIndex"] != start["frame"] or facts.get("cityName") != start["city_name"]
@@ -132,7 +138,7 @@ def _read_stop_lines(read: Read, start: dict[str, Any], report: dict[str, Any]) 
         value = data.get(section, {}).get(field)
         if _nat(value):
             stops[key] = value
-    return all(value == 0 for value in stops.values())
+    return all(stops[key] == 0 for key in STOP_FIELDS if key != "deadlocks")
 
 
 def _junction(raw: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:

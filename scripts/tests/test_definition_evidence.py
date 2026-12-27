@@ -1,4 +1,4 @@
-"""Same-scene .15 definition baseline and cleanup contracts."""
+"""Same-scene native definition baseline, cleanup and UI handoff contracts."""
 from copy import deepcopy
 from pathlib import Path
 import sys
@@ -16,6 +16,14 @@ STAMP = {"sessionGuid": "01234567-89ab-cdef-0123-456789abcdef", "loadGeneration"
 
 def stable_handshake():
     return {"ok": True, "version": evidence.BRIDGE_VERSION, "capabilities": [evidence.CAPABILITY, evidence.STABLE_CAPABILITY]}
+
+
+def handoff_handshake():
+    return {"ok": True, "version": evidence.UI_HANDOFF_BRIDGE_VERSION, "capabilities": list(evidence.CAPABILITIES)}
+
+
+UI_CLEAR = {"state": "Default", "applyMode": "Clear", "raycastFlags": 514, "raycastDisableFlags": 2,
+            "controlOverWorld": False, "clearOrigin": "UI_DISABLED"}
 
 
 def tool_status(stamp=STAMP, *, count=0, sha="a" * 64, set_sha=None, sequence=1, terminal=False, isolated=False):
@@ -41,12 +49,20 @@ def recovered_tool_status(stamp=STAMP, *, retired=874, sequence=1, sha="a" * 64)
     return status
 
 
+def ui_tool_status(stamp=STAMP, **kwargs):
+    status = tool_status(stamp, isolated=True, **kwargs)
+    status["definitionBaseline"]["isolationVariant"] = evidence.UI_HANDOFF_VARIANT
+    status["definitionObservation"] = {"scopePrecheck": evidence.UI_HANDOFF_CANDIDATE, "defaultTool": dict(UI_CLEAR)}
+    return status
+
+
 def preserved(baseline):
-    native = {key: value for key, value in baseline.items() if key != "isolation"}
+    native = {key: value for key, value in baseline.items() if key not in ("isolation", "isolationVariant")}
     result = {"schemaVersion": 1, "status": "PRESERVED", "before": dict(native), "after": dict(native),
               "activeUpdatedBefore": 0, "activeUpdatedAfter": 0, "ownedRemaining": 0, "baselineUnchanged": True}
-    if "isolation" in baseline:
-        result["isolation"] = baseline["isolation"]
+    for key in ("isolation", "isolationVariant"):
+        if key in baseline:
+            result[key] = baseline[key]
     return result
 
 
@@ -68,7 +84,63 @@ class DefinitionEvidenceTests(unittest.TestCase):
         recovered["definitionRecovery"]["retiredCount"] -= 1
         self.assertIsNone(evidence.tool_baseline(recovered, state=STAMP))
         self.assertTrue(pilot_continuity.native_version({"bridgeVersion": evidence.BRIDGE_VERSION}))
-        self.assertFalse(pilot_continuity.native_version({"bridgeVersion": "0.9.0-searoc.16"}))
+        self.assertTrue(pilot_continuity.native_version({"bridgeVersion": evidence.UI_HANDOFF_BRIDGE_VERSION}))
+        self.assertFalse(pilot_continuity.native_version({"bridgeVersion": "0.9.0-searoc.17"}))
+
+    def test_ui_clear_baseline_requires_exact_version_flags_and_same_scene(self):
+        ping = handoff_handshake()
+        for count in (0, 19, 2088):
+            with self.subTest(count=count):
+                status = ui_tool_status(count=count)
+                baseline = evidence.tool_baseline(status, state=STAMP, handshake=ping)
+                self.assertEqual((baseline["isolationVariant"], baseline["count"]), (evidence.UI_HANDOFF_VARIANT, count))
+                self.assertTrue(sim_hold.tools_clear(status, bridge_version=ping["version"], state=STAMP, handshake=ping))
+                self.assertFalse(sim_hold.tools_clear(status, bridge_version=evidence.BRIDGE_VERSION, state=STAMP, handshake=ping))
+                for unsupported in (None, stable_handshake(), {**ping, "version": evidence.BRIDGE_VERSION},
+                                    {**ping, "version": "0.9.0-searoc.17"},
+                                    {**ping, "capabilities": ping["capabilities"][:-1]}):
+                    self.assertIsNone(evidence.tool_baseline(status, state=STAMP, handshake=unsupported))
+        for key, value in (("raycastFlags", 515), ("raycastFlags", True), ("raycastDisableFlags", 3),
+                           ("controlOverWorld", True), ("controlOverWorld", None), ("clearOrigin", "UNVERIFIED_CLEAR")):
+            with self.subTest(field=key, value=value):
+                status = ui_tool_status(count=19)
+                status["definitionObservation"]["defaultTool"][key] = value
+                self.assertIsNone(evidence.tool_baseline(status, state=STAMP, handshake=ping))
+        self.assertIsNone(evidence.tool_baseline(ui_tool_status(count=19), state={**STAMP, "frameIndex": 322}, handshake=ping))
+        status = ui_tool_status(count=19)
+        del status["definitionBaseline"]["isolationVariant"]
+        self.assertIsNone(evidence.tool_baseline(status, state=STAMP, handshake=ping))
+        classic = tool_status(count=19, isolated=True)
+        self.assertIsNone(evidence.tool_baseline(classic, state=STAMP, handshake=ping))
+        classic["definitionObservation"] = {"defaultTool": {"state": "Default", "applyMode": "None"}}
+        self.assertIsNotNone(evidence.tool_baseline(classic, state=STAMP, handshake=ping))
+        empty = tool_status(isolated=True)
+        empty["definitionObservation"] = {"scopePrecheck": "NATIVE_EMPTY_BASELINE_CLASSIC_WINDOW", "defaultTool": dict(UI_CLEAR)}
+        self.assertIsNotNone(evidence.tool_baseline(empty, state=STAMP, handshake=ping))
+
+    def test_ui_clear_native_receipts_report_verified_handoff_without_continuity(self):
+        status = ui_tool_status(count=19, set_sha="d" * 64)
+        baseline = evidence.tool_baseline(status, state=STAMP, handshake=handoff_handshake())
+        response = {"definitionScope": preserved(baseline), "unchanged": {"status": "PASS", "residue": status["residue"]},
+                    "isolationVariant": evidence.UI_HANDOFF_VARIANT, "nativeToolHandoffVerified": True, "nativeDefaultContinuity": False}
+        self.assertEqual(evidence.preview_scope(response, before=baseline, state=STAMP), baseline)
+        self.assertEqual(evidence.operation_scope(response, before=baseline), baseline)
+        for key, invalid in (("nativeToolHandoffVerified", 1), ("nativeToolHandoffVerified", False),
+                             ("nativeDefaultContinuity", True), ("isolationVariant", "UNKNOWN")):
+            with self.subTest(field=key, value=invalid):
+                reply = {**response, key: invalid}
+                self.assertIsNone(evidence.preview_scope(reply, before=baseline))
+                self.assertIsNone(evidence.operation_scope(reply, before=baseline))
+        broken = deepcopy(response)
+        del broken["definitionScope"]["isolationVariant"]
+        self.assertIsNone(evidence.operation_scope(broken, before=baseline))
+        changed = deepcopy(response)
+        changed["definitionScope"]["after"]["definitionsSha256"] = "f" * 64
+        self.assertIsNone(evidence.preview_scope(changed, before=baseline))
+        after = {**baseline, "editsSinceCheckpoint": STAMP["editsSinceCheckpoint"] + 1, "sha256": "f" * 64}
+        self.assertTrue(evidence.same_baseline(baseline, after, edit_delta=1))
+        del after["isolationVariant"]
+        self.assertFalse(evidence.same_baseline(baseline, after, edit_delta=1))
 
     def test_new_isolation_certifies_large_stable_sets_without_changing_legacy_zero_rules(self):
         ping = stable_handshake()

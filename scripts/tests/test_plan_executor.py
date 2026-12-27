@@ -2944,9 +2944,12 @@ class DriftTests(ExecutorCase):
 
 
 class Definition15BuildTests(ExecutorCase):
-    def ready_isolated(self, *, shoreline=False, outcome="applied", wrong_version=False, family=None, native_group=True, count=2088):
+    def ready_isolated(self, *, shoreline=False, outcome="applied", wrong_version=False, family=None, native_group=True,
+                       count=2088, ui_handoff=False):
         import definition_evidence as definitions
-        from test_definition_evidence import preserved, tool_status
+        from test_definition_evidence import preserved, tool_status, ui_tool_status
+
+        version = definitions.UI_HANDOFF_BRIDGE_VERSION if ui_handoff else definitions.BRIDGE_VERSION
 
         if family == "dezone":
             self.city = DezoneCity()
@@ -3008,9 +3011,10 @@ class Definition15BuildTests(ExecutorCase):
 
         def tool_scene():
             edits = session["editsSinceCheckpoint"]
-            packet = tool_status({**{k: session[k] for k in ("sessionGuid", "loadGeneration", "editsSinceCheckpoint")},
-                                     "frameIndex": self.city.frame}, count=count, sha=chr(ord("a") + edits) * 64,
-                                 set_sha="d" * 64, sequence=len(self.city.posts) + 1)
+            read_tools = ui_tool_status if ui_handoff else tool_status
+            packet = read_tools({**{k: session[k] for k in ("sessionGuid", "loadGeneration", "editsSinceCheckpoint")},
+                                 "frameIndex": self.city.frame}, count=count, sha=chr(ord("a") + edits) * 64,
+                                set_sha="d" * 64, sequence=len(self.city.posts) + 1)
             proof = packet["definitionBaseline"]
             proof.pop("passiveNativeCleanupOnly", None)
             proof.pop("terminalRecoverableCount", None)
@@ -3025,10 +3029,12 @@ class Definition15BuildTests(ExecutorCase):
         def get(path, args):
             if path == "/ping":
                 caps = [definitions.CAPABILITY, definitions.STABLE_CAPABILITY]
+                if ui_handoff:
+                    caps.append(definitions.UI_HANDOFF_CAPABILITY)
                 if family and family != "dezone" and native_group:
                     caps.append({"roads": "scopedRoadDefinitions", "area": "scopedAreaDefinitions",
                                  "stop": "scopedTransitDefinitions", "line": "scopedTransitDefinitions"}[family])
-                return {"ok": True, "version": "0.9.0-searoc.14" if wrong_version else definitions.BRIDGE_VERSION,
+                return {"ok": True, "version": "0.9.0-searoc.14" if wrong_version else version,
                         "capabilities": [definitions.STABLE_CAPABILITY] if wrong_version else caps}
             if path == "/state":
                 value = get_base(path, args)
@@ -3043,7 +3049,7 @@ class Definition15BuildTests(ExecutorCase):
             if path == "/city/zoning/cells" and family == "dezone":
                 return {**get_base(path, args), "cellSize": 8, "area": None, "truncated": False}
             if path == "/city/facts":
-                return {"schemaVersion": 1, "gameVersion": "native-fixture", "bridgeVersion": definitions.BRIDGE_VERSION,
+                return {"schemaVersion": 1, "gameVersion": "native-fixture", "bridgeVersion": version,
                         "frameIndex": self.city.frame, "cityName": order["city_name"], "simulationPaused": True,
                         "stalenessWarning": None, "sections": {"water": {"ok": True, "data": {
                             "buildingsWithoutWater": 0, "buildingsWithSewageBackup": 0}},
@@ -3052,12 +3058,18 @@ class Definition15BuildTests(ExecutorCase):
 
         def post(path, args):
             native = {**preserved(tool_scene()["definitionBaseline"]["scene"]), "isolation": definitions.STABLE_ISOLATION}
+            handoff = {}
+            if ui_handoff:
+                native["isolationVariant"] = definitions.UI_HANDOFF_VARIANT
+                handoff = {"isolationVariant": definitions.UI_HANDOFF_VARIANT, "nativeDefaultContinuity": False,
+                           "nativeToolHandoffVerified": True}
             reply = post_base(path, args)
             preview = "/build/preview/" + self.route.removeprefix("/build/").removeprefix("/")
             if path == preview and native_group and isinstance(reply, dict):
                 if outcome == "changed_source_zone":
                     self.city.cells[0][2] = 1
-                return {**reply, "unchanged": self.city.preview["unchanged"], "definitionScope": native}
+                proved = {} if outcome == "handoff_not_verified_at_preview" else handoff
+                return {**reply, **proved, "unchanged": self.city.preview["unchanged"], "definitionScope": native}
             if path != self.route:
                 return reply
             session["editsSinceCheckpoint"] += 1
@@ -3075,7 +3087,7 @@ class Definition15BuildTests(ExecutorCase):
                 reply = {**reply, "zoned": True, "dezone": dezone, "errorsIgnored": False,
                          "zone": "native-unzoned" if dezone else args["zone"], "changedCellCount": changed_cells,
                          "corners": [{"x": x, "z": z} for x, z in ((x0, z0), (x1, z0), (x1, z1), (x0, z1))]}
-            return {**reply, "applied": True, "definitionScope": native}
+            return {**reply, **handoff, "applied": True, "definitionScope": native}
 
         for key, action in (("get", get), ("post", post)):
             patcher = patch.object(self.city, key, side_effect=action)
@@ -3091,6 +3103,25 @@ class Definition15BuildTests(ExecutorCase):
         placed = next(step for step in self.order()["steps"] if step["route"] == self.route)
         self.assertTrue(placed["result"]["isolated_zone_dispatch"])
         self.assertEqual(placed["result"]["placement_definition_readback"]["tools_baseline"]["count"], 2088)
+
+    def test_ui_clear_zone_uses_independent_readback_and_one_native_write(self):
+        import definition_evidence as definitions
+
+        self.ready_isolated(ui_handoff=True, count=19)
+        for _ in range(2):
+            result = self.run_order(settle=False)
+            self.assertEqual(result["code"], "PHASE_DONE", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/zone", "/build/zone"])
+        self.assertEqual(self.city.posts[-1][1]["approvedDefinitionBaseline"], "a" * 64)
+        placed = next(step for step in self.order()["steps"] if step["route"] == self.route)
+        baseline = placed["result"]["placement_definition_readback"]["tools_baseline"]
+        self.assertEqual((baseline["count"], baseline["isolationVariant"]), (19, definitions.UI_HANDOFF_VARIANT))
+
+    def test_ui_clear_road_cannot_write_without_native_handoff_receipt(self):
+        self.ready_isolated(ui_handoff=True, family="roads", count=19, outcome="handoff_not_verified_at_preview")
+        result = self.run_order(settle=False)
+        self.assertEqual(result["code"], "ORDER_SCOPE_DEFINITIONS", result)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/network"])
 
     def test_ordinary_zone_unconfirmed_apply_is_not_retried(self):
         self.ready_isolated(outcome="unknown")

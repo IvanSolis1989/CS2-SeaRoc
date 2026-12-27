@@ -4850,7 +4850,6 @@ class _Run:
 
     def uses_placement_definitions(self, *, require_known_version: bool = False) -> bool:
         import definition_evidence
-        import order_scope
 
         if self.placement_bridge is None:
             self.placement_bridge = self.bridge.read("/ping")
@@ -4861,19 +4860,21 @@ class _Run:
         if reported is not None and not isinstance(reported, list):
             raise Halt("ORDER_SCOPE_DEFINITIONS", "当前桥能力声明格式不明，不能回退到旧写入路径")
         capabilities = reported if isinstance(reported, list) else []
-        declared = any(cap in capabilities for cap in (definition_evidence.CAPABILITY, definition_evidence.STABLE_CAPABILITY,
-                                                       *_DEFINITION_TOOL_GROUP.values()))
+        declared = any(cap in capabilities for cap in (*definition_evidence.CAPABILITIES, *_DEFINITION_TOOL_GROUP.values()))
         scoped_report = (self.park_scope or {}).get("report") or {}
         frozen_fields = (scoped_report.get("bridge_version"), self.frozen_placement_bridge)
-        if ((declared or order_scope.DEFINITION_SCOPE_VERSION in (version, *frozen_fields))
+        if ((declared or any(value in definition_evidence.BRIDGE_VERSIONS for value in (version, *frozen_fields)))
                 and any(frozen and version != frozen for frozen in frozen_fields)):
             raise Halt("ORDER_SCOPE_DEFINITIONS", "当前桥握手与本单冻结的原生事实版本不一致")
-        if version != order_scope.DEFINITION_SCOPE_VERSION:
+        if version not in definition_evidence.BRIDGE_VERSIONS:
             if declared:
                 raise Halt("ORDER_SCOPE_DEFINITIONS", "定义所有权能力与桥版本不一致")
+            if (isinstance(version, str) and version.startswith("0.9.0-searoc.")
+                    and version not in tuple(f"0.9.0-searoc.{n}" for n in range(1, 15))):
+                raise Halt("ORDER_SCOPE_DEFINITIONS", "未识别的桥版本不能回退到旧写入路径")
             return False
-        if self.placement_bridge.get("ok") is not True or order_scope.DEFINITION_SCOPE_CAPABILITY not in capabilities:
-            raise Halt("ORDER_SCOPE_DEFINITIONS", "当前 .15 桥未声明原生定义所有权复核能力")
+        if not definition_evidence.supports_definitions(self.placement_bridge):
+            raise Halt("ORDER_SCOPE_DEFINITIONS", "当前桥未声明本版原生定义所有权复核能力")
         return True
 
     @functools.cached_property
@@ -4913,7 +4914,7 @@ class _Run:
             baseline = order_scope.placement_definition_baseline(self.bridge.read, scene, handshake=self.placement_bridge)
         except order_scope.ScopeRejected as exc:
             raise Halt(exc.code, exc.reason) from exc
-        if baseline["count"] != 0:
+        if baseline["count"] != 0 or baseline.get("isolationVariant") is not None:
             raise Halt("ORDER_SCOPE_DEFINITIONS", {"route": route, "count": baseline["count"],
                        "reason": "当前桥未声明此路由支持原生隔离，只有同场真零定义才能走原入口"})
 
@@ -4930,7 +4931,7 @@ class _Run:
         try:
             if self.park_scope and self.park_scope["report"]["step"] == step["op_id"]:
                 scene = self.park_scope["scene"]
-                if self.park_scope["report"].get("bridge_version") != order_scope.DEFINITION_SCOPE_VERSION:
+                if self.park_scope["report"].get("bridge_version") != self.placement_bridge["version"]:
                     raise Halt("ORDER_SCOPE_DEFINITIONS", "本单现场证据与定义所有权桥版本不一致")
             else:
                 scene = local_traffic_observe._scene(_game_state(self.bridge, self.order))
@@ -4948,9 +4949,12 @@ class _Run:
 
     def verify_placement_definition(self, status: int, body: Any) -> None:
         stage = getattr(self, "placement_definition", None)
-        if stage is None and isinstance(body, dict) and "definitionScope" in body:
+        if stage is None and isinstance(body, dict) and any(key in body for key in
+                ("definitionScope", "isolationVariant", "nativeToolHandoffVerified")):
             raise Halt("ORDER_SCOPE_DEFINITIONS", "原生回执声称定义隔离，但本路由没有同一桥握手和本单基线")
-        if stage is None or status != 200 or not isinstance(body, dict) or body.get("verdict") not in ("pass", "needs_approval"):
+        if stage is None or status != 200 or not isinstance(body, dict):
+            return
+        if not stage["baseline"].get("isolationVariant") and body.get("verdict") not in ("pass", "needs_approval"):
             return
         import order_scope
 
@@ -5482,7 +5486,9 @@ class _Run:
             try:
                 if not confirmed or not self.tools_idle():
                     raise Halt("ORDER_SCOPE_DEFINITIONS", "正式请求未得到原生成功结果或工具未空闲")
-                result["placement_definition_readback"] = order_scope.retest_definition_apply(definition, body, self.bridge.read)
+                incident = self.park_scope.get("parking_incident") if self.parking_step and self.park_scope else None
+                result["placement_definition_readback"] = order_scope.retest_definition_apply(
+                    definition, body, self.bridge.read, **({"incident": incident} if incident is not None else {}))
             except (Halt, order_scope.ScopeRejected) as exc:
                 step["state"] = "unknown"
                 self.save()
@@ -6271,11 +6277,11 @@ def _require_safe_paused_scene(bridge: _Bridge, order: dict[str, Any],
     initial_state = _game_state(bridge, order)
     if scene is None or _paused_scene(initial_state) != scene:
         raise Halt("PAUSE_SCENE_CHANGED", "暂停期间场景或载入已变化，或暂停速度未稳定")
-    if handshake is None and bridge_version in (None, definition_evidence.BRIDGE_VERSION):
+    if handshake is None and bridge_version in (None, *definition_evidence.BRIDGE_VERSIONS):
         handshake = bridge.read("/ping")
     if bridge_version is None:
         bridge_version = (handshake or {}).get("version")
-    scoped_definitions = bridge_version == definition_evidence.BRIDGE_VERSION
+    scoped_definitions = bridge_version in definition_evidence.BRIDGE_VERSIONS
     if scoped_definitions and (handshake or {}).get("version") != bridge_version:
         raise Halt("PAUSE_OWNERSHIP_UNVERIFIED", "原生定义桥握手与交还版本不符")
     initial_tools = bridge.read("/build/tools/status", **({"sample": "cleanup"} if scoped_definitions else {}))
@@ -6298,6 +6304,8 @@ def _require_safe_paused_scene(bridge: _Bridge, order: dict[str, Any],
     if not local_traffic_observe._read_stop_lines(read_stop, {"city_name": scene[0], "frame": scene[-2]}, stops):
         positive = any(type(value) is int and value > 0 for value in stops["stop_lines"].values())
         raise Halt("STOP_LINE" if positive else "STOP_LINES_UNVERIFIED", stops)
+    if scoped_definitions and stops["bridge_version"] != bridge_version:
+        raise Halt("PAUSE_OWNERSHIP_UNVERIFIED", "原生定义握手与同帧停手线的桥版本不同")
     final_tools = bridge.read("/build/tools/status", sample="cleanup") if scoped_definitions else None
     final_state = _game_state(bridge, order)
     if _paused_scene(final_state) != scene:
@@ -6312,7 +6320,7 @@ def _require_safe_paused_scene(bridge: _Bridge, order: dict[str, Any],
         if (baseline is None or not definition_evidence.newer_sample(initial_tools, final_tools)
                 or not sim_hold.tools_clear(final_tools, bridge_version=bridge_version, state=final_state, baseline=baseline, handshake=handshake)):
             raise Halt("PAUSE_DEFINITIONS_UNVERIFIED", "交还前未读到同一暂停帧的新清场样本和不变的原生定义基线")
-    elif stops["bridge_version"] == definition_evidence.BRIDGE_VERSION:
+    elif stops["bridge_version"] in definition_evidence.BRIDGE_VERSIONS:
         raise Halt("PAUSE_OWNERSHIP_UNVERIFIED", "定义桥版本未在暂停交还前对齐")
     return final_state, stops["bridge_version"]
 

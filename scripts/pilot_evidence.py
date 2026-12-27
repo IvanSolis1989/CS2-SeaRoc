@@ -188,12 +188,18 @@ def _same_length(approach: Any, graph: Any, *, rounded: bool) -> bool:
 
 
 def _traffic(snapshot: dict, review: dict, nodes: dict, edges: dict, route: list[int], *,
-             rounded_lengths: bool = False, scene: dict | None = None) -> dict:
+             rounded_lengths: bool = False, scene: dict | None = None, parking_incident: bool = False) -> dict:
     queues = _traffic_facts(snapshot, scene)
     listed = city_facts.sections(snapshot)["traffic"]["queues"]["items"]
     queue_rows = jr._native_rows(listed, "road", "排队")
     roads = {ref: edge for node in route for ref, edge in edges[node].items()}
+    queue_refs_by_index = {}
+    if parking_incident:
+        for ref in queues:
+            queue_refs_by_index.setdefault(ref[0], set()).add(ref)
     for ref, row in roads.items():
+        _require(not parking_incident or queue_refs_by_index.get(ref[0], {ref}) == {ref},
+                 "PILOT_TRAFFIC_UNVERIFIED", f"路 {_ref_text(ref)} 的排队读数实体版本不符")
         length = row.get("length")
         _require(jr._number(length, jr.EPS), "PILOT_TRAFFIC_UNVERIFIED", f"路 {_ref_text(ref)} 缺有效长度")
         if rounded_lengths:
@@ -208,7 +214,13 @@ def _traffic(snapshot: dict, review: dict, nodes: dict, edges: dict, route: list
             blocker = queue_rows[ref].get("headWaitingFor")
             _require(isinstance(blocker, str) and bool(blocker), "PILOT_TRAFFIC_UNVERIFIED",
                      f"路 {_ref_text(ref)} 缺队首等待原因")
-            joined = {other for node in (row["startNode"], row["endNode"]) for other in edges.get(node, {}) if other != ref}
+            terminals = (row["startNode"], row["endNode"])
+            joined = {other for node in terminals for other in edges.get(node, {}) if other != ref}
+            if parking_incident and blocker == "Continuing":
+                _require(all(node in nodes and _same(nodes[node].get("roadsConnected"), len(edges.get(node, {})))
+                             for node in terminals)
+                         and all(queue_refs_by_index.get(other[0], {other}) == {other} for other in joined),
+                         "PILOT_TRAFFIC_UNVERIFIED", f"路 {_ref_text(ref)} 两端相连排队未对齐完整的当前道路版本")
             _require(blocker != "Continuing" or not any(queues.get(other, 0) for other in joined),
                      "PILOT_SPILLBACK_UNRESOLVED", f"路 {_ref_text(ref)} 队首在等前车且相连路段也排队，缺跨段回溢判别")
     mismatches = []
@@ -481,7 +493,8 @@ def _live_graph(read: Callable, snapshot: dict, route: list[int], *,
 def revalidate_live(read: Callable[..., dict], proof: dict, snapshot: dict, *,
                     collect_continuity: tuple[pc.Ref, ...] = (), current_scene: dict | None = None,
                     check_graph: Callable[[dict], None] | None = None,
-                    unrelated_new_road: Callable[[dict, dict], bool] | None = None) -> dict | None:
+                    unrelated_new_road: Callable[[dict, dict], bool] | None = None,
+                    parking_vehicles: Callable[..., dict] | None = None) -> dict | None:
     """Re-read only the approved local road, queue and traffic evidence under the caller's lock."""
     try:
         route = proof["route_nodes"]
@@ -493,6 +506,8 @@ def revalidate_live(read: Callable[..., dict], proof: dict, snapshot: dict, *,
         fetched = {}
 
         def tracked(path: str, **params: Any) -> dict:
+            if path == "/city/vehicles" and parking_vehicles is not None:
+                return parking_vehicles(graph, **params)
             answer = read(path, **params)
             if path == "/city/vehicles":
                 deadlocks = answer.get("deadlocks", {})
@@ -511,7 +526,7 @@ def revalidate_live(read: Callable[..., dict], proof: dict, snapshot: dict, *,
         rounded = _same_native_length_source(snapshot, live_facts, scene=current_scene)
         _require(current_scene is None or rounded, "PILOT_TRAFFIC_UNVERIFIED", "施工帧排队读数与原快照的游戏或桥版本不一致")
         _traffic({**snapshot, sc.CITY_FACTS_BLOCK: live_facts}, review, nodes, edges, route, rounded_lengths=rounded,
-                 scene=current_scene)
+                 scene=current_scene, parking_incident=parking_vehicles is not None)
         continuity = {}
         native_seal = None
         if pc.FIELD in proof or collect_continuity:

@@ -227,7 +227,7 @@ def preview_passed(status: int, info: Any, *, before: dict | None = None) -> boo
 
 
 def definition_applied(response: Any, before: dict, after: dict | None, expect: dict) -> bool:
-    """Confirm a .15 paint using the native reply and an independent tool/state read."""
+    """Confirm a native scoped paint using the native reply and an independent tool/state read."""
     return (approved_definition_baseline(before) and _zone_result_matches(response, expect) and response["body"].get("applied") is True
             and definitions.operation_scope(response["body"], before=before) is not None
             and definitions.same_baseline(before, after, edit_delta=1)

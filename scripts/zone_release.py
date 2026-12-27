@@ -798,8 +798,8 @@ class ZoneRelease(bc.Campaign):
             who = identity_of(prior)
             current_version = (self.pilot_world.get(sc.CITY_FACTS_BLOCK) or {}).get("bridgeVersion")
             prior_version = (prior.get(sc.CITY_FACTS_BLOCK) or {}).get("bridgeVersion")
-            if definitions.BRIDGE_VERSION in (current_version, prior_version) and current_version != prior_version:
-                raise zp.Rejected("PILOT_PRIOR", "前样和本次快照须采用同一 .15 桥版本")
+            if any(version in definitions.BRIDGE_VERSIONS for version in (current_version, prior_version)) and current_version != prior_version:
+                raise zp.Rejected("PILOT_PRIOR", "前样和本次快照须采用同一原生定义桥版本")
             if (who["save_id"] != self.who["save_id"] or who["synthetic"] is not False
                     or who["revision"] != str(self.revision)
                     or any(before[k] != self.pilot_binding[k] for k in ("session_id", "load_generation", "edit_count"))
@@ -850,13 +850,12 @@ class ZoneRelease(bc.Campaign):
     def pilot_uses_definition_scope(self) -> bool:
         handshake = self.bridge.read("/ping")
         caps = handshake.get("capabilities")
-        available = isinstance(caps, list) and definitions.CAPABILITY in caps
-        claims_isolation = isinstance(caps, list) and definitions.STABLE_CAPABILITY in caps
+        claims_isolation = isinstance(caps, list) and any(cap in caps for cap in definitions.CAPABILITIES)
         version = handshake.get("version")
         captured = (self.pilot_world.get(sc.CITY_FACTS_BLOCK) or {}).get("bridgeVersion")
-        if version == definitions.BRIDGE_VERSION or captured == definitions.BRIDGE_VERSION or available or claims_isolation:
-            if not (version == captured == definitions.BRIDGE_VERSION and available):
-                raise pe.Halt("PILOT_DEFINITION_SCOPE", ".15 桥版本、快照和原生定义范围能力须一致")
+        if version in definitions.BRIDGE_VERSIONS or captured in definitions.BRIDGE_VERSIONS or claims_isolation:
+            if version != captured or not definitions.supports_definitions(handshake):
+                raise pe.Halt("PILOT_DEFINITION_SCOPE", "桥版本、快照和原生定义范围能力须一致")
             self.pilot_handshake = handshake
             return True
         return False
@@ -944,10 +943,10 @@ class ZoneRelease(bc.Campaign):
 
         baseline = record.get("definition_baseline")
         facts = self.pilot_world.get(sc.CITY_FACTS_BLOCK) or {}
-        if (baseline is not None or facts.get("bridgeVersion") == definitions.BRIDGE_VERSION) and (
+        if (baseline is not None or facts.get("bridgeVersion") in definitions.BRIDGE_VERSIONS) and (
                 baseline is None or not self.pilot_path().with_suffix(".sent").is_file()
                 or not zp.definition_applied(receipt.get("response"), baseline, receipt.get("definition_scope_after"), step["expect"])):
-            raise zp.Rejected("PILOT_REVIEW_REQUIRED", "原 .15 发送缺可信的原生与独立定义读回")
+            raise zp.Rejected("PILOT_REVIEW_REQUIRED", "原发送缺可信的原生与独立定义读回")
 
         scope = record.get("order_scope")
         self.pilot_attempt_was_scoped = (isinstance(scope, dict) and scope.get("step") == old["step_id"]

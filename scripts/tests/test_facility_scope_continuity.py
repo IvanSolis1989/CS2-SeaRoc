@@ -65,7 +65,7 @@ class FacilityScopeContinuityTests(unittest.TestCase):
         with patch.multiple(scope, _assessment=lambda *args, **kwargs: {}, _park_scene=lambda *args: self.scene,
                             _park_site=lambda *args: (site, (10, 1)), _parking_site=lambda *args: (site, (10, 1)),
                             _park_peer_readback=lambda *args: [], _park_water=lambda *args: None,
-                            parking_building=lambda *args: None, _separate_traffic=lambda *args: []):
+                            parking_building=lambda *args: None, _separate_traffic=lambda *args, incident=None: []):
             summary = {"input": str(snapshot_file)}
             if kind == "parking":
                 return scope.parking_evidence(summary, order, step, {}, self.read, receipt)

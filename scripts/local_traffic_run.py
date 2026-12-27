@@ -220,16 +220,17 @@ def _state(bridge: pe._Bridge, order: dict, accepted: dict, *, edits: int | None
     return state
 
 
-def _definition_handshake(bridge: pe._Bridge) -> dict:
+def _definition_handshake(bridge: pe._Bridge, version: str) -> dict:
     handshake = bridge.read("/ping")
     if (not definitions.supports_stable_isolation(handshake)
+            or handshake.get("version") != version
             or ROAD_DEFINITION_CAPABILITY not in handshake["capabilities"]):
-        raise pe.Halt("LOCAL_ROAD_DEFINITION_CAPABILITY_UNVERIFIED", "当前桥未确认道路换型的稳定定义隔离能力")
+        raise pe.Halt("LOCAL_ROAD_DEFINITION_CAPABILITY_UNVERIFIED", "当前桥版本与本单道路换型的原生定义隔离能力不匹配")
     return handshake
 
 
 def _read_definition_baseline(bridge: pe._Bridge, order: dict, accepted: dict, edits: int) -> dict:
-    handshake = _definition_handshake(bridge)
+    handshake = _definition_handshake(bridge, accepted["bridge_version"])
     state = _state(bridge, order, accepted, edits=edits)
     status = bridge.read("/build/tools/status", sample="cleanup")
     sampled = definitions.tool_baseline(status, state=state, handshake=handshake)
@@ -497,7 +498,7 @@ def verify_after(bridge: pe._Bridge, order: dict, accepted: dict, evidence: dict
     edits = after["edits_since_checkpoint"]
     if edits != before["edits_since_checkpoint"] + 1:
         raise pe.Halt("LOCAL_RESPONSE_UNCONFIRMED", {"response": response, "after": after})
-    if accepted["bridge_version"] == definitions.BRIDGE_VERSION:
+    if accepted["bridge_version"] in definitions.BRIDGE_VERSIONS:
         step, = order["steps"]
         preview = (step["result"].get("local_traffic") or {}).get("preview") or {}
         saved = preview.get("definition_baseline")
@@ -506,7 +507,7 @@ def verify_after(bridge: pe._Bridge, order: dict, accepted: dict, evidence: dict
         if (not isinstance(saved, dict) or saved.get("isolation") != definitions.STABLE_ISOLATION
                 or scoped_preview != saved or preview.get("params") != admission.replacement_params(accepted["target"])
                 or not acknowledged or body.get("applied") is not True or body.get("resultVerified") is not True
-                or body.get("nativeDefaultContinuity") is not True
+                or (saved.get("isolationVariant") is None and body.get("nativeDefaultContinuity") is not True)
                 or definitions.operation_scope(body, before=saved) is None):
             raise pe.Halt("LOCAL_DEFINITION_APPLY_UNVERIFIED", {"response": response, "after": after})
         current = _read_definition_baseline(bridge, order, accepted, edits)
@@ -535,7 +536,7 @@ def utilities_confirmed(after: dict) -> bool:
 def _send(path: Path, order: dict, accepted: dict, evidence: dict, bridge: pe._Bridge,
           params: dict, baseline: dict, before: dict, preview: dict) -> dict:
     definition_baseline = preview.get("definition_baseline")
-    if accepted["bridge_version"] == definitions.BRIDGE_VERSION:
+    if accepted["bridge_version"] in definitions.BRIDGE_VERSIONS:
         current = _read_definition_baseline(bridge, order, accepted, before["edits_since_checkpoint"])
         if not definitions.same_baseline(definition_baseline, current):
             raise pe.Halt("LOCAL_DEFINITION_BASELINE_CHANGED", {
@@ -576,7 +577,7 @@ def _send(path: Path, order: dict, accepted: dict, evidence: dict, bridge: pe._B
 
 def _preview(bridge: pe._Bridge, order: dict, accepted: dict, evidence: dict, params: dict, before: dict) -> tuple[dict, dict]:
     baseline = None
-    if accepted["bridge_version"] == definitions.BRIDGE_VERSION:
+    if accepted["bridge_version"] in definitions.BRIDGE_VERSIONS:
         baseline = _read_definition_baseline(bridge, order, accepted, before["edits_since_checkpoint"])
     try:
         status, preview = _local_post(bridge, PREVIEW_ROUTE, params)
@@ -649,8 +650,8 @@ def run(order_path: str | Path, receipt_path: str | Path | None, tia_path: str |
             _lane_counts(initial["observed_road"])
             before = initial
             if not preview_only:
-                if accepted["bridge_version"] == definitions.BRIDGE_VERSION:
-                    _definition_handshake(bridge)
+                if accepted["bridge_version"] in definitions.BRIDGE_VERSIONS:
+                    _definition_handshake(bridge, accepted["bridge_version"])
                 baseline = _baseline(bridge, order, accepted, lock_path)
                 before = _observed(bridge, order, accepted, evidence)
                 _same_before(initial, before, saved=True)

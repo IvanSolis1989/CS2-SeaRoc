@@ -578,12 +578,12 @@ def inspect(mode: str, plan_path: Path, draft_path: Path | None, request: Any, t
     caps = ping.get("capabilities")
     version = ping.get("version")
     cleanup_window = version == sim_hold.CLEANUP_WINDOW_VERSION
-    scoped_definitions = version == definition_evidence.BRIDGE_VERSION
+    scoped_definitions = version in definition_evidence.BRIDGE_VERSIONS
     report["handshake"] = {"version": ping.get("version"), "capability": CAPABILITY,
                            "advertised": isinstance(caps, list) and CAPABILITY in caps}
     _check(version in sim_hold.NATIVE_PAUSE_VERSIONS and report["handshake"]["advertised"]
            and (not cleanup_window or sim_hold.CLEANUP_WINDOW_CAPABILITY in caps)
-           and (not scoped_definitions or definition_evidence.CAPABILITY in caps),
+           and (not scoped_definitions or definition_evidence.supports_definitions(ping)),
            "HUB_PREVIEW_BRIDGE_CAPABILITY", "现用桥未明确声明本版原生枢纽联合预演")
     expected = body["expected"]
     before = report["before"] = _scene(read("/state"), expected, city, economy_mode)

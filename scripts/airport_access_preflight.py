@@ -183,14 +183,12 @@ def _coordinate(value: Any) -> bool:
 def _per_call_definition_baseline(call: dict, reply: dict) -> dict | None:
     """Use the retained native proof for one call only; there is no independent apply baseline here."""
     ping, observed = _object(call.get("bridge_handshake")), _object(call.get("observed_pause"))
-    capabilities = ping.get("capabilities")
     stamp = definition_evidence.scene_stamp(observed)
     if (call.get("scope") != "single_native_request" or type(call.get("http_status")) is not int
             or call["http_status"] != 200 or call.get("projection_incomplete") is not False
             or call.get("route") != "/build/preview/place" or reply.get("operation") != "place_building"
             or len(_items(call.get("op_ids"))) != 1
-            or ping.get("ok") is not True or ping.get("version") != definition_evidence.BRIDGE_VERSION
-            or not isinstance(capabilities, list) or definition_evidence.CAPABILITY not in capabilities
+            or not definition_evidence.supports_definitions(ping)
             or observed.get("source") != "state_before_previews" or stamp is None or observed.get("paused") is not True
             or not all(_coordinate(observed.get(field)) and observed[field] == 0 for field in ("selectedSpeed", "effectiveSpeed"))):
         return None
@@ -199,6 +197,10 @@ def _per_call_definition_baseline(call: dict, reply: dict) -> dict | None:
         if scope.get("isolation") != definition_evidence.STABLE_ISOLATION:
             return None
         baseline = {**_object(scope.get("before")), "isolation": definition_evidence.STABLE_ISOLATION}
+        if "isolationVariant" in scope:
+            if not definition_evidence.supports_ui_handoff(ping) or scope["isolationVariant"] != definition_evidence.UI_HANDOFF_VARIANT:
+                return None
+            baseline["isolationVariant"] = definition_evidence.UI_HANDOFF_VARIANT
         return definition_evidence.preview_scope(reply, before=baseline, state=stamp)
     return definition_evidence.preview_scope(reply, state=stamp)
 
@@ -217,7 +219,7 @@ def _native_cleanup(rows: list[dict]) -> list:
             )
             version = _object(call.get("bridge_handshake")).get("version")
             scoped = ("definitionScope" in reply or "definitionRecovery" in reply
-                      or version == definition_evidence.BRIDGE_VERSION and call.get("route") == "/build/preview/place")
+                      or version in definition_evidence.BRIDGE_VERSIONS and call.get("route") == "/build/preview/place")
             baseline = _per_call_definition_baseline(call, reply) if eligible and scoped else None
             status = "PER_CALL_UNVERIFIED"
             if baseline is not None:
