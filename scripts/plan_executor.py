@@ -3365,7 +3365,7 @@ class _Run:
                  skip: Iterable[str] = (), skip_reason: str | None = None, hold: sim_hold.Hold | None = None,
                  zone_anyway: str | None = None, bottlenecks_max: int = 0, keep_going: bool = False,
                  wanted: Callable[[dict[str, Any]], bool] | None = None, sim_params: dict[str, Any] | None = None,
-                 settle: bool = True, housing_night: str | None = None) -> None:
+                 settle: bool = True, housing_night: str | None = None, park_water: dict[str, Any] | None = None) -> None:
         self.path, self.order, self.bridge, self.settling = path, order, bridge, settle
         self.housing_night = housing_night  # 市长准许 0–8 点放住宅的原话，没有就照旧不放
         self.keep_going, self.wanted, self.sim_params = keep_going, wanted, sim_params
@@ -3397,6 +3397,8 @@ class _Run:
         self.kept: dict[tuple[str, ...], str] = {}  # 挡路的有楼却一栋没拆时，是哪一条、哪一栋
         self.interventions: list[str] = []  # 本次做成、须登记冷却期的干预，record_metrics.py --intervention 的参数
         self.urgent: set[str] = set()  # 旧的已拆、新的没建成的搬迁
+        self.park_scope: dict[str, Any] | None = None
+        self.park_water = park_water
 
     def save(self) -> None:
         _save(self.path, self.order)
@@ -3692,6 +3694,23 @@ class _Run:
             raise Halt("WIDEN_DIRECTION", f"{prefab} 在本城顺向 {lanes[0]}、逆向 {lanes[1]} 车道，多出的车道朝出口方向；"
                                           f"{step['op_id']} 已建成，须先核对行车方向并处理，再改方案")
 
+    def _local_audit_candidate(self, step: dict[str, Any]) -> bool:
+        """Check a supported operation within the ordinary work-order lock."""
+        import order_scope
+
+        if not order_scope.park_candidate(self.summary, self.order, step, self.skip):
+            return False
+        try:
+            if self.park_scope and self.park_scope["report"]["step"] == step["op_id"]:
+                order_scope.confirm_park_scene(self.park_scope, self.bridge.read)
+            else:
+                self.park_scope = order_scope.prepare_park(
+                    self.summary, self.order, step, self.plan, _layout(self.plan), self.bridge.read, self.park_water,
+                    self.skip, lambda s: self.site._building(s, s["expect"]))
+        except order_scope.ScopeRejected as exc:
+            raise Halt(exc.code, exc.reason) from exc
+        return True
+
     def allow(self, step: dict[str, Any]) -> None:
         self.ask_mayor(step)
         if step["expect"]["kind"] == "zone":
@@ -3703,8 +3722,10 @@ class _Run:
                 raise Halt("PILOT_REVIEW_REQUIRED", str(exc)) from exc
             if fenced:
                 raise Halt("PILOT_REVIEW_REQUIRED", "该框已有一次试放发送占用，允许独立回读，禁止再次发送")
-        blocked = _scope_block(self.summary, step)
-        if not blocked and self.summary.get("build_allowed") is not True:
+        red = self.summary.get("build_allowed") is not True
+        scoped = red and self._local_audit_candidate(step)
+        blocked = None if scoped else _scope_block(self.summary, step)
+        if not blocked and red and not scoped:
             blocked = _red_light_approval_block(self.order, self.summary, step, self.gap_approval)
         if not blocked and step["tia"]:
             blocks = city_plan.high_density_blocks(self.plan, self.order["phase"])
@@ -3740,9 +3761,16 @@ class _Run:
                                      "用新快照重新 compile 本期，换新锁再续办"
                        + (f"。本期含高密分区，须做 TIA。{TIA_SAMPLING}" if any(s["tia"] for s in self.order["steps"]) else ""))
         if not healthy:
-            scope = self.summary.get("build_scope")
-            raise Halt("AUDIT_BLOCKED", f"本轮重采后的体检仍不能过检查点，build_scope 为 {scope}。{_why_blocked(self.summary)}。"
-                                        "先解决这些问题；只把 revision 加一不会放行")
+            import order_scope
+
+            park = next((pending for pending in self.order["steps"]
+                         if order_scope.park_candidate(self.summary, self.order, pending, self.skip)), None)
+            if park is not None:
+                self.ask_mayor(park)
+            if park is None or not self._local_audit_candidate(park):
+                scope = self.summary.get("build_scope")
+                raise Halt("AUDIT_BLOCKED", f"本轮重采后的体检仍不能过检查点，build_scope 为 {scope}。{_why_blocked(self.summary)}。"
+                                            "先解决这些问题；只把 revision 加一不会放行")
         self.done(step)
 
     def waiting_on(self, step: dict[str, Any]) -> str | None:
@@ -4483,9 +4511,20 @@ class _Run:
             if changes.get("effective") is False:
                 raise _not_effective(step, "没有施工", {"notInPrefabMask": changes.get("notInPrefabMask")})
         records = self.inspect_demolition(info, [step]) if verdict in ("pass", "needs_approval") else []
+        authorized_growables = False
+        if self.park_scope and self.park_scope["report"]["step"] == step["op_id"]:
+            import order_scope
+
+            # Classify through the ordinary reader first and stop before any
+            # clearing operation if the result contains other changes.
+            try:
+                authorized_growables = order_scope.finish_park(self.park_scope, status, info, self.bridge.read, records)
+            except order_scope.ScopeRejected as exc:
+                raise Halt(exc.code, exc.reason) from exc
+            self.park_scope["report"]["growable_removals"] = len(records)
         approved = verdict == "needs_approval" and (
             taken > 0 or self.auto_demolition(info, records) or _demolition_approved(step, info))
-        if approved and self.summary.get("build_allowed") is not True and not _is_traffic_fix(
+        if approved and self.summary.get("build_allowed") is not True and not authorized_growables and not _is_traffic_fix(
                 self.summary, step, self.gap_approval):
             raise Halt("GAP_FILL_ONLY", "体检有严重问题，补缺口不含拆改；体检恢复后再按批准的清单拆除")
         if verdict == "pass" or approved:
@@ -4621,6 +4660,22 @@ class _Run:
             result["nets_before"] = self.site.nets_near(step["expect"]["at"])
         elif step["expect"]["kind"] == "building" and "others" not in result:
             result["others"] = self.site.spots(step["expect"])  # 发出后多出来的那座才是这一步的
+        if self.park_scope and self.park_scope["report"]["step"] == step["op_id"]:
+            import order_scope
+
+            _check_lock(self.order, self.bridge)
+            _, latest_held = _check_order(self.order)
+            if why := latest_held.get(step["source"]):
+                raise Halt(MAYOR_HOLD, why)
+            expected_params = step["params"] | ({"allowDemolish": True} if self.park_scope["report"]["growable_removals"] else {})
+            if (_audit_summary(self.order) != self.summary or params != expected_params
+                    or order_scope._park_binding(self.order, step) != self.park_scope["binding"]):
+                raise Halt("ORDER_SCOPE_CHANGED", "局部核验后正式批准、体检或发送参数已变化")
+            try:
+                order_scope.confirm_park_scene(self.park_scope, self.bridge.read)
+            except order_scope.ScopeRejected as exc:
+                raise Halt(exc.code, exc.reason) from exc
+            result["order_scope"] = self.park_scope["report"]
         self.note_demolished()
         if step["expect"]["kind"] in city_plan.ROADWORK_KINDS:
             self.order.pop("inherited_before", None)
@@ -5413,6 +5468,7 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
         skip: Iterable[str] = (), skip_reason: str | None = None, brief: bool = False, zone_anyway: str | None = None,
         keep_going: bool = False, wanted: Callable[[dict[str, Any]], bool] | None = None, bottlenecks_max: int = 0,
         sim_params: dict[str, Any] | None = None, settle: bool = True, housing_night: str | None = None,
+        park_water: dict[str, Any] | None = None,
         transport: Callable[..., Any] | None = None) -> dict[str, Any]:
     """keep_going、wanted、sim_params、bottlenecks_max 供 build_campaign.py 连续施工：没建成且现场没变的步骤记 result.blocked
     后继续；wanted 返回假的步骤这次不做；sim_params 并进推进模拟的请求；bottlenecks_max 是放地时容许的瓶颈数（死锁仍须为 0）；
@@ -5436,7 +5492,7 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
                    gap_approval=plan_rework.approved_steps(ready.plan, gap_fill_approval), no_batch=no_batch, skip=skip, skip_reason=skip_reason, hold=hold,
                    zone_anyway=zone_anyway if _text(zone_anyway) else None, bottlenecks_max=bottlenecks_max,
                    keep_going=keep_going, wanted=wanted,
-                   sim_params=sim_params, settle=settle, housing_night=housing_night)
+                   sim_params=sim_params, settle=settle, housing_night=housing_night, park_water=park_water)
         job.go()
         stop = {"code": "PHASE_DONE",
                 "reason": "除点名跳过的步骤外，本期步骤全部完成" if job.skipped else "本期步骤全部完成"}
@@ -5677,6 +5733,25 @@ class _VerifyGrid:
     def evidence(self) -> dict[str, Any]:
         self.stats["elapsed_seconds"] = round(time.monotonic() - self.started, 3)
         return {"work_order": self.identity, "checked_at": datetime.now().astimezone().isoformat(timespec="microseconds"), "zoning_grid": self.stats}
+
+
+def verify_park_water(order: dict[str, Any], op_id: str, role: str, snapshot: str | None = None,
+                      lock_token: str | None = None, transport: Callable[..., Any] | None = None) -> dict[str, Any]:
+    """Use the existing read-only verifier's role and the trusted full audit input."""
+    import order_scope
+
+    if role != "snapshot-analyst" or snapshot or lock_token:
+        raise Halt("ORDER_SCOPE_ROLE", "公园供水由采数席只读取得，使用正式体检输入，不带 --snapshot 或施工锁")
+    plan, held = _check_order(order)
+    summary = _audit_summary(order)
+    step = next((s for s in order["steps"] if s["op_id"] == op_id), None)
+    if step is None or step["source"] in held or not order_scope.park_candidate(summary, order, step, set()):
+        raise Halt("ORDER_SCOPE_WORK", "只可采集已批准且未发送的单独公园步骤；其它同工单待办须先核清")
+    bridge = _Bridge(role, None, transport)
+    try:
+        return order_scope.capture_park_water(summary, order, step, plan, _layout(plan), bridge.read)
+    except order_scope.ScopeRejected as exc:
+        raise Halt(exc.code, exc.reason) from exc
 
 
 def verify(order: dict[str, Any], *, role: str, lock_token: str | None = None, baseline: dict[str, Any] | None = None,
@@ -5995,6 +6070,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--without-preview", default=None, metavar="依据", help="市长批准免预演的依据")
     r.add_argument("--tia-receipt", default=None, help="高密分区的 TIA 准入回执")
     r.add_argument("--gap-fill-approval", default=None, help="体检有严重问题时，市长对本轮补缺口或治堵的批准（JSON）")
+    r.add_argument("--park-water-evidence", default=None, help="沿路小公园局部核验的采数席原生供水回执（JSON）")
     r.add_argument("--no-batch", action="store_true", help="道路逐段修，不成片修")
     r.add_argument("--skip", action="append", default=[], metavar="步骤编号", help="本次点名跳过的划区或设施步骤，可重复")
     r.add_argument("--skip-reason", default=None, help="跳过的原因，记进工单")
@@ -6012,6 +6088,7 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--role", choices=("builder-ops", "snapshot-analyst"), default="builder-ops")
     v.add_argument("--lock-token", default=None, help="builder-ops 必填")
     v.add_argument("--snapshot", default=None, help="施工前的快照，用来找多出来的路")
+    v.add_argument("--park-water", metavar="步骤编号", help="采数席只读核对同暂停帧的沿路公园供水证据")
     s = sub.add_parser("status", help="查看进度，不访问游戏")
     sub.add_parser("preview", help="只预演、不落地，可试多个变体；选项见 preview --help", add_help=False)
     for command in (r, o, v, s):
@@ -6038,14 +6115,18 @@ def main(argv: list[str] | None = None) -> int:
                          without_preview=args.without_preview,
                          tia_receipt=load_json(args.tia_receipt) if args.tia_receipt else None,
                          gap_fill_approval=load_json(args.gap_fill_approval) if args.gap_fill_approval else None,
+                         park_water=load_json(args.park_water_evidence) if args.park_water_evidence else None,
                          no_batch=args.no_batch, skip=args.skip, skip_reason=args.skip_reason, brief=args.brief, zone_anyway=args.zone_anyway)
         elif args.command == "observe":
             result = observe(args.wo, args.lock_token, args.out, hours=args.hours, interval=args.interval,
                              max_seconds=args.max_seconds, population_add_max=args.population_add_max, brief=args.brief)
         elif args.command == "verify":
-            result = verify(load_json(args.wo), role=args.role, lock_token=args.lock_token,
-                            baseline=load_json(args.snapshot) if args.snapshot else None,
-                            progress=lambda checked, total: print(f"分区核对 {checked}/{total} 框", file=sys.stderr, flush=True))
+            if args.park_water:
+                result = verify_park_water(load_json(args.wo), args.park_water, args.role, args.snapshot, args.lock_token)
+            else:
+                result = verify(load_json(args.wo), role=args.role, lock_token=args.lock_token,
+                                baseline=load_json(args.snapshot) if args.snapshot else None,
+                                progress=lambda checked, total: print(f"分区核对 {checked}/{total} 框", file=sys.stderr, flush=True))
         else:
             result = status(load_json(args.wo))
     except (Halt, bridge_guard.BridgeGuardError) as exc:
