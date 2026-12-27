@@ -222,14 +222,12 @@ def model_tier_errors(tiers: dict[str, dict[str, Any]], agents: dict[str, dict[s
                if tier not in {a.get("model_tier") for a in agents.values()}]
     for tier, given in tiers.items():
         claude, codex = given.get("claude", {}), given.get("codex", {})
-        if set(claude) != {"model", "effort", "autoCompactWindow"} or set(codex) != {"model", "effort"}:
-            errors.append(f"{tier}: claude 须写 model、effort、autoCompactWindow，codex 须写 model、effort")
+        if set(claude) != {"model", "effort", "autoCompactWindow"} or set(codex) != {"effort"}:
+            errors.append(f"{tier}: claude 须写 model、effort、autoCompactWindow，codex 只写 effort（型号沿用主会话，Codex 不认系列名）")
             continue
         window = claude["autoCompactWindow"]
         if claude["model"] not in CLAUDE_ALIASES:
             errors.append(f"{tier}: claude.model 只写系列名 {CLAUDE_ALIASES}，不写版本号")
-        if not re.fullmatch(r"gpt-\d[\w.-]*", str(codex["model"])):  # Codex 不认系列名，写错的型号到派单时才报错
-            errors.append(f"{tier}: codex.model 须写完整型号，如 gpt-6.2-sol，现为 {codex['model']!r}")
         if claude["effort"] not in EFFORTS or codex["effort"] not in EFFORTS:
             errors.append(f"{tier}: effort 只能是 {EFFORTS}")
         if type(window) is not int or window < 100000:
@@ -419,13 +417,12 @@ def _render_opencode_director() -> str:
 
 
 def _render_codex_agent(name: str, a: dict[str, Any]) -> str:
-    """Codex 的项目角色文件。型号和思考深度按档位；写权限由钩子按角色名和路径管。"""
+    """Codex 的项目角色文件。型号沿用主会话，思考深度按档位；写权限由钩子按角色名和路径管。"""
     prompt = _guarded_prompt(a).strip()
     if "'''" in prompt:
         raise ValueError(f"{name}: 角色正文不能含 TOML 的三引号")
-    codex = model_tiers()[a["model_tier"]]["codex"]
     lines = [f"name = {_yaml_quote(name)}", f"description = {_yaml_quote(a.get('description', name))}",
-             f'model = "{codex["model"]}"', f'model_reasoning_effort = "{codex["effort"]}"']
+             f'model_reasoning_effort = "{model_tiers()[a["model_tier"]]["codex"]["effort"]}"']
     if name in PLAN_SEATS:
         lines.append('sandbox_mode = "workspace-write"')  # 要写自己的分块；写别处由钩子拦
     return "\n".join(lines) + f"\ndeveloper_instructions = '''\n{prompt}\n'''\n"
@@ -787,11 +784,10 @@ def evaluate_claude_hook(
         if agent_type != GAME_WRITER:
             allowed = {_raw_tool(name) for name in _agent_tools(agent_type) if name.startswith("mcp__cs2__")}
             camera_view = agent_type == "carto-visual-inspector" and raw_tool == "cs2_set_camera"
-            if raw_tool not in allowed or not (read_only or camera_view):
-                return _hook_decision("deny", f"{agent_type} is not allowed to call {tool}")
-            if read_only:
+            if raw_tool in allowed and (read_only or camera_view):
                 return _hook_decision("allow", f"{agent_type} whitelisted CS2 observation tool")
-        elif read_only:
+            return _hook_decision("deny", f"{agent_type} is not allowed to call {tool}")
+        if read_only:
             return _hook_decision("allow", "builder-ops whitelisted read-only CS2 tool")
         if raw_tool not in sc.WRITE_TOOLS:
             return _hook_decision("deny", "CS2 MCP tool is outside the source allowlists")
@@ -799,10 +795,6 @@ def evaluate_claude_hook(
             lock = work_order_lock.read_lock(lock_path)
         except (work_order_lock.LockError, UnicodeError) as exc:
             return _hook_decision("deny", f"Invalid CS2 work-order lock: {exc}")
-        if lock is not None and work_order_lock.LOCAL_TRAFFIC_FIX in lock:
-            return _hook_decision("deny", "局部治堵工单的全部 CS2 MCP 写操作已关闭。请通过 scripts/local_traffic_run.py 按批准范围施工。")
-        if agent_type == "carto-visual-inspector":  # 仅视角工具走到这里，保留普通视检。
-            return _hook_decision("allow", f"{agent_type} whitelisted CS2 observation tool")
         if lock is None or lock["synthetic"]:
             return _hook_decision("deny", "builder-ops requires a formal work-order lock with synthetic=false")
         blocked = work_order_lock.rollback_block(lock, work_order_lock.ledger_path(lock_path))
@@ -855,22 +847,8 @@ def evaluate_claude_hook(
                 f"[CS2-BRIDGE-GUARD] direct shell/HTTP access to 127.0.0.1:8642 / localhost:8642 / "
                 f"CS2_BRIDGE_URL is forbidden; use whitelisted CS2 MCP tools via builder-ops work order",
             )
-        if session:
-            cwd = payload.get("cwd")
-            if (payload.get("tool_target_is_remote") is True or not isinstance(cwd, str)
-                    or not re.match(r"^(?:[A-Za-z]:[/\\]|/|\\\\)", cwd)):
-                cwd = ""  # 目录未知时保留原来的本仓判定。
-            context_mode = re.search(r"__ctx_(?:execute|batch)", tool) is not None
-            play_input = tool_input
-            if tool == "Bash" or context_mode:
-                # 这两类的钩子参数不提供执行目录，不能覆盖宿主的 cwd。
-                play_input = {key: value for key, value in tool_input.items() if key not in ("cwd", "workdir")}
-            live = play_session.runs_live(play_input, cwd=cwd)
-            # Codex 旧钩子可能只给会话目录，外部工具也可能在自己的项目目录执行。
-            if not live and cwd and (codex or tool != "Bash"):
-                live = play_session.runs_live(play_input)
-            if live:
-                play_session.lock(session, "运行联机脚本", play_state)
+        if session and play_session.runs_live(tool_input):
+            play_session.lock(session, "运行联机脚本", play_state)
         if agent_type in PLAN_SEATS and not codex and not _plan_command_ok(str(cmd), agent_type):
             return _hook_decision("deny", f"{agent_type} 的命令行只能跑：" + "、".join(f"python scripts/{c}" for c in _plan_commands(agent_type))
                                   + "；不接管道、重定向和变量，选项只认 --plan --plans --snapshot --phase --phases --agent --part --base --approval --ids")

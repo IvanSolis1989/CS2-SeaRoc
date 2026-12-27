@@ -7,15 +7,10 @@
      没建成且现场没变的步骤记下跳过；说不清时停工。
      车站、码头、机场、货运站、大学、大医院：对口局登记过“不用做 TIA”的直接建，其余推迟（登记见 docs/tia-admission.md）。
      车站或车辆段没建成时，接到它的那一段轨道和要走这段的线路一起推迟；站建成后用同一条命令接着铺。
-     后面分期压着搬迁旧址的路和换宽，等旧址拆完、走到那一期再做。
   2. 结算：核对拆改、快速路成组、接合，走 2 游戏小时，revision 加一，重新采集体检。
   3. 划区：逐期采集体检、过检查点、补一次跳过项，再按批放地。放量条件不满足就快进等待。
 
 停下后用同一条命令接着做，已建成的不重建，上次跳过的再试一次；需要换版重采时程序自己做。
-编单：所选各期一次编完，整城校验只做一遍（plan_executor.compile_orders）。划区时现场比编单快照晚超过 12 游戏小时，就用刚采的快照把
-还没动的各期整批重编一次。换了方案版本先跑 plan_executor.refresh，每期和编它时的那份快照比（snapshots/ 按指纹存着）：全部沿用，
-或变的只是没动过工的纯划区期，就接着原来的进度做，否则从骨架重新核对。含路或设施的期只要在上次骨架之后被重编过，不管是谁、
-哪一次编的，都从骨架重来。每次编完把各期能不能开工、被什么挡写进 checklist.json。
 有步骤没建成、延后或核对出问题时结果是 CAMPAIGN_PARTIAL（不算完工，开工前基准档继续固定）；只有没核成的项另列“未核实”。
 骨架跳过太多（多半是同一个原因）时停在 TOO_MANY_SKIPPED，游戏保持暂停。
 停在 NEEDS_MANUAL_CHECK 时填好核对表再运行。
@@ -23,16 +18,12 @@
 
 放地节奏和放量门槛写在批准文件的 zoning_release，键和含义见 docs/manual/05-zoning-and-housing.md §3.6。
 
-文件在 logs/campaign/<proposal_id>/：state.json、progress.txt（进度）、checklist.json（各期能不能开工）、failures.json（跳过、延后、核对问题和未核实清单，另列按 TIA 登记放行的，代码 TIA_CLEARED）、
+文件在 logs/campaign/<proposal_id>/：state.json、progress.txt（进度）、failures.json（跳过、延后、核对问题和未核实清单，另列按 TIA 登记放行的，代码 TIA_CLEARED）、
 demolished.json（拆除清单）。
 
 用法
   build_campaign.py estimate --plan P --phases 28-50 [--approval A] [--interval-hours N --batch-ha N --housing-ha N]
   build_campaign.py run --plan P --approval A --phases 28-50 [--gap-fill-approval G] [--without-preview "依据"]
-按一张清单跨分期放分区（逻辑在 zone_release.py，说明见 05 册 §3.6）
-  build_campaign.py check  --plan P --approval A --zones 清单 [--batch 编号] [--snapshot 快照]
-  build_campaign.py run    --plan P --approval A --zones 清单 [--batch 编号] [--until 07:00] [--max-ha 300] [--stop-on-deadlock]
-  build_campaign.py status --plan P --approval A --zones 清单
 """
 from __future__ import annotations
 
@@ -57,12 +48,9 @@ import city_growth_check  # noqa: E402
 import city_plan  # noqa: E402
 import consultation  # noqa: E402
 import plan_clearance  # noqa: E402
-import plan_buildings  # noqa: E402
 import plan_executor as pe  # noqa: E402
 import plan_review  # noqa: E402
-import plan_rework  # noqa: E402
 import record_metrics  # noqa: E402
-import rework_run  # noqa: E402
 import rollback_slots  # noqa: E402
 import run_audit  # noqa: E402
 import jam_tolerance  # noqa: E402
@@ -77,18 +65,15 @@ SETTLE_H, AFTER_BATCH_H = 2.0, 2.0
 AUDIT_WAIT_H, RELEASE_WAIT_H = 24.0, 48.0  # 等体检放行、等放量条件最多走几个游戏小时
 HELD_TRIES, HELD_S = 60, 10.0  # 游戏被弹窗或失焦按住时等多久
 
-# 放量口径，docs/manual/05-zoning-and-housing.md §3.6。行驶车辆默认上限 800，可按市长批准调整。
-DRIVING_VEHICLES_MAX = 800
+# 放量口径，docs/manual/05-zoning-and-housing.md §3.6。车辆两项是单城初值，市长改口径时写进批准文件的 zoning_release。
+RELEASE_LINES = {"driving_vehicles_max": 800, "stopped_vehicles_max": 150}
 # zoning_release 认的键：(类型, 下限, 上限)，另有 evening_only（真假值）和说明依据的 basis。范围是初值，待市长确认。
 # 瓶颈上限总低于停手线的处数：放地门槛放宽了，推进中的停手线不动。死锁、缺水缺电、倒灌、失业率没有可改的键。
-# 继续识别历史批准中的停驶字段，现场停驶数据仅供观察。
 RELEASE_BOUNDS = {
     "batch_ha": (float, 1, city_growth_check.BATCH_HA_MAX), "housing_ha": (float, 1, city_growth_check.BATCH_HA_MAX), "interval_hours": (float, 1, 24),
     "bottlenecks_max": (int, 0, pe.GROWTH_STOP_LINES["bottlenecks_min"] - 1),
     "driving_per_1000": (float, 1, 200), "stopped_per_1000": (float, 1, 50),
-    "driving_vehicles_max": (int, 1, 50000), "stopped_vehicles_max": (int, 1, 10000),
-    "unemployment_max": (float, 1, 10)}  # 只许比 JOBLESS_PERCENT 更严
-RELEASE_SWITCHES = ("evening_only", "housing_night")  # 真假值；housing_night 为真是市长准许 0–8 点放住宅，死锁时照样不放
+    "driving_vehicles_max": (int, 1, 50000), "stopped_vehicles_max": (int, 1, 10000)}
 # 写了其中任何一项算新节奏：另按小学学位收住宅，低速长排队要同一处连续两次读到才算。只写车辆绝对值的老批准文件行为不变。
 PACE_KEYS = ("batch_ha", "housing_ha", "interval_hours", "evening_only", "bottlenecks_max",
              "driving_per_1000", "stopped_per_1000")
@@ -109,12 +94,7 @@ SKIP_HALT_MIN, SKIP_HALT_SHARE = 10, 0.5
 # 预计时长的依据
 STEP_S, BATCH_S, PHASE_S = 2.6, 20.0, 30.0  # 历史均值一步 2.6 秒；成片一批和每期固定开销是假设
 HOUR_S = (23.0, 52.0)  # 一游戏小时：8 倍速名义值、4 倍速实测
-COMPILE_S = (240.0, 1.5)  # 编单：整城校验（方案里有旧错误要裁开看时；没有时约 100 秒）、每期（34 期实测共 283 秒）
-
-
-def _made(order: dict[str, Any]) -> Any:
-    """这张工单是哪一次编的；内容变了重编过就不同（laid_sha256 含全部步骤），沿用不变。纯划区的期重编不影响骨架，都算一样。"""
-    return "zoning" if pe._only_zoning(order["steps"]) else [order.get(key) for key in ("revision", "snapshot_sha256", "tool_sha256", "laid_sha256")]
+COMPILE_S = (115.0, 20.0)  # 编单：首期、之后每期（24 期实测共约 626 秒）
 
 
 def _kind(step: dict[str, Any]) -> str:
@@ -126,8 +106,7 @@ ZONING = ("zone", "extractor", "extractor_area")
 
 
 def _skeleton(step: dict[str, Any]) -> bool:
-    # 设置放每期末尾，随本期推进步骤一起跑；late 是搬迁里要等走过模拟才能做的几步，也在那时做。
-    return _kind(step) not in (*ZONING, "sim", "checkpoint", "setting", *plan_buildings.SETTING_KINDS) and not step.get("late")
+    return _kind(step) not in (*ZONING, "sim", "checkpoint", "setting")  # 设置放每期末尾，随本期推进步骤一起跑
 
 
 def _area_ha(step: dict[str, Any]) -> float:
@@ -148,9 +127,9 @@ def release_rules(given: Any) -> dict[str, Any]:
     rules = {key: value for key, value in given.items() if key != "basis"}
     wrong = []
     for key, value in rules.items():
-        if key in RELEASE_SWITCHES:
+        if key == "evening_only":
             if type(value) is not bool:
-                wrong.append(f"{key} 须是 true 或 false，现在是 {value!r}")
+                wrong.append(f"evening_only 须是 true 或 false，现在是 {value!r}")
         elif key not in RELEASE_BOUNDS:
             wrong.append(f"不认识的键 {key}")
         else:
@@ -167,32 +146,32 @@ def release_rules(given: Any) -> dict[str, Any]:
     return rules
 
 
-def night_basis(approval: Any) -> str | None:
-    """市长准许夜里放住宅的原话；没写 housing_night 或写了 false 返回 None，照旧不放。"""
-    given = approval.get("zoning_release") if isinstance(approval, dict) else None
-    return str(given["basis"]) if release_rules(given).get("housing_night") else None
-
-
 def _paced(rules: dict[str, Any]) -> bool:
     return any(key in rules for key in PACE_KEYS)
 
 
 def _release_lines(rules: dict[str, Any], population: Any) -> dict[str, float]:
-    """核本次行驶车辆上限。5,000 人以下只用绝对值，有比率时人口读不到按不合格。"""
+    """这次读数用的车辆上限。绝对值和每千人都写了取更严的；只写每千人就不套默认绝对值；人口读不到按不合格。
+
+    5,000 人以下不套每千人上限（按绝对值，没写用默认）：人太少时上限只剩几辆车甚至 0，永远放不了地。
+    """
     small = type(population) is int and population < pe.ZONE_CHECK_POPULATION
-    caps = [rules["driving_vehicles_max"]] if "driving_vehicles_max" in rules else []
-    if "driving_per_1000" in rules and not small:
-        caps.append(round(rules["driving_per_1000"] * population / 1000, 1) if type(population) is int else 0)
-    return {"driving_vehicles_max": min(caps) if caps else DRIVING_VEHICLES_MAX}
+    lines = {}
+    for name, per in (("driving_vehicles_max", "driving_per_1000"), ("stopped_vehicles_max", "stopped_per_1000")):
+        caps = [rules[name]] if name in rules else []
+        if per in rules and not small:
+            caps.append(round(rules[per] * population / 1000, 1) if type(population) is int else 0)
+        lines[name] = min(caps) if caps else RELEASE_LINES[name]
+    return lines
 
 
 def zone_batches(steps: list[dict[str, Any]], batch_ha: float | None = None,
-                 housing_ha: float | None = None, *, office_last: bool = True) -> list[list[dict[str, Any]]]:
-    """按方案顺序分批，办公排最后（office_last 为假时次序照给的来）。默认每批合计不超过 15 ha、住宅不超过 6 ha；单块超限的自成一批。"""
+                 housing_ha: float | None = None) -> list[list[dict[str, Any]]]:
+    """按方案顺序分批，办公排最后。默认每批合计不超过 15 ha、住宅不超过 6 ha；单块超限的自成一批。"""
     batch_ha, housing_ha = batch_ha or BATCH_HA, housing_ha or HOUSING_HA
     out: list[list[dict[str, Any]]] = []
     total = housing = 0.0
-    for step in sorted(steps, key=lambda s: office_last and "office" in s["expect"]["zone"].lower()):
+    for step in sorted(steps, key=lambda s: "office" in s["expect"]["zone"].lower()):
         area = _area_ha(step)
         homes = area if _is_housing(step) else 0.0
         if not out or total + area > batch_ha or homes and housing + homes > housing_ha:
@@ -275,84 +254,13 @@ def estimate(plan: dict[str, Any], phases: list[int], rules: dict[str, Any] | No
             "text": [
                 f"预计：道路和设施 {_span(skeleton[0])}–{_span(skeleton[1])}（{roads} 段路、{others} 个其他步骤；"
                 f"历史均值一步 {STEP_S} 秒，成片一批按 {BATCH_S:.0f} 秒假设）",
-                f"编单另需约 {_span(compiling)}（各期一起编；结算后、以及快照旧了以后要整批再编）；道路和设施阶段从开工到结算游戏一直停着，含编单",
+                f"编单另需约 {_span(compiling)}（划区前每期还要再编一次）；道路和设施阶段从开工到结算游戏一直停着，含编单",
                 f"划区另需 {_span(zoning[0])}–{_span(zoning[1])}（{batches} 批，{_pace_note(rules)}；"
                 f"一游戏小时按 {HOUR_S[0]:.0f}–{HOUR_S[1]:.0f} 秒，8 倍速未实测；放量条件长期达不到会停）",
             ]}
 
 
-class ReleaseGate:
-    """放量条件：一次次读数喂进来，够条件时 feed 返回真。连续施工和按清单放地共用。
-
-    没写 interval_hours：上一批之后要有同一天白天相隔约 1 小时的两次合格读数，到晚上读数仍合格才放
-    （evening_only 为 false 时第二次合格就放）。写了：离上一批够间隔后，相隔约 1 小时的连续两次读数合格就放，钟点不限
-    （evening_only 为 true 时只在 19 点后放）；含住宅的批仍避开执行器不放住宅的 0–8 点，市长准许的除外。
-    """
-
-    def __init__(self, frame: int, released_at: int | None = None) -> None:
-        self.start, self.released_at = frame, released_at
-        self.noon: list[tuple[Any, int]] = []  # 当天连续合格读数的（日期, 帧）
-        self.ok_from: int | None = None  # 按间隔放时，连续合格读数从哪一帧起
-        self.stuck: dict[Any, int] = {}  # 低速长排队的路段 -> 从哪一帧起每次都读到
-        self.refused: list[str] = []  # 最近一次读数没过的项，供等候和停工说明
-        self.busy: list[str] = []  # 最近一次读数超线的项，不管钟点；放到一半换气后看这个
-        self.lines: dict[str, float] = {}
-        self.closed = False  # 只差钟点
-
-    def due(self, rules: dict[str, Any]) -> int:
-        """间隔到期的帧。"""
-        gap = rules.get("interval_hours")
-        if gap is None or self.released_at is None:
-            return self.start
-        return max(self.start, self.released_at + (gap - 0.1) * FPH)
-
-    def feed(self, seen: dict[str, Any], frame: int, rules: dict[str, Any], homes: bool, base_cap: int, tolerated: int | None) -> bool:
-        """seen 是 pe._city_readings 的读数；base_cap 是批准文件容许的瓶颈数，tolerated 是市长容许条件算出的处数。"""
-        paced, gap = _paced(rules), rules.get("interval_hours")
-        evening = rules.get("evening_only", gap is None)
-        clock = re.search(r"(\S+)[ T](\d{1,2}):\d{2}", str(seen["game_time"]))
-        day, hour = (clock[1], int(clock[2])) if clock else (None, -1)
-        lines = _release_lines(rules, seen["population_with_move_in"])
-        cap = base_cap if tolerated is None else max(base_cap, tolerated)
-        self.lines = {**lines, **({"bottlenecks_max": cap} if paced or tolerated is not None else {})}
-        calm = type(seen["bottlenecks"]) is int and seen["bottlenecks"] <= cap and seen["deadlocks"] == 0
-        if paced:  # 同一处隔半小时以上两次都堵才算
-            self.stuck = {place: self.stuck.get(place, frame) for place in seen["slow_places"]}
-            jammed = any(frame - since >= 0.5 * FPH - pe.SIM_SLACK_FRAMES for since in self.stuck.values())
-        else:
-            jammed = seen["slow_queues"] != 0
-        jammed = jammed and tolerated is None  # 容许瓶颈时，低流畅长排队一并容许
-        busy = [name for name, ok in (
-            ("瓶颈或死锁", calm), ("低速长排队", not jammed),
-            ("行驶车辆", type(seen["driving_vehicles"]) is int and seen["driving_vehicles"] < lines["driving_vehicles_max"]),
-        ) if not ok]
-        self.busy, self.closed = busy, False
-        self.refused = busy
-        if gap is None:
-            if DAY_HOURS[0] <= hour < DAY_HOURS[1]:
-                if busy:
-                    self.noon = []
-                elif not self.noon or self.noon[-1][0] != day:
-                    self.noon = [(day, frame)]
-                elif frame - self.noon[-1][1] >= 0.9 * FPH:
-                    self.noon.append((day, frame))
-            enough = len(self.noon) >= 2 and self.noon[-1][0] == day and not busy
-            self.closed = enough and evening and hour < EVENING_HOUR
-            return enough and not self.closed
-        self.ok_from = None if busy else frame if self.ok_from is None else self.ok_from
-        if evening:
-            closed = hour < EVENING_HOUR
-        else:  # 和执行器的 ZONING_HOUR 同一条件，免得发出去才被拦
-            small = type(seen["population"]) is int and seen["population"] < pe.ZONE_CHECK_POPULATION
-            closed = homes and not small and hour < pe.ZONE_CLOSED_HOURS[1] and not (rules.get("housing_night") and hour >= 0)
-        enough = self.ok_from is not None and frame - self.ok_from >= 0.9 * FPH and frame >= self.due(rules)
-        self.closed = enough and closed
-        return enough and not closed
-
-
 class Campaign:
-    pins = True  # 第一份基准档要不要固定到整场结束
-
     def __init__(self, plan_path: str | Path, approval_path: str | Path, phases: list[int], gap_approval: Any = None,
                  without_preview: str | None = None, transport: Callable[..., Any] | None = None) -> None:
         self.plan_path, self.approval_path = Path(plan_path).resolve(), Path(approval_path).resolve()
@@ -363,28 +271,22 @@ class Campaign:
         if not self.phases or self.phases != list(range(self.phases[0], self.phases[-1] + 1)):
             raise pe.Halt("BAD_INPUT", "--phases 须是连续的分期")
         self.plan = city_plan.load_plan(self.plan_path)
-        if not city_plan._format_errors(self.plan):
-            self.plan = plan_rework.expanded(self.plan)
         self.proposal = self.plan["proposal_id"]
         self.campaign_id = f"campaign-{self.proposal}"
         self.orders = self.plan_path.parent.parent / "work-orders"
         self.home = self.plan_path.parent.parent / "campaign" / self.proposal
         self.later_errors: list[dict[str, Any]] = []
-        self.checks: dict[Any, dict[str, Any]] = {}  # 本进程里已经做过的整城校验，开工核对和编单共用
-        self.together = True  # 整批编不过就改回逐期编
         self.raw = work_order_lock.DEFAULT_AUDIT_SUMMARY.with_name("raw_latest.json")
         self.bridge = pe._Bridge(bridge_guard.WRITER_ROLE, None, transport)
         self.hold = sim_hold.Hold(self.bridge.call)
         self.state: dict[str, Any] = {}
         self.frame = 0
-        self.observed_frame: int | None = None
         self.total = 0
         self.rules: dict[str, Any] = {}  # 批准文件 zoning_release 里改动的项
         self.cleared: dict[str, str] = {}  # 按登记放行、不用做 TIA 的设施 → 依据
         self.review: dict[str, str] = {}  # 还不能放行的车站、码头、机场、货运站、大学、大医院 → 原因
         self.snapshot: dict[str, Any] = {}  # 开工或续办时的快照，认本次以前就建好的设施和轨道
         self._standing: tuple[set[str] | None, set[str] | None] | None = None
-        self._moves: dict[str, str] | None = None  # 要等搬迁拆掉旧址才能做的路和改建 → 哪一处搬迁
         self._rails: tuple[dict[str, str], dict[str, int], dict[str, set[str]], dict[str, set[str]]] | None = None
 
     # ------------------------------------------------------------ 状态、锁、进度
@@ -437,14 +339,6 @@ class Campaign:
             raise pe.Halt("SAVE_ROLLED_BACK", "游戏帧号变小了，说明读回了旧档")
         if sim["frameIndex"] != self.frame or sim["paused"] is not True:
             raise pe.Halt("SIM_ADVANCED", {"expected_frame": self.frame, "frame": sim["frameIndex"], "paused": sim["paused"]})
-
-    def pause_for_work(self, who: dict[str, Any]) -> dict[str, Any]:
-        """沿用本次实际运行状态；界面原先按住时保持原样。"""
-        state = pe._game_state(self.bridge, who)
-        if reason := state["simulation"].get("forcedPause"):
-            raise pe.Halt("POPUP_NEEDS_MAYOR" if reason == "popup" else "SIM_HELD",
-                          f"开工前模拟已被 {reason} 按住，保持界面和倍速")
-        return self.hold.pause(state=state)
 
     def order_path(self, phase: int) -> Path:
         return self.orders / f"{self.proposal}-p{phase}.json"
@@ -513,81 +407,19 @@ class Campaign:
 
     # ------------------------------------------------------------ 调用执行器
 
-    def usable(self, order: dict[str, Any], snapshot: dict[str, Any], revision: int) -> bool:
-        """这张工单是不是现在就能用：本方案、本版编的；还没碰过的，编单快照不能比现场旧太多。"""
-        if (order["plan_sha256"], order["revision"], order["save_id"]) != (city_plan.plan_sha256(self.plan), revision, self.state["save_id"]):
-            return False
-        now, taken = ((snapshot.get("state") or {}).get("simulation") or {}).get("frameIndex"), order.get("snapshot_frame")
-        return pe._started(order, since=True) or type(now) is not int or type(taken) is not int or (now - taken) / FPH <= pe.SNAPSHOT_STALE_H
-
     def compile(self, phase: int, snapshot: dict[str, Any], revision: int) -> dict[str, Any]:
-        """本版已经编过的工单直接用，步骤进度以它为准。要编就把后面还不能用的各期一起编好。"""
-        def ready(no: int) -> bool:
-            return (path := self.order_path(no)).is_file() and self.usable(load_json(str(path)), snapshot, revision)
-
-        if ready(phase):
-            return self.accept(phase, snapshot, revision)
+        """本版已经编过的工单直接用，步骤进度以它为准。"""
+        path = self.order_path(phase)
+        if path.is_file():
+            order = load_json(str(path))
+            if (order["plan_sha256"], order["revision"], order["save_id"]) == (
+                    city_plan.plan_sha256(self.plan), revision, self.state["save_id"]):
+                return order
         self.state["built"] = sorted(self.built())  # 重编会把 ok 清回待办
         self.save_state()
-        self.keep_snapshot(snapshot)
-        batch = self.compile_batch([no for no in self.phases if no == phase or no > phase and self.together
-                                    and no not in self.state.get("done", []) and not ready(no)], snapshot)
-        if batch.invalid and len(batch.phases) > 1 and self.state["stage"] == "zoning":  # 后面某期有错，不该拦住这一期：轮到它时再停
-            self.together = False
-            batch = self.compile_batch([phase], snapshot)
-        if halt := batch.invalid or batch.halts.get(phase):
-            raise halt
-        return self.accept(phase, snapshot, revision)
-
-    def accept(self, phase: int, snapshot: dict[str, Any], revision: int) -> dict[str, Any]:
-        """这一期照这张工单做。state 的 laid 记着各期用的是哪一次编的，换方案后据此认出含路或设施的期有没有被重编过。"""
-        order = load_json(str(self.order_path(phase)))
-        if self.state.setdefault("laid", {}).get(str(phase)) != _made(order):
-            self.keep_snapshot(snapshot)
-            self.state["laid"].update((str(o["phase"]), _made(o)) for o in self.built_orders() if self.usable(o, snapshot, revision))
-            self.save_state()
-        return order
-
-    def keep_snapshot(self, snapshot: dict[str, Any]) -> None:
-        """编单用的快照按指纹各存一份，写工单之前存；没有工单再用的删掉。"""
-        folder, sha = self.home / "snapshots", city_plan._snapshot_sha256(snapshot)
-        if not (file := folder / f"{sha}.json").is_file():
-            pe._save(file, snapshot)
-        used = {sha, *(order.get("snapshot_sha256") for order in self.built_orders())}
-        for old in folder.glob("*.json"):
-            if old.stem not in used:
-                old.unlink()
-
-    def compile_batch(self, phases: list[int], snapshot: dict[str, Any]) -> Any:
-        batch = pe.compile_orders(self.plan_path, self.approval_path, phases, snapshot, campaign_from=self.phases[0],
-                                  campaign_to=self.phases[-1], again=True, seen=self.checks)
-        listed = pe.rows(batch)
-        dump_json(listed, str(self.home / "checklist.json"))
-        print(f"编好第 {plan_review.label(plan_review.Phases(batch.done or phases))} 期" if batch.done else "没编成",
-              f"| {pe.order_list.summary(listed)['summary']}，见 {self.home / 'checklist.json'}", file=sys.stderr, flush=True)
-        return batch
-
-    def carried_on(self, snapshot: dict[str, Any]) -> bool:
-        """换了方案版本：旧工单都能沿用，或变的只是没动过工的纯划区期（已当场重编），就不用从骨架重来。
-
-        不能只看这一次是沿用还是重编：上次重编完就停下、或人先手工跑过 refresh 的，这次全是沿用。所以拿 state 的 laid 比；
-        从骨架重来的新进度存盘之前 laid 不变，中间停几次结论都一样。
-        """
-        self.keep_snapshot(snapshot)
-        try:
-            told = pe.refresh(self.plan_path, self.approval_path, self.phases, snapshot, taken=self.home / "snapshots",
-                              campaign_from=self.phases[0], campaign_to=self.phases[-1], seen=self.checks)
-        except pe.Halt as halt:
-            print(f"旧工单没有沿用：{halt.code} {halt.reason}", file=sys.stderr, flush=True)
-            return False
-        dump_json(told["list"], str(self.home / "checklist.json"))
-        print("换方案：" + "；".join(f"第 {row['phase']} 期{row['action']}（{row['why']}）" for row in told["list"] if row["action"] != pe.KEEP)
-              + f"；其余 {len(told['kept'])} 期沿用", file=sys.stderr, flush=True)
-        laid = self.state.get("laid", {})
-        redone = [order["phase"] for order in self.built_orders() if laid.get(str(order["phase"])) != _made(order)]
-        if told["ok"] and redone:
-            print(f"第 {plan_review.label(plan_review.Phases(redone))} 期含路或设施，上次骨架之后重编过：从骨架重新核对", file=sys.stderr, flush=True)
-        return told["ok"] and not redone
+        pe.compile_order(self.plan_path, self.approval_path, phase, snapshot, campaign_from=self.phases[0],
+                         campaign_to=self.phases[-1])
+        return load_json(str(path))
 
     def standing(self) -> tuple[set[str] | None, set[str] | None]:
         """快照里已经建好的（设施, 轨道段）；快照没有这类清单的一项为 None。"""
@@ -608,8 +440,7 @@ class Campaign:
         if tracks:
             phases = {op: self.rails()[1][op] for op in items}
         else:
-            phases = {f["id"]: f["phase"] for f in [*self.plan.get("facilities", []), *self.plan.get("building_upgrades", [])]
-                      if f["id"] in items}  # 按登记推迟的还有扩建（加建件）
+            phases = {f["id"]: f["phase"] for f in self.plan.get("facilities", []) if f["id"] in items}
         seen = self.standing()[tracks]
         earlier = {key.split(":", 1)[1] for key in self.state.get("built", [])}
         built: set[str] = set()
@@ -659,8 +490,6 @@ class Campaign:
         """这次不做、交给人的步骤。"""
         if why := self.review.get(step["source"]):
             return f"车站、码头、机场、货运站、大学或大医院，{why}。登记“不适用”后用同一条命令接着做；要做 TIA 的取得回执后用 plan_executor.py 单独建"
-        if move := self.waits_move(step):
-            return f"压着 {move} 要搬的旧址，等它搬完、旧的拆掉再做；没搬成的先处理，再用同一条命令接着做"
         if (_kind(step) == "net" and step["work"] == "track" and step["op_id"] in self.rails()[1]  # 旧工单里现方案已没有的不归这条管
                 and self.unbuilt([step["op_id"]], tracks=True)):  # 铺好的不管
             if absent := self.unbuilt(self.rail_runs(step["op_id"])[0][1]):
@@ -679,16 +508,6 @@ class Campaign:
                     if len(ends & refs) > 1 and (absent := self.unbuilt(ends)):
                         return f"要走的轨道还没铺，在等 {self.named(absent)} 建成"
         return None
-
-    def waits_move(self, step: dict[str, Any]) -> str | None:
-        """这一步压着哪一处还没拆的搬迁旧址。旧址拆没拆看工单，本次以前拆的看快照。"""
-        if self._moves is None:
-            moves = self.plan.get("relocations") and plan_rework.after_moves(self.plan, self.snapshot, pe._layout(self.plan)[0], city_plan)
-            self._moves = moves or {}
-        move = self._moves.get(step["op_id"]) or self._moves.get(step["source"])
-        if move and any(key.endswith(f":{move}#old") for key in self.built()):
-            return None
-        return move
 
     def wanted(self, base: Callable[[dict[str, Any]], bool]) -> Callable[[dict[str, Any]], bool]:
         def judge(step: dict[str, Any]) -> bool:
@@ -713,7 +532,7 @@ class Campaign:
                 reason = {"next": "看游戏里有没有这个存档，经市长批准后运行 rollback_slots.py resolve --approved-by 市长 "
                                   "--evidence \"看到的情况\"，再用同一条命令接着做", **reason}
             raise pe.Halt("BASELINE_FAILED", reason)
-        if done["code"] == "SAVED" and self.pins and not self.state.get("pinned_slot") and saver.pin(done["slot"], self.campaign_id)["ok"]:
+        if done["code"] == "SAVED" and not self.state.get("pinned_slot") and saver.pin(done["slot"], self.campaign_id)["ok"]:
             self.state["pinned_slot"] = done["slot"]
             self.save_state()
         return done["slot"]
@@ -723,8 +542,7 @@ class Campaign:
         result = self.unheld(partial(
             pe.run, self.order_path(order["phase"]), self.bridge.token, slot, max_ops=NO_LIMIT, max_seconds=NO_LIMIT,
             gap_fill_approval=self.gap_approval, without_preview=self.without_preview, keep_going=True, wanted=self.wanted(base), sim_params=SIM_PARAMS,
-            bottlenecks_max=self.bottleneck_cap(order), settle=False,
-            housing_night=night_basis(load_json(str(self.approval_path))), transport=self.transport))
+            bottlenecks_max=self.bottleneck_cap(order), settle=False, transport=self.transport))
         if made := result.get("interventions"):  # 下次采集时一起登记冷却期
             self.state.setdefault("interventions_from", self.frame)  # 此后时序里的同名记录算已登记
             self.state.setdefault("interventions", []).extend(made)
@@ -734,21 +552,10 @@ class Campaign:
             return result
         # 骨架期间拆改还没接回可以先往下建，结算前必须还清；关键设施没重放立刻停。
         if result["code"] == "RESTORE_PENDING" and self.state["stage"] == "skeleton" and not any(
-                gap.get("kind") in ("critical", "swap") for gap in result["reason"]["missing"]):
+                gap.get("kind") == "critical" for gap in result["reason"]["missing"]):
             self.sync()
             return result
         raise pe.Halt(result["code"], result["reason"])
-
-    def recover_half_open(self, order: dict[str, Any], slot: str) -> dict[str, Any]:
-        sources = set(rework_run.half_open(order))
-        if not sources:
-            return order
-        self.run_steps(order, slot, lambda step: step["source"] in sources and _kind(step) != "rework_closed")
-        current = load_json(str(self.order_path(order["phase"])))
-        if remaining := rework_run.half_open(current):
-            raise pe.Halt("RESTORE_PENDING", {"missing": [{"op": op, "kind": "swap"} for op in remaining],
-                                              "message": "点名恢复后仍有半途搬迁，保持暂停"})
-        return current
 
     @staticmethod
     def unheld(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -760,30 +567,14 @@ class Campaign:
             time.sleep(HELD_S)
         return result
 
-    def note_popups(self, result: dict[str, Any]) -> None:
-        """施工和观察时关掉的弹窗，记进连续施工的状态和回执。"""
-        if closed := result.get("popups"):
-            self.state.setdefault("popups", []).extend(closed)
-            self.save_state()
-
-    def note_deadlocks(self, order: dict[str, Any]) -> None:
-        """重读过的死锁记进施工状态，散了的写一条进度。"""
-        for entry in self.rechecks.pop("log", []):
-            self.state.setdefault("deadlocks", []).append({"phase": order["phase"], **entry})
-            self.save_state()
-            if entry["cleared"]:
-                self.progress(f"第 {order['phase']} 期：{entry['note']}，走约 10 游戏分钟后散了，接着做")
-
     def watch(self, order: dict[str, Any], hours: float) -> None:
         """推进 hours 游戏小时，每小时读一次停手线。"""
-        before = self.frame
         out = self.home / f"p{order['phase']}-watch.json"
         result = self.unheld(partial(pe.observe, self.order_path(order["phase"]), self.bridge.token, out, hours=hours,
                                      max_seconds=NO_LIMIT, sim_params=SIM_PARAMS, settle=False, transport=self.transport))
         if result["code"] != "OBSERVE_DONE":
             raise pe.Halt(result["code"], result["reason"])
         self.sync()
-        self.observed_frame = self.frame if self.frame > before and (result.get("last") or {}).get("frame") == self.frame else None
 
     # ------------------------------------------------------------ 采集体检
 
@@ -793,42 +584,27 @@ class Campaign:
     def refresh(self, revision: int, interventions: list[dict[str, Any]] | None = None,
                 ) -> tuple[dict[str, Any], dict[str, Any]]:
         """采集、登记时序、跑 full 体检并写摘要。须持锁、游戏停着。"""
-        snapshot = self.take(revision)
-        self.keep(snapshot, interventions)
-        table = self.table(revision)
-        return snapshot, self.audit(snapshot, revision, load_json(str(table)) if run_audit._manual_file_filled(table) else None)
-
-    def take(self, revision: int, *, run_id: str | None = None) -> dict[str, Any]:
-        """采一份全城快照，还不落盘。"""
         fetch = partial(capture_snapshot.guarded_fetch, role=bridge_guard.WRITER_ROLE, lock_token=self.bridge.token)
         try:
-            snapshot, receipt = capture_snapshot.capture(save_id=self.state["save_id"], run_id=self.run_id() if run_id is None else run_id,
+            snapshot, receipt = capture_snapshot.capture(save_id=self.state["save_id"], run_id=self.run_id(),
                                                          revision=str(revision), fetch=fetch)
-        except (capture_snapshot.BridgeUnavailable, ValueError) as exc:
-            raise pe.Halt("CAPTURE_INCOMPLETE", str(exc)) from exc
-        if not receipt["ok"]:
-            raise pe.Halt("CAPTURE_INCOMPLETE", receipt["problems"])
-        return snapshot
-
-    def keep(self, snapshot: dict[str, Any], interventions: list[dict[str, Any]] | None = None) -> None:
-        """快照落盘并登记时序。"""
-        try:
+            if not receipt["ok"]:
+                raise pe.Halt("CAPTURE_INCOMPLETE", receipt["problems"])
             capture_snapshot.write_snapshot(snapshot, self.raw)
             record_metrics.record(snapshot, interventions=interventions)
         except (capture_snapshot.BridgeUnavailable, ValueError) as exc:
             raise pe.Halt("CAPTURE_INCOMPLETE", str(exc)) from exc
         if interventions:  # 已写进时序，后面体检出错也不能再登一遍
             self.registered()
-
-    def audit(self, snapshot: dict[str, Any], revision: int, table: Any) -> dict[str, Any]:
-        """跑 full 体检并写摘要，不碰游戏。table 是核对表，或在体检里现填的函数（run_audit 的 manual_check_file）。"""
+        table = self.table(revision)
         summary = run_audit.run(data=snapshot, suite="full", save_id=self.state["save_id"], synthetic=False,
                                 revision=str(revision), input_label=str(self.raw), out_dir=self.raw.parent,
-                                approval=self.approval_path, manual_check_file=table)
+                                approval=self.approval_path,
+                                manual_check_file=load_json(str(table)) if run_audit._manual_file_filled(table) else None)
         dump_json(summary, str(work_order_lock.DEFAULT_AUDIT_SUMMARY))
         land = summary.get("zoning_land") or {}  # 地放得太少时，进度和回执带上体检的这句话
         self.state["zoning_land"] = f"{land['message']}。{land['advice']}" if land.get("message") else None
-        return summary
+        return snapshot, summary
 
     def recapture(self, revision: int, *, settle: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
         """重采重检。开始前记下版本，做到一半断了，下次照此重做。须持锁、游戏停着。"""
@@ -841,7 +617,6 @@ class Campaign:
         events = [{"type": kind, "name": name} for kind in self.built_categories()] if settle else []
         events += self.unregistered()
         done = self.refresh(revision, events or None)
-        self.checks.clear()  # 换了快照，旧的校验结果用不上了
         del self.state["refreshing"]
         self.registered()
         return done
@@ -899,14 +674,12 @@ class Campaign:
         for phase in self.phases:
             order = self.compile(phase, snapshot, revision)
             judge = self.wanted(_skeleton)
-            if not any(s["state"] != "ok" and "blocked" not in s["result"] and judge(s) for s in order["steps"]) \
-                    and not rework_run.half_open(order):
+            if not any(s["state"] != "ok" and "blocked" not in s["result"] and judge(s) for s in order["steps"]):
                 continue
             self.progress(f"第 {phase} 期：建道路和设施")
             with self.locked(order) as token:
                 self.still()
-                slot = self.baseline(token, order)
-                self.run_steps(self.recover_half_open(order, slot), slot, _skeleton)
+                self.run_steps(order, self.baseline(token, order), _skeleton)
             self.check_skips()
         self.settle(revision)
 
@@ -958,12 +731,10 @@ class Campaign:
         findings: dict[str, str] = {}
         islands: list[str] = []
         seen_all: list[dict[str, Any]] = []
-
-        def part(step: dict[str, Any]) -> bool:
-            return _kind(step) not in (*ZONING, *pe.CHANGE_KINDS) and not step.get("late")
-
         for order in orders:
-            seen = pe.verify(order, role=bridge_guard.WRITER_ROLE, lock_token=self.bridge.token, transport=self.transport, include=part)
+            steps = [s for s in order["steps"] if _kind(s) not in (*ZONING, *pe.CHANGE_KINDS)]  # 只看路和设施
+            seen = pe.verify({**order, "steps": steps}, role=bridge_guard.WRITER_ROLE, lock_token=self.bridge.token,
+                             transport=self.transport)
             seen_all.append(seen)
             islands += seen["islands"]
             findings.update({op: "这段路没有接到本期以外的路网" for op in seen["islands"]})
@@ -1007,19 +778,16 @@ class Campaign:
     def jobless(self) -> bool:
         """失业率超线已持续半个游戏日。首批岗位区投产前不看这条线（05 册 §3.6）。"""
         rate = self.bridge.read("/city/labor").get("unemploymentRate")
-        if not isinstance(rate, (int, float)) or rate <= self.jobless_percent() or not self.jobs_running():
+        if not isinstance(rate, (int, float)) or rate <= JOBLESS_PERCENT or not self.jobs_running():
             self.state.pop("jobless_since", None)
             return False
         return self.frame - self.state.setdefault("jobless_since", self.frame) >= JOBLESS_H * FPH
-
-    def jobless_percent(self) -> float:
-        return self.rules.get("unemployment_max", JOBLESS_PERCENT)
 
     def without_jobless_homes(self, phase: int, batch: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not self.jobless():
             return batch
         for step in filter(_is_housing, batch):
-            self.state.setdefault("postponed", {})[step["op_id"]] = f"失业率超过 {self.jobless_percent():g}%，暂不放住宅"
+            self.state.setdefault("postponed", {})[step["op_id"]] = f"失业率超过 {JOBLESS_PERCENT:g}%，暂不放住宅"
             self.state.setdefault("held", {})[str(phase)] = None  # 这一期还欠住宅
         return [s for s in batch if not _is_housing(s)]
 
@@ -1034,19 +802,68 @@ class Campaign:
         return max(0, min(self.rules.get("bottlenecks_max", 0), stop - 1))
 
     def wait_release(self, order: dict[str, Any], batch: list[dict[str, Any]]) -> None:
-        """等到可以放这一批，不够就每次推进 1 游戏小时。条件见 ReleaseGate。"""
+        """等到可以放这一批，不够就每次推进 1 游戏小时。
+
+        没写 interval_hours：上一批之后要有同一天白天相隔约 1 小时的两次合格读数，到晚上放（evening_only 为
+        false 时第二次合格就放）。写了：离上一批够间隔后，相隔约 1 小时的连续两次读数合格就放，钟点不限
+        （evening_only 为 true 时只在 19 点后放）；含住宅的批仍避开执行器不放住宅的 0–8 点。
+        """
         rules = self.release()
+        paced, gap = _paced(rules), rules.get("interval_hours")
+        evening = rules.get("evening_only", gap is None)
         homes, base_cap = any(map(_is_housing, batch)), self.bottleneck_cap(order)
-        gate = ReleaseGate(self.frame, self.state.get("released_at"))
+        start, noon = self.frame, []  # noon：当天连续合格读数的（日期, 帧）
+        due = start  # 间隔到期的帧
+        if gap is not None and "released_at" in self.state:
+            due = max(start, self.state["released_at"] + (gap - 0.1) * FPH)
+        ok_from: int | None = None  # 按间隔放时，连续合格读数从哪一帧起
+        stuck: dict[Any, int] = {}  # 低速长排队的路段 -> 从哪一帧起每次都读到
+        refused: list[str] = []  # 最近一次作数的读数没过的项
         while True:
             seen = pe._city_readings(self.bridge)
             self.jobless()
+            clock = re.search(r"(\S+)[ T](\d{1,2}):\d{2}", str(seen["game_time"]))
+            day, hour = (clock[1], int(clock[2])) if clock else (None, -1)
+            lines = _release_lines(rules, seen["population_with_move_in"])
             tolerance = jam_tolerance.of_order(order)  # 每次现读，市长收回下一次读数就不算
-            if gate.feed(seen, self.frame, rules, homes, base_cap,
-                         tolerance and jam_tolerance.cap(tolerance, seen["population_with_move_in"])):
-                return
-            if self.frame - gate.due(rules) >= RELEASE_WAIT_H * FPH:
-                raise pe.Halt("RELEASE_WAIT", {"waited_hours": RELEASE_WAIT_H, "not_met": gate.refused, "lines": gate.lines, "last": {
+            tolerated = tolerance and jam_tolerance.cap(tolerance, seen["population_with_move_in"])
+            cap = base_cap if tolerated is None else max(base_cap, tolerated)
+            calm = type(seen["bottlenecks"]) is int and seen["bottlenecks"] <= cap and seen["deadlocks"] == 0
+            if paced:  # 同一处隔半小时以上两次都堵才算
+                stuck = {place: stuck.get(place, self.frame) for place in seen["slow_places"]}
+                jammed = any(self.frame - since >= 0.5 * FPH - pe.SIM_SLACK_FRAMES for since in stuck.values())
+            else:
+                jammed = seen["slow_queues"] != 0
+            jammed = jammed and tolerated is None  # 容许瓶颈时，低流畅长排队一并容许
+            busy = [name for name, ok in (
+                ("瓶颈或死锁", calm), ("低速长排队", not jammed),
+                ("行驶车辆", type(seen["driving_vehicles"]) is int and seen["driving_vehicles"] < lines["driving_vehicles_max"]),
+                ("停驶车辆", type(seen["stopped_vehicles"]) is int and seen["stopped_vehicles"] < lines["stopped_vehicles_max"]),
+            ) if not ok]
+            if gap is None:
+                if DAY_HOURS[0] <= hour < DAY_HOURS[1]:
+                    refused = busy
+                    if busy:
+                        noon = []
+                    elif not noon or noon[-1][0] != day:
+                        noon = [(day, self.frame)]
+                    elif self.frame - noon[-1][1] >= 0.9 * FPH:
+                        noon.append((day, self.frame))
+                if len(noon) >= 2 and noon[-1][0] == day and (hour >= EVENING_HOUR or not evening) and calm:
+                    return
+            else:
+                refused = busy
+                ok_from = None if busy else self.frame if ok_from is None else ok_from
+                if evening:
+                    closed = hour < EVENING_HOUR
+                else:  # 和执行器的 ZONING_HOUR 同一条件，免得发出去才被拦
+                    small = type(seen["population"]) is int and seen["population"] < pe.ZONE_CHECK_POPULATION
+                    closed = homes and not small and hour < pe.ZONE_CLOSED_HOURS[1]
+                if ok_from is not None and self.frame - ok_from >= 0.9 * FPH and self.frame >= due and not closed:
+                    return
+            if self.frame - due >= RELEASE_WAIT_H * FPH:
+                raise pe.Halt("RELEASE_WAIT", {"waited_hours": RELEASE_WAIT_H, "not_met": refused, "lines": {
+                    **lines, **({"bottlenecks_max": cap} if paced or tolerated is not None else {})}, "last": {
                     k: seen[k] for k in ("game_time", "bottlenecks", "driving_vehicles", "stopped_vehicles", "slow_queues")},
                     "message": "放量条件等到上限仍不满足。先治堵，或请市长改口径后写进批准文件的 zoning_release"})
             self.progress(f"第 {order['phase']} 期：等放量条件（游戏时间 {seen['game_time']}）")
@@ -1054,14 +871,14 @@ class Campaign:
 
     # ------------------------------------------------------------ 小学学位
 
-    def school_room(self, batch: set[str] = frozenset(), level: str = "elementary") -> tuple[float, float] | None:
-        """(小学还能收几个学生, 每个居民带几个适龄小学生)；读不到返回 None。刚放、还没住满的住宅先扣掉。level 是哪一级学校。"""
+    def school_room(self, batch: set[str] = frozenset()) -> tuple[float, float] | None:
+        """(小学还能收几个学生, 每个居民带几个适龄小学生)；读不到返回 None。刚放、还没住满的住宅先扣掉。"""
         try:
             status, body = self.bridge.call("GET", "/city/facts", {"sections": "education"})
         except bridge_guard.BridgeTransportError:
             return None
         facts = city_facts.sections({city_facts.BLOCK: body}) if status == 200 else {}
-        row = next((r for r in (facts.get("education") or {}).get("levels") or [] if r.get("level") == level), {})
+        row = next((r for r in (facts.get("education") or {}).get("levels") or [] if r.get("level") == "elementary"), {})
         population = self.bridge.read("/city/overview").get("population")
         if not all(map(city_facts._num, (row.get("eligible"), row.get("capacity"), population))) or population <= 0 \
                 or row["eligible"] <= 0:  # 还没有适龄小学生，推不出每个居民带几个
@@ -1130,7 +947,7 @@ class Campaign:
         if "growth_base" not in current:
             pe.settle_growth(self.bridge, current, counting=False)
             if "growth_base" not in current:
-                pe._phase_growth_base(current, pe._city_readings(self.bridge), own=current.get("growth_own"))
+                pe._growth_base(current, "growth_base", pe._city_readings(self.bridge), own=current.get("growth_own"))
             pe._save(self.order_path(phase), current)
 
     @staticmethod
@@ -1227,15 +1044,9 @@ class Campaign:
         self.check_blind(revision, summary)
         order = self.compile(phase, snapshot, revision)
         left = list(filter(self.wanted(lambda s: s["state"] != "ok"), order["steps"]))
-        restoring = bool(rework_run.half_open(order))
-        if not left and not restoring:
+        if not left:
             return
         with self.locked(order) as token:
-            if restoring:  # 上次停在旧的已拆、新的没建成：体检和推进之前先建完
-                order = self.recover_half_open(order, self.baseline(token, order))
-                left = list(filter(self.wanted(lambda s: s["state"] != "ok"), order["steps"]))
-                if not left:
-                    return
             if any(_kind(s) in (*ZONING, "sim", "checkpoint") for s in left):
                 self.wait_healthy(order, revision, summary)
             slot = self.baseline(token, order)
@@ -1266,8 +1077,7 @@ class Campaign:
         own = order.get("growth_own")
         if own and "unknown" not in own:
             grown = own["people"]
-        pe._keep_city_growth(order, {"population_with_move_in": population})
-        order["growth_base"] = {"population": population - grown, "rebased": True}
+        order["growth_base"] = {"population": population - grown}
         pe._save(self.order_path(phase), order)
 
     def walk(self, phase: int, revision: int) -> None:
@@ -1313,7 +1123,7 @@ class Campaign:
                                  else "小学学位仍不够，住宅没有放；加建或扩建小学后")
                         raise pe.Halt("RELEASE_WAIT", {"waited_hours": waited, "not_met": [why], "held_phases": phases,
                                                        "message": f"其他分区已放完，{stuck}用同一条命令接着做"})
-                    self.progress(f"住宅等失业率降到 {self.jobless_percent():g}% 以下" if why == "失业率" else "住宅等小学学位够了再放")
+                    self.progress(f"住宅等失业率降到 {JOBLESS_PERCENT:g}% 以下" if why == "失业率" else "住宅等小学学位够了再放")
                     self.rebase(phases[0], self.state["held"][str(phases[0])])  # 等待期间的增长不归某一期
                     self.watch(order, 1.0)
                     waited += 1.0
@@ -1353,7 +1163,7 @@ class Campaign:
         self.check_mode(summary)
         pe.check_earlier(self.plan, snapshot, self.phases[0], self.phases[-1])
         # 所选各期一起先核：等轮到那一期编工单才停，前面几期已经建了一半，整场要重来。
-        self.later_errors = pe.checked_plan(self.plan, self.plan_path, snapshot, plan_review.Phases(self.phases), self.checks)["errors"]
+        self.later_errors = pe.checked_plan(self.plan, self.plan_path, snapshot, plan_review.Phases(self.phases))["errors"]
         if self.later_errors:
             print(_later_text(self.later_errors), file=sys.stderr, flush=True)
         return snapshot, summary
@@ -1386,8 +1196,6 @@ class Campaign:
                 except (OSError, ValueError) as exc:
                     stop = {"code": "BAD_INPUT", "reason": str(exc)}
                 simulation = self.finish(stop["code"])
-                if "stop_line" in simulation:
-                    stop = {"code": "STOP_LINE", "reason": simulation["stop_line"]}
         except pe.Halt as halt:
             stop = {"code": halt.code, "reason": halt.reason}
         except rollback_slots.Stop as halt:
@@ -1414,7 +1222,6 @@ class Campaign:
     def work(self, snapshot: dict[str, Any], summary: dict[str, Any] | None) -> None:
         state_file, sha = self.home / "state.json", city_plan.plan_sha256(self.plan)
         self.state = load_json(str(state_file)) if state_file.is_file() else {}
-        self.state.pop("paused_by_us", None)  # 上次命令的状态不能决定本次是否复速
         self.reclaim_lock()
         who = identity_of(snapshot)
         key = work_order_lock.city_key(who["save_id"], who["synthetic"])
@@ -1423,16 +1230,11 @@ class Campaign:
         rolled = floor > self.state.get("revision", floor)
         revision = int(who["revision"])
         city = who["save_id"], who["synthetic"]
-        same_run = not rolled and (self.state.get("phases"), self.state.get("save_id"), self.state.get("synthetic")) == (self.phases, *city)
-        # 改了方案、停下，又改回来的，进度里的指纹对得上，工单却已经换过。
-        changed = self.state.get("plan_sha256") != sha or self.state.get("stage") == "zoning" and any(
-            order["plan_sha256"] != sha for order in self.built_orders())
-        if same_run and changed and not self.state.get("refreshing") and self.carried_on(snapshot):
-            self.state["plan_sha256"], changed = sha, False
         # 换了方案、分期或存档，或经台账回过档：从骨架重新核对一遍。
-        if not same_run or changed:
+        if rolled or (self.state.get("plan_sha256"), self.state.get("phases"), self.state.get("save_id"),
+                      self.state.get("synthetic")) != (sha, self.phases, *city):
             same = (self.state.get("save_id"), self.state.get("synthetic")) == city  # 别的城市、演练的固定槽不沿用
-            kept = ("pinned_slot", "interventions", "interventions_from",
+            kept = ("pinned_slot", "paused_by_us", "interventions", "interventions_from",
                     *(() if rolled else ("released_at", "school_pending")))  # 没回过档：刚放的地照样算间隔和学位
             self.state = {k: self.state[k] for k in ("lock_token", *(kept if same else ())) if k in self.state}
             self.state.update(plan_sha256=sha, phases=self.phases, save_id=who["save_id"], synthetic=who["synthetic"],
@@ -1449,7 +1251,12 @@ class Campaign:
         self.snapshot = snapshot
 
         with self.campaign_lock(revision):
-            sim = self.pause_for_work(self.state)
+            sim = self.hold.pause()
+            if self.hold.was_running:
+                self.state["paused_by_us"] = self.hold.speed
+                self.save_state()
+            elif "paused_by_us" in self.state:  # 上次是本程序停下的（停工保持暂停或进程被杀），走完照原速度放开
+                self.hold.was_running, self.hold.speed = True, self.state["paused_by_us"]
             self.frame = sim["frameIndex"]
             last = self.state.get("last_frame")
             if last is not None and self.frame < last:
@@ -1469,7 +1276,7 @@ class Campaign:
             if renew is not None:
                 settle = bool(pending and pending["settle"])
                 snapshot, summary = self.recapture(renew, settle=settle)
-                self.snapshot, self._moves = snapshot, None
+                self.snapshot = snapshot
                 revision = self.state["revision"] = renew
                 self.check_mode(summary)
                 if settle:
@@ -1553,40 +1360,6 @@ class Campaign:
         if found := pe._breaches(reading, {}, lines, order.get("bottleneck_streak", [])):
             raise pe.Halt("STOP_LINE", {"reasons": found, "last": reading})
 
-    def hand_back(self, code: str, who: dict[str, Any], state: dict[str, Any],
-                  blocked: Callable[[], str | None] | None, *, complete: bool, deadline: bool = False) -> dict[str, Any]:
-        """保持原先暂停；仅将本轮短暂停交给已经核实的当前场景。"""
-        sim = state["simulation"]
-        if sim.get("forcedPause"):
-            return {"released": False, "paused": sim["paused"], **pe._forced_note(sim)}
-        if not self.hold.was_running:
-            return {"released": False, **self.hold.restore()}
-        if blocked is None:
-            return pe._hand_back(self.hold, code, None, True)
-        if sim["paused"] is False:
-            return {"released": False, "paused": False, "why": "模拟已在运行，维持当前倍速"}
-        if deadline:
-            return {"released": False, "paused": True, "why": "保留本单指定的模拟截止时刻"}
-        # 等待条件时若本轮已正式走完观察，使用正常有界交还，不冒充原帧失败回退。
-        observed = self.observed_frame == sim["frameIndex"] and code in ("NEEDS_MANUAL_CHECK", "RELEASE_WAIT", "AUDIT_BLOCKED")
-        bounded = complete or observed
-
-        def safe() -> str | None:
-            if self.hold.origin != "running":
-                return "接单前已暂停，保留原暂停状态"
-            if why := blocked():
-                return why
-            if bounded:
-                scene = pe._paused_scene(state)
-                if scene is None or scene[:3] != pe._loaded_identity(self.hold.first_state):
-                    raise pe.Halt("PAUSE_SCENE_CHANGED", "收工时没有同一载入的停稳场景")
-                pe._require_safe_paused_scene(self.bridge, who, scene)
-            else:
-                pe._require_safe_pause_handoff(self.bridge, who, self.hold, sim["frameIndex"])
-            return None
-
-        return pe._hand_back(self.hold, code, safe, True, restore_original=not bounded)
-
     def finish(self, code: str) -> dict[str, Any]:
         """放开或保持暂停。原来就停着的保持停着。"""
         if self.hold.since is None:
@@ -1601,17 +1374,20 @@ class Campaign:
 
         try:
             with self.campaign_lock(self.state.get("revision") or 1):
-                state = pe._game_state(self.bridge, self.state)
-                now = state["simulation"]["frameIndex"]
+                now = self.bridge.read("/state")["simulation"]["frameIndex"]
                 self.state["last_frame"] = max(now, self.state.get("last_frame", now))  # 读回旧档时保留原值
                 self.save_state()
                 if code == "CAMPAIGN_DONE" and self.state.get("pinned_slot"):
                     saver = rollback_slots.Rollback(self.bridge.token, transport=self.transport)
                     if saver.unpin(self.state["pinned_slot"], self.campaign_id)["ok"]:
                         del self.state["pinned_slot"]
-                        self.save_state()
-                return self.hand_back(code, self.state, state, blocked if code in RELEASABLE else None,
-                                      complete=code in ("CAMPAIGN_DONE", "CAMPAIGN_PARTIAL"))
+                if not self.hold.was_running:
+                    return {"released": False, **self.hold.restore()}
+                out = pe._hand_back(self.hold, code, blocked if code in RELEASABLE else None, True)
+                if out["released"]:
+                    self.state.pop("paused_by_us", None)
+            self.save_state()
+            return out
         except (pe.Halt, sim_hold.HoldError, bridge_guard.BridgeGuardError, work_order_lock.LockError) as exc:
             return {"released": False, "why": f"收尾时出错，请到游戏里查看是否停着：{exc}"}
 
@@ -1620,7 +1396,7 @@ class Campaign:
             return {}
         failures = self.failures()
         demolished = {pe._record_key(r): {k: r[k] for k in ("op", "kind", "prefab", "at")}
-                      for order in self.built_orders() for r in [*order.get("restore", []), *order.get("removed", [])] if r["kind"] != "swap"}
+                      for order in self.built_orders() for r in [*order.get("restore", []), *order.get("removed", [])]}
         torn = [r for order in self.built_orders() for r in order.get("removed", []) if r["kind"] == "growable"]
         later, uncounted = pe.zoned_over((step for order in self.built_orders() for step in order["steps"]), torn)
         kinds = Counter(r["kind"] for r in demolished.values()) + Counter(growable=len(later))
@@ -1633,9 +1409,7 @@ class Campaign:
             for step in order["steps"]:
                 if (step["result"].get("blocked") or {}).get("code") == pe.MAYOR_HOLD:
                     waiting.setdefault(step["result"]["blocked"]["reason"], []).append(step["op_id"])
-        moved = [row for order in self.built_orders() for row in rework_run.summary(order)]
-        opened = {k: v for order in self.built_orders() for k, v in rework_run.open_note(order).items()}
-        return {"built": len(self.built()), "steps": self.total, **({"relocations": moved} if moved else {}), **opened,
+        return {"built": len(self.built()), "steps": self.total,
                 **({"mayor_hold": waiting} if waiting else {}),
                 "tia_cleared": sorted(self.cleared),
                 "tia_waiting": {item: why for item, why in self.review.items() if item in self.unbuilt(self.review)},
@@ -1687,11 +1461,6 @@ def receipt(result: dict[str, Any]) -> list[str]:
     if "built" in result:
         lines += [f"建成：{result['built']}/{result['steps']}，阶段 {result['stage']}，revision {result['revision']}",
                   f"跳过或延后：{result['skipped'] or '无'}", f"清单：{result['failures']}"]
-        if opened := result.get("relocation_open"):
-            lines.append(f"旧的已拆、新的没建成：{'、'.join(opened['ids'])}。{opened['message']}")
-        if moved := result.get("relocations"):
-            text = "；".join(f"{m['id']} {m['text']}" + (f"（没带过去：{'、'.join(m['not_carried'])}）" if m.get("not_carried") else "") for m in moved)
-            lines.append(f"搬迁：{text if len(text) <= 400 else text[:399] + '…'}")
         if waiting := result.get("mayor_hold"):
             text = "；".join(f"{why}（{'、'.join(ops[:4])}{f' 等 {len(ops)} 步' if len(ops) > 4 else ''}）" for why, ops in waiting.items())
             lines.append(f"扣着等市长：{text if len(text) <= 300 else text[:299] + '…'}。全部见 consultation.py pending")
@@ -1745,30 +1514,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="按已批准的总规连续施工")
     sub = parser.add_subparsers(dest="command", required=True)
     e = sub.add_parser("estimate", help="只读方案，打印步骤数和预计时长")
-    r = sub.add_parser("run", help="施工到完工或停工；同一条命令续办。给 --phases 是连续施工，给 --zones 是按清单放地")
-    c = sub.add_parser("check", help="按清单放地：开工前把会拦的事一次列全，不改游戏")
-    s = sub.add_parser("status", help="按清单放地：看做到哪、停在哪")
-    for command in (e, r, c, s):
+    r = sub.add_parser("run", help="施工到完工或停工；同一条命令续办")
+    for command in (e, r):
         command.add_argument("--plan", required=True)
-    e.add_argument("--phases", required=True, type=parse_phases, help="连续的分期，如 28-50")
-    which = r.add_mutually_exclusive_group(required=True)
-    which.add_argument("--phases", type=parse_phases, help="连续的分期，如 28-50")
-    which.add_argument("--zones", help="放地清单（JSON），格式见 zone_release.py")
-    for command in (c, s):
-        command.add_argument("--zones", required=True, help="放地清单（JSON）")
-        command.add_argument("--approval", required=True)
-    for command in (r, c, s):
-        command.add_argument("--batch", default=None, help="只做清单里这一批")
-    r.add_argument("--until", default=None, help="到这个游戏钟点就不再开新的一批，如 07:00")
-    r.add_argument("--max-ha", type=float, default=None, help="这次最多放多少公顷")
-    r.add_argument("--stop-on-deadlock", action="store_true", help="按清单放地时读到死锁立即保持暂停，不推进复查")
-    c.add_argument("--snapshot", default=None, help="只看这份快照，不联机")
-    r.add_argument("--snapshot", default=None, help="单框试放使用的同帧全城快照")
-    for command in (r, c):
-        command.add_argument("--pilot", metavar="局部证据", help="正式批准首批单框的局部证据，须提供 --batch 和 --snapshot；已批低密住宅首框局部体检仍须持锁核验")
-        command.add_argument("--pilot-previous", metavar="前次快照", help="单框试放前一份满足其余放量条件的同载入快照")
-    c.add_argument("--pilot-retest", action="store_true", help="离线核独立复测回执，用同一批准与清单，不产生下一框批准")
-    c.add_argument("--pilot-template", action="store_true", help="只读打印原清单首批唯一框的专项授权登记模板")
+        command.add_argument("--phases", required=True, type=parse_phases, help="连续的分期，如 28-50")
     e.add_argument("--approval", default=None, help="按这个批准文件的 zoning_release 估时")
     e.add_argument("--snapshot", default=None, help="给出快照时，顺带核前面各期的路是不是都建了；没建完的编不了单")
     for flag in ("--interval-hours", "--batch-ha", "--housing-ha"):
@@ -1777,21 +1526,6 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--gap-fill-approval", default=None, help="体检有红灯时，市长对本轮补缺口或治堵的批准（JSON）")
     r.add_argument("--without-preview", default=None, metavar="依据", help="市长批准免预演的依据（分区政策没有预演）")
     args = parser.parse_args(argv)
-    if args.command in ("run", "check"):
-        pilot = bool(args.pilot)
-        retest = getattr(args, "pilot_retest", False)
-        if getattr(args, "pilot_template", False) and (args.batch is None or pilot):
-            parser.error("--pilot-template 要指定 --batch，且不随 --pilot 使用")
-        if pilot and not (args.zones and args.batch and args.snapshot and (args.pilot_previous or retest)):
-            parser.error("--pilot 仅随 --zones、--batch、--snapshot 和 --pilot-previous 或 --pilot-retest 使用")
-        if (not pilot and (args.pilot_previous or retest or args.command == "run" and args.snapshot)
-                or retest and args.pilot_previous):
-            parser.error("试放前次快照和复测参数只在相应 --pilot 路径使用")
-    if getattr(args, "zones", None):
-        import zone_release  # noqa: PLC0415  它反过来用本文件的 Campaign
-        return zone_release.command(args)
-    if args.command == "run" and (args.batch or args.until or args.max_ha is not None or args.stop_on_deadlock):
-        parser.error("--batch、--until、--max-ha、--stop-on-deadlock 只和 --zones 一起用")
     try:
         if args.command == "estimate":
             rules = release_rules(load_json(args.approval).get("zoning_release") if args.approval else None)

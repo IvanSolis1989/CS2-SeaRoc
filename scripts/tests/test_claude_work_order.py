@@ -162,7 +162,7 @@ class ClaudeWorkOrderTests(unittest.TestCase):
         scripts = self.root / "scripts"
         scripts.mkdir()
         for name in ("sync_agents.py", "source_contract.py", "city_facts.py", "_common.py", "work_order_lock.py",
-                     "play_session.py", "powershell_source_usage.py", "agent_runs.py"):
+                     "play_session.py", "agent_runs.py"):
             shutil.copyfile(SCRIPTS / name, scripts / name)
 
         def decision() -> str:

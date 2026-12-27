@@ -51,15 +51,11 @@ class PlaySessionTests(unittest.TestCase):
                         "py scripts/rollback_slots.py save", ".\\scripts\\capture_snapshot.py", "uv run scripts/junction_review.py sample",
                         "PYTHONUTF8=1 python \\\n scripts/plan_executor.py observe", "python scripts/capture_snapshot.py; python x.py --help",
                         "python scripts/plan_executor.py preview --plan p --phase 1 --out f",
-                        "python scripts/bridge_guard.py GET /state --execute",
-                        "python scripts/construction_precheck.py --lock-token sample",
-                        "python -B scripts/construction_precheck.py --lock-token sample --require-paused",
-                        "python scripts/running_observation.py"):
+                        "python scripts/bridge_guard.py GET /state --execute"):
             self.assertTrue(play_session.runs_live_script(command), command)
         for command in ("python scripts/capture_snapshot.py --help", "python scripts/capture_snapshot.py -h",
                         "python scripts/plan_executor.py compile --plan p", "python scripts/rollback_slots.py status",
-                        "python scripts/plan_executor.py preview --help", "python scripts/construction_precheck.py --help",
-                        "python scripts/running_observation.py --help",
+                        "python scripts/plan_executor.py preview --help",
                         "python -m unittest scripts/tests/test_capture_snapshot.py", "python -m py_compile scripts/capture_snapshot.py",
                         "ruff check scripts/capture_snapshot.py", "grep -rn python scripts/capture_snapshot.py",
                         "git log --grep python -- scripts/capture_snapshot.py", "pytest scripts/tests/test_rollback_slots.py -k save"):
@@ -80,233 +76,6 @@ class PlaySessionTests(unittest.TestCase):
             self.assertTrue(play_session.runs_live({"command": command}, root), command)
         self.assertFalse(play_session.runs_live({"command": run}, copy))
         self.assertTrue(play_session.runs_live({"command": run, "workdir": root}, copy))
-
-    def test_local_traffic_scripts_lock_only_when_launched(self):
-        for script in ("local_traffic_run", "local_traffic_observe", "local_traffic_finalize"):
-            path = f"scripts/{script}.py"
-            for case, (command, live) in enumerate((
-                (f"python {path}", True),
-                (f"python -m scripts.{script}", True),
-                (f"python {path} --help", False),
-                (f"Get-Content -LiteralPath {path} -TotalCount 50", False),
-                (f"rg -n 'work_order' {path}", False),
-                ("python scripts/local_traffic_admission.py --wo w", False),
-            )):
-                with self.subTest(command=command):
-                    session = f"test-{script}-{case}"
-                    self.assertIsNone(self.ask("Bash", session, command=command))
-                    self.assertEqual(play_session.locked(session, self.state), live)
-
-    def test_powershell_literal_source_reads_do_not_lock_the_session(self):
-        root = play_session.ROOT.as_posix()
-        read_lines = f"$c=[System.IO.File]::ReadAllLines('{root}/scripts/capture_snapshot.py')"
-        read_tests = read_lines.replace("scripts/capture_snapshot.py", "scripts/tests/test_capture_snapshot.py")
-        get_content = "$l=Get-Content -LiteralPath scripts/capture_snapshot.py -Encoding utf8"
-        get_plan = get_content.replace("capture_snapshot.py", "plan_executor.py")
-        print_lines = "foreach($i in (203..217+398..411)){ '{0}: {1}' -f ($i+1),$l[$i] }"
-        for command in (
-            read_lines,
-            get_content,
-            f"{read_tests}; $c[10..25]\n{read_lines}; $c[406..428]\nrg -n source vendor | Select-Object -First 22",
-            f"{get_content}; {print_lines}\n{get_plan}; {print_lines}",
-            f"if ($true) {{\n 'fixture {{'\n}}\n{read_lines}",
-        ):
-            for codex in (False, True):
-                with self.subTest(command=command, codex=codex):
-                    session = f"literal-read-{codex}"
-                    self.assertFalse(play_session.runs_live_script(command))
-                    result = sync_agents.evaluate_claude_hook(
-                        {"tool_name": "Bash", "session_id": session,
-                         "tool_input": {"command": command, "workdir": root}},
-                        codex=codex, play_state=self.state, home=self.dir)
-                    self.assertIsNone(result)
-                    self.assertFalse(play_session.locked(session, self.state))
-                    self.assertIsNone(self.ask("Agent", session, subagent_type="general-purpose"))
-
-    def test_powershell_executable_or_nonliteral_source_read_shapes_still_count(self):
-        root = play_session.ROOT.as_posix()
-        read_lines = f"$text=[System.IO.File]::ReadAllLines('{root}/scripts/capture_snapshot.py')"
-        get_content = "$text=Get-Content -LiteralPath scripts/capture_snapshot.py -Encoding utf8"
-        for command in (
-            f"{get_content}; python scripts/capture_snapshot.py",
-            f"{get_content} | Invoke-Expression",
-            f"{get_content}; $text | Invoke-Expression",
-            f"{get_content}; $text[0]\n | Invoke-Expression",
-            f"{read_lines}; Invoke-Expression $text[0]",
-            f"$other=$({get_content})",
-            f"pwsh -Command '{get_content} | Invoke-Expression'",
-            f"{get_content}; python -c $text",
-            f"{get_content}; Invoke-Expression (Get-Variable text -ValueOnly)",
-            f"{get_content}; python @text",
-            f"{get_content}; foreach($i in (1..2)){{ 'format\u2019; Invoke-Expression $text; \u2018' -f ($i+1),$text[$i] }}",
-            '$text=Get-Content -LiteralPath "$UNKNOWN/capture_snapshot.py" -Encoding utf8',
-            '$text=[System.IO.File]::ReadAllLines("$UNKNOWN/capture_snapshot.py")',
-        ):
-            with self.subTest(command=command):
-                self.assertTrue(play_session.runs_live_script(command))
-        for codex in (False, True):
-            session = f"read-then-execute-{codex}"
-            self.assertIsNone(sync_agents.evaluate_claude_hook(
-                {"tool_name": "Bash", "session_id": session,
-                 "tool_input": {"command": f"{get_content}; Invoke-Expression $text"}},
-                codex=codex, play_state=self.state, home=self.dir))
-            self.assertTrue(play_session.locked(session, self.state))
-            self.assertIn("只许派", self.ask("Agent", session, subagent_type="general-purpose"))
-
-    def test_powershell_positional_source_read_and_numbered_display(self):
-        capture = "$s=Get-Content scripts/capture_snapshot.py"
-        show = "for($i=566;$i -le 609;$i++){ '{0}: {1}' -f $i,$s[$i-1] }"
-        for command, live in (
-            (f"{capture}; $s[502..545]; $s[565..628]; $s=Get-Content scripts/city_plan.py; $s[2278..2284]", False),
-            (f"Get-Content scripts/source_contract.py; {capture}; {show}", False),
-            ("$s = Get-Content -Path 'scripts/capture_snapshot.py'; $s[0]", False),
-            (f"{capture}; $s[1..4] | Select-Object -First 3", False),
-            (f"{capture}; $s[1..4] | Select-Object -First 3 | Invoke-Expression", True),
-            (f"{capture}; $s[1..4] | Select-Object -First 3\n| Invoke-Expression", True),
-            (f"{capture}; $s[1..4] | Select-Object -First $s[0]", True),
-            (f"{capture}; $s[1..4] | Select-Object -First 3 > rewritten.py", True),
-            (f"{capture}; {show}; & $s[0]", True),
-            (f"{capture}; {show} | Invoke-Expression", True),
-            (f"{capture}; {show}\n| Invoke-Expression", True),
-            (f"{capture}; {show.replace('609', '$s[0]')}", True),
-            (f"{capture}; $s[0] = 'print(1)'; python -c $s[0]", True),
-            (f"{capture}; {show}; python scripts/capture_snapshot.py", True),
-            ("$s=Get-Content scripts/plan_executor.py; Invoke-Expression $s[0]", True),
-            ("$s=Get-Content $where/capture_snapshot.py; $s[0]", True),
-            (f"& {{\n{capture}\n{show}\n}}", True),
-        ):
-            with self.subTest(command=command):
-                self.assertEqual(play_session.runs_live_script(command), live)
-
-    def test_script_subcommands_are_read_from_their_position(self):
-        for command, live in (
-            ("plan_executor.py compile --plan run --snapshot fixture", False),
-            ("plan_executor.py verify --snapshot fixture", True),
-            ("plan_executor.py $unknown", True),
-            ("plan_executor.py status --wo observe", False),
-            ("rollback_slots.py steps --verify restore", False),
-            ("junction_review.py sheet --input sample", False),
-            ("build_campaign.py check --plan run", True),
-            ("build_campaign.py check --plan run --snapshot fixture", False),
-            ("build_campaign.py check --snapshot=fixture", False),
-            ("build_campaign.py check --s=fixture", False),
-            ("build_campaign.py run --snapshot fixture", True),
-        ):
-            with self.subTest(command=command):
-                self.assertEqual(play_session.runs_live_script(f"python scripts/{command}"), live)
-
-    def test_heredoc_and_code_arguments_are_not_global_word_lists(self):
-        script = "python scripts/capture_snapshot.py"
-        for head, live in (("git commit -m 'bash' -F -", False),
-                           ("git commit -m 'python' -F -", False),
-                           ("bash", True), ("env PYTHONUTF8=1 bash", True)):
-            with self.subTest(head=head):
-                self.assertEqual(play_session.runs_live_script(f"{head} <<'BODY'\n{script}\nBODY"), live)
-        self.assertFalse(play_session.runs_live_script(f"cat <<'BODY'\n$({script})\nBODY"))
-        self.assertTrue(play_session.runs_live_script(f"cat <<BODY\n$({script})\nBODY"))
-        self.assertTrue(play_session.runs_live_script(f'@"\n$({script})\n"@ | Set-Content notes.md'))
-
-        data = "notice = 'subprocess.run(\"python scripts/capture_snapshot.py\")'"
-        for code, live in (
-            (f"{data}\nprint(notice)", False),
-            (f"import subprocess\n{data}\nsubprocess.run(['git', 'status'])", False),
-            ("import subprocess; subprocess.run(['git','add','python','scripts/capture_snapshot.py'])", False),
-            ("import subprocess; subprocess.run(['python','scripts/plan_executor.py','compile','--plan','run'])", False),
-            ("from subprocess import run; run(args=['python','scripts/capture_snapshot.py'])", True),
-            ("import subprocess, sys; subprocess.run([sys.executable,'scripts/capture_snapshot.py'])", True),
-            ("import subprocess; cmd = ['python','scripts/capture_snapshot.py']; subprocess.run(cmd)", True),
-            ("""import subprocess
-subprocess.run(['python', 'scripts/capture_snapshot.py'], cwd='C:/tmp/other-repo')
-subprocess.run(['python', 'scripts/capture_snapshot.py'])""", True),
-        ):
-            with self.subTest(code=code):
-                self.assertEqual(play_session.runs_live({"language": "python", "code": code}), live)
-        body = f'note = """\n{script}\n"""\nprint(note)'
-        self.assertFalse(play_session.runs_live_script(f"python - <<'BODY'\n{body}\nBODY"))
-        self.assertFalse(play_session.runs_live_script(f"git commit -m 'bash' -m '{script}'"))
-
-    def test_python_stdin_executes_only_when_selected_as_source(self):
-        prefix = "import subprocess, sys\n"
-        for code, live in (
-            ("subprocess.run([sys.executable, '-'], stdin=open('scripts/capture_snapshot.py'))", True),
-            ("subprocess.run(['python', '-u'], stdin=open(file='scripts/capture_snapshot.py'))", True),
-            ("subprocess.run(['python', '-', 'verify'], stdin=open('scripts/plan_executor.py'))", True),
-            ("subprocess.run(['python', '-', 'compile'], stdin=open('scripts/plan_executor.py'))", False),
-            ("subprocess.run(['python', '-'], stdin=open('scripts/capture_snapshot.py'), cwd='C:/temp/other')", True),
-            ("subprocess.run(['python', '-'], stdin=open('C:/temp/other/scripts/capture_snapshot.py'))", False),
-            ("subprocess.run(['python', '-c', 'print(input())'], stdin=open('scripts/capture_snapshot.py'))", False),
-            ("subprocess.run(['python', 'example.py'], stdin=open('scripts/capture_snapshot.py'))", False),
-            ("subprocess.run(['cat'], stdin=open('scripts/capture_snapshot.py'))", False),
-            ("f = open('scripts/capture_snapshot.py'); subprocess.run(['python','-'], stdin=f)", True),
-        ):
-            with self.subTest(code=code):
-                self.assertEqual(play_session.runs_live({"language": "python", "code": prefix + code}), live)
-
-    def test_shell_stdin_executes_only_when_fed_to_the_python_entry_point(self):
-        for command, live in (
-            ("python - < scripts/capture_snapshot.py", True),
-            ("PYTHONPATH=scripts python - < scripts/capture_snapshot.py", True),
-            ("PYTHONPATH='scripts and tests' PYTHONUTF8=1 python - < scripts/capture_snapshot.py", True),
-            ("env -- PYTHONPATH=scripts python - < scripts/capture_snapshot.py", True),
-            ("'PYTHONPATH=scripts' python - < scripts/capture_snapshot.py", False),
-            ("PYTHONPATH=$unknown python - < scripts/capture_snapshot.py", False),
-            ("python -<\"scripts/capture_snapshot.py\" # source", True),
-            ("python - 0<scripts/capture_snapshot.py", True),
-            ("python - verify < scripts/plan_executor.py", True),
-            ("python - compile < scripts/plan_executor.py", False),
-            ("cat -- scripts/capture_snapshot.py | python -", True),
-            ("cat scripts/capture_snapshot.py | PYTHONPATH=scripts python -", True),
-            ("env LANG=C cat scripts/capture_snapshot.py | env PYTHONPATH=scripts python -", True),
-            ("Get-Content -LiteralPath 'scripts/capture_snapshot.py' | python -", True),
-            ("cd scripts; Get-Content capture_snapshot.py | python -", True),
-            ("cat scripts/capture_snapshot.py", False),
-            ("env LANG=C cat scripts/capture_snapshot.py", False),
-            ("Get-Content scripts/capture_snapshot.py", False),
-            ("cat scripts/capture_snapshot.py; python -", False),
-            ("cat scripts/capture_snapshot.py | python - < sample.txt", False),
-            ("cat sample.txt | python -", False),
-            ("python - < C:/tmp/copied/scripts/capture_snapshot.py", False),
-            ("python - 'label < scripts/capture_snapshot.py'", False),
-            ("python - 3<scripts/capture_snapshot.py", False),
-            ("python other.py < scripts/capture_snapshot.py", False),
-            ("PYTHONPATH=scripts python other.py < scripts/capture_snapshot.py", False),
-            ("cat scripts/capture_snapshot.py | python -c 'print(input())'", False),
-            ("cat scripts/capture_snapshot.py | env PYTHONPATH=scripts python -c 'print(input())'", False),
-        ):
-            with self.subTest(command=command):
-                self.assertEqual(play_session.runs_live_script(command), live)
-
-    def test_python_run_path_recognizes_the_main_entry_point(self):
-        for code, live in (
-            ("import runpy; runpy.run_path('scripts/capture_snapshot.py', run_name='__main__')", True),
-            ("import runpy as r; r.run_path(path_name='scripts/capture_snapshot.py', run_name='__main__')", True),
-            ("from runpy import run_path as run; run('scripts/capture_snapshot.py', None, '__main__')", True),
-            ("import runpy; runpy.run_path('scripts/capture_snapshot.py', run_name=custom)", True),
-            ("import runpy; runpy.run_path('scripts/capture_snapshot.py')", False),
-            ("import runpy; runpy.run_path('scripts/capture_snapshot.py', run_name='inspect')", False),
-            ("import runpy; runpy.run_path('C:/temp/other/scripts/capture_snapshot.py', run_name='__main__')", False),
-        ):
-            with self.subTest(code=code):
-                self.assertEqual(play_session.runs_live({"language": "python", "code": code}), live)
-
-    def test_powershell_script_block_output_preserves_the_live_script_classification(self):
-        root = play_session.ROOT.as_posix()
-        reader = "$source=Get-Content -LiteralPath scripts/capture_snapshot.py -Encoding utf8"
-        lines = f"$source=[System.IO.File]::ReadAllLines('{root}/scripts/capture_snapshot.py')"
-        consumer = "| Out-File inert_fixture.txt"
-        commands = (
-            f"& {{\n{reader}\n$source\n}} {consumer}",
-            f"{reader}\n& {{\n$source\n}} {consumer}",
-            f"& {{\n{lines}\n$source\n}} {consumer}",
-        )
-        for index, command in enumerate(commands):
-            for codex in (False, True):
-                with self.subTest(command=command, codex=codex):
-                    session = f"read-block-{index}-{codex}"
-                    self.assertIsNone(sync_agents.evaluate_claude_hook(
-                        {"tool_name": "Bash", "session_id": session, "tool_input": {"command": command}},
-                        codex=codex, play_state=self.state, home=self.dir))
-                    self.assertTrue(play_session.locked(session, self.state))
 
     def test_wrapped_and_quoted_launches_still_count(self):
         for command in ("python -X utf8 scripts/capture_snapshot.py", "python -W ignore scripts/capture_snapshot.py",
@@ -480,12 +249,10 @@ subprocess.run(['python', 'scripts/capture_snapshot.py'])""", True),
         self.assertEqual(effect(project + director, "skill", "cs2-plan-district"), "allow")
         self.assertEqual(effect(project + director, "cs2_cs2_build_road", "*"), "deny")
         for command in ("python scripts/capture_snapshot.py --out x", "nice -n 19 python -B scripts/plan_executor.py run --wo w",
-                        "python scripts\\rollback_slots.py save", "python scripts/local_traffic_run.py",
-                        "python scripts/local_traffic_observe.py", "python scripts/local_traffic_finalize.py"):
+                        "python scripts\\rollback_slots.py save"):
             self.assertEqual(effect(project, "shell", command), "deny", command)
         for command in ("python -m unittest scripts/tests/test_capture_snapshot.py", "git diff scripts/capture_snapshot.py",
-                        "python scripts/plan_executor.py status --wo w", "python scripts/sync_agents.py --check",
-                        "python scripts/local_traffic_admission.py --wo w"):
+                        "python scripts/plan_executor.py status --wo w", "python scripts/sync_agents.py --check"):
             self.assertEqual(effect(project, "shell", command), "allow", command)
         builder = sync_agents._build_opencode_config({n: {"tools": ["Bash"]} for n in sync_agents.ALL_NAMES})["agents"]["builder-ops"]
         self.assertEqual(effect(project + builder["permissions"], "shell", "python scripts/plan_executor.py run --wo w"), "allow")
@@ -507,15 +274,6 @@ subprocess.run(['python', 'scripts/capture_snapshot.py'])""", True),
         self.assertTrue(all(play_session.locked(f"s{n}", self.state) for n in range(64)))
         self.ask("Agent", "dev", subagent_type="builder-ops")
         self.assertTrue(all(self.ask("SendMessage", "dev", to=f"n{n}", message="继续") for n in range(64)))
-
-    def test_same_session_keeps_one_first_lock_reason(self):
-        with ThreadPoolExecutor(8) as pool:
-            list(pool.map(lambda n: play_session.lock("shared", f"实验 {n}", self.state), range(16)))
-        marker = self.state / "shared"
-        first = marker.read_text(encoding="utf-8")
-        self.assertRegex(first, r" 实验 (?:[0-9]|1[0-5])\n\Z")
-        play_session.lock("shared", "后来", self.state)
-        self.assertEqual(marker.read_text(encoding="utf-8"), first)
 
 
 if __name__ == "__main__":

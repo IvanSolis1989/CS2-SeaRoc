@@ -540,11 +540,11 @@ def _check_source(data: dict) -> tuple[list[str], list[str], list[str]]:
         for f in ("cityTrafficFlowPercent", "cityTrafficVolume", "bottlenecks", "worstRoads"):
             if f not in traffic:
                 errors.append(f"traffic missing field {f}")
-    vehicles = obj("vehicles", ("drivingVehicles", "byType", "deadlocks"))
+    vehicles = obj("vehicles")
     if vehicles is not None:
-        stopped = vehicles.get("stoppedVehicles")
-        if not _is_int(stopped) or stopped < 0:
-            warnings.append("vehicles.stoppedVehicles unavailable: expected a non-negative integer for observation")
+        for f in ("drivingVehicles", "stoppedVehicles", "byType", "deadlocks"):
+            if f not in vehicles:
+                errors.append(f"vehicles missing field {f}")
     zoning = obj("zoning")
     if zoning is not None:
         for f in ("scope", "zonableCells", "zonedCells", "byZone"):

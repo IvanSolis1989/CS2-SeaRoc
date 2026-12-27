@@ -44,7 +44,7 @@ from __future__ import annotations
 import argparse, json, math, re, sys, time, traceback, uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (DEFAULT_PROFILE, REPO_ROOT, clean_id, dump_json, identity_of, load_json, load_profile,  # noqa: E402
@@ -606,7 +606,7 @@ def _manual_file(doc: Any, *, save_id: str, revision: str | None,
             if revision is None or clean_id(item.get("revision")) != revision:
                 errors.append(f"MANUAL_FILE_REVISION_MISMATCH:{metric}:file={item.get('revision')}:current={revision}")
                 continue
-            missing = [key for key in ("basis", "checked_by") if not isinstance(item.get(key), str) or not item[key].strip()]
+            missing = [key for key in ("basis", "checked_by") if not str(item.get(key) or "").strip()]
             if type(item.get("proxy")) is not bool:
                 missing.append("proxy")
             if missing:
@@ -814,15 +814,7 @@ def run(*, previous_summary: str | Path | None = None, **options: Any) -> dict[s
     """
     history = _traffic_history(Path(previous_summary or
                                     Path(options.get("out_dir", DEFAULT_OUT_DIR)) / DEFAULT_SUMMARY.name))
-    snapshot_sha = None
-    data = options.get("data")
-    if options.get("suite", "full") == "full" and source_contract.is_source_aligned(data):
-        from city_plan import _snapshot_sha256
-
-        snapshot_sha = _snapshot_sha256(data)
     result = _run(history=history, **options)
-    if snapshot_sha is not None and result.get("coverage_complete") is True and result.get("identity_ok") is True:
-        result["source_snapshot_sha256"] = snapshot_sha
     result.setdefault("traffic_history", history)
     return result
 
@@ -962,13 +954,8 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
     manual_tokens, manual_errors_pre = _metric_tokens(manual_confirmed_metrics)
     abnormal_raw, abnormal_errors = _metric_tokens(manual_abnormal_metrics)
     records: dict[str, dict[str, Any]] = {}
-    fill_table: Callable[[list[dict[str, Any]]], dict[str, Any]] | None = None
-    if callable(manual_check_file):  # 按清单放地：各项算完、知道哪些还盲以后才填表，同一次体检里定总结论
-        fill_table, manual_check_file = manual_check_file, None
-
-    def read_table(doc: Any) -> None:
-        nonlocal records, manual_tokens, abnormal_raw, manual_errors_pre
-        records, file_errors = _manual_file(doc, save_id=eff_save_id, revision=eff_revision,
+    if manual_check_file is not None:
+        records, file_errors = _manual_file(manual_check_file, save_id=eff_save_id, revision=eff_revision,
                                             now=_clock(data)["game_time"])
         cli_confirmed = set(manual_tokens)
         cli_abnormal = {tok.partition(":")[0].strip() for tok in abnormal_raw}
@@ -981,9 +968,6 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
             elif verdict == "abnormal":
                 abnormal_raw = list(dict.fromkeys([*abnormal_raw, *record["tokens"]]))
         manual_errors_pre += file_errors
-
-    if manual_check_file is not None:
-        read_table(manual_check_file)
     manual_set = set(manual_tokens)
     abnormal: dict[str, list[str]] = {}  # 指标 -> 登记的缺口类别，没写类别的为空串
     for tok in abnormal_raw:
@@ -1108,19 +1092,6 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
                               or explicit_geometry_review)
     road_geometry_not_applicable = False
     road_geometry_input = data
-    normalized_input: dict[str, Any] | None = None
-
-    def shared_specialty_input() -> dict[str, Any]:
-        # Only the specialties that normalize before reading any snapshot fields use this view.
-        nonlocal normalized_input
-        if not source_aligned:
-            return data
-        if normalized_input is None:
-            normalized_input = source_contract.normalize_snapshot(data)
-        return normalized_input
-
-    def road_specialty_input() -> dict[str, Any]:
-        return shared_specialty_input() if road_geometry_input is data else road_geometry_input
 
     def maybe_manual_clear(e: dict[str, Any]) -> dict[str, Any]:
         metric = e.get("metric")
@@ -1199,7 +1170,7 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
                     geometry_manual_review = False
                     # The normalized view labels source geometry as endpoints-only by default.
                     # With no existing edges these two defaults do not describe any geometry.
-                    road_geometry_input = dict(shared_specialty_input())
+                    road_geometry_input = source_contract.normalize_snapshot(data)
                     road_geometry_input.pop("geometry_fidelity", None)
                     road_geometry_input.pop("road_centerline_geometry", None)
                 entry.update({"ok": schema_ok, "pipeline_ok": True,
@@ -1257,14 +1228,14 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
                 return
 
             if step == "buildable":
-                res = find_buildable_zone.find_buildable(shared_specialty_input())
+                res = find_buildable_zone.find_buildable(data)
                 if res.get("status") == "NO_DATA":  # 没有地形就没有选址依据，按流水线错误处理
                     entry.update({"ok": False, "pipeline_ok": False, "status": "ERROR", "error": res["error"]})
                     finish(res)
                     return
             elif step == "road_hierarchy":
                 # 治堵单要逐处点名，默认只留 40 条会漏掉位置。
-                res = audit_road_hierarchy.audit(road_specialty_input(), max_issues=400)
+                res = audit_road_hierarchy.audit(road_geometry_input, max_issues=400)
             elif step == "service_coverage":
                 res = check_service_coverage.check(data)
                 policy_warnings.extend({"code": "SERVICE_COVERAGE_DOWNGRADED", "source": step, "message": note}
@@ -1274,7 +1245,7 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
             elif step == "multimodal_transit":
                 load = record_metrics.line_load_now(data, timeseries, save_id=eff_save_id, synthetic=syn)
                 res = audit_multimodal_transit.audit(
-                    road_specialty_input(), empty_lines=audit_multimodal_transit.empty_lines(data, load),
+                    road_geometry_input, empty_lines=audit_multimodal_transit.empty_lines(data, load),
                     idle_lines=audit_multimodal_transit.lines_without_vehicles(data, load))
             elif step == "city_systems":
                 growth = steps.get("city_growth", {})
@@ -1547,16 +1518,6 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
         if TRAFFIC_METRIC in all_obs:  # 人工核对表带着这句，核对的人看得到
             hint = all_obs[TRAFFIC_METRIC].get("manual_check_hint")
             all_obs[TRAFFIC_METRIC]["manual_check_hint"] = f"{hint or ''} {watch_text}".strip()
-
-    if fill_table and assessed:
-        read_table(fill_table([dict(o) for o in all_obs.values() if o.get("status") == source_contract.UNOBSERVABLE]))
-        manual_set.update(manual_tokens)
-        for tok in abnormal_raw:
-            metric, _, category = (part.strip() for part in tok.partition(":"))
-            abnormal.setdefault(metric, []).append(category)
-        abnormal_tokens = list(abnormal)
-        for entry in all_obs.values():
-            maybe_manual_clear(entry)
 
     non_forecast_health_fail = sorted(
         name for name, st in steps.items()

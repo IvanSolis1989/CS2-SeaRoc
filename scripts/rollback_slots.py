@@ -15,26 +15,23 @@
 旧桥（/state 没有 session）只能存、不能恢复：save 返回 SAVED_UNREGISTERED，不登记；超时返回 3，但没有可接续的记录。
 
 save 要求游戏已暂停；加 --brief 则自己停下，存完、登记完再恢复成原样，结果未定时保持暂停。
-restore --execute 通常在读档前取消定时运行。原生已核仅可恢复的本单基准档且定时为零时，凭已批准的 --skip-hold 直接执行原有读档。
+restore --execute 读档前先取消没到期的定时运行，否则桥见到停止帧就拒绝读档。
 
 用法
   rollback_slots.py save    --lock-token T [--brief] [--approved-by 市长 --evidence 依据]
   rollback_slots.py restore --slot pre_wo_slot_2 --lock-token T [--approved-by 市长 --evidence 依据] [--skip-hold] [--execute]
   rollback_slots.py wait    --lock-token T
-  rollback_slots.py steps   [--save-id S --revision R] [--verify 现场核对.json] [--full]
   rollback_slots.py resolve --approved-by 市长 --evidence 依据
   rollback_slots.py rebind  --lock-token T --approved-by 市长 --evidence 依据
   rollback_slots.py pin | unpin --slot pre_wo_slot_2 --wo-id W   （解除未完成回滚留下的保留档，另须批准人和证据）
   rollback_slots.py status
-restore 不带 --execute 时只预检，并列出会丢弃什么。restore 和 wait 确认读档成功后给出步骤摘要及本地清单。
-steps 离线读这份清单，可并入同次读档后由 plan_executor.py verify 生成的稳定划区证据。
+restore 不带 --execute 时只预检，并列出会丢弃什么。
 
 退出码：0 完成；2 没有做成，游戏没有改变；3 结果未定，须 wait，禁止重发；4 核对不符。
 """
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -51,8 +48,6 @@ from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bridge_guard  # noqa: E402
-import definition_evidence  # noqa: E402
-import rollback_steps  # noqa: E402
 import sim_hold  # noqa: E402
 import work_order_lock  # noqa: E402
 from _common import bind_identity, dump_json, identity_of  # noqa: E402
@@ -201,53 +196,6 @@ class Rollback:
 
     def wait(self) -> dict[str, Any]:
         return self._run(self._wait)
-
-    def steps(self, *, save_id: str | None = None, revision: int | None = None, synthetic: bool | None = None,
-              verify: tuple[str, ...] = (), full: bool = False) -> dict[str, Any]:
-        def work() -> dict[str, Any]:
-            events = [item for item in self.ledger["history"] if isinstance(item, dict) and item.get("action") == "restore"
-                      and isinstance(item.get("lock"), dict)]
-            matches = [item for item in events if (save_id is None or item["lock"].get("save_id") == save_id)
-                       and (synthetic is None or item["lock"].get("synthetic") is synthetic)
-                       and (revision is None or item.get("new_revision") == revision)]
-            if not matches or revision is not None and len(matches) != 1:
-                raise Stop("RESTORE_NOT_IDENTIFIED", "没有唯一的已确认读档，请核对存档、revision 及演练身份")
-            event = matches[-1]
-            folder, digest = event.get("abandoned"), event.get("step_report")
-            if (not isinstance(folder, str) or not re.fullmatch(r"abandoned/\d+", folder)
-                    or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)):
-                raise Stop("STEP_REPORT_UNAVAILABLE", event.get("step_report_error") or "该次读档没有留存步骤清单，请使用原工单 verify 复核")
-            path = self.home / "step-reports" / Path(folder).name / rollback_steps.REPORT_FILE
-            data = path.read_bytes()
-            if hashlib.sha256(data).hexdigest() != digest:
-                raise Stop("STEP_REPORT_UNAVAILABLE", "清单内容与读档时留存的文件不符")
-            report = json.loads(data)
-            if not isinstance(report, dict) or report.get("restore") != {key: event.get(key) for key in rollback_steps.RESTORE_KEYS}:
-                raise Stop("STEP_REPORT_UNAVAILABLE", "清单与已确认读档的台账身份不符")
-            later = next((item for item in events[events.index(event) + 1:] if _city(item["lock"]) == _city(event["lock"])), None)
-            pending = self.ledger.get("pending") or {}
-            if not later and pending.get("kind") == "restore" and _city(pending["lock"]) == _city(event["lock"]):
-                later = pending
-            used = set()
-            for name in verify:
-                evidence = json.loads(Path(name).read_text(encoding="utf-8-sig"))
-                if not isinstance(evidence, dict) or not isinstance(evidence.get("wo_id"), str) or evidence["wo_id"] in used:
-                    raise Stop("STEP_EVIDENCE_MISMATCH", f"{name} 缺工单身份，或同一工单有多份核对")
-                used.add(evidence["wo_id"])
-                try:
-                    rollback_steps.apply_verification(report, evidence, before=later and later.get("started_at"))
-                except ValueError as exc:
-                    raise Stop("STEP_EVIDENCE_MISMATCH", f"{name}：{exc}") from exc
-            return {"code": "RESTORE_STEPS", "revision": event["new_revision"], "save_id": event["lock"]["save_id"],
-                    "steps": rollback_steps.summary(report, path), **({"report": report} if full or verify else {})}
-
-        try:
-            self.ledger = self._read_ledger()  # 只读，不生成目录或获取读档文件锁
-            return {"ok": True, "exit_code": 0, **work()}
-        except Stop as exc:
-            return {"ok": False, "exit_code": exc.exit_code, "code": exc.code, "reason": exc.reason}
-        except (OSError, ValueError) as exc:
-            return {"ok": False, "exit_code": 2, "code": "STEP_REPORT_UNAVAILABLE", "reason": str(exc)}
 
     def pin(self, slot: str, wo_id: str) -> dict[str, Any]:
         return self._run(lambda: self._pin(slot, wo_id, None, wo_id))
@@ -648,49 +596,6 @@ class Rollback:
 
     # -------------------------------------------------------------- 读档
 
-    def _construction_recovery_can_skip_cancel(self, slot: str, record: dict[str, Any],
-                                               entry: dict[str, Any], state: dict[str, Any]) -> bool:
-        if not definition_evidence.supports_construction_four_checks(self._read("/ping")):
-            return False
-        tools = self._read("/build/tools/status")
-        recovery = tools.get("definitionCleanupRecovery")
-        checkpoint = recovery.get("constructionCheckpoint") if isinstance(recovery, dict) else None
-        if checkpoint is None:
-            return False
-        if (not isinstance(checkpoint, dict) or checkpoint.get("loadAllowed") is not True
-                or tools.get("nativeDefinitionScopes") != []
-                or tools.get("nativeDefinitionFences") != ["BridgeToolSystem"]
-                or tools.get("nativeDefinitionScopeConflict") is not False):
-            raise Stop("CONSTRUCTION_CHECKPOINT_UNVERIFIED", "原生尚未确认只剩本单可恢复围栏")
-
-        session = state["session"]
-        completed = session.get("lastSave")
-        guid = checkpoint.get("guid")
-        if (not isinstance(completed, dict) or completed.get("status") != "completed" or completed.get("name") != slot
-                or type(checkpoint.get("frameIndex")) is not int or type(completed.get("frameIndex")) is not int
-                or checkpoint["frameIndex"] != record["frame"] or completed["frameIndex"] != record["frame"]
-                or type(checkpoint.get("loadGeneration")) is not int or checkpoint["loadGeneration"] != session["loadGeneration"]
-                or checkpoint.get("sessionGuid") != record["session_guid"] or completed.get("sessionGuid") != record["session_guid"]
-                or session.get("sessionGuid") != record["session_guid"]
-                or not isinstance(guid, str) or not guid.strip() or guid != guid.strip()
-                or any(not isinstance(value, str) or value.casefold() != guid.casefold()
-                       for value in (completed.get("nativeCheckpointGuid"), entry.get("nativeCheckpointGuid")))):
-            raise Stop("CONSTRUCTION_CHECKPOINT_UNVERIFIED", "目标槽与本单已完成的原生检查点不一致")
-
-        current = self._state()
-        simulation, identity = current.get("simulation") or {}, current["session"]
-        if (current.get("cityLoaded") is not True or simulation.get("paused") is not True
-                or any(type(simulation.get(key)) not in (int, float) or simulation[key] != 0
-                       for key in ("selectedSpeed", "effectiveSpeed"))
-                or type(simulation.get("autoPauseTargetFrame")) is not int or simulation["autoPauseTargetFrame"] != 0
-                or type(simulation.get("frameIndex")) is not int or type(state["simulation"].get("frameIndex")) is not int
-                or simulation["frameIndex"] != state["simulation"]["frameIndex"]
-                or type(identity.get("editsSinceCheckpoint")) is not int
-                or any(identity.get(key) != session.get(key)
-                       for key in ("sessionGuid", "loadGeneration", "editsSinceCheckpoint", "lastSave"))):
-            raise Stop("CONSTRUCTION_CHECKPOINT_UNVERIFIED", "读档前暂停、定时或同载入身份已变")
-        return True
-
     def _restore(self, slot: str, execute: bool, approval: dict[str, str] | None, skip_hold: bool) -> dict[str, Any]:
         lock = self._writer()
         record = self._slot(slot)
@@ -743,10 +648,7 @@ class Rollback:
                     "unsaved_edits": edits, "discard_work_of": later, "population": record["population"], "hold": hold,
                     "needs_approval": needs, "note": UNSEEN if loaded else None}
         self._need(needs, approval)
-        checkpoint_recovery = (loaded and skip_hold and approval is not None and slot in SLOTS
-                               and record["wo_id"] == lock["wo_id"]
-                               and self._construction_recovery_can_skip_cancel(slot, record, entry, state))
-        if loaded and not checkpoint_recovery:
+        if loaded:
             # 施工放开游戏时留下的停止帧没到期，桥就不肯读档。取消只清停止帧并停住游戏：
             # 帧号不变，/sim/ 请求也不计入 editsSinceCheckpoint，下面的核对照旧。
             self._post("/sim/run", cancel="true")
@@ -761,7 +663,6 @@ class Rollback:
         self.ledger["pending"] = {
             "kind": "restore", "stage": "loading", "slot": slot, "started_at": _now(), "from_frame": frame, "edits": edits, "hold": hold,
             "started_generation": state["session"].get("loadGeneration"), "approval": approval,
-            "source_loaded": rollback_steps.load_identity(state["session"]) if loaded else None,
             "lock": {key: lock[key] for key in IDENTITY}}
         self._commit()
         self._post("/game/load", slot=slot, expectSavedAt=record["saved_at"], expectSession=record["session_guid"],
@@ -778,14 +679,14 @@ class Rollback:
                 return ping.get("isLoading") is False and (ping.get("loadGeneration") or 0) > started
 
             self._until(done, "RESTORE_PENDING", f"还没有确认 {slot} 读完；如果游戏没在加载、城市也没有变，可能没有开始读档")
-            wrong, since_load, loaded = self._mismatch(record, slot, started)
+            wrong, since_load = self._mismatch(record, slot, started)
             if wrong:
                 pending["mismatch"] = wrong
                 self._commit()
                 raise Stop("RESTORE_MISMATCH", wrong, 4)
             # 先定下新号和去处再动文件，中断后照样续做，不会换号。
             pending.pop("mismatch", None)
-            pending.update(stage="files", since_load=since_load, loaded=loaded, new_revision=self._next_revision(record, pending),
+            pending.update(stage="files", since_load=since_load, new_revision=self._next_revision(record, pending),
                            abandoned=f"abandoned/{re.sub(r'[^0-9]', '', pending['started_at'][:26])}")
             self._commit()
         self._swap(record, pending)
@@ -798,36 +699,18 @@ class Rollback:
                 slots[name]["abandoned"] = (_when(slots[name]["saved_at"]) > _when(record["saved_at"])
                                             or slots[name]["saved_at"] in record["discarded"])
         self._note("restore", **{key: pending[key] for key in (
-            "slot", "started_at", "from_frame", "edits", "lock", "approval", "new_revision", "abandoned")},
-                   checkpoint={key: record[key] for key in rollback_steps.CHECKPOINT_KEYS}, loaded=pending.get("loaded"),
-                   source_loaded=pending.get("source_loaded"))
-        step_report = self._restore_step_report(self.ledger["history"][-1])
+            "slot", "started_at", "from_frame", "edits", "lock", "approval", "new_revision", "abandoned")})
         self.ledger["pending"] = None
         self._commit()
         return {"code": "RESTORED", "slot": slot, "city": record["city_name"], "frame": record["frame"], "new_revision": pending["new_revision"],
                 "discarded_frames": pending["from_frame"] and pending["from_frame"] - record["frame"],
                 "discarded_edits": pending["edits"], "since_load": pending.get("since_load"),
                 "abandoned": str(self.home / pending["abandoned"]), "undo": HOLD if pending["hold"] else None,
-                "steps": step_report,
                 "next": [f"释放旧锁，以 revision {pending['new_revision']} 重新取锁；实体编号全部重新回读",
-                         "需补做时，重编前由采数员用 verify 核对原工单，保存的划区核对可用 steps --verify 关联",
                          "推进 0.25 游戏小时后暂停，重新采集、登记时序、跑 full 体检，再重新编制工单",
                          f"提醒市长：快速存档会写进 {slot}，手动存档请另起名。桥只数得出它自己受理的施工，玩家手工改动没有计入"]}
 
-    def _restore_step_report(self, event: dict[str, Any]) -> dict[str, Any]:
-        """报告先落盘，再由已提交的台账公布。清单失败时照实完成已确认的读档。"""
-        path = self.home / "step-reports" / Path(event["abandoned"]).name / rollback_steps.REPORT_FILE
-        try:
-            report = rollback_steps.collect(self._logs(event["lock"]["synthetic"]) / "work-orders", event, self.ledger["history"][:-1])
-            data = (json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-            _write(path, data)
-        except (OSError, ValueError) as exc:
-            event.update(step_report=False, step_report_error=f"清单未保存：{exc}")
-            return {"file": None, "summary": event["step_report_error"]}
-        event["step_report"] = hashlib.sha256(data).hexdigest()
-        return rollback_steps.summary(report, path)
-
-    def _mismatch(self, record: dict[str, Any], slot: str, started: int) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any]]:
+    def _mismatch(self, record: dict[str, Any], slot: str, started: int) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """不符的读数，以及读档之后城市又走过的变化。"""
         for attempt in range(PAUSE_TRIES):
             state = self._read("/state")
@@ -852,7 +735,7 @@ class Rollback:
             "paused": (simulation.get("paused"), True),
             **({} if moved else {"population": (population, record["population"])})}
         return ({name: {"expected": want, "found": got} for name, (got, want) in facts.items() if got != want},
-                {"frames": moved, "population": [record["population"], population]} if moved else None, rollback_steps.load_identity(session))
+                {"frames": moved, "population": [record["population"], population]} if moved else None)
 
     # -------------------------------------------------------------- 本地文件
 
@@ -1033,12 +916,6 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--execute", action="store_true", help="真正读档")
     r.add_argument("--skip-hold", action="store_true", help="城市已坏到存不了时，凭批准不存保留档")
     w = sub.add_parser("wait", help="接着核对上次没有结果的存档或读档，不重发")
-    t = sub.add_parser("steps", help="离线查看已确认读档的步骤清单，默认取最近一次")
-    t.add_argument("--save-id", help="指定存档")
-    t.add_argument("--revision", type=int, help="读档完成后的新 revision")
-    t.add_argument("--synthetic", action=argparse.BooleanOptionalAction, default=None, help="按演练或真实存档筛选")
-    t.add_argument("--verify", action="append", default=[], metavar="文件", help="并入一张原工单的划区现场核对，可重复")
-    t.add_argument("--full", action="store_true", help="输出完整逐单逐步 JSON")
     b = sub.add_parser("rebind", help="市长批准后，把 save_id 改绑到游戏里打开的城市")
     for command in (s, r, w, b):
         command.add_argument("--lock-token", required=True)
@@ -1058,8 +935,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "restore":
         result = job.restore(args.slot, execute=args.execute, approved_by=args.approved_by, evidence=args.evidence,
                              skip_hold=args.skip_hold)
-    elif args.command == "steps":
-        result = job.steps(save_id=args.save_id, revision=args.revision, synthetic=args.synthetic, verify=tuple(args.verify), full=args.full)
     elif args.command == "pin":
         result = job.pin(args.slot, args.wo_id)
     elif args.command == "unpin":

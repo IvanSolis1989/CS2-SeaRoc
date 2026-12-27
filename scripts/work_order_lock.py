@@ -19,16 +19,14 @@ the cooperative filesystem mutex required by the builder-ops runtime contract.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
 import sys
 import uuid
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LOCK_PATH = ROOT / "logs" / "work-order.lock"
@@ -39,7 +37,6 @@ LOCK_FIELDS = ("owner", "token", "save_id", "run_id", "wo_id", "synthetic", "rev
 PUBLIC_FIELDS = ("owner", "save_id", "run_id", "wo_id", "synthetic", "revision", "pid", "timestamp")
 BASELINE_SLOTS = tuple(f"pre_wo_slot_{n}" for n in range(1, 6))
 HOLD_SLOT = "pre_restore_hold"
-LOCAL_TRAFFIC_FIX = "local_traffic_fix"
 
 
 class LockError(RuntimeError):
@@ -56,10 +53,6 @@ class LockOwnershipError(LockError):
 
 class LockNotHeldError(LockError):
     """Raised when releasing a lock that does not exist."""
-
-
-class LocalTrafficReplaceUsedError(LockError):
-    """Raised when this scoped lock has already attempted the replacement."""
 
 
 def _resolve_lock_path(lock_path: str | os.PathLike[str] | None) -> Path:
@@ -93,21 +86,6 @@ def _validate_identity(owner: Any, save_id: Any, run_id: Any, wo_id: Any,
     return FORMAL_OWNER, values[0], values[1], values[2], synthetic, rev  # type: ignore[return-value]
 
 
-def _local_traffic_scope(scope: Any) -> dict[str, Any]:
-    if not isinstance(scope, dict) or scope.keys() != {"roads", "prefab", "invert"}:
-        raise ValueError("local_traffic_fix must have exactly roads, prefab and invert")
-    roads, prefab, invert = scope["roads"], scope["prefab"], scope["invert"]
-    if (not isinstance(roads, str) or not re.fullmatch(r"[1-9][0-9]{0,9}:[1-9][0-9]{0,9}", roads)
-            or any(int(part) > 2_147_483_647 for part in roads.split(":"))):
-        raise ValueError("local_traffic_fix roads must be one positive index:version pair")
-    if (not isinstance(prefab, str) or not prefab or prefab != prefab.strip() or not prefab.isprintable()
-            or any(char in prefab for char in "&=;?#%")):
-        raise ValueError("local_traffic_fix prefab must be a non-empty road prefab name")
-    if type(invert) is not bool:
-        raise ValueError("local_traffic_fix invert must be an explicit boolean")
-    return {"roads": roads, "prefab": prefab, "invert": invert}
-
-
 def read_lock(lock_path: str | os.PathLike[str] | None = None) -> dict[str, Any] | None:
     """Return the parsed lock record, or ``None`` when no lock file exists."""
     path = _resolve_lock_path(lock_path)
@@ -138,11 +116,6 @@ def read_lock(lock_path: str | os.PathLike[str] | None = None) -> dict[str, Any]
         raise LockError(f"corrupt lock file {path}: revision must be a positive integer (>= 1)")
     if not isinstance(data.get("pid"), int) or isinstance(data.get("pid"), bool):
         raise LockError(f"corrupt lock file {path}: pid must be an integer")
-    if LOCAL_TRAFFIC_FIX in data:
-        try:
-            data[LOCAL_TRAFFIC_FIX] = _local_traffic_scope(data[LOCAL_TRAFFIC_FIX])
-        except ValueError as exc:
-            raise LockError(f"corrupt lock file {path}: {exc}") from exc
     return data
 
 
@@ -229,54 +202,6 @@ def is_locked(lock_path: str | os.PathLike[str] | None = None) -> bool:
     return _resolve_lock_path(lock_path).exists()
 
 
-def _local_traffic_attempt_path(path: Path, token: str) -> Path:
-    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    return ledger_path(path).parent / f"local-traffic-replace-{digest}.attempt"
-
-
-def claim_local_traffic_replace(
-    token: str, scope: dict[str, Any], *, lock_path: str | os.PathLike[str] | None = None,
-) -> None:
-    """Claim the one replacement attempt before transport, even if the reply is lost."""
-    path = _resolve_lock_path(lock_path)
-    lock = read_lock(path)
-    if lock is None or lock["token"] != token or lock.get(LOCAL_TRAFFIC_FIX) != scope:
-        raise LockOwnershipError("the local traffic work-order lock changed before replacement")
-    attempt = _local_traffic_attempt_path(path, token)
-    try:
-        attempt.parent.mkdir(parents=True, exist_ok=True)
-        os.close(os.open(attempt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-    except FileExistsError as exc:
-        raise LocalTrafficReplaceUsedError("the replacement was already attempted under this lock; read back before further work") from exc
-    except OSError as exc:
-        raise LockError(f"cannot record the local traffic replacement attempt: {exc}") from exc
-
-
-@contextmanager
-def acquisition_guard(lock_path: str | os.PathLike[str] | None = None) -> Iterator[None]:
-    """Serialize formal lock creation with idle-only approval writes.
-
-    The empty anchor stays usable by every process. Only the OS-held lock on
-    its handle is significant, and the OS releases it when a process exits.
-    """
-    anchor = ledger_path(lock_path).with_name("work-order-acquisition")
-    anchor.parent.mkdir(parents=True, exist_ok=True)
-    with anchor.open("a+b") as handle:
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            raise LockBusyError(f"cannot take exclusive work-order acquisition guard {anchor}: {exc}") from exc
-        yield
-
-
 def acquire(
     owner: str = FORMAL_OWNER,
     save_id: str = "",
@@ -289,7 +214,6 @@ def acquire(
     pid: int | None = None,
     timestamp: str | None = None,
     token: str | None = None,
-    local_traffic_fix: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Atomically acquire the lock and return the written identity record.
 
@@ -297,7 +221,6 @@ def acquire(
     an explicit boolean synthetic and a positive integer revision.  Raises
     LockBusyError when the lock already exists.  The O_EXCL open is the mutex:
     only one concurrent process can create the file.
-    ``local_traffic_fix`` restricts the lock to one exact road replacement.
     """
     owner, save_id, run_id, wo_id, synthetic, revision = _validate_identity(
         owner, save_id, run_id, wo_id, synthetic, revision)
@@ -310,7 +233,6 @@ def acquire(
     final_token = token if token is not None else uuid.uuid4().hex
     if not isinstance(final_token, str) or not final_token.strip():
         raise ValueError("token must be a non-empty string")
-    scope = _local_traffic_scope(local_traffic_fix) if local_traffic_fix is not None else None
     path = _resolve_lock_path(lock_path)
     # 未定的回滚不挡取锁：wait 也要持锁才能读游戏。
     stale = _below_floor(read_ledger(ledger_path(path)), save_id, synthetic, revision)
@@ -328,35 +250,32 @@ def acquire(
         "pid": final_pid,
         "timestamp": final_timestamp,
     }
-    if scope is not None:
-        record[LOCAL_TRAFFIC_FIX] = scope
     payload = (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    with acquisition_guard(path):
-        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    try:
+        fd = os.open(str(path), flags, 0o600)
+    except FileExistsError as exc:
+        holder = None
         try:
-            fd = os.open(str(path), flags, 0o600)
-        except FileExistsError as exc:
+            existing = read_lock(path)
+            if existing:
+                holder = {k: existing.get(k) for k in PUBLIC_FIELDS}
+        except LockError:
             holder = None
-            try:
-                existing = read_lock(path)
-                if existing:
-                    holder = {k: existing.get(k) for k in PUBLIC_FIELDS}
-            except LockError:
-                holder = None
-            raise LockBusyError(f"work-order lock already held: {path} holder={holder}") from exc
+        raise LockBusyError(f"work-order lock already held: {path} holder={holder}") from exc
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except Exception:
+        # We created this new file; remove the partial lock so a failure does
+        # not strand the single-writer lock.
         try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(payload)
-                fh.flush()
-                os.fsync(fh.fileno())
-        except Exception:
-            # We created this new file; remove the partial lock so a failure does
-            # not strand the single-writer lock.
-            try:
-                path.unlink()
-            except OSError:
-                pass
-            raise
+            path.unlink()
+        except OSError:
+            pass
+        raise
     return record
 
 
@@ -389,11 +308,6 @@ def release(
         raise LockNotHeldError(f"work-order lock is not held: {path}") from exc
     except OSError as exc:
         raise LockError(f"cannot remove lock file {path}: {exc}") from exc
-    if LOCAL_TRAFFIC_FIX in current_again:
-        try:
-            _local_traffic_attempt_path(path, token).unlink(missing_ok=True)
-        except OSError as exc:
-            raise LockError(f"lock released but local traffic attempt marker could not be removed: {exc}") from exc
     return current
 
 
@@ -427,7 +341,6 @@ class WorkOrderLock:
         pid: int | None = None,
         timestamp: str | None = None,
         token: str | None = None,
-        local_traffic_fix: dict[str, Any] | None = None,
     ) -> None:
         self.owner = owner
         self.save_id = save_id
@@ -439,7 +352,6 @@ class WorkOrderLock:
         self._pid = pid
         self._timestamp = timestamp
         self._token = token
-        self._local_traffic_fix = local_traffic_fix
         self.record: dict[str, Any] | None = None
 
     @property
@@ -458,7 +370,6 @@ class WorkOrderLock:
             pid=self._pid,
             timestamp=self._timestamp,
             token=self._token,
-            local_traffic_fix=self._local_traffic_fix,
         )
         return self.record
 

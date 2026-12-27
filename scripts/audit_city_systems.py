@@ -1143,7 +1143,6 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
         noise_fidelities.add(top_geom_fid)
     noise_unverified_sources = 0
     noise_endpoints_only = False
-    sensitive_receptors = [(r, (r["x"], r["z"])) for r in receptors if r["kind"] in SENSITIVE_TYPES]
     for i, ns in enumerate(noise_sources_raw):
         if not isinstance(ns, dict):
             continue
@@ -1167,21 +1166,13 @@ def audit(data: dict, *, mode: str | None = None, mode_source: str = "cli", rese
         elif isinstance(ns.get("to"), (list, dict)):
             p2 = point(ns.get("to"))
         curve = [q for q in (point(v) for v in ns.get("points") or []) if q]
-        bounds = curve if len(curve) >= 2 else [p]
-        if len(bounds) == 1 and p2:
-            bounds.append(p2)
-        segments = list(zip(bounds, bounds[1:]))
-        xs, zs = zip(*bounds)
-        # A source cannot reach outside its expanded bounding box. Round outward
-        # to cover the float arithmetic of the original segment projection.
-        pad = buf + 4 * math.ulp(max(map(abs, (*xs, *zs, buf))))
-        min_x, max_x = min(xs) - pad, max(xs) + pad
-        min_z, max_z = min(zs) - pad, max(zs) + pad
-        for r, (x, z) in sensitive_receptors:
-            if x < min_x or x > max_x or z < min_z or z > max_z:
+        for r in receptors:
+            if r["kind"] not in SENSITIVE_TYPES:
                 continue
-            d = (min(_dist_point_seg((x, z), a, b) for a, b in segments) if segments
-                 else math.hypot(p[0] - x, p[1] - z))
+            if len(curve) >= 2:
+                d = min(_dist_point_seg((r["x"], r["z"]), a, b) for a, b in zip(curve, curve[1:]))
+            else:
+                d = _dist_point_seg((r["x"], r["z"]), p, p2) if p2 else math.hypot(p[0] - r["x"], p[1] - r["z"])
             if d < buf:
                 noise_violations += 1
                 ents = {"source": ns.get("id", f"n{i}"), "kind": kind, "receptor": r["id"], "distance_m": r1(d), "buffer_m": buf}
