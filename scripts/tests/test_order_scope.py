@@ -164,46 +164,53 @@ class ScopedAuditTests(unittest.TestCase):
         summary["observability"][0]["metric"] = "unrecognized_new_blind_spot"
         self.assertFalse(scope.zone_candidate(summary, WHO))
 
-    def test_red_forecast_and_manual_findings_are_classified_for_one_facility_only(self):
+    def test_facility_preserves_citywide_red_and_missing_audit_without_requiring_detail(self):
         summary = full()
-        forecast_rows = [{"metric": metric, "severity": "breached", "status": "OK", "current": value, "limit": limit}
-                         for metric, value, limit in (("elementary_saturation_pct", 123.1, 100), ("high_rent_pct", 45, 35),
-                                                      ("land_value_index", 160, 150))]
-        findings = dict(breached=3, critical=0, t1_redline_override=0)
-        forecast = {**WHO, "identity_ok": True, "pipeline_ok": True, "health_ok": False, "forecasts": forecast_rows, "summary": findings}
-        summary["steps"]["forecast"] = {**findings, "pipeline_ok": True, "forecasts": 3, "output": "logs/snapshot/audit_forecast.json"}
-        metrics = ("company_rent_profit_complaints", "service_actual_coverage_capacity", scope.SUBSTATION)
-        summary.update(city_health_ok=False, health_blockers=["FORECAST_BREACHED"],
-                       gap_fill_deferred=[{"step": "manual", "code": metrics[1], "key": f"manual:{metrics[1]}:primary_school"}])
-        summary["build_blockers"].extend(["CITY_HEALTH_NOT_OK", "FORECAST_BREACHED", *(f"MANUAL_ABNORMAL:{m}" for m in metrics)])
-        summary["observability"].extend({"metric": m, "status": "MANUAL_ABNORMAL", "confirmed_by": "manual_file", "basis": m}
-                                        for m in metrics)
-        original = copy.deepcopy(summary)
-        with patch.object(scope, "load_json", return_value=forecast):
-            assessed = scope._assessment(summary, WHO, scope="parking")
-            self.assertEqual(assessed["full_blockers"], original["build_blockers"])
-            self.assertEqual(assessed["outside_work_order_health"][0]["evidence"]["current"], 123.1)
-            self.assertEqual(len(assessed["outside_work_order_health"]), 3)
-            self.assertEqual([item["evidence"]["metric"] for item in assessed["outside_work_order_manual"]], list(metrics[:2]))
-            self.assertNotIn("scope", assessed["site_power_check"][0])
-            self.assertEqual(scope._parking_site_assessment(assessed, (48, 1))["site_power_check"][0]["frontage"], "48:1")
-            scope.confirm_assessment_source(summary, assessed, parking=True)
-            self.assertFalse(scope.zone_candidate(summary, WHO))
-            for wrong in ({**summary, "gap_fill_deferred": []}, {**summary, "tia_admission_denied": True}):
-                with self.subTest(wrong=wrong.keys()), self.assertRaises(scope.ScopeRejected):
-                    scope._assessment(wrong, WHO, scope="parking")
-        self.assertEqual(summary, original)
-        changed = copy.deepcopy(forecast)
-        changed["forecasts"][0]["current"] = 124.0
-        with patch.object(scope, "load_json", return_value=changed), self.assertRaises(scope.ScopeRejected):
-            scope.confirm_assessment_source(summary, assessed, parking=True)
-        for bad in ({**forecast, "run_id": "old"}, {**forecast, "identity": {**WHO, "run_id": "old"}},
-                    {**forecast, "forecasts": forecast_rows[:-1]},
-                    {**forecast, "forecasts": [{**forecast_rows[0], "metric": "power_reserve_pct"}, *forecast_rows[1:]]}):
-            with self.subTest(bad=bad.keys()), patch.object(scope, "load_json", return_value=bad), self.assertRaises(scope.ScopeRejected):
-                scope._assessment(summary, WHO, scope="parking")
-        with patch.object(scope, "load_json", side_effect=FileNotFoundError), self.assertRaises(scope.ScopeRejected):
-            scope._assessment(summary, WHO, scope="parking")
+        health = ["NON_FORECAST_HEALTH_FAIL", "NON_FORECAST_CRITICAL", "FORECAST_BREACHED"]
+        summary.update(city_health_ok=False, health_blockers=health, coverage_complete=False, manual_clearance_ok=False,
+                       geometry_manual_review_required=True, forecast_health={"breached": 1})
+        summary["build_blockers"].extend(["CITY_HEALTH_NOT_OK", *health, "MANUAL_ABNORMAL:company_rent_profit_complaints"])
+        summary["steps"]["city_systems"] = {"ok": False, "health_findings": {"critical": [
+            {"code": "EDUCATION_CAPACITY_OVERFLOW", "detail": "60059 / 45000"}]}}
+        order = {**WHO, "snapshot_sha256": "a" * 64}
+        with patch.object(scope, "load_json", side_effect=AssertionError("facility admission cannot read unrelated detail")):
+            parking = scope._assessment(summary, order, scope="parking")
+            self.assertEqual(parking["full_health_blockers"], health)
+            self.assertEqual(parking["full_blockers"], summary["build_blockers"])
+            self.assertEqual(parking["full_audit_steps"], summary["steps"])
+            self.assertEqual(parking["outside_work_order_manual"], summary["observability"])
+            self.assertEqual(scope._assessment(summary, order, scope="park")["full_health_blockers"], health)
+            self.assertFalse(scope.zone_candidate(summary, order))
+            self.assertEqual(scope._assessment({}, order, scope="parking")["full_audit_steps"], {})
+            changed = scope.confirm_assessment_source({}, order, parking, parking=True)
+            self.assertEqual(changed["audit_source_snapshot_sha256"], order["snapshot_sha256"])
+            with self.assertRaises(scope.ScopeRejected):
+                scope.confirm_assessment_source(summary, {**order, "snapshot_sha256": "b" * 64}, parking, parking=True)
+
+    def test_compiled_facility_geometry_can_be_read_without_a_full_report(self):
+        frozen = {**WHO, "state": {"simulation": {"frameIndex": 158}}}
+        order = {**WHO, "snapshot_sha256": scope.city_plan._snapshot_sha256(frozen)}
+        with patch.object(scope, "load_json", return_value=frozen) as read:
+            self.assertIs(scope.facility_snapshot({}, order), frozen)
+            self.assertEqual(Path(read.call_args.args[0]).name, "raw_current.json")
+        with patch.object(scope, "load_json", return_value={**frozen, "run_id": "other"}):
+            with self.assertRaises(scope.ScopeRejected):
+                scope.facility_snapshot({}, order)
+
+    def test_four_check_facility_uses_only_frontage_without_traffic_scoring(self):
+        snapshot = {"road_graph": {"roads": [{**road(100, 1, 2), "partOfBuilding": False}],
+                                   "junctions": [{"node": entity(1)}, {"node": entity(2)}]}}
+        sheet = {"build_blockers": [scope.ABNORMAL, "FORECAST_BREACHED"]}
+        reader = Mock()
+        with patch.object(scope.pilot, "_live_graph", return_value={}) as graph, \
+                patch.object(scope.pilot, "revalidate_live", side_effect=AssertionError("no traffic scoring")), \
+                patch.object(scope, "_separate_traffic", side_effect=AssertionError("no full-city traffic roster")):
+            proof, outside, keep = scope._facility_traffic(sheet, snapshot, {}, None, (100, 1), reader, {}, four_checks=True)
+            self.assertEqual(proof["route_nodes"], [1, 2])
+            self.assertEqual(outside, [])
+            graph.assert_called_once_with(reader, snapshot, [1, 2], facility_topology=True)
+            scope._confirm_park_traffic({**keep, "report": proof}, reader, {})
+            self.assertEqual(graph.call_count, 2)
 
     def test_parallel_traffic_is_separated_by_real_connected_arms_and_version(self):
         summary = full()
@@ -712,6 +719,8 @@ class ParkRunTests(ExecutorCase):
         self.compile(2)
         order = self.order(2)
         order["synthetic"] = False
+        parked_geometry = {"road_graph": {}}
+        order["snapshot_sha256"] = scope.city_plan._snapshot_sha256(parked_geometry)
         for step in order["steps"]:
             if step["expect"]["kind"] == "building" and step["op_id"] != "PKG-02":
                 step["was_sent"] = True
@@ -720,7 +729,7 @@ class ParkRunTests(ExecutorCase):
         pe._save(path, order)
         self.assertEqual(sum(s["state"] == "pending" and s["expect"]["kind"] == "building" for s in order["steps"]), 13)
         raw = self.dir / "accepted-full-fixture.json"
-        pe.dump_json({"road_graph": {}}, str(raw))
+        pe.dump_json(parked_geometry, str(raw))
         summary = {**full(), **{k: order[k] for k in WHO}, "input": str(raw), "build_blockers": [scope.BLIND],
                    "observability": [{"metric": "nonrenewable_remaining_depletion", "status": scope.BLIND}]}
         self.audit(**summary)

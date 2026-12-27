@@ -56,7 +56,7 @@ class FacilityScopeContinuityTests(unittest.TestCase):
         approval.write_text("{}", encoding="utf-8")
         snapshot_file = self.case.path.with_name("snapshot.json")
         snapshot_file.write_text(json.dumps(self.snapshot), encoding="utf-8")
-        order = {**self.case.who, "plan_sha256": "plan-fixture", "phase": 1, "approval": str(approval),
+        order = {**self.case.who, "run_id": self.snapshot["run_id"], "plan_sha256": "plan-fixture", "phase": 1, "approval": str(approval),
                  "snapshot_frame": self.scene["frame"], "snapshot_sha256": city_plan._snapshot_sha256(self.snapshot)}
         step = {"op_id": "site", "params": {"prefab": "ParkingHall02" if kind == "parking" else "CityPark03"}}
         receipt = {"kind": "order_scope_parking_utilities" if kind == "parking" else "order_scope_park_water",

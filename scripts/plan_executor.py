@@ -1617,6 +1617,18 @@ def _audit_summary(order: dict[str, Any]) -> dict[str, Any]:
     return jam_tolerance.narrow(summary, order) if "approval" in order else summary
 
 
+def _facility_audit_summary(order: dict[str, Any]) -> dict[str, Any]:
+    """An optional citywide report only supplements an individually approved facility."""
+    try:
+        summary = load_json(str(work_order_lock.DEFAULT_AUDIT_SUMMARY))
+        actual, expected = identity_of(summary), identity_of(order)
+        if all(actual[key] == expected[key] and expected[key] is not None for key in ("save_id", "revision", "synthetic")):
+            return summary
+    except (OSError, ValueError, TypeError):
+        pass
+    return {"build_allowed": False, "build_blockers": [], "health_blockers": [], "audit_status": "UNAVAILABLE"}
+
+
 def _why_blocked(summary: dict[str, Any]) -> str:
     if summary.get("build_allowed") is True and summary.get("build_scope") == "LIFELINES_FIRST":
         return (f"体检仍显示缺 {', '.join(map(str, summary.get('bootstrap_requirements') or []))}。设施没建就先建；"
@@ -5187,7 +5199,8 @@ class _Run:
         if not report["tools_clear"]:
             report["errors"].append({"code": "PREVIEW_CLEANUP_UNVERIFIED", "reason": "未读到工具 Idle 且全部原生预演残留为零"})
         if before is not None:
-            stops = check("stop_lines", lambda: order_scope._read_checked(retain, before))
+            incident = (self.park_scope or {}).get("parking_incident")
+            stops = check("stop_lines", lambda: order_scope._read_checked(retain, before, **({"incident": incident} if incident else {})))
             after = check("scene_after", verify_scene)
             report["scene_after"] = after
             if stops is not None:
@@ -5465,12 +5478,15 @@ class _Run:
             if why := latest_held.get(step["source"]):
                 raise Halt(MAYOR_HOLD, why)
             expected_params = step["params"] | ({"allowDemolish": True} if self.park_scope["report"]["growable_removals"] else {})
-            current_audit = _audit_summary(self.order)
-            if (current_audit != self.summary or params != expected_params
+            facility_audit = "facility_audit_scope" in self.park_scope["report"]
+            current_audit = _facility_audit_summary(self.order) if facility_audit else _audit_summary(self.order)
+            if (not facility_audit and current_audit != self.summary or params != expected_params
                     or order_scope._park_binding(self.order, step) != self.park_scope["binding"]):
                 raise Halt("ORDER_SCOPE_CHANGED", "局部核验后正式批准、体检或发送参数已变化")
             try:
-                order_scope.confirm_assessment_source(current_audit, self.park_scope["report"], parking=bool(self.parking_step))
+                if facility_audit:
+                    self.park_scope["report"].update(order_scope.confirm_assessment_source(current_audit, self.order,
+                        self.park_scope["report"], parking=bool(self.parking_step)))
                 order_scope.confirm_parking_window(self.order, step, self.park_scope, self.bridge.read)
                 if params.get("allowDemolish") is True:
                     if (self.park_scope["report"].get("bridge_version") not in order_scope.GROWABLE_BRIDGE_VERSIONS
@@ -5660,7 +5676,7 @@ class _Run:
             try:
                 if not confirmed or (definition.get("construction_scope") is None and not self.tools_idle()):
                     raise Halt("ORDER_SCOPE_DEFINITIONS", "正式请求未得到原生成功结果或工具未空闲")
-                incident = self.park_scope.get("parking_incident") if self.parking_step and self.park_scope else None
+                incident = self.park_scope.get("parking_incident") if scoped else None
                 result["placement_definition_readback"] = order_scope.retest_definition_apply(
                     definition, body, self.bridge.read, **({"incident": incident} if incident is not None else {}),
                     **({"access_proof": access_proof} if access_proof is not None else {}))
@@ -6735,13 +6751,13 @@ def _settle_initial_popup(bridge: _Bridge, order: dict[str, Any], hold: sim_hold
 
 def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str, skip: set[str] = frozenset(),
                hold: sim_hold.Hold | None = None, skip_reason: str | None = None, *, parking: bool = False,
-               park_preview_only: bool = False) -> _Ready:
+               park_preview_only: bool = False, facility_scope: bool = False) -> _Ready:
     """开工前逐项核对，缺一即停。先查离线项，都通过才访问游戏；给了 hold（短暂停）就在这时自己停下。"""
     _require_local_traffic_settled(order)
     plan, held = _check_order(order)
     _check_skip(order, plan, skip, skip_reason)
     lock = _check_lock(order, bridge)
-    summary = _audit_summary(order)
+    summary = _facility_audit_summary(order) if parking or park_preview_only or facility_scope else _audit_summary(order)
     if not BASELINE_SLOT.fullmatch(baseline):
         raise Halt("BASELINE_INVALID", "基准档须为 pre_wo_slot_1 至 pre_wo_slot_5")
     if hold and type(order.get("snapshot_frame")) is not int:
@@ -6797,7 +6813,8 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
                                         keep_going, wanted, park_water, park_preview_only, sim_params, housing_night))):
                 raise Halt("ORDER_SCOPE_WORK", "须点名一个停车场并附局部三网回执；保持已经暂停的现场，不能混用免预演或其他施工选项")
         earlier = {} if parking else _earlier_orders(path.parent, order["proposal_id"], order["phase"])
-        ready = _preflight(order, bridge, baseline, skip, hold, skip_reason, parking=parking, park_preview_only=park_preview_only)
+        ready = _preflight(order, bridge, baseline, skip, hold, skip_reason, parking=parking, park_preview_only=park_preview_only,
+                           **({"facility_scope": True} if park_water is not None else {}))
         if not parking:
             _inherit(order, earlier, city_plan.demolished_lines(ready.plan, order["phase"]))
         job = _Run(path, order, bridge, ready, max_ops=min(1, max_ops) if parking else max_ops, max_seconds=max_seconds,
@@ -6856,7 +6873,7 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
     if hold and "stop_line" in held["simulation"]:
         stop = {"code": "STOP_LINE", "reason": held["simulation"]["stop_line"]}
     local_report = ((getattr(job, "park_scope", None) or {}).get("report") or {})
-    audit_findings = {key: local_report[key] for key in ("full_blockers", "full_health_blockers", "outside_work_order_health",
+    audit_findings = {key: local_report[key] for key in ("full_blockers", "full_health_blockers", "full_audit_steps", "audit_status", "outside_work_order_health",
                                                        "outside_work_order_manual", "site_power_check") if key in local_report}
     assessment_receipt = {"order_assessment": audit_findings} if "full_health_blockers" in audit_findings else {}
     if job:
@@ -7137,13 +7154,13 @@ class _VerifyGrid:
 def verify_park_water(order: dict[str, Any], op_id: str, role: str, snapshot: str | None = None,
                       lock_token: str | None = None, transport: Callable[..., Any] | None = None, *,
                       parking: bool = False, parking_short_window: bool = False) -> dict[str, Any]:
-    """Use the existing read-only verifier's role and the trusted full audit input."""
+    """Use the existing read-only verifier's role and the compiled facility geometry."""
     import order_scope
 
     if role != "snapshot-analyst" or snapshot or lock_token or (parking_short_window and not parking):
-        raise Halt("ORDER_SCOPE_ROLE", "设施管网由采数席只读取证，使用正式体检输入，不带 --snapshot 或施工锁")
+        raise Halt("ORDER_SCOPE_ROLE", "设施管网由采数席按正式工单只读取证，不带 --snapshot 或施工锁")
     plan, held = _check_order(order)
-    summary = _audit_summary(order)
+    summary = _facility_audit_summary(order)
     step = next((s for s in order["steps"] if s["op_id"] == op_id), None)
     if step is None or step["source"] in held or not (parking or order_scope.park_candidate(summary, order, step, set())):
         raise Halt("ORDER_SCOPE_WORK", "只可采集已批准且未发送的单独公园步骤；其它同工单待办须先核清")

@@ -14,8 +14,6 @@ from pathlib import Path
 import city_plan
 import city_facts
 import definition_evidence
-import forecast_trends
-import gap_fill
 import junction_review as jr
 import local_traffic_admission as local_admission
 import local_traffic_observe as local
@@ -34,11 +32,6 @@ TRAFFIC = "traffic_v_c_queue_lanes_speed"
 BLIND = "UNOBSERVABLE_MANUAL_CHECK"
 ABNORMAL = f"MANUAL_ABNORMAL:{TRAFFIC}"
 SUBSTATION = "substation_loads_hv_ring_40mw"
-FORECAST_HEALTH = {"FORECAST_BREACHED": "breached", "FORECAST_CRITICAL": "critical"}
-FACILITY_EXTERNAL_FORECASTS = ((forecast_trends.CATEGORY_METRICS["school"]
-                                | forecast_trends.CATEGORY_METRICS["transit_grade"])
-                               - forecast_trends.CATEGORY_METRICS["facility"] - forecast_trends.T1_REDLINE_METRICS)
-
 # The initial scope covers a roadside CityPark03 and the approved low-density
 # single-zone pilot. Neither adds or changes a highway, line, intake, power
 # source, industrial process or extractive use. The network actually used by
@@ -110,108 +103,41 @@ def _identity(left: dict, right: dict, *, run: bool = True) -> bool:
     return a["synthetic"] is False and b["synthetic"] is False and all(a[k] is not None and a[k] == b[k] for k in keys)
 
 
-def _facility_health(summary: dict, scope: str | None) -> list[dict]:
-    code = "ORDER_SCOPE_AUDIT"
-    health = summary.get("health_blockers")
-    if summary.get("city_health_ok") is True and health == []:
-        return []
-    _require(scope in ("parking", "park") and summary.get("city_health_ok") is False and isinstance(health, list)
-             and bool(health) and all(isinstance(item, str) and item in FORECAST_HEALTH for item in health), code,
-             {"unresolved_health": health, "reason": "本单仍受相关或尚未分型的健康红灯约束"})
-    steps = summary.get("steps")
-    step = steps.get("forecast") if isinstance(steps, dict) else None
-    path = Path(work_order_lock.DEFAULT_AUDIT_SUMMARY).with_name("audit_forecast.json")
-    _require(isinstance(step, dict) and step.get("pipeline_ok") is True and isinstance(step.get("output"), str)
-             and Path(step["output"].replace("\\", "/")).name == path.name, code,
-             "正式体检缺可对回的预测分项原件")
-    try:
-        forecast = load_json(str(path))
-    except (OSError, ValueError) as exc:
-        raise ScopeRejected(code, {"unresolved_health": health, "forecast": path.name, "reason": "正式预测原件不可读"}) from exc
-    rows = forecast.get("forecasts") if isinstance(forecast, dict) else None
-    totals = forecast.get("summary") if isinstance(forecast, dict) else None
-    _require(isinstance(rows, list) and all(isinstance(row, dict) and isinstance(row.get("metric"), str)
-             and isinstance(row.get("severity"), str) and isinstance(row.get("status"), str) for row in rows)
-             and len({row["metric"] for row in rows}) == len(rows) and type(step.get("forecasts")) is int and step["forecasts"] == len(rows)
-             and isinstance(totals, dict) and _identity(forecast, summary) and forecast.get("identity_ok") is True
-             and not run_audit._raw_identity_conflict_errors(forecast, identity_of(summary))
-             and forecast.get("pipeline_ok") is True and forecast.get("health_ok") is False
-             and step.get("t1_redline_override") == totals.get("t1_redline_override") == 0
-             and all(row["status"] != "T1_REDLINE_OVERRIDE" for row in rows), code,
-             "预测原件身份、逐项完整性或生命线读数不能对回正式体检")
-    findings = []
-    for blocker, severity in FORECAST_HEALTH.items():
-        affected = [row for row in rows if row["severity"] == severity]
-        _require(type(totals.get(severity)) is int and type(step.get(severity)) is int
-                 and totals[severity] == step[severity] == len(affected) and bool(affected) == (blocker in health),
-                 code, "预测原件红灯数与正式体检摘要不一致")
-        for row in affected:
-            _require(row["metric"] in FACILITY_EXTERNAL_FORECASTS and row["status"] == "OK"
-                     and sc._finite_num(row.get("current")) and sc._finite_num(row.get("limit")), code,
-                     {"unresolved_health": blocker, "evidence": row, "reason": "预测红灯与本单的独立性未获证"})
-            findings.append({"blocker": blocker, "evidence": row, "source": path.name,
-                             "reason": "本单设施不依赖全城学校需求、租金或地价预测"})
-    return findings
-
-
-def _facility_manual(summary: dict, rows: list[dict], scope: str | None) -> tuple[list[dict], list[dict], list[dict]]:
-    independent, site_power, unresolved = [], [], []
-    gap_sources = [entry for key in ("gap_fill", "gap_fill_deferred", "gap_fill_not_fillable")
-                   for entry in (summary.get(key) if isinstance(summary.get(key), list) else []) if isinstance(entry, dict)]
-    for row in rows:
-        name = row["metric"]
-        if row.get("confirmed_by") not in ("cli_manual", "manual_file") and row.get("confirmed_by") != "snapshot_reading":
-            unresolved.append(row)
-            continue
-        if scope in ("parking", "park") and name in ("company_rent_profit_complaints", "education_capacity_enrollment"):
-            independent.append({"evidence": row, "reason": "该工单不改变企业经营或教育学位需求"})
-        elif scope in ("parking", "park") and f"manual:{name}" == gap_fill.COVERAGE:
-            sources = [entry for entry in gap_sources if entry.get("step") == "manual" and entry.get("code") == name]
-            school_keys = {f"{gap_fill.COVERAGE}:{kind}" for kind in ("primary_school", "middle_school")}
-            if sources and all(entry.get("key") in school_keys for entry in sources):
-                independent.append({"evidence": row, "service_findings": sources, "reason": "登记的服务异常均为学校容量"})
-            else:
-                unresolved.append(row)
-        elif scope == "parking" and name == SUBSTATION:
-            site_power.append({"evidence": row, "reason": "只按本工单原有同帧门前及建后三网判断，保留全城高压异常"})
-        else:
-            unresolved.append(row)
-    return independent, site_power, unresolved
-
-
 def _assessment(summary: dict, who: dict, *, allow_green: bool = False, scope: str | None = None) -> dict:
-    """Return auditable decisions about blockers that have a known evidence path."""
+    """Keep the full audit as evidence while scope-specific checks govern the write."""
     code = "ORDER_SCOPE_AUDIT"
-    _require(_identity(summary, who) and all(summary.get(k) is True for k in (
-        "pipeline_ok", "identity_ok", "coverage_complete", "health_evaluated", "manual_clearance_ok"))
-        and all(summary.get(k) is False for k in ("needs_user_confirmation", "tia_admission_denied", "geometry_manual_review_required"))
-        and summary.get("mode") == "unlimited" and summary.get("audit_scope") == "full"
-        and summary.get("build_scope") == "NORMAL", code,
-        "专项核验仍需同存档、运行和版本的正式完整体检；审批、数据或安全异常须先解决")
-    independent_health = _facility_health(summary, scope)
     blockers = summary.get("build_blockers")
-    _require(isinstance(blockers, list) and (bool(blockers) or allow_green and summary.get("build_allowed") is True)
-             and all(isinstance(b, str) for b in blockers), code,
-             "无法识别正式体检的具体阻断")
     rows = summary.get("observability")
+    steps = summary.get("steps") or {}
+    if scope in ("parking", "park"):
+        return {"facility_audit_scope": scope, "audit_source_snapshot_sha256": who.get("snapshot_sha256"),
+                "full_blockers": blockers, "full_health_blockers": summary.get("health_blockers"),
+                "full_audit_steps": steps, "audit_status": summary.get("audit_status", summary.get("status")),
+                "outside_work_order_health": {"scope": "CITYWIDE_ADVISORY", "forecasts": summary.get("forecast_health"),
+                                               "critical_steps": summary.get("critical_steps"),
+                                               "t1_steps": summary.get("t1_steps")},
+                "outside_work_order_manual": rows,
+                "site_power_check": [{"evidence": row, "reason": "全城高压告警保留，按本单原有三网和停手条件核验"}
+                                     for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict) and row.get("metric") == SUBSTATION
+                                     and row.get("status") == "MANUAL_ABNORMAL"] if scope == "parking" else []}
+    _require(_identity(summary, who) and all(summary.get(k) is True for k in (
+        "pipeline_ok", "identity_ok", "coverage_complete", "health_evaluated", "city_health_ok", "manual_clearance_ok"))
+             and summary.get("needs_user_confirmation") is False and summary.get("mode") == "unlimited"
+             and summary.get("audit_scope") == "full"
+             and all(summary.get(k) is False for k in ("tia_admission_denied", "geometry_manual_review_required"))
+             and summary.get("build_scope") == "NORMAL" and summary.get("health_blockers") == [], code,
+             "专项核验仍需同存档、运行和版本的正式完整健康体检；审批、数据或安全异常须先解决")
+    _require(isinstance(blockers, list) and (bool(blockers) or allow_green and summary.get("build_allowed") is True)
+             and all(isinstance(b, str) for b in blockers), code, "无法识别正式体检的具体阻断")
+    _require(all(b in (BLIND, ABNORMAL) or b.startswith("JAM_TOLERANCE_NOT_APPLIED:") and ABNORMAL in blockers
+                 for b in blockers), code, {"unresolved": blockers})
     _require(isinstance(rows, list) and all(isinstance(row, dict) and isinstance(row.get("metric"), str) for row in rows)
              and len({row["metric"] for row in rows}) == len(rows), code, "盲区体检没有逐项结果")
     blind = {row["metric"] for row in rows if row.get("status") == sc.UNOBSERVABLE}
     abnormal = [row for row in rows if row.get("status") == "MANUAL_ABNORMAL"]
-    manual_codes = {f"MANUAL_ABNORMAL:{row['metric']}" for row in abnormal}
-    traffic = next((row for row in abnormal if row["metric"] == TRAFFIC), None)
-    independent_manual, local_power, unresolved_manual = _facility_manual(summary, [row for row in abnormal if row["metric"] != TRAFFIC], scope)
-    allowed = {BLIND, *manual_codes}
-    if independent_health:
-        allowed.update({"CITY_HEALTH_NOT_OK", *summary["health_blockers"]})
-        _require({"CITY_HEALTH_NOT_OK", *summary["health_blockers"]} <= set(blockers), code, "健康红灯未完整记入正式体检阻断")
-    _require(bool(blind) == (BLIND in blockers) and manual_codes == {item for item in blockers if item.startswith("MANUAL_ABNORMAL:")}
-             and (traffic is None or traffic.get("confirmed_by") == "snapshot_reading")
-             and all(item in allowed or item.startswith("JAM_TOLERANCE_NOT_APPLIED:") and traffic is not None for item in blockers),
-             code, {"unresolved": blockers, "reason": "体检异常与逐项原始来源不相符"})
-    _require(not unresolved_manual, code, {"unresolved_manual": unresolved_manual, "outside_work_order_health": independent_health,
-                                          "outside_work_order_manual": independent_manual, "full_blockers": blockers})
-    steps = summary.get("steps") or {}
+    _require(bool(blind) == (BLIND in blockers) and (not abnormal if ABNORMAL not in blockers else
+             len(abnormal) == 1 and abnormal[0]["metric"] == TRAFFIC and abnormal[0].get("confirmed_by") == "snapshot_reading"),
+             code, "缺少逐项来源，或异常系人工认定/其他领域异常")
     _require(isinstance(steps, dict) and all(isinstance(step, dict) for step in steps.values()), code,
              "体检分项回执缺失或格式无效")
     unresolved = blind - UNRELATED - SYSTEM_AUDITS.keys() - {TRAFFIC}
@@ -221,16 +147,40 @@ def _assessment(summary: dict, who: dict, *, allow_green: bool = False, scope: s
     _require(not unresolved, code, {"unresolved": sorted(unresolved)})
     return {"independent_metrics": sorted(blind & UNRELATED),
             "retained_system_audits": {name: SYSTEM_AUDITS[name] for name in sorted(blind & SYSTEM_AUDITS.keys())},
-            "traffic_evidence": "native_approaches_and_queues", "full_blockers": blockers.copy(),
-            **({"full_health_blockers": summary["health_blockers"].copy(), "outside_work_order_health": independent_health,
-                "outside_work_order_manual": independent_manual, "site_power_check": local_power} if scope else {})}
+            "traffic_evidence": "native_approaches_and_queues", "full_blockers": blockers.copy()}
 
 
-def confirm_assessment_source(summary: dict, report: dict, *, parking: bool) -> None:
-    """The full-summary reread cannot validate a forecast file replaced under the same name."""
-    if report.get("outside_work_order_health"):
-        _require(_facility_health(summary, "parking" if parking else "park") == report["outside_work_order_health"],
-                 "ORDER_SCOPE_CHANGED", "正式发送前，本单不依赖的预测原件已变，须按原流程复核")
+def confirm_assessment_source(summary: dict, who: dict, report: dict, *, parking: bool) -> dict:
+    """Refresh only the original full audit binding and informational findings."""
+    scope = "parking" if parking else "park"
+    _require(report.get("facility_audit_scope") == scope, "ORDER_SCOPE_CHANGED", "单项设施的体检范围发生变化")
+    refreshed = _assessment(summary, who, scope=scope)
+    _require(refreshed["audit_source_snapshot_sha256"] == report.get("audit_source_snapshot_sha256"),
+             "ORDER_SCOPE_CHANGED", "原工单施工快照身份发生变化")
+    if parking and refreshed["site_power_check"]:
+        frontage = report["frontage_roads"][0]
+        index, version = map(int, frontage.split(":"))
+        return _parking_site_assessment(refreshed, (index, version))
+    return refreshed
+
+
+def facility_snapshot(summary: dict, order: dict) -> dict:
+    """Choose a compiled snapshot by the work order's identity and content, never by health verdict."""
+    directory = Path(work_order_lock.DEFAULT_AUDIT_SUMMARY).parent
+    run = order.get("run_id")
+    hinted = summary.get("input")
+    candidates = [Path(hinted)] if isinstance(hinted, str) and hinted else []
+    if isinstance(run, str) and run and Path(run).name == run:
+        candidates.append(directory / f"raw_{run}.json")
+    candidates.append(directory / "raw_latest.json")
+    for path in dict.fromkeys(candidates):
+        try:
+            data = load_json(str(path))
+            if city_plan._snapshot_sha256(data) == order["snapshot_sha256"]:
+                return data
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+    raise ScopeRejected("ORDER_SCOPE_IDENTITY", "找不到与正式工单同身份同指纹的编单快照")
 
 
 def zone_candidate(summary: dict, who: dict) -> bool:
@@ -271,6 +221,56 @@ def _read_checked(read, scene: dict, *, incident=None) -> dict:
     if any(value is not None and value > 0 for value in report["stop_lines"].values()):
         raise ScopeRejected("STOP_LINE", report)
     _require(clean, "ORDER_SCOPE_STOP_LINES", report)
+    return report
+
+
+def read_facility_stop_lines(read, scene: dict, refs: set[tuple[int, int]], *, area: dict | None = None) -> dict:
+    """Preserve captured citywide counts; only a versioned local match is a deadlock stop."""
+    from bridge_guard import BridgeGuardError
+    from plan_executor import Halt
+
+    report = {"issues": [], "stop_lines": dict.fromkeys(zp.STOP_KEYS)}
+    try:
+        vehicles = read("/city/vehicles", limit=100)
+    except (Halt, BridgeGuardError, OSError, ValueError, TypeError) as exc:
+        vehicles = {}
+        report["issues"].append({"citywide_deadlock_read": getattr(exc, "code", type(exc).__name__)})
+    deadlocks = vehicles.get("deadlocks") or {}
+    count, rows = deadlocks.get("count"), deadlocks.get("items")
+    count = count if type(count) is int and count >= 0 else None
+    report["stop_lines"]["deadlocks"] = count
+
+    def matches(body, items):
+        if (not isinstance(items, list) or "frameIndex" in body and body["frameIndex"] != scene["frame"]):
+            return []
+        return [place for row in items if isinstance(row, dict) and isinstance(row.get("locations"), list)
+                for place in row["locations"] if isinstance(place, dict) and sc.voltage_edge_key(place.get("entity")) in refs]
+
+    hits = matches(vehicles, rows)
+    local_status = ("NO_REPORTED_LOOP" if count == 0 and rows == [] and vehicles.get("frameIndex", scene["frame"]) == scene["frame"]
+                    else "NO_MATCH_IN_OBSERVED_LOCATIONS")
+    if not hits and local_status != "NO_REPORTED_LOOP" and area is not None:
+        try:
+            nearby = read("/city/vehicles", **area, limit=100)
+            localized = nearby.get("deadlocks") or {}
+            if sc.sweep_area_matches(nearby.get("area"), area):
+                hits = matches(nearby, localized.get("items"))
+                if type(localized.get("count")) is int and localized["count"] == 0 and localized.get("items") == [] \
+                        and nearby.get("frameIndex", scene["frame"]) == scene["frame"]:
+                    local_status = "NO_REPORTED_LOOP_IN_SITE_AREA"
+        except (Halt, BridgeGuardError, OSError, ValueError, TypeError) as exc:
+            report["issues"].append({"local_deadlock_read": getattr(exc, "code", type(exc).__name__)})
+    try:
+        local._read_outages(read, scene, report)  # Facility utility gates use the physical three-network evidence.
+    except (Halt, BridgeGuardError, OSError, ValueError, TypeError) as exc:
+        report["issues"].append({"citywide_outage_read": getattr(exc, "code", type(exc).__name__)})
+    report["citywide_stop_lines"] = report["stop_lines"].copy()
+    report["stop_lines"] = {**dict.fromkeys(zp.STOP_KEYS), "deadlocks": 1 if hits else 0 if local_status.startswith("NO_REPORTED_LOOP") else None}
+    report["local_deadlock_status"] = "CONFIRMED_LOCAL" if hits else local_status
+    if count != 0:
+        report["deadlock_sample"] = rows
+    if hits:
+        raise ScopeRejected("STOP_LINE", {**report, "local_deadlock": hits})
     return report
 
 
@@ -441,7 +441,7 @@ def _park_scene(snapshot: dict, summary: dict, order: dict, read) -> dict:
                          and f.get("lastModified") == saved.get("saved_at") for f in files),
                  "ORDER_SCOPE_SCENE", "原生计数只可由同工单、同暂停帧并读回有效的基准档清零")
         live_count = 0
-    return _scene(snapshot, summary, read, live_count)
+    return _scene(snapshot, summary if _identity(snapshot, summary) else snapshot, read, live_count)
 
 
 def _park_frontage(snapshot: dict, plan: dict, facility: dict, roads: dict, site) -> tuple[int, int]:
@@ -514,17 +514,25 @@ def _park_binding(order: dict, step: dict) -> dict:
 def capture_park_water(summary: dict, order: dict, step: dict, plan: dict, layout: tuple, read) -> dict:
     """Collect only the water evidence on the approved frontage, using a read-only role."""
     assessment = _assessment(summary, order, scope="park")
-    snapshot = load_json(summary["input"])
+    snapshot = facility_snapshot(summary, order)
     scene = _park_scene(snapshot, summary, order, read)
     _require(scene["frame"] == order["snapshot_frame"], "ORDER_SCOPE_IDENTITY", "编单与局部水务核验并非同一暂停帧")
-    facts = _read_checked(read, scene)
-    _, frontage = _park_site(order, step, plan, layout, snapshot)
+    site, frontage = _park_site(order, step, plan, layout, snapshot)
+    ping = _facility_bridge_handshake(snapshot, read)
+    four_checks = definition_evidence.supports_construction_four_checks(ping)
+    incident = _ParkingIncidents(snapshot, plan, site, frontage, frontage_only=True) if four_checks else None
+    facts = _read_checked(read, scene, incident=incident)
     index, version = frontage
     body = read("/city/road-utility-evidence", index=index, version=version)
-    _park_water(body, snapshot, scene, frontage, facts)
-    _finish(read, scene)
+    _park_water(body, snapshot, scene, frontage, facts, **({"networks": PARKING_NETWORKS} if four_checks else {}))
+    stops = _finish(read, scene, incident=incident)
     return {"kind": "order_scope_park_water", "schema_version": 1, "binding": _park_binding(order, step),
-            "scene": scene, "native": body, "assessment": assessment}
+            "scene": scene, "native": body, "assessment": assessment, **(incident.result(stops, scene) if incident else {})}
+
+
+def _facility_bridge_handshake(snapshot: dict, read) -> dict | None:
+    source = snapshot.get(sc.CITY_FACTS_BLOCK) or {}
+    return read("/ping") if source.get("bridgeVersion") == definition_evidence.CONSTRUCTION_SCOPE_BRIDGE_VERSION else None
 
 
 def _access_next_nodes(graph: dict, frontage: pc.Ref) -> tuple[set[str], set[pc.Ref]]:
@@ -603,6 +611,18 @@ def _parking_traffic_scope(graph: dict, site, frontage: pc.Ref) -> dict:
             "frontage_roads": [f"{frontage[0]}:{frontage[1]}"]}
 
 
+def _facility_frontage_proof(snapshot: dict, frontage: pc.Ref) -> dict:
+    _, start, end = _snapshot_frontage(snapshot, frontage)
+    return {"route_nodes": [start[0], end[0]], "frontage_roads": [f"{frontage[0]}:{frontage[1]}"]}
+
+
+def _read_facility_frontage(read, snapshot: dict, proof: dict, scene: dict, *, incident=None) -> dict:
+    live = pilot._live_graph(read, snapshot, proof["route_nodes"], facility_topology=True)
+    if incident is not None and incident.positive:
+        incident.read_vehicles(read, scene, proof, live, limit=100)
+    return live
+
+
 def _facility_traffic(summary: dict, snapshot: dict, scene: dict, site, frontage: pc.Ref, read,
                       facts: dict, *, parking: bool = False, current_graph_check=None,
                       unrelated_new_road=None, incident=None, four_checks: bool = False) -> tuple[dict, list, dict]:
@@ -610,6 +630,13 @@ def _facility_traffic(summary: dict, snapshot: dict, scene: dict, site, frontage
     new_bridge = pc.native_version(snapshot.get(sc.CITY_FACTS_BLOCK))
     _require(not new_bridge or facts.get("bridge_version") == snapshot[sc.CITY_FACTS_BLOCK]["bridgeVersion"],
              "ORDER_SCOPE_ACCESS", "停车场或公园的原生桥版本与局部道路快照不符")
+    if four_checks:
+        proof = (_parking_traffic_scope(graph, site, frontage) if incident is not None and incident.positive
+                 else _facility_frontage_proof(snapshot, frontage))
+        live = _read_facility_frontage(read, snapshot, proof, scene, incident=incident)
+        if current_graph_check is not None:
+            current_graph_check(live)
+        return proof, [], {"traffic_snapshot": snapshot, "four_checks": True}
     extra, continuity = _access_next_nodes(graph, frontage) if new_bridge else (set(), set())
     if parking or new_bridge:
         proof = _parking_traffic_scope(graph, site, frontage)
@@ -633,8 +660,6 @@ def _facility_traffic(summary: dict, snapshot: dict, scene: dict, site, frontage
                if current_graph_check is not None else {})
     if incident is not None and incident.positive:
         current["parking_vehicles"] = lambda graph, **params: incident.read_vehicles(read, scene, proof, graph, **params)
-    if four_checks:
-        current["facility_topology"] = True
     try:
         pilot.revalidate_live(checked, proof, snapshot, **current)
     except pilot.PilotEvidenceError as exc:
@@ -650,8 +675,6 @@ def _facility_traffic(summary: dict, snapshot: dict, scene: dict, site, frontage
         _require(isinstance(seal, dict), "ORDER_SCOPE_ACCESS", "未取得二度节点的有效原生转接")
         proof[pc.FIELD] = seal
     retained = {"traffic_snapshot": snapshot} if new_bridge or current else {}
-    if four_checks:
-        retained["four_checks"] = True
     if current:
         retained["unrelated_new_road"] = unrelated_new_road
     return proof, outside, retained
@@ -662,25 +685,28 @@ def prepare_park(summary: dict, order: dict, step: dict, plan: dict, layout: tup
     """Derive local evidence from the ordinary audit input and the guarded live read."""
     try:
         assessment = _assessment(summary, order, scope="park")
-        source = Path(summary["input"])
-        snapshot = load_json(str(source))
+        snapshot = facility_snapshot(summary, order)
         scene = _park_scene(snapshot, summary, order, read)
         _require(scene["frame"] == order["snapshot_frame"], "ORDER_SCOPE_IDENTITY", "编单与批准现场并非同一暂停帧")
-        facts = _read_checked(read, scene)
-        ping = read("/ping") if facts.get("bridge_version") == definition_evidence.CONSTRUCTION_SCOPE_BRIDGE_VERSION else None
+        site, frontage = _park_site(order, step, plan, layout, snapshot)
+        ping = _facility_bridge_handshake(snapshot, read)
+        four_checks = definition_evidence.supports_construction_four_checks(ping)
+        incident = _ParkingIncidents(snapshot, plan, site, frontage, frontage_only=True) if four_checks else None
+        facts = _read_checked(read, scene, incident=incident)
         parking_idle(read, scene=scene, bridge_version=facts.get("bridge_version"), prepare=True, handshake=ping)
         peers = _park_peer_readback(order, step, skip, read_building)
-        site, frontage = _park_site(order, step, plan, layout, snapshot)
         _require(isinstance(water, dict) and water.get("kind") == "order_scope_park_water" and water.get("schema_version") == 1
                  and water.get("binding") == _park_binding(order, step) and water.get("scene") == scene,
                  "ORDER_SCOPE_WATER", "供水须有采数席同一原生场景、道路与正式工单的 park-water 回执")
-        _park_water(water.get("native"), snapshot, scene, frontage, facts)
+        _park_water(water.get("native"), snapshot, scene, frontage, facts, **({"networks": PARKING_NETWORKS} if four_checks else {}))
         proof, outside, retained = _facility_traffic(summary, snapshot, scene, site, frontage, read, facts,
-                                                      four_checks=definition_evidence.supports_construction_four_checks(ping))
-        _finish(read, scene)
+                                                      incident=incident, four_checks=four_checks)
+        stops = _finish(read, scene, incident=incident)
+        if incident:
+            retained["parking_incident"] = incident
         report = {**assessment, **proof, "step": step["op_id"], "frame": scene["frame"],
                   "bridge_version": facts.get("bridge_version"), "game_version": facts.get("game_version"),
-                  "verified_peers": peers, "other_traffic_entities": outside}
+                  "verified_peers": peers, "other_traffic_entities": outside, **(incident.result(stops, scene) if incident else {})}
         return {"report": report, "scene": scene, "binding": _park_binding(order, step),
                 "frontage_before": water["native"], **retained}
     except ScopeRejected:
@@ -1755,6 +1781,8 @@ def retest_definition_apply(stage: dict, body, read, *, incident=None, access_pr
     readback = {}
     if construction is not None:
         readback["construction"] = _construction_readback(body, construction, authority)
+        if incident is not None and getattr(incident, "frontage_only", False):
+            incident.facility = sc.voltage_edge_key(readback["construction"]["root"])
         access = _construction_frontage_readback(body, readback["construction"])
         if access is not None:
             readback["construction_frontage"] = access
@@ -2178,17 +2206,18 @@ def _internal_road_checks(snapshot_graph: dict, internal_roads: dict, *, attachm
 def _confirm_park_traffic(proof: dict, read, scene: dict, *, after_placement: bool = False,
                           internal_roads: dict | None = None, attachment: dict | None = None) -> None:
     report = proof["report"]
+    incident = proof.get("parking_incident")
+    if proof.get("four_checks"):
+        _read_facility_frontage(read, proof["traffic_snapshot"], report, scene, incident=incident)
+        return
     ordinary = "audit_frame" in report
     kwargs = {"current_scene": scene} if ordinary or after_placement else {}
-    if proof.get("four_checks"):
-        kwargs["facility_topology"] = True
-    elif ordinary:
+    if ordinary:
         kwargs["unrelated_new_road"] = proof["unrelated_new_road"]
     if internal_roads:
         verify_new_road, verify_internal_nodes = _internal_road_checks(proof["traffic_snapshot"]["road_graph"], internal_roads,
                                                                       attachment=attachment, unrelated=kwargs.get("unrelated_new_road"))
         kwargs.update(unrelated_new_road=verify_new_road, check_graph=verify_internal_nodes)
-    incident = proof.get("parking_incident")
     if incident is not None and incident.positive:
         kwargs["parking_vehicles"] = lambda graph, **params: incident.read_vehicles(read, scene, report, graph, **params)
     pilot.revalidate_live(_traffic_reader(read), report, proof["traffic_snapshot"], **kwargs)
@@ -2481,8 +2510,10 @@ def _parking_unrelated_building_road(road: dict, route_roads: dict, site, plan: 
 class _ParkingIncidents:
     """Compare real paused traffic reads for one approved parking step."""
 
-    def __init__(self, snapshot: dict, plan: dict, site, frontage: pc.Ref):
+    def __init__(self, snapshot: dict, plan: dict, site, frontage: pc.Ref, *, frontage_only: bool = False):
         self.snapshot, self.plan, self.site, self.frontage = snapshot, plan, site, frontage
+        self.frontage_only = frontage_only
+        self.facility = None
         self.roster = None
         self.roads = {}
 
@@ -2613,12 +2644,27 @@ class _ParkingIncidents:
                 "frame_evidence": "paused_state_brackets_native_vehicle_read"}
 
     def result(self, stops: dict, scene: dict) -> dict:
+        if self.frontage_only:
+            return {key: stops[key] for key in ("stop_lines", "citywide_stop_lines", "local_deadlock_status", "deadlock_sample") if key in stops}
         if not self.positive:
             return {"stop_lines": stops["stop_lines"]}
         _require(self.roads and len(self.roads) == sum(len(ring["locations"]) for ring in self.roster), "STOP_LINE", stops)
         return {"stop_lines": stops["stop_lines"], "separated_deadlocks": self.record(scene)}
 
     def read_stops(self, read, scene: dict) -> dict:
+        if self.frontage_only:
+            refs = set(_snapshot_frontage(self.snapshot, self.frontage))
+            if self.facility is not None:
+                refs.add(self.facility)
+            roads = jr._native_rows(self.snapshot["road_graph"]["roads"], "road", "工单门前路")
+            road = roads[self.frontage]
+            points = [*self.site.cells, self.site.front, *((road[end]["x"], road[end]["z"]) for end in ("start", "end"))]
+            x0, z0, x1, z1 = city_plan._bbox(points)
+            x, z = (x0 + x1) / 2, (z0 + z1) / 2
+            radius = math.ceil(max(math.dist((x, z), point) for point in points) + city_plan.CELL_M)
+            report = read_facility_stop_lines(read, scene, refs, area={"x": x, "z": z, "radius": radius})
+            self.roster = []  # Existing callbacks still run; they never claim a citywide all-clear from this read.
+            return report
         body, roster = self._read_vehicles(read, scene, limit=100)
         report = {"issues": [], "stop_lines": {**dict.fromkeys(zp.STOP_KEYS), "deadlocks": len(roster)}}
         if roster:
@@ -2769,9 +2815,7 @@ def parking_evidence(summary: dict, order: dict, step: dict, plan: dict, read, r
     incident = assessment = None
     try:
         assessment = _assessment(summary, order, allow_green=True, scope="parking")
-        snapshot = load_json(summary["input"])
-        _require(city_plan._snapshot_sha256(snapshot) == order["snapshot_sha256"], "ORDER_SCOPE_IDENTITY",
-                 "局部核验须使用正式工单编制所用的同一快照")
+        snapshot = facility_snapshot(summary, order)
         short_window = latest_frame is not None
         if short_window:
             authorization = parking_short_window_authorization(order, step)
@@ -2781,10 +2825,10 @@ def parking_evidence(summary: dict, order: dict, step: dict, plan: dict, read, r
             scene = _park_scene(snapshot, summary, order, read)
             _require(scene["frame"] == order["snapshot_frame"], "ORDER_SCOPE_IDENTITY", "工单与原生核验不在同一帧")
         site, frontage = _parking_site(order, step, plan, snapshot)
-        incident = _ParkingIncidents(snapshot, plan, site, frontage)
-        facts = _read_checked(read, scene, incident=incident)
-        ping = read("/ping") if facts.get("bridge_version") == definition_evidence.CONSTRUCTION_SCOPE_BRIDGE_VERSION else None
+        ping = _facility_bridge_handshake(snapshot, read)
         four_checks = definition_evidence.supports_construction_four_checks(ping)
+        incident = _ParkingIncidents(snapshot, plan, site, frontage, frontage_only=four_checks)
+        facts = _read_checked(read, scene, incident=incident)
         definitions = parking_idle(read, scene=scene, bridge_version=facts.get("bridge_version"), prepare=True,
                                    strict=short_window, handshake=ping)
         binding = _park_binding(order, step)
@@ -2816,7 +2860,8 @@ def parking_evidence(summary: dict, order: dict, step: dict, plan: dict, read, r
                                   four_checks=four_checks)
             elif short_window:
                 # The role that takes the utilities sample verifies that the same road is still at grade.
-                local_proof = _parking_traffic_scope(snapshot["road_graph"], site, frontage)
+                local_proof = (_facility_frontage_proof(snapshot, frontage) if four_checks
+                               else _parking_traffic_scope(snapshot["road_graph"], site, frontage))
                 check_graph(pilot._live_graph(read, snapshot, local_proof["route_nodes"], unrelated_new_road=unrelated_new_road,
                                               **({"facility_topology": True} if four_checks else {})))
             native = read("/city/road-utility-evidence", index=frontage[0], version=frontage[1])
