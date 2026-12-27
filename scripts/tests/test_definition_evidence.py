@@ -18,9 +18,11 @@ def stable_handshake():
     return {"ok": True, "version": evidence.BRIDGE_VERSION, "capabilities": [evidence.CAPABILITY, evidence.STABLE_CAPABILITY]}
 
 
-def handoff_handshake(*, window=False, building_preview=False):
-    if building_preview:
-        version, capabilities = evidence.BUILDING_PREVIEW_BRIDGE_VERSION, evidence.CAPABILITIES
+def handoff_handshake(*, window=False, building_preview=False, building_regeneration=False):
+    if building_regeneration:
+        version, capabilities = evidence.BUILDING_REGENERATION_BRIDGE_VERSION, evidence.CAPABILITIES
+    elif building_preview:
+        version, capabilities = evidence.BUILDING_PREVIEW_BRIDGE_VERSION, evidence.BUILDING_PREVIEW_CAPABILITIES
     elif window:
         version, capabilities = evidence.NATIVE_WINDOW_BRIDGE_VERSION, evidence.NATIVE_WINDOW_CAPABILITIES
     else:
@@ -81,6 +83,17 @@ def preserved(baseline):
 
 
 class DefinitionEvidenceTests(unittest.TestCase):
+    def test_regeneration_version_requires_its_own_capability_without_affecting_18(self):
+        old = handoff_handshake(building_preview=True)
+        new = handoff_handshake(building_regeneration=True)
+        self.assertTrue(evidence.supports_building_preview(old))
+        self.assertFalse(evidence.supports_building_regeneration(old))
+        self.assertTrue(evidence.supports_building_preview(new))
+        self.assertTrue(evidence.supports_building_regeneration(new))
+        self.assertFalse(evidence.supports_definitions({**new, "capabilities": old["capabilities"]}))
+        self.assertFalse(evidence.supports_definitions({**old, "capabilities": new["capabilities"]}))
+        self.assertFalse(evidence.supports_definitions({**new, "version": "0.9.0-searoc.20"}))
+
     def test_only_native_true_zero_is_clear_and_terminal_wait_is_diagnostic(self):
         tools = tool_status(count=874, terminal=True)
         self.assertFalse(sim_hold.tools_clear(tools))
@@ -101,7 +114,8 @@ class DefinitionEvidenceTests(unittest.TestCase):
         self.assertTrue(pilot_continuity.native_version({"bridgeVersion": evidence.UI_HANDOFF_BRIDGE_VERSION}))
         self.assertTrue(pilot_continuity.native_version({"bridgeVersion": evidence.NATIVE_WINDOW_BRIDGE_VERSION}))
         self.assertTrue(pilot_continuity.native_version({"bridgeVersion": evidence.BUILDING_PREVIEW_BRIDGE_VERSION}))
-        self.assertFalse(pilot_continuity.native_version({"bridgeVersion": "0.9.0-searoc.19"}))
+        self.assertTrue(pilot_continuity.native_version({"bridgeVersion": evidence.BUILDING_REGENERATION_BRIDGE_VERSION}))
+        self.assertFalse(pilot_continuity.native_version({"bridgeVersion": "0.9.0-searoc.20"}))
 
     def test_ui_clear_baseline_requires_exact_version_flags_and_same_scene(self):
         ping = handoff_handshake()
@@ -115,7 +129,8 @@ class DefinitionEvidenceTests(unittest.TestCase):
                 for unsupported in (None, stable_handshake(), {**ping, "version": evidence.BRIDGE_VERSION},
                                     {**ping, "version": evidence.NATIVE_WINDOW_BRIDGE_VERSION},
                                     {**ping, "version": evidence.BUILDING_PREVIEW_BRIDGE_VERSION},
-                                    {**ping, "version": "0.9.0-searoc.19"},
+                                    {**ping, "version": evidence.BUILDING_REGENERATION_BRIDGE_VERSION},
+                                    {**ping, "version": "0.9.0-searoc.20"},
                                     {**ping, "capabilities": ping["capabilities"][:-1]}):
                     self.assertIsNone(evidence.tool_baseline(status, state=STAMP, handshake=unsupported))
         for key, value in (("raycastFlags", 515), ("raycastFlags", True), ("raycastDisableFlags", 3),

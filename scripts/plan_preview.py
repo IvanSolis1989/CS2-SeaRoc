@@ -119,6 +119,18 @@ _ACCESS_REQUEST = _allow(params=_ACCESS_PARAMS, body=_allow(segments=[_allow("id
                                                                            controls=[_POSITION])]))
 _DEFINITION_STAMP = _allow(*definition_evidence.CLOCK, "count", "sha256", "definitionsSha256")
 _BUILDING_MATERIAL_SAMPLE = _allow("flags", "flagsMask", "role", entity=_ENTITY, original=_ENTITY, owner=_ENTITY, prefab=_ENTITY)
+_BUILDING_MATERIAL_DETAIL = _allow("issue", "nativeApplyMarkerCount", "role", marker=_ENTITY, target=_ENTITY, owner=_ENTITY)
+_BUILDING_MATERIAL_REPORT = _allow(
+    "schemaVersion", "status", "total", "nativeApplyMarkerCount", "source", "nativeReferenceCount", "nativeReferenceError",
+    "authoredAreaCount", "attributedAreaCount", "displayBeforeCount", "displayBeforeComplete", "unknownCount", "unknownReferencesComplete",
+    entrance=_ENTITY,
+    groups=[_allow("count", Key=_allow("role", "flags", "existing", "deleted", "markerMask"))],
+    groupsUnknown=[_allow("count", Key=_allow("Field", "Reason", "role"), first=_BUILDING_MATERIAL_SAMPLE,
+                          firstDetail=_BUILDING_MATERIAL_DETAIL)],
+    unknownReferences=[_allow("Field", "Reason", item=_BUILDING_MATERIAL_SAMPLE, detail=_BUILDING_MATERIAL_DETAIL)],
+    localProjection=_allow("diagnosticOnly", "groupUnknownDetailsOmitted",
+                           omittedRows=_allow("groups", "groupsUnknown", "unknownReferences")),
+)
 _ACCESS_REPLY = _allow(
     "preview", "applied", "ok", "verdict", "operation", "error", "reason", "errorCount", "warningCount", "ignoreErrorsEnabled",
     "isolationVariant", "nativeToolHandoffVerified", "nativeDefaultContinuity",
@@ -126,8 +138,12 @@ _ACCESS_REPLY = _allow(
     windowProof=_allow("schemaVersion", "phase", "status", "field", "reason", "component"),
     nativeCause=_allow("phase", "field", "reason", "flags", "flagsMask", "role",
                        entity=_ENTITY, original=_ENTITY, owner=_ENTITY, prefab=_ENTITY, detail=_allow("issue", target=_ENTITY)),
+    nativeMaterialReport=_BUILDING_MATERIAL_REPORT,
     buildingPreviewScope=_allow("schemaVersion", "status", "safeCleanup", "formalCreationEligible", "formalRefusal", "total",
                                "originalCount", "truncated", root=_ENTITY, samples=[_BUILDING_MATERIAL_SAMPLE],
+                               regeneration=_allow("schemaVersion", "status", "sceneSha256", "reportedModified", "complete",
+                                                   originals=[_allow("role", "reportedModified", entity=_ENTITY)],
+                                                   frontage=_allow(edge=_ENTITY, start=_ENTITY, end=_ENTITY)),
                                counts=_allow("building", "edge", "node", "lane", "aggregate", "area", "zoneBlock", "object")),
     coverage=_allow("gameValidated", "scope", notChecked=[None]),
     input=_allow("prefab", "rotationDegrees", "length", "segments", "pieces", "junctions",
@@ -606,7 +622,15 @@ class _Look:
             self.access_entry["access_evidence_limit_reached"] = True
             return
         request, request_incomplete = _access_projection({"params": params, "body": body}, _ACCESS_REQUEST)
-        captured, reply_incomplete = _access_projection(reply if status else None, _ACCESS_REPLY)
+        projected_reply = reply if status else None
+        material_report = projected_reply.get("nativeMaterialReport") if isinstance(projected_reply, dict) else None
+        report_excerpt = isinstance(material_report, dict) and len(json.dumps(material_report).encode("ascii")) > 48 * 1024
+        if report_excerpt:
+            from order_scope import _material_report_excerpt
+
+            projected_reply = {**projected_reply, "nativeMaterialReport": _material_report_excerpt(material_report, 48 * 1024)}
+        captured, reply_incomplete = _access_projection(projected_reply, _ACCESS_REPLY)
+        reply_incomplete |= report_excerpt
         if (not self.access_handshake_read and isinstance(captured, dict)
                 and ("definitionScope" in captured or "definitionRecovery" in captured)):
             self.access_handshake_read = True
@@ -649,7 +673,7 @@ class _Look:
         caps = ping.get("capabilities")
         if scoped_version or isinstance(caps, list) and any(cap in caps for cap in
                 (definition_evidence.UI_HANDOFF_CAPABILITY, definition_evidence.NATIVE_WINDOW_CAPABILITY,
-                 definition_evidence.BUILDING_PREVIEW_CAPABILITY)):
+                 definition_evidence.BUILDING_PREVIEW_CAPABILITY, definition_evidence.BUILDING_REGENERATION_CAPABILITY)):
             if not definition_evidence.supports_ui_handoff(ping):
                 raise pe.Halt("PREVIEW_BRIDGE_UNVERIFIED", "桥版本与原生工具交还能力声明不一致")
             route = path.replace("/build/preview", "" if path.startswith("/build/preview/transit/") else "/build", 1)

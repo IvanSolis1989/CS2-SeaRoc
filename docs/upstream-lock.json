@@ -623,6 +623,34 @@
         "terraform_offline_checks": 22
       },
       "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
+    },
+    "cs2_building_regeneration_evidence": {
+      "candidate_base": {
+        "component": "cs2_mcp",
+        "commit": "d035511273b912bf505aece3f31355f8d370f22d",
+        "applies_after": "patches/cs2mcp/cs2-building-preview-material.patch",
+        "base_source_tree": "14afab40e499063a9b3ce8b6fe7a22e39ab5c2f9"
+      },
+      "patch": "patches/cs2mcp/cs2-building-regeneration-evidence.patch",
+      "patch_sha256": "293fe1a5839d7aecfab32e2b814b1ef72c4a484177febdfa34d9c9b89b7112d6",
+      "candidate_source_tree": "df318c1aa8487eb85f797de07a56b50d5338f8b0",
+      "bridge_version": "0.9.0-searoc.19",
+      "scope": "用本机原生 FillNodeMapJob 从本单带标记 NetCourse／ObjectDefinition 只读取 Regenerate 来源，按原件版本、原生相接关系与实际临时体绑定；全城旧实体名册不再成为设施预演前置。原生拒绝保留所有分类及有界逐件引用。既有节点、边和车道只有精确核对有效写集合、同版几何/拓扑、同窗预演摘要与正式前重算后才可应用。正式后读回原件、设施实际门前路、同窗该路三网与新内部路完整邻接。未知影响、实质回写、未经批准的对象及不完整清场保持拒绝。",
+      "offline_validation": {
+        "installed_steam_build_id": "26983845",
+        "game_dll_sha256": "7e90cbafeccca140f70e91fd7f57c5c4bda5c1a7797187eb01bc05f6593b2760",
+        "unity_entities_mvid": "448ca7c5-2c89-4230-9733-5ec411e01f75",
+        "build": "Release, SkipDeploy=true, DeployToGame=false",
+        "candidate_dll_sha256": "df2be88da8bb3763af905d639524643e6e781db0087fb80a1f275f22252774aa",
+        "candidate_pdb_sha256": "7350ede2dc0d2f92000397e797b31ba6e0545991dbba7f0196ddf004616ec9fc",
+        "native_regression_scripts": 28,
+        "bridge_rule_checks": 1775,
+        "building_regeneration_protocol_checks_included": 29,
+        "building_node_apply_checks_included": 43,
+        "building_edge_lane_apply_checks_included": 36,
+        "terraform_offline_checks": 22
+      },
+      "runtime_alignment": "UNOBSERVABLE_MANUAL_CHECK"
     }
   },
   "upstream_observation": {

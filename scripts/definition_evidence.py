@@ -9,7 +9,9 @@ BRIDGE_VERSION = "0.9.0-searoc.15"
 UI_HANDOFF_BRIDGE_VERSION = "0.9.0-searoc.16"
 NATIVE_WINDOW_BRIDGE_VERSION = "0.9.0-searoc.17"
 BUILDING_PREVIEW_BRIDGE_VERSION = "0.9.0-searoc.18"
-NATIVE_WINDOW_BRIDGE_VERSIONS = (NATIVE_WINDOW_BRIDGE_VERSION, BUILDING_PREVIEW_BRIDGE_VERSION)
+BUILDING_REGENERATION_BRIDGE_VERSION = "0.9.0-searoc.19"
+BUILDING_PREVIEW_BRIDGE_VERSIONS = (BUILDING_PREVIEW_BRIDGE_VERSION, BUILDING_REGENERATION_BRIDGE_VERSION)
+NATIVE_WINDOW_BRIDGE_VERSIONS = (NATIVE_WINDOW_BRIDGE_VERSION, *BUILDING_PREVIEW_BRIDGE_VERSIONS)
 UI_HANDOFF_BRIDGE_VERSIONS = (UI_HANDOFF_BRIDGE_VERSION, *NATIVE_WINDOW_BRIDGE_VERSIONS)
 BRIDGE_VERSIONS = (BRIDGE_VERSION, *UI_HANDOFF_BRIDGE_VERSIONS)
 CAPABILITY = "scopedCreationDefinitions"
@@ -17,9 +19,18 @@ STABLE_CAPABILITY = "scopedStableForeignDefinitions"
 UI_HANDOFF_CAPABILITY = "scopedNativeUiClearHandoff"
 NATIVE_WINDOW_CAPABILITY = "nativeDefinitionWindowProof"
 BUILDING_PREVIEW_CAPABILITY = "scopedBuildingPreviewMaterial"
+BUILDING_REGENERATION_CAPABILITY = "scopedBuildingRegenerationEvidence"
 UI_HANDOFF_CAPABILITIES = (CAPABILITY, STABLE_CAPABILITY, UI_HANDOFF_CAPABILITY)
 NATIVE_WINDOW_CAPABILITIES = (*UI_HANDOFF_CAPABILITIES, NATIVE_WINDOW_CAPABILITY)
-CAPABILITIES = (*NATIVE_WINDOW_CAPABILITIES, BUILDING_PREVIEW_CAPABILITY)
+BUILDING_PREVIEW_CAPABILITIES = (*NATIVE_WINDOW_CAPABILITIES, BUILDING_PREVIEW_CAPABILITY)
+CAPABILITIES = (*BUILDING_PREVIEW_CAPABILITIES, BUILDING_REGENERATION_CAPABILITY)
+_REQUIRED_CAPABILITIES = {
+    BRIDGE_VERSION: (CAPABILITY,),
+    UI_HANDOFF_BRIDGE_VERSION: UI_HANDOFF_CAPABILITIES,
+    NATIVE_WINDOW_BRIDGE_VERSION: NATIVE_WINDOW_CAPABILITIES,
+    BUILDING_PREVIEW_BRIDGE_VERSION: BUILDING_PREVIEW_CAPABILITIES,
+    BUILDING_REGENERATION_BRIDGE_VERSION: CAPABILITIES,
+}
 STABLE_ISOLATION = "STABLE_NATIVE_DEFINITION_BASELINE_V1"
 UI_HANDOFF_VARIANT = "NATIVE_UI_CLEAR_HANDOFF_V1"
 UI_HANDOFF_CANDIDATE = "NATIVE_UI_CLEAR_HANDOFF_CANDIDATE"
@@ -46,16 +57,10 @@ def _zero(value: Any) -> bool:
 def supports_definitions(handshake: Any) -> bool:
     ping = _obj(handshake)
     version, capabilities = ping.get("version"), ping.get("capabilities")
-    if ping.get("ok") is not True or not isinstance(capabilities, list) or CAPABILITY not in capabilities:
-        return False
-    if version == BRIDGE_VERSION:
-        return all(capability not in capabilities for capability in CAPABILITIES[2:])
-    if version == UI_HANDOFF_BRIDGE_VERSION:
-        return (all(capability not in capabilities for capability in (NATIVE_WINDOW_CAPABILITY, BUILDING_PREVIEW_CAPABILITY))
-                and all(capability in capabilities for capability in UI_HANDOFF_CAPABILITIES))
-    if version == NATIVE_WINDOW_BRIDGE_VERSION:
-        return BUILDING_PREVIEW_CAPABILITY not in capabilities and all(capability in capabilities for capability in NATIVE_WINDOW_CAPABILITIES)
-    return version == BUILDING_PREVIEW_BRIDGE_VERSION and all(capability in capabilities for capability in CAPABILITIES)
+    required = _REQUIRED_CAPABILITIES.get(version) if isinstance(version, str) else None
+    return (ping.get("ok") is True and isinstance(capabilities, list) and required is not None
+            and all(capability in capabilities for capability in required)
+            and not any(capability in capabilities for capability in CAPABILITIES[2:] if capability not in required))
 
 
 def supports_stable_isolation(handshake: Any) -> bool:
@@ -71,7 +76,11 @@ def supports_native_window(handshake: Any) -> bool:
 
 
 def supports_building_preview(handshake: Any) -> bool:
-    return supports_definitions(handshake) and handshake["version"] == BUILDING_PREVIEW_BRIDGE_VERSION
+    return supports_definitions(handshake) and handshake["version"] in BUILDING_PREVIEW_BRIDGE_VERSIONS
+
+
+def supports_building_regeneration(handshake: Any) -> bool:
+    return supports_definitions(handshake) and handshake["version"] == BUILDING_REGENERATION_BRIDGE_VERSION
 
 
 def window_proof(value: Any, *, phase: str | None = None) -> dict[str, Any] | None:
