@@ -1187,20 +1187,37 @@ def _city_readings(bridge: _Bridge) -> dict[str, Any]:
     vehicles = bridge.read("/city/vehicles", limit=20)
     queues = []
     # 05 §3.6：低于 25% 且排队不少于 10 辆的路段。
-    slow = {road["road"]["index"] for road in traffic.get("worstRoads") or [] if road.get("flowPercent", 100) < 25}
-    slow |= {item["owner"]["index"] for item in (traffic.get("bottlenecks") or {}).get("items") or [] if item.get("flowPercent", 100) < 25}
+    slow, observed, unread = set(), set(), set()
+    flow_unread = []
+    bottlenecks = traffic.get("bottlenecks") or {}
+    for source, key, rows in (("worstRoads", "road", traffic.get("worstRoads") or []),
+                              ("bottlenecks.items", "owner", bottlenecks.get("items") or [])):
+        for row in rows:
+            entity, flow = row.get(key), row.get("flowPercent")
+            index = (entity or {}).get("index")
+            if type(flow) not in (int, float):
+                unread.add(index)
+                flow_unread.append({"source": source, "entity": entity, "flowPercent": flow})
+                continue
+            observed.add(index)
+            if flow < 25 and index is not None:
+                slow.add(index)
     for head in vehicles.get("queueHeads") or []:
         where = head.get("location") or {}
         queues.append({"vehiclesQueued": head.get("vehiclesQueued") or 0,
                        **{key: where.get(key) for key in ("kind", "prefab", "position", "entity")}})
-    stuck = [q["entity"]["index"] for q in queues if q["vehiclesQueued"] >= 10 and (q["entity"] or {}).get("index") in slow]
+    long_queues = [(q["entity"] or {}).get("index") for q in queues if q["vehiclesQueued"] >= 10]
+    stuck = [index for index in long_queues if index in slow]
+    unknown = bool((unread - observed) & (set(long_queues) - {None}))
     return {"at": now_iso(), "game_time": overview.get("gameDateTime"), "population": overview.get("population"),
             "population_with_move_in": overview.get("populationWithMoveIn"),
-            "bottlenecks": (traffic.get("bottlenecks") or {}).get("count"),
+            "bottlenecks": bottlenecks.get("count"),
             "deadlocks": (vehicles.get("deadlocks") or {}).get("count"),
             "traffic_flow_percent": traffic.get("cityTrafficFlowPercent"), "stopped_vehicles": vehicles.get("stoppedVehicles"),
             "driving_vehicles": vehicles.get("drivingVehicles"),
-            "slow_queues": len(stuck), "slow_places": sorted(set(stuck)),  # 路段编号，用来认两次读数是不是同一处
+            "slow_queues": None if unknown else len(stuck), "slow_places": sorted(set(stuck)),
+            **({"flow_unread": flow_unread} if flow_unread else {}),
+            **({"slow_queues_confirmed": len(stuck)} if unknown else {}),
             "queues": sorted(queues, key=lambda q: -q["vehiclesQueued"])[:10], **_outages(bridge)}
 
 
