@@ -48,7 +48,6 @@ import jam_tolerance
 import local_traffic_observe
 import plan_executor as pe
 import plan_rework
-import popups
 import rollback_slots
 import sim_hold
 import source_contract as sc
@@ -943,11 +942,13 @@ class ZoneRelease(bc.Campaign):
                         if stop["reason"] is not self.first_stop:
                             self.first_stop["settlement_error"] = stop
                         stop = {"code": "STOP_LINE", "reason": self.first_stop}
-                    if stop["code"] in ("UNTIL_REACHED", "MAX_HA_REACHED", "LIST_DONE"):  # 正常结束，下次重新算截止时刻
-                        self.state.pop("until", None)
                     simulation = self.finish(stop["code"])
                     if self.first_stop is not None:
                         stop.update(simulation=simulation, work_order_lock=self.lock_after_stop())
+                    elif "stop_line" in simulation:
+                        stop = {"code": "STOP_LINE", "reason": simulation["stop_line"]}
+                    if stop["code"] in ("UNTIL_REACHED", "MAX_HA_REACHED", "LIST_DONE"):  # 正常结束，下次重新算截止时刻
+                        self.state.pop("until", None)
                     self.state["stop"] = {**stop, "at": now_iso()}
                     self.state["dispatches_complete"] = True
                     self.write_frames()
@@ -976,7 +977,7 @@ class ZoneRelease(bc.Campaign):
             old = {k: v for k, v in old.items() if k not in ("last_frame", "released_at", "school_pending", "jobless_since")}
         self.state = {**({"lock_token": old["lock_token"]} if "lock_token" in old else {}), "again": self.again,
                       "save_id": city[0], "synthetic": city[1], "city_name": self.who["city_name"], "zones": str(self.zones_path),
-                      **({k: v for k, v in old.items() if k not in ("again", "city_name", "zones", "stop", "skips")} if same else {})}
+                      **({k: v for k, v in old.items() if k not in ("again", "city_name", "zones", "stop", "skips", "paused_by_us")} if same else {})}
         for key, empty in (("layouts", {}), ("streaks", {}), ("timing", []), ("zoning_land", None), ("rounds", []), ("last_ok", [])):
             self.state.setdefault(key, empty)
         self.state["skips"] = {}  # 上次划不出格的这次再看一遍
@@ -1290,7 +1291,8 @@ class ZoneRelease(bc.Campaign):
         if self.pilot:
             raise pe.Halt("PILOT_SCENE", "试放不推进模拟；须独立取得符合原时间窗的现场读数")
         self.tell(what)
-        clock = {"start_frame": self.frame, "target_frame": self.frame + int(hours * FPH)}
+        before = self.frame
+        clock = {"start_frame": before, "target_frame": before + int(hours * FPH)}
 
         def watch() -> list[str]:
             seen = self.read_city(what)
@@ -1310,6 +1312,7 @@ class ZoneRelease(bc.Campaign):
         self.sync()
         if done["found"]:
             raise pe.Halt("STOP_LINE", {"reasons": done["found"], "last": self.brief(self.seen)})
+        self.observed_frame = self.frame if self.frame > before and self.seen["frame"] == self.frame else None
 
     def keep_popups(self) -> None:
         """这次关掉的弹窗记进状态，记过的不再记。"""
@@ -1448,17 +1451,7 @@ class ZoneRelease(bc.Campaign):
 
     def start_clock(self) -> None:
         """停下游戏，核对没有读回旧档。"""
-        pe._game_state(self.bridge, self.who)  # 换成别的城市就在这里停，不去动它
-        if self.hold.since is None:
-            popups.clear(self.bridge, keep_paused=False)  # 弹窗按住的先让它按原样放开，才看得出原来在不在走
-            if (sim := self.hold.simulation()).get("paused") is not True:
-                self.state["paused_by_us"] = float(sim.get("selectedSpeed") or 1.0)  # 先记下再去停：停下后哪一步断了，续跑都知道该放开
-                self.save_state()
-        sim = self.hold.pause()
-        if self.hold.was_running:
-            self.state["paused_by_us"] = self.hold.speed
-        elif "paused_by_us" in self.state:  # 上次是本程序停下的，走完照原速度放开
-            self.hold.was_running, self.hold.speed = True, self.state["paused_by_us"]
+        sim = self.pause_for_work(self.who)
         self.frame, last = sim["frameIndex"], self.state.get("last_frame", 0)
         state = pe._game_state(self.bridge, self.who)
         self.witness(self.frame)
@@ -2148,13 +2141,12 @@ class ZoneRelease(bc.Campaign):
     # -------------------------------------------------- 收尾、状态和回执
 
     def finish(self, code: str) -> dict[str, Any]:
-        """能放开就放开；死锁、断供、结果未定时保持暂停。上次中断时由本程序停下的，这次没再停过也由这里放开。"""
+        """仅交还本次短暂停，停手或结果未定时保留暂停。"""
         if self.pilot:
             return {"released": False, "untouched": self.first_stop is None,
                     "why": "试放停帧模式；不自动复速、关弹窗或推进复查"}
-        ours = "paused_by_us" in self.state
-        if self.first_stop is None and self.hold.since is None and (not ours or code in ("LOCK_BUSY", "LOCK_LEFTOVER")):
-            return {"released": False, "untouched": True, **({"why": "上次中断时由本程序停下；锁被占着，这次没去放开"} if ours else {})}
+        if self.first_stop is None and self.hold.since is None:
+            return {"released": False, "untouched": True}
 
         def blocked() -> str | None:
             loose = [s["op_id"] for order in self.orders_of.values() for s in order["steps"] if s["state"] in ("sent", "unknown")]
@@ -2172,29 +2164,16 @@ class ZoneRelease(bc.Campaign):
             if not self.orders_of:
                 self.load_orders(sorted(set(self.phase_no.values())))
             with self.campaign_lock(self.revision):
-                now = pe._game_state(self.bridge, self.who)["simulation"]["frameIndex"]  # 别的城市的时刻不能拿来作废本城的结论
+                state = pe._game_state(self.bridge, self.who)
+                now = state["simulation"]["frameIndex"]  # 别的城市的时刻不能拿来作废本城的结论
                 self.witness(now)
                 self.state["last_frame"] = max(now, self.state.get("last_frame", now))
                 if self.first_stop is not None:
                     return self.keep_immediate_stop()
-                if self.hold.since is None:
-                    if self.hold.simulation().get("paused") is not True:
-                        del self.state["paused_by_us"]
-                        return {"released": False, "paused": False, "why": "上次中断时由本程序停下，之后已经有人放开"}
-                    self.hold.pause()
-                if ours and not self.hold.was_running:
-                    self.hold.was_running, self.hold.speed = True, self.state["paused_by_us"]
-                try:
-                    popups.clear(self.bridge, keep_paused=True)  # 放开前关掉途中冒出的弹窗
-                except (pe.Halt, sim_hold.HoldError):
-                    pass  # 关不掉的照实写在放开回执里
                 self.keep_popups()
-                if not self.hold.was_running:
-                    return {"released": False, **self.hold.restore()}
-                out = pe._hand_back(self.hold, code, blocked if code in RELEASABLE else None, True)
-                if out["released"]:
-                    self.state.pop("paused_by_us", None)
-            return out
+                return self.hand_back(code, self.who, state, blocked if code in RELEASABLE else None,
+                                      complete=code in ("LIST_DONE", "LIST_PARTIAL", "MAX_HA_REACHED"),
+                                      deadline=code == "UNTIL_REACHED" or self.until_frame is not None and now >= self.until_frame)
         except (pe.Halt, sim_hold.HoldError, bridge_guard.BridgeGuardError, work_order_lock.LockError, OSError, ValueError) as exc:
             return {"released": False, "why": f"收尾时出错，请到游戏里看是否停着：{exc}"}
 
@@ -2203,10 +2182,7 @@ class ZoneRelease(bc.Campaign):
         sim = self.hold.simulation()
         if sim.get("forcedPause") and sim.get("selectedSpeed"):
             pe._sim(self.bridge, cancel=True)  # 弹窗压住时也取消自动继续，禁止关弹窗放开
-        sim = self.hold.pause()
-        if self.hold.was_running:
-            self.state.setdefault("paused_by_us", self.hold.speed)
-        return sim
+        return self.hold.pause()
 
     def keep_immediate_stop(self) -> dict[str, Any]:
         """持锁确认暂停。只对账和落盘，既不补发，也不放开模拟。"""

@@ -53,12 +53,29 @@ class CampaignCity(FakeCity):
     def hour(self) -> int:
         return int(self.frame % 262144 / pe.FRAMES_PER_HOUR)
 
+    def session_stamp(self) -> dict:
+        return {**self.session, "editsSinceCheckpoint": len(self.nets) + len(self.buildings) + len(self.zoned_at)}
+
     def get(self, path: str, q: dict):
         reply = super().get(path, q)
-        if path == "/city/overview":
+        if path == "/state":
+            reply["simulation"]["effectiveSpeed"] = self.speed
+            reply["session"] = self.session_stamp()
+        elif path == "/build/tools/status":
+            reply.update(hubPreviewCleanupPending=False, hubPreviewCleanupNeedsReload=False,
+                         residue={"temp": 0, "errorMarkers": 0, "definitions": 0})
+        elif path == "/city/overview":
             reply["gameDateTime"] = f"2027-01-{self.frame // 262144 + 1:02d} {self.hour():02d}:00"
         elif path == "/city/vehicles":
-            reply["drivingVehicles"] = self.driving
+            reply.update(drivingVehicles=self.driving, area=None)
+        elif path == "/city/facts" and q.get("sections") == "water,electricity":
+            if isinstance(reply, tuple):
+                counts = {k: len({str(row.get("target")) for row in self.icons if row.get("type") == icon})
+                          for k, icon in pe.OUTAGE_ICONS.items()}
+                reply = {"schemaVersion": 1, "stalenessWarning": None, "sections": {
+                    "water": {"ok": True, "data": {"buildingsWithoutWater": counts["no_water"], "buildingsWithSewageBackup": counts["sewage_backup"]}},
+                    "electricity": {"ok": True, "data": {"buildingsWithoutPower": counts["no_power"]}}}}
+            reply.update(bridgeVersion="0.9.0-searoc.12", gameVersion="1", cityName="新港", frameIndex=self.frame, simulationPaused=self.speed == 0)
         return reply
 
     def post(self, path: str, q: dict):
@@ -1314,7 +1331,7 @@ class HonestReportTests(CampaignCase):
         self.assertIsNotNone(done["pinned_slot"])
         self.assertEqual([e["type"] for e in self.refreshes[0][1]], ["road_grade"])
 
-    def test_resume_releases_a_game_the_program_paused(self):
+    def test_new_command_preserves_initial_pause_despite_historical_pause_marker(self):
         self.prepare()
         self.city.speed, self.city.stride = 1, 100
 
@@ -1323,9 +1340,31 @@ class HonestReportTests(CampaignCase):
         with patch.object(bc.Campaign, "settle", stop):
             self.assertIs(self.campaign()["simulation"]["released"], False)
         self.assertEqual(self.city.speed, 0)
+        path = self.dir / "campaign" / "plan-a" / "state.json"
+        path.write_text(json.dumps({**self.state(), "paused_by_us": 4}), encoding="utf-8")
         done = self.campaign()
-        self.assertEqual((done["code"], done["simulation"]["released"], self.city.speed), ("CAMPAIGN_DONE", True, 1), done)
+        self.assertEqual((done["code"], done["simulation"]["released"], self.city.speed), ("CAMPAIGN_DONE", False, 0), done)
         self.assertNotIn("paused_by_us", self.state())
+
+    def test_unchanged_failed_short_pause_restores_speed_without_replacing_timer(self):
+        self.prepare()
+        self.city.speed, self.city.stride, self.city.auto_pause = 2, 10, self.city.frame + 10000
+        target = self.city.auto_pause
+
+        def refuse_after_pause(job, snapshot, summary):
+            who = pe.identity_of(snapshot)
+            revision = int(who["revision"])
+            job.state = {**who, "city_name": "新港", "revision": revision}
+            with job.campaign_lock(revision):
+                job.pause_for_work(job.state)
+            raise pe.Halt("AUDIT_BLOCKED", "测试：没有发送任何操作")
+
+        with patch.object(bc.Campaign, "work", refuse_after_pause):
+            result = self.campaign()
+
+        self.assertEqual((result["code"], result["simulation"]["released"]), ("AUDIT_BLOCKED", True), result)
+        self.assertEqual((self.city.speed, self.city.auto_pause), (2, target))
+        self.assertFalse(any(path == "/sim/run" for path, _ in self.city.posts))
 
     def test_skips_survive_recompiling_and_the_order_says_partial(self):
         self.prepare()

@@ -377,6 +377,7 @@ class Campaign:
         self.hold = sim_hold.Hold(self.bridge.call)
         self.state: dict[str, Any] = {}
         self.frame = 0
+        self.observed_frame: int | None = None
         self.total = 0
         self.rules: dict[str, Any] = {}  # 批准文件 zoning_release 里改动的项
         self.cleared: dict[str, str] = {}  # 按登记放行、不用做 TIA 的设施 → 依据
@@ -436,6 +437,14 @@ class Campaign:
             raise pe.Halt("SAVE_ROLLED_BACK", "游戏帧号变小了，说明读回了旧档")
         if sim["frameIndex"] != self.frame or sim["paused"] is not True:
             raise pe.Halt("SIM_ADVANCED", {"expected_frame": self.frame, "frame": sim["frameIndex"], "paused": sim["paused"]})
+
+    def pause_for_work(self, who: dict[str, Any]) -> dict[str, Any]:
+        """沿用本次实际运行状态；界面原先按住时保持原样。"""
+        state = pe._game_state(self.bridge, who)
+        if reason := state["simulation"].get("forcedPause"):
+            raise pe.Halt("POPUP_NEEDS_MAYOR" if reason == "popup" else "SIM_HELD",
+                          f"开工前模拟已被 {reason} 按住，保持界面和倍速")
+        return self.hold.pause(state=state)
 
     def order_path(self, phase: int) -> Path:
         return self.orders / f"{self.proposal}-p{phase}.json"
@@ -756,12 +765,14 @@ class Campaign:
 
     def watch(self, order: dict[str, Any], hours: float) -> None:
         """推进 hours 游戏小时，每小时读一次停手线。"""
+        before = self.frame
         out = self.home / f"p{order['phase']}-watch.json"
         result = self.unheld(partial(pe.observe, self.order_path(order["phase"]), self.bridge.token, out, hours=hours,
                                      max_seconds=NO_LIMIT, sim_params=SIM_PARAMS, settle=False, transport=self.transport))
         if result["code"] != "OBSERVE_DONE":
             raise pe.Halt(result["code"], result["reason"])
         self.sync()
+        self.observed_frame = self.frame if self.frame > before and (result.get("last") or {}).get("frame") == self.frame else None
 
     # ------------------------------------------------------------ 采集体检
 
@@ -1360,6 +1371,8 @@ class Campaign:
                 except (OSError, ValueError) as exc:
                     stop = {"code": "BAD_INPUT", "reason": str(exc)}
                 simulation = self.finish(stop["code"])
+                if "stop_line" in simulation:
+                    stop = {"code": "STOP_LINE", "reason": simulation["stop_line"]}
         except pe.Halt as halt:
             stop = {"code": halt.code, "reason": halt.reason}
         except rollback_slots.Stop as halt:
@@ -1386,6 +1399,7 @@ class Campaign:
     def work(self, snapshot: dict[str, Any], summary: dict[str, Any] | None) -> None:
         state_file, sha = self.home / "state.json", city_plan.plan_sha256(self.plan)
         self.state = load_json(str(state_file)) if state_file.is_file() else {}
+        self.state.pop("paused_by_us", None)  # 上次命令的状态不能决定本次是否复速
         self.reclaim_lock()
         who = identity_of(snapshot)
         key = work_order_lock.city_key(who["save_id"], who["synthetic"])
@@ -1403,7 +1417,7 @@ class Campaign:
         # 换了方案、分期或存档，或经台账回过档：从骨架重新核对一遍。
         if not same_run or changed:
             same = (self.state.get("save_id"), self.state.get("synthetic")) == city  # 别的城市、演练的固定槽不沿用
-            kept = ("pinned_slot", "paused_by_us", "interventions", "interventions_from",
+            kept = ("pinned_slot", "interventions", "interventions_from",
                     *(() if rolled else ("released_at", "school_pending")))  # 没回过档：刚放的地照样算间隔和学位
             self.state = {k: self.state[k] for k in ("lock_token", *(kept if same else ())) if k in self.state}
             self.state.update(plan_sha256=sha, phases=self.phases, save_id=who["save_id"], synthetic=who["synthetic"],
@@ -1420,12 +1434,7 @@ class Campaign:
         self.snapshot = snapshot
 
         with self.campaign_lock(revision):
-            sim = self.hold.pause()
-            if self.hold.was_running:
-                self.state["paused_by_us"] = self.hold.speed
-                self.save_state()
-            elif "paused_by_us" in self.state:  # 上次是本程序停下的（停工保持暂停或进程被杀），走完照原速度放开
-                self.hold.was_running, self.hold.speed = True, self.state["paused_by_us"]
+            sim = self.pause_for_work(self.state)
             self.frame = sim["frameIndex"]
             last = self.state.get("last_frame")
             if last is not None and self.frame < last:
@@ -1529,6 +1538,40 @@ class Campaign:
         if found := pe._breaches(reading, {}, lines, order.get("bottleneck_streak", [])):
             raise pe.Halt("STOP_LINE", {"reasons": found, "last": reading})
 
+    def hand_back(self, code: str, who: dict[str, Any], state: dict[str, Any],
+                  blocked: Callable[[], str | None] | None, *, complete: bool, deadline: bool = False) -> dict[str, Any]:
+        """保持原先暂停；仅将本轮短暂停交给已经核实的当前场景。"""
+        sim = state["simulation"]
+        if sim.get("forcedPause"):
+            return {"released": False, "paused": sim["paused"], **pe._forced_note(sim)}
+        if not self.hold.was_running:
+            return {"released": False, **self.hold.restore()}
+        if blocked is None:
+            return pe._hand_back(self.hold, code, None, True)
+        if sim["paused"] is False:
+            return {"released": False, "paused": False, "why": "模拟已在运行，维持当前倍速"}
+        if deadline:
+            return {"released": False, "paused": True, "why": "保留本单指定的模拟截止时刻"}
+        # 等待条件时若本轮已正式走完观察，使用正常有界交还，不冒充原帧失败回退。
+        observed = self.observed_frame == sim["frameIndex"] and code in ("NEEDS_MANUAL_CHECK", "RELEASE_WAIT", "AUDIT_BLOCKED")
+        bounded = complete or observed
+
+        def safe() -> str | None:
+            if self.hold.origin != "running":
+                return "接单前已暂停，保留原暂停状态"
+            if why := blocked():
+                return why
+            if bounded:
+                scene = pe._paused_scene(state)
+                if scene is None or scene[:3] != pe._loaded_identity(self.hold.first_state):
+                    raise pe.Halt("PAUSE_SCENE_CHANGED", "收工时没有同一载入的停稳场景")
+                pe._require_safe_paused_scene(self.bridge, who, scene)
+            else:
+                pe._require_safe_pause_handoff(self.bridge, who, self.hold, sim["frameIndex"])
+            return None
+
+        return pe._hand_back(self.hold, code, safe, True, restore_original=not bounded)
+
     def finish(self, code: str) -> dict[str, Any]:
         """放开或保持暂停。原来就停着的保持停着。"""
         if self.hold.since is None:
@@ -1543,20 +1586,17 @@ class Campaign:
 
         try:
             with self.campaign_lock(self.state.get("revision") or 1):
-                now = self.bridge.read("/state")["simulation"]["frameIndex"]
+                state = pe._game_state(self.bridge, self.state)
+                now = state["simulation"]["frameIndex"]
                 self.state["last_frame"] = max(now, self.state.get("last_frame", now))  # 读回旧档时保留原值
                 self.save_state()
                 if code == "CAMPAIGN_DONE" and self.state.get("pinned_slot"):
                     saver = rollback_slots.Rollback(self.bridge.token, transport=self.transport)
                     if saver.unpin(self.state["pinned_slot"], self.campaign_id)["ok"]:
                         del self.state["pinned_slot"]
-                if not self.hold.was_running:
-                    return {"released": False, **self.hold.restore()}
-                out = pe._hand_back(self.hold, code, blocked if code in RELEASABLE else None, True)
-                if out["released"]:
-                    self.state.pop("paused_by_us", None)
-            self.save_state()
-            return out
+                        self.save_state()
+                return self.hand_back(code, self.state, state, blocked if code in RELEASABLE else None,
+                                      complete=code in ("CAMPAIGN_DONE", "CAMPAIGN_PARTIAL"))
         except (pe.Halt, sim_hold.HoldError, bridge_guard.BridgeGuardError, work_order_lock.LockError) as exc:
             return {"released": False, "why": f"收尾时出错，请到游戏里查看是否停着：{exc}"}
 

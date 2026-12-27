@@ -31,7 +31,7 @@ class ManualResumeTests(fixtures.ZoneCase):
     def taken(self, revision):
         snapshot = super().taken(revision)
         snapshot[fixtures.city_facts.BLOCK] = water_fixture()[fixtures.city_facts.BLOCK]
-        snapshot["state"]["session"] = dict(self.city.session)
+        snapshot["state"]["session"] = self.city.session_stamp()
         return snapshot
 
     def raw_snapshot(self):

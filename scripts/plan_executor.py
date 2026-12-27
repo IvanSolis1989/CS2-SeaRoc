@@ -5416,15 +5416,9 @@ def _paused_scene(state: dict[str, Any] | None, *, settled_speed: bool = True) -
     return None
 
 
-def _require_safe_pause_handoff(bridge: _Bridge, order: dict[str, Any], hold: sim_hold.Hold, frame: int) -> None:
-    """锁内核对同帧、清场和四线；恢复原速度沿用现有计时器。"""
-    running = hold.running_state or {}
-    before = local_traffic_observe._dict(running.get("simulation"))
-    before_edits = local_traffic_observe._dict(running.get("session")).get("editsSinceCheckpoint")
-    selected, effective = before.get("selectedSpeed"), before.get("effectiveSpeed")
-    scene = _paused_scene(hold.paused_state, settled_speed=False)
-    if (scene is None or scene[:3] != _loaded_identity(hold.first_state) or scene[-2] != frame
-            or _paused_scene(_game_state(bridge, order)) != scene):
+def _require_safe_paused_scene(bridge: _Bridge, order: dict[str, Any], scene: tuple[Any, ...] | None) -> None:
+    """锁内核对当前停稳、清场、四线，并在读数后重验同一场景。"""
+    if scene is None or _paused_scene(_game_state(bridge, order)) != scene:
         raise Halt("PAUSE_SCENE_CHANGED", "暂停期间场景或载入已变化，或暂停速度未稳定")
     if not sim_hold.tools_clear(bridge.read("/build/tools/status")):
         raise Halt("TOOLS_BUSY", "尚未确认所有施工工具空闲且无残留")
@@ -5447,6 +5441,18 @@ def _require_safe_pause_handoff(bridge: _Bridge, order: dict[str, Any], hold: si
         raise Halt("STOP_LINE" if positive else "STOP_LINES_UNVERIFIED", stops)
     if _paused_scene(_game_state(bridge, order)) != scene:
         raise Halt("PAUSE_SCENE_CHANGED", "安全检查期间场景或载入已变化")
+
+
+def _require_safe_pause_handoff(bridge: _Bridge, order: dict[str, Any], hold: sim_hold.Hold, frame: int) -> None:
+    """失败退出时用本轮同帧、同编辑证据确认暂停归属。"""
+    running = hold.running_state or {}
+    before = local_traffic_observe._dict(running.get("simulation"))
+    before_edits = local_traffic_observe._dict(running.get("session")).get("editsSinceCheckpoint")
+    selected, effective = before.get("selectedSpeed"), before.get("effectiveSpeed")
+    scene = _paused_scene(hold.paused_state, settled_speed=False)
+    if scene is None or scene[:3] != _loaded_identity(hold.first_state) or scene[-2] != frame:
+        raise Halt("PAUSE_SCENE_CHANGED", "暂停期间场景或载入已变化，或暂停速度未稳定")
+    _require_safe_paused_scene(bridge, order, scene)
     # 定时器在处理 /state 请求前检查是否到期；同帧交接不会跨过未来的停止帧。
     if (scene[:3] != _loaded_identity(running) or before.get("frameIndex") != frame
             or type(before_edits) is not int or before_edits != scene[-1]

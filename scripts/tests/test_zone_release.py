@@ -424,8 +424,9 @@ class WholeRunTests(ZoneCase):
         self.zone_list(self.frames_of(6), self.frames_of(6, 6))
         done = self.release(max_ha=0.9)
         self.assertEqual((done["code"], len(self.zoned())), ("MAX_HA_REACHED", 5), done)
+        self.city.speed, self.city.stride = 1, 100
         done = self.release(until=f"{(self.city.hour() + 2) % 24:02d}:00")
-        self.assertEqual(done["code"], "UNTIL_REACHED", done)
+        self.assertEqual((done["code"], done["simulation"]["released"], self.city.speed), ("UNTIL_REACHED", False, 0), done)
         self.assertEqual(len(self.zoned()), 6)
         self.assertEqual(self.release()["code"], "LIST_DONE")
         self.assertEqual(len(self.zoned()), 12)
@@ -541,12 +542,12 @@ class ResumeTests(ZoneCase):
                 self.assertEqual(self.city.speed, 0)
                 change()
                 done = self.release()
-                self.assertEqual((done["code"], done["simulation"]["released"]), (code, True), done)
+                self.assertEqual((done["code"], done["simulation"]["released"]), (code, False), done)
                 self.assertEqual([self.states()[op] for op in self.frames_of(4)], ["已划"] * 4)
                 self.assertEqual(len(self.zoned()), len(set(self.zoned())))
 
     def test_killed_while_watching_the_last_batch_finishes_the_watch(self):
-        for deadlocks, code, released in ((0, "LIST_DONE", True), (1, "STOP_LINE", False)):
+        for deadlocks, code in ((0, "LIST_DONE"), (1, "STOP_LINE")):
             with self.subTest(deadlocks=deadlocks):
                 self.setUp()
                 self.city.speed, self.city.stride = 1, 100
@@ -563,39 +564,45 @@ class ResumeTests(ZoneCase):
                 self.leave_lock()
                 self.city.deadlocks, frame = deadlocks, self.city.frame
                 done = self.release()
-                self.assertEqual((done["code"], done["simulation"]["released"]), (code, released), done)
+                self.assertEqual((done["code"], done["simulation"]["released"]), (code, False), done)
                 if deadlocks:
                     self.assertIn("死锁 1", "\n".join(self.last.receipt(done)))
                     self.city.deadlocks = 0
                     self.assertEqual(self.release()["code"], "LIST_DONE")
                 self.assertGreaterEqual(self.city.frame - frame, bc.AFTER_BATCH_H * FPH - 64)
 
-    def test_paused_by_a_killed_run_is_released_even_when_people_must_look(self):
+    def test_historical_pause_does_not_resume_while_waiting_for_people(self):
         self.city.speed, self.city.stride = 1, 100
         self.build_city(frames=6)
         self.zone_list(self.frames_of(6))
         self.killed_after(3)
         self.plan_path.with_name("plan-a-verdicts.json").unlink()
         (self.dir / "campaign/plan-a/zones/looked.json").unlink()
+        state_file = self.last.home / "state.json"
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        state_file.write_text(json.dumps({**state, "paused_by_us": 4}), encoding="utf-8")
+        before = len(self.city.posts)
         done = self.release()
-        self.assertEqual((done["code"], done["simulation"]["released"], self.city.speed > 0), ("NEEDS_MANUAL_CHECK", True, True), done)
+        self.assertEqual((done["code"], done["simulation"]["released"], self.city.speed), ("NEEDS_MANUAL_CHECK", False, 0), done)
+        self.assertEqual(self.city.posts[before:], [])
 
-    def test_killed_right_after_pausing_is_released_on_resume(self):
-        """停下以后还要逐期估人口，这段里断了，续跑也知道游戏是自己停的。"""
+    def test_new_command_can_finish_explicit_growth_without_inheriting_old_pause(self):
         self.city.speed, self.city.stride = 1, 100
         self.build_city(frames=3)
         self.zone_list(self.frames_of(3))
         pause = zr.sim_hold.Hold.pause
 
-        def cut(hold):
-            pause(hold)
+        def cut(hold, *args, **kwargs):
+            pause(hold, *args, **kwargs)
             raise KeyboardInterrupt
         with patch.object(zr.sim_hold.Hold, "pause", cut), self.assertRaises(KeyboardInterrupt):
             self.release()
         self.assertEqual(self.city.speed, 0)
         self.leave_lock()
+        before = self.city.frame
         done = self.release()
-        self.assertEqual((done["code"], done["simulation"]["released"], self.city.speed > 0), ("LIST_DONE", True, True), done)
+        self.assertEqual((done["code"], done["simulation"]["released"], self.city.speed), ("LIST_DONE", False, 0), done)
+        self.assertGreater(self.city.frame, before)
 
     def test_until_keeps_its_first_deadline_when_resumed(self):
         self.build_city(frames=12)
@@ -1103,14 +1110,68 @@ class PopupTests(ZoneCase):
         self.zone_list(self.frames_of(8))
         self.city.speed, self.city.stride = 1, 100
 
-    def test_starting_milestone_is_logged_and_the_original_speed_is_restored(self):
+    def test_initial_milestone_is_left_to_the_player(self):
         self.city.show_popup(milestone=True)
+        frame = self.city.frame
         done = self.release()
-        self.assertEqual((done["code"], done["simulation"]["released"], self.city.speed), ("LIST_DONE", True, 1), done)
-        self.assertEqual([p for p, _ in self.city.posts if p == "/ui/popups/dismiss"], ["/ui/popups/dismiss"])
-        state = json.loads((self.last.home / "state.json").read_text(encoding="utf-8"))
-        self.assertEqual([(p["milestones"], p["signature_unlocks"]) for p in state["popups"]], [(1, 0)])
-        self.assertIn("自动关掉 1 个弹窗", "\n".join(self.last.receipt(done)))
+        self.assertEqual((done["code"], done["simulation"]["released"], self.city.speed), ("POPUP_NEEDS_MAYOR", False, 0), done)
+        self.assertEqual(self.city.frame, frame)
+        self.assertEqual(self.city.posts, [])
+        self.assertTrue(self.city.pending_milestone)
+
+    def test_milestone_at_handoff_is_left_to_the_player(self):
+        finish = zr.ZoneRelease.finish
+        issued = []
+
+        def end_with_popup(job, code):
+            self.city.show_popup(milestone=True)
+            self.city.popup_speed = 1
+            before = len(self.city.posts)
+            result = finish(job, code)
+            issued.extend(self.city.posts[before:])
+            return result
+
+        with patch.object(zr.ZoneRelease, "finish", end_with_popup):
+            done = self.release()
+
+        self.assertEqual((done["code"], done["simulation"]["released"], self.city.speed), ("LIST_DONE", False, 0), done)
+        self.assertTrue(self.city.pending_milestone)
+        self.assertEqual(issued, [])
+
+    def test_running_at_handoff_needs_no_control_request(self):
+        finish = zr.ZoneRelease.finish
+        issued = []
+
+        def end_with_running_simulation(job, code):
+            self.city.speed = 2
+            before = len(self.city.posts)
+            result = finish(job, code)
+            issued.extend(self.city.posts[before:])
+            return result
+
+        with patch.object(zr.ZoneRelease, "finish", end_with_running_simulation):
+            done = self.release()
+
+        self.assertEqual((done["code"], done["simulation"]["paused"], self.city.speed), ("LIST_DONE", False, 2), done)
+        self.assertEqual(issued, [])
+
+    def test_new_deadlock_at_handoff_keeps_pause_and_reports_stop_line(self):
+        finish = zr.ZoneRelease.finish
+        issued = []
+
+        def end_with_deadlock(job, code):
+            self.city.deadlocks = 1
+            self.city.deadlock_items = [{"vehiclesInLoop": 2}]
+            before = len(self.city.posts)
+            result = finish(job, code)
+            issued.extend(self.city.posts[before:])
+            return result
+
+        with patch.object(zr.ZoneRelease, "finish", end_with_deadlock):
+            done = self.release()
+
+        self.assertEqual((done["code"], done["reason"]["deadlocks"], self.city.speed), ("STOP_LINE", 1, 0), done)
+        self.assertEqual(issued, [])
 
     def test_unknown_popup_during_a_breath_logs_finished_frames_before_resuming(self):
         with self.breathing(lambda: setattr(self.city, "pop_at", self.city.frame + 200)):
