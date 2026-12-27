@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from decimal import Decimal
 import json
 import math
 from pathlib import Path
@@ -19,6 +20,7 @@ _BINDING_FIELDS = (
     "save_id", "run_id", "snapshot_run_id", "revision", "synthetic", "session_id", "load_generation", "frame",
     "edit_count", "approval_sha256", "plan_sha256", "list_sha256", "batch_id", "step_id", "wo_id",
 )
+_SPLIT_LENGTH_PRECISION_BRIDGE = "0.9.0-searoc.12"
 
 
 class PilotEvidenceError(ValueError):
@@ -155,7 +157,30 @@ def _traffic_facts(snapshot: dict) -> dict:
         raise PilotEvidenceError("PILOT_TRAFFIC_UNVERIFIED", str(exc)) from exc
 
 
-def _traffic(snapshot: dict, review: dict, nodes: dict, edges: dict, route: list[int]) -> dict:
+def _same_native_length_source(snapshot: dict, *observations: dict) -> bool:
+    if snapshot.get("source") != "cs2mcp-bridge" or snapshot.get("collector") != "capture_snapshot.py":
+        return False
+    facts = snapshot.get(sc.CITY_FACTS_BLOCK) or {}
+    version, frame = facts.get("gameVersion"), snapshot["state"]["simulation"]["frameIndex"]
+    return (isinstance(version, str) and bool(version) and bool(observations)
+            and all(isinstance(row, dict) and row.get("bridgeVersion") == _SPLIT_LENGTH_PRECISION_BRIDGE
+                    and row.get("gameVersion") == version and _same(row.get("frameIndex"), frame)
+                    for row in (facts, *observations)))
+
+
+def _same_length(approach: Any, graph: Any, *, rounded: bool) -> bool:
+    if not jr._number(approach, jr.EPS) or not jr._number(graph, jr.EPS):
+        return False
+    if not rounded:
+        return math.isclose(approach, graph, abs_tol=0.11)
+    # Both .12 endpoints read the same Curve.m_Length. RoadGraph rounds to metres;
+    # the approach endpoint rounds to tenths. Compare the implied intervals.
+    arm, edge = Decimal(str(approach)), Decimal(str(graph))
+    return (arm.as_tuple().exponent >= -1 and edge == edge.to_integral_value()
+            and abs(arm - edge) <= Decimal("0.55"))
+
+
+def _traffic(snapshot: dict, review: dict, nodes: dict, edges: dict, route: list[int], *, rounded_lengths: bool = False) -> dict:
     queues = _traffic_facts(snapshot)
     listed = city_facts.sections(snapshot)["traffic"]["queues"]["items"]
     queue_rows = jr._native_rows(listed, "road", "排队")
@@ -163,9 +188,14 @@ def _traffic(snapshot: dict, review: dict, nodes: dict, edges: dict, route: list
     for ref, row in roads.items():
         length = row.get("length")
         _require(jr._number(length, jr.EPS), "PILOT_TRAFFIC_UNVERIFIED", f"路 {_ref_text(ref)} 缺有效长度")
+        if rounded_lengths:
+            _require(float(length).is_integer() and length >= 1, "PILOT_TRAFFIC_UNVERIFIED",
+                     f"路 {_ref_text(ref)} 的全图原生长度 {length!r} 不符合整米来源")
+            length -= 0.5  # Check spillback at the shortest length this source allows.
         queue = queues.get(ref, 0)
-        _require(queue < jr.QUEUE_RATIO * length, "PILOT_SPILLBACK",
-                 f"路 {_ref_text(ref)} 排队 {queue:g} m，达到路段回溢线")
+        upper_queue = queue + 0.05 if rounded_lengths and ref in queues else queue
+        _require(upper_queue < jr.QUEUE_RATIO * length, "PILOT_SPILLBACK",
+                 f"路 {_ref_text(ref)} 排队上界 {upper_queue:g} m，达到路段回溢线")
         if queue:
             blocker = queue_rows[ref].get("headWaitingFor")
             _require(isinstance(blocker, str) and bool(blocker), "PILOT_TRAFFIC_UNVERIFIED",
@@ -173,6 +203,7 @@ def _traffic(snapshot: dict, review: dict, nodes: dict, edges: dict, route: list
             joined = {other for node in (row["startNode"], row["endNode"]) for other in edges.get(node, {}) if other != ref}
             _require(blocker != "Continuing" or not any(queues.get(other, 0) for other in joined),
                      "PILOT_SPILLBACK_UNRESOLVED", f"路 {_ref_text(ref)} 队首在等前车且相连路段也排队，缺跨段回溢判别")
+    mismatches = []
     for item in review["junctions"]:
         name = item["intersection_id"]
         index = item["node"]["index"]
@@ -189,14 +220,26 @@ def _traffic(snapshot: dict, review: dict, nodes: dict, edges: dict, route: list
         for ref, arm in arms.items():
             edge = todo[ref]
             lanes = arm.get("inbound_lanes")
-            _require(type(lanes) is int and lanes >= 0 and type(arm.get("jam_icon")) is bool
-                     and arm.get("node_is_end") is (edge["endNode"] == index)
-                     and (jr._flows(arm.get("inbound_flow_by_period")) if lanes else arm["inbound_flow_by_period"] is None)
-                     and arm["prefab"] == edge["prefab"] and jr._number(arm.get("length_m"), jr.EPS)
-                     and math.isclose(arm["length_m"], edge["length"], abs_tol=0.11)
-                     and jr._number(arm["queue_m"]) and arm["queue_m"] == queues.get(ref, 0),
-                     "PILOT_TRAFFIC_UNVERIFIED", f"{name} 的道路 {_ref_text(ref)} 缺真实驶入或排队证据")
-            _require(not arm["jam_icon"], "PILOT_SPILLBACK", f"{name} 的道路 {_ref_text(ref)} 有原生堵塞图标")
+            inflow, length, queue = (arm.get(k) for k in ("inbound_flow_by_period", "length_m", "queue_m"))
+            end, expected_queue = edge["endNode"] == index, queues.get(ref, 0)
+            comparisons = (
+                (type(lanes) is int and lanes >= 0, "inbound_lanes", lanes, "非负整数"),
+                (type(arm.get("jam_icon")) is bool, "jam_icon", arm.get("jam_icon"), "布尔值"),
+                (arm.get("node_is_end") is end, "node_is_end", arm.get("node_is_end"), end),
+                (jr._flows(inflow) if lanes else "inbound_flow_by_period" in arm and inflow is None, "inbound_flow_by_period", inflow,
+                 "四段有效驶入指数" if lanes else None),
+                (arm["prefab"] == edge["prefab"], "prefab", arm["prefab"], edge["prefab"]),
+                (_same_length(length, edge["length"], rounded=rounded_lengths),
+                 "length_m", length, edge["length"]),
+                (jr._number(queue) and queue == expected_queue, "queue_m", queue, expected_queue),
+            )
+            details = [f"{key}={observed!r}（预期 {expected!r}）" for ok, key, observed, expected in comparisons if not ok]
+            if details:
+                mismatches.append(f"{name} 的道路 {_ref_text(ref)} " + "、".join(details))
+            elif arm["jam_icon"]:
+                raise PilotEvidenceError("PILOT_SPILLBACK", f"{name} 的道路 {_ref_text(ref)} 有原生堵塞图标")
+    if mismatches:
+        raise PilotEvidenceError("PILOT_TRAFFIC_UNVERIFIED", f"{len(mismatches)} 个逐进口与原生证据不符：" + "；".join(mismatches[:8]))
     return {"junctions": len(review["junctions"]), "roads": len(roads)}
 
 
@@ -343,7 +386,9 @@ def validate(path: Path, bindings: dict, snapshot: dict, step: dict, *, plan: di
         review = _review(artifact, snapshot, bindings, expect["rect"])
         cells = _cells(snapshot, expect, bindings["revision"], after=after)
         nodes, edges, route = _graph(snapshot, review)
-        traffic = _traffic(snapshot, review, nodes, edges, route)
+        stop_samples = review["samples"][0]["observation"]["stop_lines"]
+        rounded = _same_native_length_source(snapshot, stop_samples["before"]["facts"], stop_samples["after"]["facts"])
+        traffic = _traffic(snapshot, review, nodes, edges, route, rounded_lengths=rounded)
         frontage = _frontage(snapshot, cells, plan, edges, route)
         _access(review, nodes, edges, frontage)
     except PilotEvidenceError:
@@ -420,7 +465,9 @@ def revalidate_live(read: Callable[..., dict], proof: dict, snapshot: dict) -> N
         nodes, edges = jr._index_graph(graph)
         review = {"junctions": [{"intersection_id": name, "node": nodes[index]["node"], "position": nodes[index]["position"],
                                   "readings": [readings[name]]} for name, index in intersections.items()]}
-        _traffic({**snapshot, sc.CITY_FACTS_BLOCK: fetched["/city/facts"]}, review, nodes, edges, route)
+        live_facts = fetched["/city/facts"]
+        rounded = _same_native_length_source(snapshot, live_facts)
+        _traffic({**snapshot, sc.CITY_FACTS_BLOCK: live_facts}, review, nodes, edges, route, rounded_lengths=rounded)
         frontage = {tuple(map(int, ref.split(":"))) for ref in proof["frontage_roads"]}
         _access(review, nodes, edges, frontage)
     except PilotEvidenceError:

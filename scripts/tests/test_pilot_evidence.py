@@ -127,6 +127,47 @@ class PilotEvidenceTests(unittest.TestCase):
         self.assertEqual(answer["frontage_roads"], ["10:1"])
         self.assertEqual(answer["cells"], 2)
 
+    def test_approach_mismatch_reports_field_and_native_value(self):
+        junction = self.artifact["junction_review"]["junctions"][0]
+        first, second = junction["readings"][0]["approaches"][:2]
+        first.update(length_m=100.12, queue_m=1)
+        second["node_is_end"] = not second["node_is_end"]
+        with self.assertRaises(pilot.PilotEvidenceError) as error:
+            self.validate()
+        self.assertEqual(error.exception.code, "PILOT_TRAFFIC_UNVERIFIED")
+        self.assertIn("2 个逐进口", str(error.exception))
+        self.assertIn("length_m=100.12（预期 100）", str(error.exception))
+        self.assertIn("queue_m=1（预期 0）", str(error.exception))
+        self.assertIn("node_is_end=", str(error.exception))
+
+    def split_precision_native_facts(self):
+        self.snapshot[city_facts.BLOCK]["bridgeVersion"] = "0.9.0-searoc.12"
+        observation = self.artifact["junction_review"]["samples"][0]["observation"]
+        for facts in observation["stop_lines"].values():
+            facts["facts"]["bridgeVersion"] = "0.9.0-searoc.12"
+        return observation
+
+    def test_known_native_rounding_requires_same_bridge_and_intersecting_intervals(self):
+        arm = self.artifact["junction_review"]["junctions"][0]["readings"][0]["approaches"][0]
+        arm["length_m"] = 99.5
+        self.denied("PILOT_TRAFFIC_UNVERIFIED")
+        observation = self.split_precision_native_facts()
+        self.assertEqual(self.validate()["status"], "VERIFIED")
+        arm["length_m"] = 99.4
+        self.denied("PILOT_TRAFFIC_UNVERIFIED")
+        arm["length_m"] = 99.5
+        observation["stop_lines"]["after"]["facts"]["bridgeVersion"] = "0.9.0-searoc.11"
+        self.denied("PILOT_TRAFFIC_UNVERIFIED")
+
+    def test_known_native_rounding_uses_shortest_road_for_queue_limit(self):
+        self.split_precision_native_facts()
+        traffic = self.snapshot[city_facts.BLOCK]["sections"]["traffic"]["data"]
+        traffic["roadsWithQueue"] = 1
+        queue = 99.5 * jr.QUEUE_RATIO
+        traffic["queues"].update(returned=1, totalMatches=1, items=[
+            {"road": ref(10), "queueMeters": queue, "headWaitingFor": "TrafficLights"}])
+        self.denied("PILOT_SPILLBACK")
+
     def test_conflicting_frame_and_unproven_direction(self):
         review = self.artifact["junction_review"]
         review["samples"][0]["observation"]["after"]["identity"]["loadGeneration"] += 1
