@@ -164,6 +164,47 @@ class ScopedAuditTests(unittest.TestCase):
         summary["observability"][0]["metric"] = "unrecognized_new_blind_spot"
         self.assertFalse(scope.zone_candidate(summary, WHO))
 
+    def test_red_forecast_and_manual_findings_are_classified_for_one_facility_only(self):
+        summary = full()
+        forecast_rows = [{"metric": metric, "severity": "breached", "status": "OK", "current": value, "limit": limit}
+                         for metric, value, limit in (("elementary_saturation_pct", 123.1, 100), ("high_rent_pct", 45, 35),
+                                                      ("land_value_index", 160, 150))]
+        findings = dict(breached=3, critical=0, t1_redline_override=0)
+        forecast = {**WHO, "identity_ok": True, "pipeline_ok": True, "health_ok": False, "forecasts": forecast_rows, "summary": findings}
+        summary["steps"]["forecast"] = {**findings, "pipeline_ok": True, "forecasts": 3, "output": "logs/snapshot/audit_forecast.json"}
+        metrics = ("company_rent_profit_complaints", "service_actual_coverage_capacity", scope.SUBSTATION)
+        summary.update(city_health_ok=False, health_blockers=["FORECAST_BREACHED"],
+                       gap_fill_deferred=[{"step": "manual", "code": metrics[1], "key": f"manual:{metrics[1]}:primary_school"}])
+        summary["build_blockers"].extend(["CITY_HEALTH_NOT_OK", "FORECAST_BREACHED", *(f"MANUAL_ABNORMAL:{m}" for m in metrics)])
+        summary["observability"].extend({"metric": m, "status": "MANUAL_ABNORMAL", "confirmed_by": "manual_file", "basis": m}
+                                        for m in metrics)
+        original = copy.deepcopy(summary)
+        with patch.object(scope, "load_json", return_value=forecast):
+            assessed = scope._assessment(summary, WHO, scope="parking")
+            self.assertEqual(assessed["full_blockers"], original["build_blockers"])
+            self.assertEqual(assessed["outside_work_order_health"][0]["evidence"]["current"], 123.1)
+            self.assertEqual(len(assessed["outside_work_order_health"]), 3)
+            self.assertEqual([item["evidence"]["metric"] for item in assessed["outside_work_order_manual"]], list(metrics[:2]))
+            self.assertNotIn("scope", assessed["site_power_check"][0])
+            self.assertEqual(scope._parking_site_assessment(assessed, (48, 1))["site_power_check"][0]["frontage"], "48:1")
+            scope.confirm_assessment_source(summary, assessed, parking=True)
+            self.assertFalse(scope.zone_candidate(summary, WHO))
+            for wrong in ({**summary, "gap_fill_deferred": []}, {**summary, "tia_admission_denied": True}):
+                with self.subTest(wrong=wrong.keys()), self.assertRaises(scope.ScopeRejected):
+                    scope._assessment(wrong, WHO, scope="parking")
+        self.assertEqual(summary, original)
+        changed = copy.deepcopy(forecast)
+        changed["forecasts"][0]["current"] = 124.0
+        with patch.object(scope, "load_json", return_value=changed), self.assertRaises(scope.ScopeRejected):
+            scope.confirm_assessment_source(summary, assessed, parking=True)
+        for bad in ({**forecast, "run_id": "old"}, {**forecast, "identity": {**WHO, "run_id": "old"}},
+                    {**forecast, "forecasts": forecast_rows[:-1]},
+                    {**forecast, "forecasts": [{**forecast_rows[0], "metric": "power_reserve_pct"}, *forecast_rows[1:]]}):
+            with self.subTest(bad=bad.keys()), patch.object(scope, "load_json", return_value=bad), self.assertRaises(scope.ScopeRejected):
+                scope._assessment(summary, WHO, scope="parking")
+        with patch.object(scope, "load_json", side_effect=FileNotFoundError), self.assertRaises(scope.ScopeRejected):
+            scope._assessment(summary, WHO, scope="parking")
+
     def test_parallel_traffic_is_separated_by_real_connected_arms_and_version(self):
         summary = full()
         args = traffic_fixture(summary, 102)

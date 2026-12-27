@@ -361,6 +361,33 @@ class ConstructionAccessTests(unittest.TestCase):
             with self.subTest(route=route):
                 self._ordinary_tree_dispatch(route, operation)
 
+    def test_native_tree_planting_point_controls_lot_but_crown_still_checks_protection(self):
+        _, _, preview = topology_receipt(attachment=False)
+        context = with_tree_removal(preview)
+        material = preview["constructionScope"]
+        tree = material["actualImpact"]["removals"][0]
+        tree["cover"].update(boundaryBasis="NATIVE_TREE_PLANTING_POINT", plantingPoint=dict(tree["target"]["position"]),
+                            bounds={"minX": -5555, "minZ": 1241, "maxX": -5520, "maxZ": 1253})
+        with patch.object(scope, "_cover_protected_boundaries", return_value=[]):
+            self.assertEqual(scope._approved_construction_cover(material, context), tuple(material["coverRect"]))
+            only_plant = deepcopy(material)
+            del only_plant["actualImpact"]["removals"][0]["target"]["position"]
+            self.assertEqual(scope._approved_construction_cover(only_plant, context), tuple(material["coverRect"]))
+            self.assertEqual(scope.inspect_construction_demolition(Mock(), {"op_id": "fixture"}, only_plant, [])[0]["at"], [-5551, 1248])
+            contradictory_native = deepcopy(material)
+            contradictory_native["actualImpact"]["removals"][0]["target"]["position"]["x"] = -5550
+            with self.assertRaises(scope.ScopeRejected):
+                scope._approved_construction_cover(contradictory_native, context)
+            for change in ({"boundaryBasis": None}, {"category": "ORDINARY_PLANT"},
+                           {"plantingPoint": {**tree["target"]["position"], "x": -5521}}):
+                bad = deepcopy(material)
+                bad["actualImpact"]["removals"][0]["cover"].update(change)
+                with self.subTest(change=change), self.assertRaises(scope.ScopeRejected):
+                    scope._approved_construction_cover(bad, context)
+        boundary = scope._rect_corners((-5522, 1245, -5521, 1249))
+        with patch.object(scope, "_cover_protected_boundaries", return_value=[("retained-green", boundary)]), self.assertRaises(scope.ScopeRejected):
+            scope._approved_construction_cover(material, context)
+
     def _ordinary_tree_dispatch(self, route, operation):
         ping, baseline, preview = topology_receipt(attachment=False)
         ping["capabilities"].extend((scope.PARK_APPLY_CAPABILITY, scope.GROWABLE_PROTECTION_CAPABILITY))

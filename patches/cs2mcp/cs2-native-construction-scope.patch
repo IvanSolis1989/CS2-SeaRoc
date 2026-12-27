@@ -1,3 +1,30 @@
+diff --git a/CS2MCP.Bridge/BridgeDefaultScopedDriver.cs b/CS2MCP.Bridge/BridgeDefaultScopedDriver.cs
+index dfe80686768a4e8dd733b9dbe6fc89f502bb0bf5..9e7604bc9d9f616d25085bb5f4702af0a6c50c26 100644
+--- a/CS2MCP.Bridge/BridgeDefaultScopedDriver.cs
++++ b/CS2MCP.Bridge/BridgeDefaultScopedDriver.cs
+@@ -125,6 +125,8 @@ namespace CS2MCP
+         private static readonly FieldInfo DefaultApply = typeof(ToolBaseSystem).GetField("m_DefaultApply", Fields);
+         private static readonly FieldInfo Cancel = typeof(ToolBaseSystem).GetField("m_CancelAction", Fields);
+         private static readonly FieldInfo DefaultCancel = typeof(ToolBaseSystem).GetField("m_DefaultCancel", Fields);
++        private static readonly MethodInfo SetApplyMode =
++            typeof(ToolBaseSystem).GetProperty(nameof(ToolBaseSystem.applyMode))?.GetSetMethod(nonPublic: true);
+         private readonly DefaultToolSystem m_Tool;
+         private readonly Entity m_Selected, m_Raycast;
+         private readonly int m_SelectedIndex;
+@@ -148,6 +150,13 @@ namespace CS2MCP
+         internal void Attach(BridgeUiClearHandoffSystem.Lease lease) => m_UiLease = lease;
+         internal static object ToolLastSeen(ToolSystem tools) => LastTool?.GetValue(tools);
+ 
++        internal void SetConstructionOutputMode(ApplyMode mode)
++        {
++            // On the pinned game module this protected setter only writes the native mode read by ToolSystem.
++            if (!Supported || SetApplyMode == null) throw new InvalidOperationException("Native Default output setter is unavailable");
++            SetApplyMode.Invoke(m_Tool, new object[] { mode });
++        }
++
+         internal static NativeDefaultDefinitionStamp ReadAny(World world, ToolSystem tools)
+             => Read(tools) ?? ReadUiClear(world, tools);
+ 
 diff --git a/CS2MCP.Bridge/BridgeDefinitionCleanupObserver.cs b/CS2MCP.Bridge/BridgeDefinitionCleanupObserver.cs
 index 439bcc142651cae9c18ccd130e79b175ec0131f3..0c4670b254ce7f69113989346026fed087904c67 100644
 --- a/CS2MCP.Bridge/BridgeDefinitionCleanupObserver.cs
@@ -1412,10 +1439,10 @@ index 0000000000000000000000000000000000000000..7f8f84dada362531db59f4276600dafe
 +}
 diff --git a/CS2MCP.Bridge/BridgePreview.ConstructionCover.cs b/CS2MCP.Bridge/BridgePreview.ConstructionCover.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..36ffb2c9373a380e0072e9e28a3bf214196e0b5b
+index 0000000000000000000000000000000000000000..851b89566bf40a01c307d21f1f45c771559f8c5e
 --- /dev/null
 +++ b/CS2MCP.Bridge/BridgePreview.ConstructionCover.cs
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,181 @@
 +using System;
 +using System.Collections.Generic;
 +using Colossal.Entities;
@@ -1472,6 +1499,9 @@ index 0000000000000000000000000000000000000000..36ffb2c9373a380e0072e9e28a3bf214
 +                entity = ImpactRef(target), prefab = ImpactRef(prefab), category, unknownComponent,
 +                bounds = category == null || !math.all(math.isfinite(bounds)) ? null
 +                    : new { minX = bounds.x, minZ = bounds.y, maxX = bounds.z, maxZ = bounds.w },
++                boundaryBasis = CoverBoundaryBasis(category),
++                plantingPoint = category == "ORDINARY_TREE"
++                    ? new { x = transform.m_Position.x, y = transform.m_Position.y, z = transform.m_Position.z } : null,
 +                status = refusal ?? "VERIFIED_NATIVE_COVER_TARGET",
 +            };
 +            if (refusal != null) return false;
@@ -1486,12 +1516,15 @@ index 0000000000000000000000000000000000000000..36ffb2c9373a380e0072e9e28a3bf214
 +        private bool TryCertifyBuildingRemovalTarget(Entity target, float4 approvedRect, out object result)
 +        {
 +            string refusal = ReadBuildingCoverTarget(target, approvedRect, false, out Entity prefab, out string category,
-+                out float4 bounds, out _, out string unknownComponent, removing: true);
++                out float4 bounds, out Transform transform, out string unknownComponent, removing: true);
 +            result = new
 +            {
 +                entity = ImpactRef(target), prefab = ImpactRef(prefab), category, unknownComponent,
 +                bounds = category == null || !math.all(math.isfinite(bounds)) ? null
 +                    : new { minX = bounds.x, minZ = bounds.y, maxX = bounds.z, maxZ = bounds.w },
++                boundaryBasis = CoverBoundaryBasis(category),
++                plantingPoint = category == "ORDINARY_TREE"
++                    ? new { x = transform.m_Position.x, y = transform.m_Position.y, z = transform.m_Position.z } : null,
 +                status = refusal ?? "VERIFIED_NATIVE_REMOVAL_TARGET",
 +            };
 +            return refusal == null;
@@ -1537,7 +1570,8 @@ index 0000000000000000000000000000000000000000..36ffb2c9373a380e0072e9e28a3bf214
 +            Bounds3 nativeBounds = ObjectUtils.CalculateBounds(transform.m_Position, transform.m_Rotation, geometry);
 +            bounds = new float4(nativeBounds.min.x, nativeBounds.min.z, nativeBounds.max.x, nativeBounds.max.z);
 +            category = observedCategory;
-+            return ApprovedCoverContains(approvedRect, bounds) ? null : "COVER_BOUNDS_OUTSIDE_APPROVED_SITE_OR_UNVERIFIED";
++            return ApprovedCoverSiteContains(approvedRect, bounds, category, transform.m_Position)
++                ? null : "COVER_BOUNDS_OUTSIDE_APPROVED_SITE_OR_UNVERIFIED";
 +        }
 +
 +        private bool CoverComponentsKnown(Entity entity, HashSet<string> allowed, out string unknownComponent)
@@ -1572,10 +1606,22 @@ index 0000000000000000000000000000000000000000..36ffb2c9373a380e0072e9e28a3bf214
 +            return plant ? "ORDINARY_PLANT" : null;
 +        }
 +
++        private static string CoverBoundaryBasis(string category)
++            => category == null ? null : category == "ORDINARY_TREE" ? "NATIVE_TREE_PLANTING_POINT" : "NATIVE_OBJECT_BOUNDS";
++
++        private static bool ValidCoverRect(float4 rect)
++            => math.all(math.isfinite(rect)) && math.all(rect.xy < rect.zw);
++
 +        private static bool ApprovedCoverContains(float4 approved, float4 actual)
-+            => math.all(math.isfinite(approved)) && math.all(math.isfinite(actual))
-+                && math.all(approved.xy < approved.zw) && math.all(actual.xy < actual.zw)
++            => ValidCoverRect(approved) && ValidCoverRect(actual)
 +                && math.all(approved.xy <= actual.xy) && math.all(actual.zw <= approved.zw);
++
++        private static bool ApprovedCoverSiteContains(float4 approved, float4 bounds, string category, float3 plantingPoint)
++        {
++            if (category != "ORDINARY_TREE") return ApprovedCoverContains(approved, bounds);
++            return ValidCoverRect(approved) && ValidCoverRect(bounds) && math.all(math.isfinite(plantingPoint))
++                && math.all(approved.xy <= plantingPoint.xz) && math.all(plantingPoint.xz <= approved.zw);
++        }
 +    }
 +}
 diff --git a/CS2MCP.Bridge/BridgePreview.ConstructionImpact.cs b/CS2MCP.Bridge/BridgePreview.ConstructionImpact.cs
@@ -2277,10 +2323,10 @@ index 0000000000000000000000000000000000000000..509e670083498ea81afeeac2eb286d31
 +}
 diff --git a/CS2MCP.Bridge/BridgePreview.ConstructionScope.cs b/CS2MCP.Bridge/BridgePreview.ConstructionScope.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..da44b82e23a0eb5fd1fcf278796ed47febedf553
+index 0000000000000000000000000000000000000000..31a3aedd5c3a138e0bbc8d39aaabefb3b56155c5
 --- /dev/null
 +++ b/CS2MCP.Bridge/BridgePreview.ConstructionScope.cs
-@@ -0,0 +1,442 @@
+@@ -0,0 +1,444 @@
 +using System;
 +using System.Collections.Generic;
 +using System.Linq;
@@ -2718,8 +2764,10 @@ index 0000000000000000000000000000000000000000..da44b82e23a0eb5fd1fcf278796ed47f
 +    {
 +        protected override void OnUpdate()
 +        {
++            var tool = World.GetExistingSystemManaged<BridgeToolSystem>();
++            tool?.RestoreConstructionOutput();
 +            Dependency.Complete();
-+            World.GetExistingSystemManaged<BridgeToolSystem>()?.SealConstructionMaterial();
++            tool?.SealConstructionMaterial();
 +        }
 +    }
 +}
@@ -3712,7 +3760,7 @@ index 32716f1ca987e537baeb1f18f691a262050f1885..39bf7e0fc3a34b9dcb53c716292ad0a9
          /// <summary>自上次桥接存档完成或任何加载完成以来，桥接受理的写操作数。玩家手工改动不在内。</summary>
          internal int EditsSinceCheckpoint { get; private set; }
 diff --git a/CS2MCP.Bridge/BridgeToolSystem.cs b/CS2MCP.Bridge/BridgeToolSystem.cs
-index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e7339d27a0e1 100644
+index 376b81159eec0e9d284823e0572fb998616e0b0a..f5fb28d774255bc45388abb74436e580549390e2 100644
 --- a/CS2MCP.Bridge/BridgeToolSystem.cs
 +++ b/CS2MCP.Bridge/BridgeToolSystem.cs
 @@ -90,8 +90,10 @@ namespace CS2MCP
@@ -3777,7 +3825,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
 +            && !string.IsNullOrWhiteSpace(m_DefinitionHandback.ExpectedCheckpointGuid) && m_Stage == Stage.Idle;
 +
 +        internal bool CanLoadConstructionCheckpoint(string session, string guid)
-+        {
+         {
 +            if (!ConstructionCheckpointRecoveryPending || HubPreviewBusy || HubCleanupPending || HubCleanupNeedsReload
 +                || World.GetExistingSystemManaged<BridgeToolWatchdogSystem>()?.AllIdle != true
 +                || DefaultDefinitionParticipants.In(World).Any(item => !ReferenceEquals(item, this) && item.DefinitionScopeBlockingWrites)
@@ -3799,7 +3847,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
 +        }
 +
 +        internal bool AtRestoredConstructionCheckpoint(HubPreviewIdentity scene)
-         {
++        {
 +            var recovery = m_DefinitionHandback;
 +            var runtime = World.GetExistingSystemManaged<BridgeSystem>();
 +            return recovery?.ConstructionRecovery == true && runtime != null && runtime.AutoPauseTargetFrame == 0
@@ -3849,7 +3897,39 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                  recovery.ExpectedCheckpointGuid = World.GetExistingSystemManaged<BridgeSystem>()
                      ?.CompletedCheckpointGuid(baseline.SessionGuid, baseline.FrameIndex);
              HubPreviewIdentity? before = RecoveryScene(out bool? pausedBefore);
-@@ -567,18 +620,40 @@ namespace CS2MCP
+@@ -542,6 +595,31 @@ namespace CS2MCP
+         }
+ 
+         private bool m_AdvancingDefinitionDriver;
++        private NativeDefaultDefinitionStamp m_PublishedConstructionOutput;
++
++        private void PublishConstructionOutput(ApplyMode mode)
++        {
++            NativeDefaultDefinitionStamp stamp = m_PendingRequest.DefaultDefinitionStamp;
++            if (stamp.UiClear) applyMode = mode;
++            else stamp.SetConstructionOutputMode(mode);
++            m_PublishedConstructionOutput = stamp;
++        }
++
++        internal void RestoreConstructionOutput()
++        {
++            NativeDefaultDefinitionStamp stamp = m_PublishedConstructionOutput;
++            if (stamp == null) return;
++            if (stamp.UiClear) applyMode = ApplyMode.None;
++            else stamp.SetConstructionOutputMode(ApplyMode.None);
++            m_PublishedConstructionOutput = null;
++        }
++
++        internal void RecoverMissedConstructionOutputBoundary()
++        {
++            if (m_PublishedConstructionOutput == null) return;
++            RestoreConstructionOutput();
++            if (DefaultDefinitionScopeBusy) HaltOwnedDefinitionScope("native_construction_output_boundary_missed");
++        }
+ 
+         internal JobHandle AdvanceUnderDefault(UpdateSystem updates, JobHandle inputDeps)
+         {
+@@ -567,23 +645,54 @@ namespace CS2MCP
                  if (mode == ApplyMode.None || generating) return inputDeps;
                  inputDeps.Complete();
                  if (!m_PendingRequest.DefaultDefinitionStamp.Matches(m_ToolSystem) || OwnedBaselineLost()
@@ -3889,10 +3969,24 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                  }
 +                if (mode == ApplyMode.Clear && ScopedOrdinaryBuilding)
 +                    inputDeps = ClearCurrentDefinitions(inputDeps);
++                if (ScopedOrdinaryBuilding)
++                {
++                    // The stock ToolOutputSystem consumes this once. Keep the same native mode visible
++                    // through ValidationSystem.Components, which retires obsolete Override markers.
++                    PublishConstructionOutput(mode);
++                    if (mode == ApplyMode.Apply) m_ScopedApplyIssued = true;
++                    return inputDeps;
++                }
                  if (mode == ApplyMode.Apply) m_ScopedApplyIssued = true;
                  updates.Update(phase.Value);
              }
-@@ -615,26 +690,17 @@ namespace CS2MCP
+             catch (Exception e)
+             {
++                RestoreConstructionOutput();
+                 Mod.Log.Warn($"Uninterrupted Default scope failed: {e.Message}");
+                 if (DefaultDefinitionScopeBusy) HaltOwnedDefinitionScope("uninterrupted_default_scope_native_error");
+             }
+@@ -615,26 +724,17 @@ namespace CS2MCP
                      return;
                  }
                  object scope = m_Preview.DescribeDefinitionScope(out bool verified);
@@ -3924,7 +4018,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                  }
                  CompletePending(response);
                  Deactivate();
-@@ -646,13 +712,135 @@ namespace CS2MCP
+@@ -646,13 +746,135 @@ namespace CS2MCP
              }
          }
  
@@ -4062,7 +4156,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
          }
  
          private string ValidateOwnedNativeMaterial()
-@@ -676,7 +864,8 @@ namespace CS2MCP
+@@ -676,7 +898,8 @@ namespace CS2MCP
              switch (m_PendingKind)
              {
                  case OperationKind.Object when !IsBuildingWork:
@@ -4072,7 +4166,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                  case OperationKind.Zone:
                      return m_Preview.ScopedZoneApplied(m_ScopedZoneCells);
                  default:
-@@ -732,6 +921,7 @@ namespace CS2MCP
+@@ -732,6 +955,7 @@ namespace CS2MCP
                                  HaltOwnedDefinitionScope("SCOPED_BUILDING_PRE_GENERATION_BASELINE_UNVERIFIED");
                                  break;
                              }
@@ -4080,7 +4174,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                          }
                          if (m_Preview.Active)
                          {
-@@ -790,8 +980,9 @@ namespace CS2MCP
+@@ -790,8 +1014,9 @@ namespace CS2MCP
                          {
                              string formalRefusal = null;
                              string unknown = ScopedOrdinaryBuilding
@@ -4092,7 +4186,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                                  : ValidateOwnedNativeMaterial();
                              if (unknown != null)
                              {
-@@ -812,7 +1003,7 @@ namespace CS2MCP
+@@ -812,7 +1037,7 @@ namespace CS2MCP
                                      nativeCause = m_PendingRequest.NativeCause,
                                      nativeMaterialReport = m_PendingRequest.NativeMaterialReport,
                                  }, 409);
@@ -4101,7 +4195,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                                  m_Stage = Stage.ScopedApplyVerify;
                                  break;
                              }
-@@ -824,7 +1015,7 @@ namespace CS2MCP
+@@ -824,7 +1049,7 @@ namespace CS2MCP
                              {
                                  error = "scoped_creation_definitions_refused", reason = "scoped_request_abandoned_before_apply", applied = false,
                              }, 409);
@@ -4110,7 +4204,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                              m_Stage = Stage.ScopedApplyVerify;
                              break;
                          }
-@@ -832,7 +1023,7 @@ namespace CS2MCP
+@@ -832,7 +1057,7 @@ namespace CS2MCP
                          {
                              // 先定下 Clear：就算读取时抛异常，这一帧也会丢弃预演。
                              applyMode = ApplyMode.Clear;
@@ -4119,7 +4213,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                              m_Preview.DemolishTarget = m_PendingKind == OperationKind.Demolish ? m_PendingTarget : Entity.Null;
                              if (m_PendingKind == OperationKind.Upgrade)
                              {
-@@ -844,7 +1035,13 @@ namespace CS2MCP
+@@ -844,7 +1069,13 @@ namespace CS2MCP
                                  m_Preview.Subjects.UnionWith(m_PendingEdits.Select(e => e.Edge));
                                  m_Preview.Subjects.Add(m_PendingTarget);
                              }
@@ -4134,7 +4228,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                              m_Stage = Stage.PreviewVerify;
                              break;
                          }
-@@ -854,7 +1051,9 @@ namespace CS2MCP
+@@ -854,7 +1085,9 @@ namespace CS2MCP
                                  m_PendingKind == OperationKind.Object ? m_PendingPrefabEntity : Entity.Null, m_PendingPosition, m_PendingRotation)
                                  ?? RefuseEmptyBuildingWork();
                              if (refusal == null && m_PendingRequest.OwnedDefinitionBaseline != null
@@ -4145,7 +4239,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                                  refusal = BridgeResponse.Json(new
                                  {
                                      error = "scoped_creation_definitions_refused", reason = "UNAPPROVED_NATIVE_ISSUE", applied = false,
-@@ -873,7 +1072,7 @@ namespace CS2MCP
+@@ -873,7 +1106,7 @@ namespace CS2MCP
                                  if (m_PendingRequest.OwnedDefinitionBaseline != null)
                                  {
                                      m_ScopedApplyReceipt = refusal.With("applied", false);
@@ -4154,7 +4248,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                                      m_Stage = Stage.ScopedApplyVerify;
                                      break;
                                  }
-@@ -885,7 +1084,7 @@ namespace CS2MCP
+@@ -885,7 +1118,7 @@ namespace CS2MCP
                                  if (m_PendingRequest.OwnedDefinitionBaseline != null)
                                  {
                                      m_ScopedApplyReceipt = receipt;
@@ -4163,7 +4257,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                                      applyMode = ApplyMode.Apply;
                                      m_Stage = Stage.ScopedApplyVerify;
                                      break;
-@@ -912,7 +1111,7 @@ namespace CS2MCP
+@@ -912,7 +1145,7 @@ namespace CS2MCP
                              if (m_PendingRequest.OwnedDefinitionBaseline != null)
                              {
                                  m_ScopedApplyReceipt = blocked.With("applied", false);
@@ -4172,7 +4266,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                                  m_Stage = Stage.ScopedApplyVerify;
                                  break;
                              }
-@@ -935,7 +1134,7 @@ namespace CS2MCP
+@@ -935,7 +1168,7 @@ namespace CS2MCP
                          if (m_Preview.NeedsAnotherClear(HubPreviewBusy && m_PendingRequest.OwnedDefinitionBaseline == null && HasHubResidue))
                          {
                              applyMode = ApplyMode.Clear;
@@ -4181,7 +4275,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                              break;
                          }
                          applyMode = ApplyMode.None;
-@@ -963,7 +1162,7 @@ namespace CS2MCP
+@@ -963,7 +1196,7 @@ namespace CS2MCP
                          if (m_Preview.NeedsAnotherClear())
                          {
                              applyMode = ApplyMode.Clear;
@@ -4190,7 +4284,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                              break;
                          }
                          applyMode = ApplyMode.None;
-@@ -973,7 +1172,7 @@ namespace CS2MCP
+@@ -973,7 +1206,7 @@ namespace CS2MCP
                              HaltOwnedDefinitionScope("owned_definition_cleanup_unverified_after_scoped_attempt");
                              break;
                          }
@@ -4199,7 +4293,7 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                          {
                              HaltOwnedDefinitionScope("scoped_native_apply_readback_unverified");
                              break;
-@@ -982,23 +1181,11 @@ namespace CS2MCP
+@@ -982,23 +1215,11 @@ namespace CS2MCP
                              .With("applied", m_ScopedApplyIssued);
                          if (m_ScopedApplyIssued && m_PendingKind == OperationKind.Zone)
                              scopedResponse = scopedResponse.With("changedCellCount", m_ScopedZoneCells.Count);
@@ -4227,10 +4321,19 @@ index 376b81159eec0e9d284823e0572fb998616e0b0a..5bfef98deaa29c84d8455323aed1e733
                          break;
  
 diff --git a/CS2MCP.Bridge/BridgeUiClearHandoffSystem.cs b/CS2MCP.Bridge/BridgeUiClearHandoffSystem.cs
-index bdde83c8c3dbe65b75fa98b80ff565a009013258..e04a803bb4fac8efff66c6c07378d1a91fc89e8a 100644
+index bdde83c8c3dbe65b75fa98b80ff565a009013258..3096bbf4711188e77cd73e2ad24aefe24b472882 100644
 --- a/CS2MCP.Bridge/BridgeUiClearHandoffSystem.cs
 +++ b/CS2MCP.Bridge/BridgeUiClearHandoffSystem.cs
-@@ -265,8 +265,9 @@ namespace CS2MCP
+@@ -139,6 +139,8 @@ namespace CS2MCP
+         [Preserve]
+         protected override void OnUpdate()
+         {
++            // Recover a missed ModificationEnd boundary before any native tool reads this frame's input.
++            World.GetExistingSystemManaged<BridgeToolSystem>()?.RecoverMissedConstructionOutputBoundary();
+             Lease lease = m_Lease;
+             if (lease == null || lease.Failure != null && !lease.RecoveryScene.HasValue
+                 || lease.ReturnedSequence.HasValue || lease.Pending == null && !lease.RecoveryScene.HasValue) return;
+@@ -265,8 +267,9 @@ namespace CS2MCP
                          return;
                      }
                      if (current.HasValue && paused == true && current.Value.LoadGeneration > lease.Baseline.Scene.LoadGeneration
@@ -5149,10 +5252,10 @@ index ef95a4a87812c2de0178ed2499b54e212e4ab7a9..508e278a5a6f1d95fdf339770d6e291c
 +Write-Output "Facility frontage policy regressions passed ($script:checks checks)."
 diff --git a/tests/construction-cover-regressions.ps1 b/tests/construction-cover-regressions.ps1
 new file mode 100644
-index 0000000000000000000000000000000000000000..241d587c6b8997c3eb15a569c14a444b02f91bbb
+index 0000000000000000000000000000000000000000..169e6b2a5d147785c15e073b973d6fcdc482e891
 --- /dev/null
 +++ b/tests/construction-cover-regressions.ps1
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,118 @@
 +param(
 +    [Parameter(Mandatory)] [string] $BridgeDll,
 +    [Parameter(Mandatory)] [string] $GamePath
@@ -5167,11 +5270,14 @@ index 0000000000000000000000000000000000000000..241d587c6b8997c3eb15a569c14a444b
 +$bridge = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $BridgeDll).Path)
 +$preview = $bridge.GetType('CS2MCP.BridgePreview', $true)
 +$float4 = $mathematics.GetType('Unity.Mathematics.float4', $true)
++$float3 = $mathematics.GetType('Unity.Mathematics.float3', $true)
 +$geometry = $game.GetType('Game.Objects.GeometryFlags', $true)
 +$placement = $game.GetType('Game.Objects.PlacementFlags', $true)
 +$static = [Reflection.BindingFlags]'Static, NonPublic'
 +$category = $preview.GetMethod('CoverNativeCategory', $static)
 +$contains = $preview.GetMethod('ApprovedCoverContains', $static)
++$siteContains = $preview.GetMethod('ApprovedCoverSiteContains', $static)
++$boundaryBasis = $preview.GetMethod('CoverBoundaryBasis', $static)
 +$instanceSet = $preview.GetField('s_CoverInstanceComponents', $static).GetValue($null)
 +$prefabSet = $preview.GetField('s_CoverPrefabComponents', $static).GetValue($null)
 +$script:checks = 0
@@ -5199,6 +5305,19 @@ index 0000000000000000000000000000000000000000..241d587c6b8997c3eb15a569c14a444b
 +Assert-Equal $false ($contains.Invoke($null, @($site, (Rect -5540 1210 -5540 1250)))) 'point-sized envelope is not proof'
 +Assert-Equal $false ($contains.Invoke($null, @($site, (Rect -5550 1210 ([float]::NaN) 1250)))) 'missing geometry rejected'
 +Assert-Equal $false ($contains.Invoke($null, @((Rect -5572 1208 ([float]::PositiveInfinity) 1288), $site))) 'invalid approved boundary rejected'
++
++$canopy = Rect -5575 1205 -5566 1220
++$plantingPoint = [Activator]::CreateInstance($float3, @([float]-5570, [float]25, [float]1210))
++$outsidePoint = [Activator]::CreateInstance($float3, @([float]-5573, [float]25, [float]1210))
++$unknownPoint = [Activator]::CreateInstance($float3, @([float]::NaN, [float]25, [float]1210))
++Assert-Equal $true ($siteContains.Invoke($null, @($site, $canopy, 'ORDINARY_TREE', $plantingPoint))) 'confirmed ordinary tree with an inside planting point can overhang'
++Assert-Equal $false ($siteContains.Invoke($null, @($site, $canopy, 'ORDINARY_TREE', $outsidePoint))) 'tree whose planting point is outside cannot be covered'
++Assert-Equal $false ($siteContains.Invoke($null, @($site, $canopy, 'ORDINARY_TREE', $unknownPoint))) 'unknown planting point cannot authorize a tree'
++Assert-Equal $false ($siteContains.Invoke($null, @($site, $canopy, 'ORDINARY_PLANT', $plantingPoint))) 'ordinary plants retain the full native bounds check'
++Assert-Equal $false ($siteContains.Invoke($null, @($site, $canopy, $null, $plantingPoint))) 'unclassified object cannot use the tree exception'
++Assert-Equal $false ($siteContains.Invoke($null, @($site, (Rect -5575 1205 ([float]::NaN) 1220), 'ORDINARY_TREE', $plantingPoint))) 'tree still requires actual native geometry'
++Assert-Equal 'NATIVE_TREE_PLANTING_POINT' ($boundaryBasis.Invoke($null, @('ORDINARY_TREE'))) 'tree planting point wire discriminator'
++Assert-Equal 'NATIVE_OBJECT_BOUNDS' ($boundaryBasis.Invoke($null, @('ORDINARY_PLANT'))) 'ordinary plant wire discriminator'
 +
 +Assert-Equal 'ORDINARY_TREE' (Category $true $true $true $true 'Overridable, Circular, Physical' 'OnGround, Swaying') 'native typed ordinary tree'
 +Assert-Equal 'ORDINARY_PLANT' (Category $true $false $true $false 'Overridable, Brushable' 'OnGround') 'native typed ordinary shrub or plant'
@@ -5450,3 +5569,28 @@ index b4f267a1a9954bb66a4ff3f0aa3835013cb27cad..285c4a97a4055277b77e389bdd8b2894
 +Assert-Equal $false ($constructionParser.Invoke($null, @($four, $null))) 'duplicate native removal identities fail closed'
 +
  "$checks scoped building Apply checks passed."
+diff --git a/tests/stable-foreign-definition-regressions.ps1 b/tests/stable-foreign-definition-regressions.ps1
+index 1120fcad22c1aaa17d9e1297e02d16f7d6877188..2cfe5c981baa675e412dc9f7aefa2a60a113b24a 100644
+--- a/tests/stable-foreign-definition-regressions.ps1
++++ b/tests/stable-foreign-definition-regressions.ps1
+@@ -45,6 +45,20 @@ Assert-Equal $true ($switch.Invoke($null, @($false))) 'legacy zero can use the e
+ Assert-Equal 'ClearTool' ($phase.Invoke($null, @([Enum]::Parse($mode, 'Clear'))).ToString()) 'only the Game ClearTool phase corresponds to clear'
+ Assert-Equal 'ApplyTool' ($phase.Invoke($null, @([Enum]::Parse($mode, 'Apply'))).ToString()) 'only the Game ApplyTool phase corresponds to apply'
+ Assert-Equal $null ($phase.Invoke($null, @([Enum]::Parse($mode, 'None')))) 'no native phase for a no-operation state'
++$toolType = $game.GetType('Game.Tools.ToolSystem', $true)
++$defaultType = $game.GetType('Game.Tools.DefaultToolSystem', $true)
++$nativeTools = [Runtime.Serialization.FormatterServices]::GetUninitializedObject($toolType)
++$nativeDefault = [Runtime.Serialization.FormatterServices]::GetUninitializedObject($defaultType)
++$toolType.GetField('m_LastTool', $instance).SetValue($nativeTools, $nativeDefault)
++$noEntity = [Activator]::CreateInstance($creation.GetField('m_Original').FieldType)
++$stamp = $native.GetConstructors($instance)[0].Invoke([object[]]@($nativeDefault, $noEntity, $noEntity, 0))
++$publish = $native.GetMethod('SetConstructionOutputMode', $instance)
++foreach ($value in 'Clear', 'Apply') {
++    $publish.Invoke($stamp, [object[]]@([Enum]::Parse($mode, $value)))
++    Assert-Equal $value ($toolType.GetProperty('applyMode').GetValue($nativeTools).ToString()) "stock ToolOutput and Validation read published $value from the actual tool"
++    $publish.Invoke($stamp, [object[]]@([Enum]::Parse($mode, 'None')))
++    Assert-Equal 'None' ($toolType.GetProperty('applyMode').GetValue($nativeTools).ToString()) "the native tool is idle again after $value"
++}
+ Assert-Equal $false ($canWatch.Invoke($null, @($true, $false, $true))) 'watchdog never steals Default from an uninterrupted scope'
+ Assert-Equal $true ($canWatch.Invoke($null, @($true, $false, $false))) 'ordinary displaced tool keeps its original watchdog handling'
+ Assert-Equal 'RefuseActivity' ($ready.Invoke($null, @('Dragging', 'None', $false, 0)).ToString()) 'active Default interaction never enters the native scope'

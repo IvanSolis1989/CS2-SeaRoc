@@ -5465,10 +5465,12 @@ class _Run:
             if why := latest_held.get(step["source"]):
                 raise Halt(MAYOR_HOLD, why)
             expected_params = step["params"] | ({"allowDemolish": True} if self.park_scope["report"]["growable_removals"] else {})
-            if (_audit_summary(self.order) != self.summary or params != expected_params
+            current_audit = _audit_summary(self.order)
+            if (current_audit != self.summary or params != expected_params
                     or order_scope._park_binding(self.order, step) != self.park_scope["binding"]):
                 raise Halt("ORDER_SCOPE_CHANGED", "局部核验后正式批准、体检或发送参数已变化")
             try:
+                order_scope.confirm_assessment_source(current_audit, self.park_scope["report"], parking=bool(self.parking_step))
                 order_scope.confirm_parking_window(self.order, step, self.park_scope, self.bridge.read)
                 if params.get("allowDemolish") is True:
                     if (self.park_scope["report"].get("bridge_version") not in order_scope.GROWABLE_BRIDGE_VERSIONS
@@ -6853,12 +6855,17 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
         held["simulation_pause_observation"] = pause_observation
     if hold and "stop_line" in held["simulation"]:
         stop = {"code": "STOP_LINE", "reason": held["simulation"]["stop_line"]}
+    local_report = ((getattr(job, "park_scope", None) or {}).get("report") or {})
+    audit_findings = {key: local_report[key] for key in ("full_blockers", "full_health_blockers", "outside_work_order_health",
+                                                       "outside_work_order_manual", "site_power_check") if key in local_report}
+    assessment_receipt = {"order_assessment": audit_findings} if "full_health_blockers" in audit_findings else {}
     if job:
-        order["last_stop"] = {**stop, **held, **popups.receipt(bridge), **rework_run.open_note(order), "op_id": job.at, "at": now_iso()}
+        order["last_stop"] = {**stop, **held, **popups.receipt(bridge), **rework_run.open_note(order), **assessment_receipt,
+                              "op_id": job.at, "at": now_iso()}
         job.save()
     return {"ok": stop["code"] in ("PHASE_DONE", "PARKING_STEP_DONE", "LIMIT_REACHED", "PARK_PREVIEW_ONLY"), "wo_id": order["wo_id"], **stop,
             "op_id": job and job.at, "sent": job.sent if job else 0, "states": _states(order),
-            "skipped": job.skipped if job else [], **held, **popups.receipt(bridge),
+            "skipped": job.skipped if job else [], **held, **popups.receipt(bridge), **assessment_receipt,
             **({"interventions": job.interventions} if job and job.interventions else {}),
             **({"blocked": blocked} if keep_going or blocked else {}),
             **({"mayor_hold": dict(waiting)} if waiting else {}),

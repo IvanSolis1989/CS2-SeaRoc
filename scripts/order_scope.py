@@ -14,6 +14,8 @@ from pathlib import Path
 import city_plan
 import city_facts
 import definition_evidence
+import forecast_trends
+import gap_fill
 import junction_review as jr
 import local_traffic_admission as local_admission
 import local_traffic_observe as local
@@ -31,6 +33,11 @@ from _common import identity_of, load_json, polyline_intersects_polygon, raw_ide
 TRAFFIC = "traffic_v_c_queue_lanes_speed"
 BLIND = "UNOBSERVABLE_MANUAL_CHECK"
 ABNORMAL = f"MANUAL_ABNORMAL:{TRAFFIC}"
+SUBSTATION = "substation_loads_hv_ring_40mw"
+FORECAST_HEALTH = {"FORECAST_BREACHED": "breached", "FORECAST_CRITICAL": "critical"}
+FACILITY_EXTERNAL_FORECASTS = ((forecast_trends.CATEGORY_METRICS["school"]
+                                | forecast_trends.CATEGORY_METRICS["transit_grade"])
+                               - forecast_trends.CATEGORY_METRICS["facility"] - forecast_trends.T1_REDLINE_METRICS)
 
 # The initial scope covers a roadside CityPark03 and the approved low-density
 # single-zone pilot. Neither adds or changes a highway, line, intake, power
@@ -103,29 +110,107 @@ def _identity(left: dict, right: dict, *, run: bool = True) -> bool:
     return a["synthetic"] is False and b["synthetic"] is False and all(a[k] is not None and a[k] == b[k] for k in keys)
 
 
-def _assessment(summary: dict, who: dict, *, allow_green: bool = False) -> dict:
+def _facility_health(summary: dict, scope: str | None) -> list[dict]:
+    code = "ORDER_SCOPE_AUDIT"
+    health = summary.get("health_blockers")
+    if summary.get("city_health_ok") is True and health == []:
+        return []
+    _require(scope in ("parking", "park") and summary.get("city_health_ok") is False and isinstance(health, list)
+             and bool(health) and all(isinstance(item, str) and item in FORECAST_HEALTH for item in health), code,
+             {"unresolved_health": health, "reason": "本单仍受相关或尚未分型的健康红灯约束"})
+    steps = summary.get("steps")
+    step = steps.get("forecast") if isinstance(steps, dict) else None
+    path = Path(work_order_lock.DEFAULT_AUDIT_SUMMARY).with_name("audit_forecast.json")
+    _require(isinstance(step, dict) and step.get("pipeline_ok") is True and isinstance(step.get("output"), str)
+             and Path(step["output"].replace("\\", "/")).name == path.name, code,
+             "正式体检缺可对回的预测分项原件")
+    try:
+        forecast = load_json(str(path))
+    except (OSError, ValueError) as exc:
+        raise ScopeRejected(code, {"unresolved_health": health, "forecast": path.name, "reason": "正式预测原件不可读"}) from exc
+    rows = forecast.get("forecasts") if isinstance(forecast, dict) else None
+    totals = forecast.get("summary") if isinstance(forecast, dict) else None
+    _require(isinstance(rows, list) and all(isinstance(row, dict) and isinstance(row.get("metric"), str)
+             and isinstance(row.get("severity"), str) and isinstance(row.get("status"), str) for row in rows)
+             and len({row["metric"] for row in rows}) == len(rows) and type(step.get("forecasts")) is int and step["forecasts"] == len(rows)
+             and isinstance(totals, dict) and _identity(forecast, summary) and forecast.get("identity_ok") is True
+             and not run_audit._raw_identity_conflict_errors(forecast, identity_of(summary))
+             and forecast.get("pipeline_ok") is True and forecast.get("health_ok") is False
+             and step.get("t1_redline_override") == totals.get("t1_redline_override") == 0
+             and all(row["status"] != "T1_REDLINE_OVERRIDE" for row in rows), code,
+             "预测原件身份、逐项完整性或生命线读数不能对回正式体检")
+    findings = []
+    for blocker, severity in FORECAST_HEALTH.items():
+        affected = [row for row in rows if row["severity"] == severity]
+        _require(type(totals.get(severity)) is int and type(step.get(severity)) is int
+                 and totals[severity] == step[severity] == len(affected) and bool(affected) == (blocker in health),
+                 code, "预测原件红灯数与正式体检摘要不一致")
+        for row in affected:
+            _require(row["metric"] in FACILITY_EXTERNAL_FORECASTS and row["status"] == "OK"
+                     and sc._finite_num(row.get("current")) and sc._finite_num(row.get("limit")), code,
+                     {"unresolved_health": blocker, "evidence": row, "reason": "预测红灯与本单的独立性未获证"})
+            findings.append({"blocker": blocker, "evidence": row, "source": path.name,
+                             "reason": "本单设施不依赖全城学校需求、租金或地价预测"})
+    return findings
+
+
+def _facility_manual(summary: dict, rows: list[dict], scope: str | None) -> tuple[list[dict], list[dict], list[dict]]:
+    independent, site_power, unresolved = [], [], []
+    gap_sources = [entry for key in ("gap_fill", "gap_fill_deferred", "gap_fill_not_fillable")
+                   for entry in (summary.get(key) if isinstance(summary.get(key), list) else []) if isinstance(entry, dict)]
+    for row in rows:
+        name = row["metric"]
+        if row.get("confirmed_by") not in ("cli_manual", "manual_file") and row.get("confirmed_by") != "snapshot_reading":
+            unresolved.append(row)
+            continue
+        if scope in ("parking", "park") and name in ("company_rent_profit_complaints", "education_capacity_enrollment"):
+            independent.append({"evidence": row, "reason": "该工单不改变企业经营或教育学位需求"})
+        elif scope in ("parking", "park") and f"manual:{name}" == gap_fill.COVERAGE:
+            sources = [entry for entry in gap_sources if entry.get("step") == "manual" and entry.get("code") == name]
+            school_keys = {f"{gap_fill.COVERAGE}:{kind}" for kind in ("primary_school", "middle_school")}
+            if sources and all(entry.get("key") in school_keys for entry in sources):
+                independent.append({"evidence": row, "service_findings": sources, "reason": "登记的服务异常均为学校容量"})
+            else:
+                unresolved.append(row)
+        elif scope == "parking" and name == SUBSTATION:
+            site_power.append({"evidence": row, "reason": "只按本工单原有同帧门前及建后三网判断，保留全城高压异常"})
+        else:
+            unresolved.append(row)
+    return independent, site_power, unresolved
+
+
+def _assessment(summary: dict, who: dict, *, allow_green: bool = False, scope: str | None = None) -> dict:
     """Return auditable decisions about blockers that have a known evidence path."""
     code = "ORDER_SCOPE_AUDIT"
     _require(_identity(summary, who) and all(summary.get(k) is True for k in (
-        "pipeline_ok", "identity_ok", "coverage_complete", "health_evaluated", "city_health_ok", "manual_clearance_ok"))
+        "pipeline_ok", "identity_ok", "coverage_complete", "health_evaluated", "manual_clearance_ok"))
         and all(summary.get(k) is False for k in ("needs_user_confirmation", "tia_admission_denied", "geometry_manual_review_required"))
         and summary.get("mode") == "unlimited" and summary.get("audit_scope") == "full"
-        and summary.get("build_scope") == "NORMAL" and summary.get("health_blockers") == [], code,
-        "专项核验仍需同存档、运行和版本的正式完整健康体检；审批、数据或安全异常须先解决")
+        and summary.get("build_scope") == "NORMAL", code,
+        "专项核验仍需同存档、运行和版本的正式完整体检；审批、数据或安全异常须先解决")
+    independent_health = _facility_health(summary, scope)
     blockers = summary.get("build_blockers")
     _require(isinstance(blockers, list) and (bool(blockers) or allow_green and summary.get("build_allowed") is True)
              and all(isinstance(b, str) for b in blockers), code,
              "无法识别正式体检的具体阻断")
-    _require(all(b in (BLIND, ABNORMAL) or b.startswith("JAM_TOLERANCE_NOT_APPLIED:") and ABNORMAL in blockers
-                 for b in blockers), code, {"unresolved": blockers})
     rows = summary.get("observability")
     _require(isinstance(rows, list) and all(isinstance(row, dict) and isinstance(row.get("metric"), str) for row in rows)
              and len({row["metric"] for row in rows}) == len(rows), code, "盲区体检没有逐项结果")
     blind = {row["metric"] for row in rows if row.get("status") == sc.UNOBSERVABLE}
     abnormal = [row for row in rows if row.get("status") == "MANUAL_ABNORMAL"]
-    _require(bool(blind) == (BLIND in blockers) and (not abnormal if ABNORMAL not in blockers else
-             len(abnormal) == 1 and abnormal[0]["metric"] == TRAFFIC and abnormal[0].get("confirmed_by") == "snapshot_reading"),
-             code, "缺少逐项来源，或异常系人工认定/其他领域异常")
+    manual_codes = {f"MANUAL_ABNORMAL:{row['metric']}" for row in abnormal}
+    traffic = next((row for row in abnormal if row["metric"] == TRAFFIC), None)
+    independent_manual, local_power, unresolved_manual = _facility_manual(summary, [row for row in abnormal if row["metric"] != TRAFFIC], scope)
+    allowed = {BLIND, *manual_codes}
+    if independent_health:
+        allowed.update({"CITY_HEALTH_NOT_OK", *summary["health_blockers"]})
+        _require({"CITY_HEALTH_NOT_OK", *summary["health_blockers"]} <= set(blockers), code, "健康红灯未完整记入正式体检阻断")
+    _require(bool(blind) == (BLIND in blockers) and manual_codes == {item for item in blockers if item.startswith("MANUAL_ABNORMAL:")}
+             and (traffic is None or traffic.get("confirmed_by") == "snapshot_reading")
+             and all(item in allowed or item.startswith("JAM_TOLERANCE_NOT_APPLIED:") and traffic is not None for item in blockers),
+             code, {"unresolved": blockers, "reason": "体检异常与逐项原始来源不相符"})
+    _require(not unresolved_manual, code, {"unresolved_manual": unresolved_manual, "outside_work_order_health": independent_health,
+                                          "outside_work_order_manual": independent_manual, "full_blockers": blockers})
     steps = summary.get("steps") or {}
     _require(isinstance(steps, dict) and all(isinstance(step, dict) for step in steps.values()), code,
              "体检分项回执缺失或格式无效")
@@ -136,13 +221,26 @@ def _assessment(summary: dict, who: dict, *, allow_green: bool = False) -> dict:
     _require(not unresolved, code, {"unresolved": sorted(unresolved)})
     return {"independent_metrics": sorted(blind & UNRELATED),
             "retained_system_audits": {name: SYSTEM_AUDITS[name] for name in sorted(blind & SYSTEM_AUDITS.keys())},
-            "traffic_evidence": "native_approaches_and_queues", "full_blockers": blockers.copy()}
+            "traffic_evidence": "native_approaches_and_queues", "full_blockers": blockers.copy(),
+            **({"full_health_blockers": summary["health_blockers"].copy(), "outside_work_order_health": independent_health,
+                "outside_work_order_manual": independent_manual, "site_power_check": local_power} if scope else {})}
+
+
+def confirm_assessment_source(summary: dict, report: dict, *, parking: bool) -> None:
+    """The full-summary reread cannot validate a forecast file replaced under the same name."""
+    if report.get("outside_work_order_health"):
+        _require(_facility_health(summary, "parking" if parking else "park") == report["outside_work_order_health"],
+                 "ORDER_SCOPE_CHANGED", "正式发送前，本单不依赖的预测原件已变，须按原流程复核")
 
 
 def zone_candidate(summary: dict, who: dict) -> bool:
     """Planning-only predicate. Admission still requires the pilot's live checks."""
+    return _audit_candidate(summary, who)
+
+
+def _audit_candidate(summary: dict, who: dict, *, scope: str | None = None) -> bool:
     try:
-        _assessment(summary, who)
+        _assessment(summary, who, scope=scope)
     except ScopeRejected:
         return False
     return True
@@ -311,7 +409,7 @@ def park_candidate(summary: dict, order: dict, step: dict, skip: set) -> bool:
             and all(_park_placement(s) and s.get("state") == "pending" and s.get("was_sent") is True
                     for s in _park_peers(order, step, skip))
             and step["params"].keys() == {"prefab", "x", "z", "rotation"} and not step.get("accept_warnings")
-            and zone_candidate(summary, order))
+            and _audit_candidate(summary, order, scope="park"))
 
 
 def _park_peer_readback(order: dict, step: dict, skip: set, read_building) -> list[str]:
@@ -415,7 +513,7 @@ def _park_binding(order: dict, step: dict) -> dict:
 
 def capture_park_water(summary: dict, order: dict, step: dict, plan: dict, layout: tuple, read) -> dict:
     """Collect only the water evidence on the approved frontage, using a read-only role."""
-    _assessment(summary, order)
+    assessment = _assessment(summary, order, scope="park")
     snapshot = load_json(summary["input"])
     scene = _park_scene(snapshot, summary, order, read)
     _require(scene["frame"] == order["snapshot_frame"], "ORDER_SCOPE_IDENTITY", "编单与局部水务核验并非同一暂停帧")
@@ -426,7 +524,7 @@ def capture_park_water(summary: dict, order: dict, step: dict, plan: dict, layou
     _park_water(body, snapshot, scene, frontage, facts)
     _finish(read, scene)
     return {"kind": "order_scope_park_water", "schema_version": 1, "binding": _park_binding(order, step),
-            "scene": scene, "native": body}
+            "scene": scene, "native": body, "assessment": assessment}
 
 
 def _access_next_nodes(graph: dict, frontage: pc.Ref) -> tuple[set[str], set[pc.Ref]]:
@@ -563,7 +661,7 @@ def prepare_park(summary: dict, order: dict, step: dict, plan: dict, layout: tup
                  skip: set, read_building) -> dict:
     """Derive local evidence from the ordinary audit input and the guarded live read."""
     try:
-        assessment = _assessment(summary, order)
+        assessment = _assessment(summary, order, scope="park")
         source = Path(summary["input"])
         snapshot = load_json(str(source))
         scene = _park_scene(snapshot, summary, order, read)
@@ -919,6 +1017,10 @@ def _rect_corners(rect: tuple) -> list[tuple[float, float]]:
 
 def _contains_rect(outer: tuple, inner: tuple) -> bool:
     return outer[0] <= inner[0] < inner[2] <= outer[2] and outer[1] <= inner[1] < inner[3] <= outer[3]
+
+
+def _inside_cover_rect(rect: tuple, point: tuple) -> bool:
+    return rect[0] <= point[0] <= rect[2] and rect[1] <= point[2] <= rect[3]
 
 
 def _cover_rectangle(context: dict, value, *, footprints: list[list[tuple[float, float]]] | None = None) -> tuple:
@@ -1307,7 +1409,13 @@ def _construction_covers(scope: dict, *, include_removals: bool = False) -> dict
         bounds = cover.get("bounds")
         _require(isinstance(bounds, dict), code, "缺覆盖对象的原生绝对边界")
         rect = _construction_rect([bounds.get(key) for key in ("minX", "minZ", "maxX", "maxZ")])
-        covers[ref] = (sc.voltage_edge_key(cover["prefab"]), cover["category"], rect)
+        plant = None
+        if cover.get("boundaryBasis") == "NATIVE_TREE_PLANTING_POINT":
+            _require(cover["category"] == "ORDINARY_TREE", code, "只有原生确认的普通树可按植点判断批准地块")
+            plant = _construction_access_position(cover.get("plantingPoint"))
+            if target.get("position") is not None:  # The native target reports the exact same ECS Transform.
+                _require(plant == _construction_access_position(target["position"]), code, "同一版本树的两个原生植点不一致")
+        covers[ref] = (sc.voltage_edge_key(cover["prefab"]), cover["category"], rect, plant)
     return covers
 
 
@@ -1316,9 +1424,10 @@ def _approved_construction_cover(scope: dict, context: dict | None) -> tuple:
     _require(context is not None and covers, "ORDER_SCOPE_COVER", "覆盖须逐件有证，且建筑须有原批准有向Lot")
     approved = _construction_rect(scope.get("coverRect"))
     lot = _construction_rect(scope.get("lotRect"))
-    _require(_contains_rect(lot, approved) and all(_contains_rect(approved, rect) for _, _, rect in covers.values()),
+    _require(_contains_rect(lot, approved) and all(_inside_cover_rect(approved, plant) if plant is not None
+             else _contains_rect(approved, rect) for _, _, rect, plant in covers.values()),
              "ORDER_SCOPE_COVER", "覆盖范围或实际目标超出原生Lot或本次有界预演")
-    return _cover_rectangle(context, approved, footprints=[_rect_corners(rect) for _, _, rect in covers.values()])
+    return _cover_rectangle(context, approved, footprints=[_rect_corners(rect) for _, _, rect, _ in covers.values()])
 
 
 def _construction_road_topology(scope: dict) -> dict:
@@ -1733,7 +1842,10 @@ def inspect_construction_demolition(executor, step: dict, construction: dict, cl
                 _park_native_original(target, {ref: {"prefab": prefab["name"]}})
                 items.append({**target["entity"], "prefab": prefab["name"], "position": target.get("position"), "building": True})
             else:
-                position = _construction_access_position(target.get("position"))
+                tree = mark.get("cover") or {}
+                native_position = (tree.get("plantingPoint") if tree.get("category") == "ORDINARY_TREE"
+                                   and tree.get("boundaryBasis") == "NATIVE_TREE_PLANTING_POINT" else None)
+                position = _construction_access_position(native_position if native_position is not None else target.get("position"))
                 ordinary.append({"op": step["op_id"], "prefab": prefab["name"], "at": [position[0], position[2]],
                                  "entity": target["entity"], "kind": "ordinary_object", "removed": True})
         records = executor.inspect_demolition({"willDemolish": {"items": items}}, [step], classified=classified) if items else classified
@@ -2654,9 +2766,9 @@ def parking_building(step: dict, read, *, after: bool = False) -> dict | None:
 
 def parking_evidence(summary: dict, order: dict, step: dict, plan: dict, read, receipt: dict | None = None, *,
                      latest_frame: int | None = None, baseline: str | None = None) -> dict:
-    incident = None
+    incident = assessment = None
     try:
-        assessment = _assessment(summary, order, allow_green=True)
+        assessment = _assessment(summary, order, allow_green=True, scope="parking")
         snapshot = load_json(summary["input"])
         _require(city_plan._snapshot_sha256(snapshot) == order["snapshot_sha256"], "ORDER_SCOPE_IDENTITY",
                  "局部核验须使用正式工单编制所用的同一快照")
@@ -2714,7 +2826,7 @@ def parking_evidence(summary: dict, order: dict, step: dict, plan: dict, read, r
             stops = _finish(read, scene, ordinary=short_window, incident=incident)
             incident_result = incident.result(stops, scene) if incident.roster is not None else {}
             return {"kind": "order_scope_parking_utilities", "schema_version": 1, "binding": binding,
-                    "scene": scene, "native": native, **incident_result,
+                    "scene": scene, "native": native, "assessment": _parking_site_assessment(assessment, frontage), **incident_result,
                     **({"short_window": window} if short_window else {})}
         _require(receipt.get("kind") == "order_scope_parking_utilities" and receipt.get("schema_version") == 1
                  and receipt.get("binding") == binding and receipt.get("scene") == scene
@@ -2736,19 +2848,38 @@ def parking_evidence(summary: dict, order: dict, step: dict, plan: dict, read, r
             proof.update(window, current_lifeline_readings=capacity)
         if incident.roster is not None:
             retained["parking_incident"] = incident
-        return {"report": {**assessment, **proof, "step": step["op_id"], "frame": scene["frame"],
+        return {"report": {**_parking_site_assessment(assessment, frontage), **proof, "step": step["op_id"], "frame": scene["frame"],
                            "bridge_version": facts.get("bridge_version"), "game_version": facts.get("game_version"),
                            "frontage_utilities": list(PARKING_NETWORKS), "other_traffic_entities": outside, **incident_result},
                 "scene": scene, "binding": binding, "frontage_before": receipt["native"], **retained}
     except ScopeRejected as exc:
+        reason = exc.reason
         if incident is not None and incident.positive and exc.code != "STOP_LINE":
-            raise ScopeRejected(exc.code, incident.failure(exc.reason)) from exc
-        raise
+            reason = incident.failure(reason)
+        if assessment is not None:
+            reason = {**(reason if isinstance(reason, dict) else {"reason": reason}), "assessment": assessment}
+        if reason is exc.reason:
+            raise
+        raise ScopeRejected(exc.code, reason) from exc
     except (zp.Rejected, pilot.PilotEvidenceError) as exc:
-        raise ScopeRejected(exc.code, incident.failure(str(exc)) if incident is not None else str(exc)) from exc
+        reason = incident.failure(str(exc)) if incident is not None else str(exc)
+        if assessment is not None:
+            reason = {**(reason if isinstance(reason, dict) else {"reason": reason}), "assessment": assessment}
+        raise ScopeRejected(exc.code, reason) from exc
     except (AttributeError, KeyError, TypeError, ValueError, IndexError, OSError, work_order_lock.LockError) as exc:
         reason = incident.failure(str(exc)) if incident is not None else str(exc)
+        if assessment is not None:
+            reason = {**(reason if isinstance(reason, dict) else {"reason": reason}), "assessment": assessment}
         raise ScopeRejected(getattr(exc, "code", "ORDER_SCOPE_UNVERIFIED"), reason) from exc
+
+
+def _parking_site_assessment(assessment: dict, frontage: tuple[int, int]) -> dict:
+    """The parking caller has already verified the site utilities and stop lines."""
+    if not (power_checks := assessment.get("site_power_check")):
+        return assessment
+    return {**assessment, "site_power_check": [{**item, "scope": "VERIFIED_LOCAL_FRONTAGE_ELECTRICITY",
+                                                 "frontage": f"{frontage[0]}:{frontage[1]}"}
+                                                for item in power_checks]}
 
 
 def finish_parking(proof: dict, status: int, preview: dict, read, records: list[dict], trace: dict | None = None,
