@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import audit_city_systems  # noqa: E402
 import city_facts  # noqa: E402
+import city_facts_source  # noqa: E402
 import city_growth_check  # noqa: E402
 import detect_game_mode  # noqa: E402
 import record_metrics  # noqa: E402
@@ -84,6 +85,7 @@ def facts_block(**sections):
         "healthcare": {"sick": 20, "patients": 15, "patientCapacity": 100, "deathcare": {"waitingForTransport": 0}},
         "safety": {"fire": {"engines": 4}}, "serviceCoverage": coverage(90),
         "housing": {"total": {"homes": 1000, "households": 900, "occupancyPercent": 90.0}, "abandonedBuildings": 0,
+                    "unknownPrefab": {"abandonedBuildings": 0},
                     "highRent": {"buildingsWithWarning": 0, "sharePercent": 0.0}},
         "workplaces": {"total": 1000, "filled": 900, "filledPercent": 90.0},
         "companies": {"bySector": {s: {"companies": 20, "unprofitablePercent": 5.0}
@@ -102,7 +104,7 @@ def facts_block(**sections):
     data.update(sections)
     return {"schemaVersion": 1, "gameVersion": "1.7.0f1", "bridgeVersion": "0.9.0-searoc.2", "frameIndex": 5000,
             "cityName": "Test City", "framesSinceLoad": 9000, "simulationPaused": True, "stalenessWarning": None,
-            "sections": {name: {"ok": True, "data": value} for name, value in data.items()}}
+            "sections": {name: {"ok": True, "unknownPrefabCount": 0, "data": value} for name, value in data.items()}}
 
 
 def blank_facts():
@@ -145,9 +147,10 @@ class CityFactsCase(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.dir = Path(temp.name)
         self.registry = self.dir / "verified.json"
-        registry = patch.object(city_facts, "REGISTRY_PATH", self.registry)
-        registry.start()
-        self.addCleanup(registry.stop)
+        for change in (patch.object(city_facts, "REGISTRY_PATH", self.registry),
+                       patch.object(city_facts_source, "APPROVAL_PATH", self.dir / "approval.json")):
+            change.start()
+            self.addCleanup(change.stop)
 
     def audit(self, snapshot, mode="unlimited", timeseries=None, **kwargs):
         return run_audit.run(data=snapshot, suite="full", mode_arg=mode, save_id="save-1", synthetic=False,
@@ -356,10 +359,10 @@ class ReconcileTests(ReconcileCase):
         found = {}
         for row in city_facts._table_rows():
             check = city_facts._PANEL_CHECKS[f"{row[0]}.{row[3]}"]
-            key = check if isinstance(check, str) else check.origin
+            key = check if isinstance(check, str) else getattr(check, "origin", "图标")
             found[key] = found.get(key, 0) + 1
-        # 方案第 3.1 节逐行核过界面绑定：54 行里 33 行可对，停车拆成两行后是 34 行。
-        self.assertEqual((found["S"], found["R"], sum(found.values())), (19, 15, 55))
+        # 方案第 3.1 节逐行核过界面绑定：54 行里 33 行可对，停车拆成两行后是 34 行；另有 6 行和图标个数比。
+        self.assertEqual((found["S"], found["R"], found["图标"], sum(found.values())), (19, 15, 6, 55))
         rows_now = city_facts._table_rows()
         added = [*rows_now, ("population", "人口信息视图", "新加的一行", "births", str)]
         with patch.object(city_facts, "_table_rows", lambda: added), \
@@ -529,6 +532,369 @@ class ReconcileTests(ReconcileCase):
         fresh = self.dir / "不该出现.json"
         code, receipt = self.cli("reconcile", "--input", self.write("moved.json", moved), "--evidence-out", str(fresh))
         self.assertEqual((code, receipt["ok"], fresh.exists(), self.registry.exists()), (2, False, False, False))
+
+
+class IconTests(ReconcileCase):
+    """数图标的行和 /city/notifications 比；那边是逐个数图标实体，和计数器互相独立。"""
+    def icons(self, counts, facts=None, **block):
+        snapshot = self.city(facts)
+        snapshot["notifications"] = {"total": sum(counts.values()), "unknownPrefabCount": 0, "countsByType": counts, **block}
+        return snapshot
+
+    def test_every_icon_row_must_equal_its_own_icon_count(self):
+        for section, field, label, icon in (
+                ("water", "buildingsWithoutWater", "缺水的楼", "Water Notification"),
+                ("water", "buildingsWithDirtyWater", "脏水的楼", "Dirty Water"),
+                ("water", "buildingsWithSewageBackup", "污水倒灌的楼", "Sewage Notification"),
+                ("garbage", "uncollected.buildingsOverWarning", "垃圾积压的楼", "Garbage Notification"),
+                ("housing", "highRent.buildingsWithWarning", "高租金的住宅楼", "Rent Too High"),
+                ("housing", "abandonedBuildings", "弃置的住宅楼", "Abandoned")):
+            extra = {"abandonedNonResidentialBuildings": 0} if field == "abandonedBuildings" else {}
+            for shown, expected in ((3, "match"), (2, "mismatch"), (0, "mismatch")):
+                counts = {"No Inputs": 9, **({icon: shown} if shown else {})}
+                row = self.status(self.icons(counts, {section: {field: 3, **extra}}), section, label)
+                self.assertEqual(row["status"], expected, (label, shown))
+
+    def test_more_icons_than_the_reading_only_count_where_the_game_explains_them(self):
+        fading = self.status(self.icons({"Water Notification": 4}, {"water": {"buildingsWithoutWater": 3}}), "water", "缺水的楼")
+        self.assertEqual(fading["status"], "mismatch")
+        self.assertIn("重新采集", fading["hint"])
+        # 高租金图标也挂在非住宅楼上：多了说明不了什么，既不算对上也不算不符。
+        rent = self.status(self.icons({"Rent Too High": 4}, {"housing": {"highRent.buildingsWithWarning": 3}}), "housing", "高租金的住宅楼")
+        self.assertEqual((rent["status"], rent["reason"]), ("unavailable", "ICON_ONLY"))
+        # 弃置图标减去弃置的非住宅楼；有楼读不出是不是住宅就不比。
+        for others, expected in (({"abandonedNonResidentialBuildings": 2}, "match"), ({"abandonedNonResidentialBuildings": 1}, "mismatch"), ({}, "unavailable"),
+                                 ({"abandonedNonResidentialBuildings": 2, "unknownPrefab": {}}, "unavailable"),
+                                 ({"abandonedNonResidentialBuildings": 1, "unknownPrefab": {"abandonedBuildings": 1}}, "unavailable")):
+            snapshot = self.icons({"Abandoned": 5}, {"housing": {"abandonedBuildings": 3, **others}})
+            self.assertEqual(self.status(snapshot, "housing", "弃置的住宅楼")["status"], expected, others)
+
+    def test_icon_counts_are_used_only_when_complete_and_from_the_same_frame(self):
+        good = self.icons({"No Inputs": 9, "Water Notification": 3}, {"water": {"buildingsWithoutWater": 3}})
+        self.assertEqual(self.status(good, "water", "缺水的楼")["status"], "match")
+        moved = copy.deepcopy(good)
+        moved["coverage"]["end_frame"] += 1
+        missing_count = copy.deepcopy(good)
+        del missing_count["notifications"]["unknownPrefabCount"]
+        for name, snapshot in (("不是同一帧", moved), ("没有图标", {k: v for k, v in good.items() if k != "notifications"}),
+                               ("个数不全", self.icons({"No Inputs": 9}, total=10)),
+                               ("没读到未知个数", missing_count),
+                               ("负数计数", self.icons({"No Inputs": -1, "Water Notification": 1})),
+                               ("有不认识的图标", self.icons({"No Inputs": 9}, unknownPrefabCount=1))):
+            row = self.status(snapshot, "water", "缺水的楼")
+            self.assertEqual((row["status"], row["reason"]), ("unavailable", "ICON_UNREAD"), name)
+        # 灵车图标要等久了才挂，个数对得上也不算。
+        hearse = self.icons({"Hearse Notification": 2}, {"healthcare": {"deathcare.waitingForTransport": 2}})
+        self.assertEqual(self.status(hearse, "healthcare", "等待灵车的遗体")["status"], "unavailable")
+
+    def test_no_icons_and_a_zero_reading_prove_nothing_about_the_icon_name(self):
+        snapshot = self.icons({"No Inputs": 9}, {"water": {"buildingsWithoutWater": 0}, "housing": {
+            "abandonedBuildings": 0, "abandonedNonResidentialBuildings": 2}})
+        row = self.status(snapshot, "water", "缺水的楼")
+        self.assertEqual((row["status"], row["reason"]), ("unavailable", "ICON_ZERO"))
+        # 图标都挂在非住宅楼上：图标名认得出来，减完是 0 就是真对上了。
+        snapshot["notifications"] = {"total": 2, "unknownPrefabCount": 0, "countsByType": {"Abandoned": 2}}
+        self.assertEqual(self.status(snapshot, "housing", "弃置的住宅楼")["status"], "match")
+        snapshot["notifications"] = {"total": 0, "unknownPrefabCount": 0, "countsByType": {}}  # 非住宅楼该有的图标却没有
+        self.assertEqual(self.status(snapshot, "housing", "弃置的住宅楼")["status"], "mismatch")
+
+    def test_a_check_file_goes_stale_when_the_icons_change(self):
+        report = city_facts.reconcile(self.icons({"No Inputs": 9}))
+        self.assertNotEqual(report["blocks_sha256"], city_facts.reconcile(self.icons({"No Inputs": 8, "Water Notification": 1}))["blocks_sha256"])
+
+
+class SourceCheckTests(ReconcileCase):
+    """没有面板可比的行按游戏源码核对：默认不算数，开了也只认 same，桥代码或游戏一变就失效。"""
+    HOUSING = "housing.total.homes"
+
+    def setUp(self):
+        super().setUp()
+        verdict = {"verdict": "same", "bridge": "桥", "game": "游戏", "why": "一致"}
+        self.table = {"checked": {"game_version": "1.7.0f1", "sections": {"housing": "h1", "population": "p1"}},
+                      "rows": {self.HOUSING: dict(verdict), "housing.total.households": dict(verdict)},
+                      "bridges": {"0.9.0-searoc.2": {"housing": "h1", "population": "p1", "workplaces": "w1"},
+                                  "0.9.0-searoc.3": {"housing": "h1", "population": "p2", "workplaces": "w1"}}}
+        path = self.dir / "table.json"
+        self.save = lambda: path.write_text(json.dumps(self.table), encoding="utf-8")
+        self.save()
+        change = patch.object(city_facts_source, "TABLE_PATH", path)
+        change.start()
+        self.addCleanup(change.stop)
+        self.snapshot = self.city({"housing": {"abandonedBuildings": 3, "abandonedNonResidentialBuildings": 0,
+                                               "highRent.buildingsWithWarning": 2}})
+        self.snapshot["notifications"] = {"total": 5, "unknownPrefabCount": 0, "countsByType": {"Abandoned": 3, "Rent Too High": 2}}
+
+    def open(self, quote="没有面板的按源码核对就行", *extra):
+        text = io.StringIO()
+        with redirect_stdout(text):
+            return city_facts_source.main(["open", "--quote", quote, "--date", "2026-12-26", *extra])
+
+    def close(self):
+        with redirect_stdout(io.StringIO()):
+            city_facts_source.main(["close"])
+
+    def register(self, snapshot, names):
+        return city_facts.confirm_batch(snapshot, self.write("check.json", city_facts.reconcile(snapshot)), names, checked_by="市长")
+
+    def on_bridge(self, version, snapshot=None):
+        moved = copy.deepcopy(snapshot or self.snapshot)
+        for block in ("city_facts", "panel_readings"):
+            moved[block]["bridgeVersion"] = version
+        return moved
+
+    def test_it_is_closed_until_the_mayor_says_so_in_his_own_words(self):
+        summary = city_facts.reconcile(self.snapshot)["sections"]["housing"]
+        self.assertEqual((summary["registrable"], summary["registrable_with_source"]), (False, True))
+        with self.assertRaises(ValueError):
+            self.register(self.snapshot, ["housing"])
+        for quote in ("", "TODO", "市长已同意"):
+            self.assertEqual(self.open(quote), 2, quote)
+        self.assertFalse(city_facts.reconcile(self.snapshot)["sections"]["housing"]["registrable"])
+        # 手写的文件没有原话也不算开。
+        city_facts_source.APPROVAL_PATH.write_text('{"quote": "", "date": "2026-12-26"}', encoding="utf-8")
+        self.assertFalse(city_facts.reconcile(self.snapshot)["source_accepted"])
+        self.assertTrue(city_facts_source.approval()[1])
+
+    def test_explicit_refusals_cannot_open_the_source_check(self):
+        for quote in ("不同意。", "请勿开启", "我不批准源码核对", "不能用源码核对",
+                      "I do not approve source checks.", "Please don't enable source checks.", "No, keep it closed."):
+            with self.subTest(quote=quote):
+                self.assertEqual(self.open(quote), 2)
+                self.assertFalse(city_facts_source.APPROVAL_PATH.exists())
+                city_facts_source.APPROVAL_PATH.write_text(json.dumps({"quote": quote, "date": "2026-12-26"}), encoding="utf-8")
+                self.assertEqual(city_facts_source.accepted(), set())
+                self.close()
+        self.assertEqual(self.open("可以；也算", "--own-totals"), 0)
+        self.assertEqual(city_facts_source.accepted(), {"same", "own_total"})
+
+    def test_open_and_close_require_a_fresh_audit_summary(self):
+        for command in (["open", "--quote", "可以", "--date", "2026-12-26"], ["close"]):
+            with redirect_stdout(io.StringIO()) as text:
+                self.assertEqual(city_facts_source.main(command), 0)
+            receipt = json.loads(text.getvalue())
+            self.assertTrue(receipt["audit_refresh_required"])
+            for word in ("record_metrics.py", "--profile full", "不能继续使用"):
+                self.assertIn(word, receipt["next"])
+
+    def test_open_registers_by_source_and_says_which_rows_rest_on_it(self):
+        self.assertEqual(self.open(), 0)
+        entry = self.register(self.snapshot, ["housing"])["sections"]["housing"]
+        self.assertEqual((entry["method"], entry["source_keys"]), ("panel_and_source", [self.HOUSING, "housing.total.households"]))
+        self.assertEqual(sorted(entry["row_basis"].values()), ["icon", "icon", "source", "source"])
+        lock = json.loads((city_facts.REPO_ROOT / "docs" / "upstream-lock.json").read_text(encoding="utf-8"))
+        self.assertEqual(entry["bridge_source_tree"], lock["source_ports"]["cs2_city_facts"]["candidate_source_tree"])
+        self.assertIn("housing", city_facts.confirmed_sections(self.snapshot))
+        self.close()  # 关掉立刻失效
+        self.assertNotIn("housing", city_facts.confirmed_sections(self.snapshot))
+
+    def test_only_same_counts_and_a_mismatch_is_never_excused(self):
+        self.open()
+        for verdict in ("differs", "unknown", None):
+            self.table["rows"][self.HOUSING]["verdict"] = verdict
+            self.save()
+            summary = city_facts.reconcile(self.snapshot)["sections"]["housing"]
+            self.assertFalse(summary["registrable"] or summary["registrable_with_source"], verdict)
+        self.table["rows"][self.HOUSING]["verdict"] = "same"
+        self.save()
+        off = copy.deepcopy(self.snapshot)
+        off["notifications"] = {"total": 6, "unknownPrefabCount": 0, "countsByType": {"Abandoned": 4, "Rent Too High": 2}}
+        blind = copy.deepcopy(self.snapshot)
+        blind["city_facts"]["sections"]["housing"]["unknownPrefabCount"] = 2
+        unobserved = copy.deepcopy(self.snapshot)
+        del unobserved["city_facts"]["sections"]["housing"]["unknownPrefabCount"]
+        gone = copy.deepcopy(self.snapshot)
+        del gone["city_facts"]["sections"]["housing"]["data"]["total"]["households"]
+        for name, snapshot in (("图标不符", off), ("有缺资产的楼", blind), ("资产未知计数缺失", unobserved), ("桥没读到", gone)):
+            self.assertFalse(city_facts.reconcile(snapshot)["sections"]["housing"]["registrable"], name)
+
+    def test_an_all_zero_icon_row_needs_its_own_verdict(self):
+        self.open()
+        self.snapshot["city_facts"]["sections"]["housing"]["data"]["abandonedBuildings"] = 0
+        self.snapshot["notifications"] = {"total": 2, "unknownPrefabCount": 0, "countsByType": {"Rent Too High": 2}}
+        self.assertFalse(city_facts.reconcile(self.snapshot)["sections"]["housing"]["registrable"])
+        self.table["rows"]["housing.abandonedBuildings"] = dict(self.table["rows"][self.HOUSING])
+        self.save()
+        entry = self.register(self.snapshot, ["housing"])["sections"]["housing"]
+        self.assertIn("housing.abandonedBuildings", entry["source_keys"])
+        self.assertEqual(sorted(entry["row_basis"].values()), ["icon", "source", "source", "source"])
+
+    def test_totals_the_bridge_made_up_need_a_separate_yes(self):
+        self.table["rows"][self.HOUSING]["verdict"] = "own_total"
+        self.save()
+        self.open()
+        summary = city_facts.reconcile(self.snapshot)["sections"]["housing"]
+        self.assertEqual((summary["registrable"], summary["registrable_with_source"], summary["registrable_with_own_totals"]),
+                         (False, False, True))
+        self.open("合计是桥自己加的也算", "--own-totals")
+        entry = self.register(self.snapshot, ["housing"])["sections"]["housing"]
+        self.assertEqual(sorted(entry["row_basis"].values()), ["icon", "icon", "source", "source_own_total"])
+        self.assertIn("housing", city_facts.confirmed_sections(self.snapshot))
+        self.open()  # 市长收回这一类，靠它的登记跟着失效
+        self.assertNotIn("housing", city_facts.confirmed_sections(self.snapshot))
+        # 同一行里还有更差的结论时，own_total 不能把它遮住。
+        parts = [city_facts._part(name, 1, reason="NO_PANEL") for name in "ab"]
+        known = {"a": {"verdict": "own_total"}, "b": {"verdict": "differs"}}
+        self.assertEqual(city_facts._source_check(parts, [("a",), ("b",)], known)["verdict"], "differs")
+
+    def test_a_source_registration_never_replaces_a_manual_one(self):
+        city_facts.confirm(self.snapshot, ["housing"], checked_by="市长", evidence="shot.png")
+        self.open()
+        entries = self.register(self.snapshot, [])["sections"]
+        self.assertEqual((entries["housing"]["method"], entries["housing"]["evidence"]), ("manual", "shot.png"))
+        self.assertIn("population", entries)
+        with self.assertRaises(ValueError):
+            self.register(self.snapshot, ["housing"])
+        self.close()
+        self.assertIn("housing", city_facts.confirmed_sections(self.snapshot))
+
+    def test_a_known_bridge_version_is_never_given_another_fingerprint(self):
+        def write(version, sections):
+            with patch.object(city_facts_source, "tree_fingerprints", return_value=(version, sections)), \
+                    redirect_stdout(io.StringIO()) as text:
+                code = city_facts_source.main(["fingerprints", "--tree", "x", "--write"])
+            return code, json.loads(text.getvalue())
+        same = self.table["bridges"]["0.9.0-searoc.2"]
+        self.assertEqual(write("0.9.0-searoc.2", same)[0], 0)
+        code, receipt = write("0.9.0-searoc.2", {**same, "housing": "h2"})
+        self.assertEqual((code, receipt["ok"]), (2, False))
+        self.assertIn("housing", receipt["error"])
+        self.assertEqual(city_facts_source.table()["bridges"], self.table["bridges"])
+        self.assertEqual(write("0.9.0-searoc.4", {"housing": "h2"})[0], 0)
+        self.assertEqual(city_facts_source.fingerprint("0.9.0-searoc.4", "housing"), "h2")
+
+    def test_verdicts_follow_the_code_and_the_game_not_the_bridge_version(self):
+        self.open()
+        self.register(self.snapshot, ["housing", "population"])
+        # 桥换版本：算住房的代码没变，仍有效；算人口的变了，失效。没登记过指纹的版本一律失效。
+        self.assertEqual(city_facts.confirmed_sections(self.on_bridge("0.9.0-searoc.3")), {"housing"})
+        self.assertTrue(city_facts.reconcile(self.on_bridge("0.9.0-searoc.3"))["sections"]["housing"]["registrable"])
+        self.assertEqual(city_facts.confirmed_sections(self.on_bridge("0.9.0-searoc.9")), set())
+        game = copy.deepcopy(self.snapshot)
+        for block in ("city_facts", "panel_readings"):
+            game[block]["gameVersion"] = "1.8.0f1"
+        self.assertEqual(city_facts.confirmed_sections(game), set())
+        self.assertFalse(city_facts.reconcile(game)["sections"]["housing"]["registrable"])
+        # 结论后来改成不一致，已有登记跟着失效。
+        self.table["rows"][self.HOUSING]["verdict"] = "differs"
+        self.save()
+        self.assertEqual(city_facts.confirmed_sections(self.snapshot), {"population"})
+
+    def test_an_old_registration_carries_over_only_while_open(self):
+        self.register(self.snapshot, ["population", "workplaces"])
+        moved = self.on_bridge("0.9.0-searoc.3")
+        self.assertEqual(city_facts.confirmed_sections(moved), set())
+        self.open()
+        self.assertEqual(city_facts.confirmed_sections(moved), {"workplaces"})
+
+    def test_source_check_keeps_wind_direction_manual(self):
+        table = city_facts.REPO_ROOT / "docs" / "city-facts-source-check.json"
+        with patch.object(city_facts_source, "TABLE_PATH", table):
+            self.open("按已核源码处理，合计也算", "--own-totals")
+            doc = city_facts_source.table()
+            snapshot = self.on_bridge("0.9.0-searoc.19")
+            for block in ("city_facts", "panel_readings"):
+                snapshot[block]["gameVersion"] = doc["checked"]["game_version"]
+            report = city_facts.reconcile(snapshot, ["climate"])
+        row = next(row for row in report["rows"]
+                   if row["parts"][0]["name"] == "averageSurfaceWind.towardDegrees")
+        self.assertEqual((row["status"], row["reason"], row["source"]["verdict"]), ("unavailable", "ICON_ONLY", "unchecked"))
+        self.assertFalse(report["sections"]["climate"]["registrable"])
+
+    def test_current_pollution_section_requires_complete_asset_evidence(self):
+        table = city_facts.REPO_ROOT / "docs" / "city-facts-source-check.json"
+        with patch.object(city_facts_source, "TABLE_PATH", table):
+            self.open()
+            snapshot = self.on_bridge("0.9.0-searoc.19")
+            for block in ("city_facts", "panel_readings"):
+                snapshot[block]["gameVersion"] = city_facts_source.table()["checked"]["game_version"]
+            self.register(snapshot, ["pollutionSources"])
+            metric = "pollution_source_inventory"
+            self.assertEqual(city_facts.observe(snapshot)[metric]["unconfirmed_sections"], [])
+            section = snapshot["city_facts"]["sections"]["pollutionSources"]
+            for unknown in (1, None, False, -1):
+                section["unknownPrefabCount"] = unknown
+                with self.subTest(unknown=unknown):
+                    self.assertEqual(city_facts.observe(snapshot)[metric]["unconfirmed_sections"], ["pollutionSources"])
+                    view = {}
+                    city_facts.apply(view, snapshot)
+                    self.assertNotIn("pollution_sources", view)
+            del section["unknownPrefabCount"]
+            self.assertEqual(city_facts.observe(snapshot)[metric]["unconfirmed_sections"], ["pollutionSources"])
+
+    def test_legacy_manual_confirmation_can_read_a_section_without_the_count(self):
+        self.register(self.snapshot, ["population"])
+        del self.snapshot["city_facts"]["sections"]["population"]["unknownPrefabCount"]
+        self.assertIn("population", city_facts.confirmed_sections(self.snapshot))
+
+
+class SourceTableTests(unittest.TestCase):
+    """仓库里那份结论表，以及桥代码指纹的算法。"""
+
+    def test_the_table_covers_every_row_without_a_panel_and_the_newest_bridge(self):
+        doc = city_facts_source.table()
+        icons = {key: check.name for key, check in city_facts._PANEL_CHECKS.items() if isinstance(check, city_facts._Icon)}
+        static = {key for key, check in city_facts._PANEL_CHECKS.items() if isinstance(check, str)} | set(icons)
+        # 风向箭头留给人看，没有源码结论。
+        self.assertEqual(static - set(doc["rows"]), {"climate.averageSurfaceWind.towardDegrees"})
+        self.assertLessEqual({f"{s}.{f}" for s, fields in city_facts._SOURCE_FIELDS.items() for f in fields}, set(doc["rows"]))
+        self.assertEqual({key for key, name in icons.items() if f"（{name}）" not in doc["rows"][key]["game"]}, set())
+        for key, row in doc["rows"].items():
+            self.assertIn(row["verdict"], city_facts._GRADES[2:], key)
+            self.assertTrue(row["bridge"] and row["game"] and row["why"], key)
+        checked = doc["checked"]
+        self.assertEqual(checked["sections"], {s: doc["bridges"][checked["bridge_version"]][s] for s in checked["sections"]})
+        lock = json.loads((city_facts.REPO_ROOT / "docs" / "upstream-lock.json").read_text(encoding="utf-8"))
+        newest = [port["bridge_version"] for port in lock["source_ports"].values() if "bridge_version" in port][-1]
+        # 源码树换了而版本号没换，结论就不知道是核对哪一份的了。
+        self.assertEqual(checked["bridge_source_tree"], city_facts_source.source_tree(checked["bridge_version"]))
+        self.assertIn(newest, doc["bridges"], "桥出了新版本：跑 city_facts_source.py fingerprints --tree <源码> --write")
+
+    def test_bridge_19_and_20_preserve_all_24_facts_fingerprints(self):
+        bridges = city_facts_source.table()["bridges"]
+        baseline = bridges["0.9.0-searoc.8"]
+        self.assertEqual(len(baseline), 24)
+        for version in ("0.9.0-searoc.19", "0.9.0-searoc.20"):
+            with self.subTest(version=version):
+                self.assertEqual(bridges[version], baseline)
+
+    def test_numbers_the_game_counts_differently_or_not_at_all_are_not_called_the_same(self):
+        rows = city_facts_source.table()["rows"]
+        # 车道：游戏不去掉自行车道和停靠湾；覆盖栋数：“大于 0 就算”是桥定的门槛；
+        # 入住户数：全城合计是桥加的，游戏的空置只计挂牌的楼，总套数减空置推不出它。
+        self.assertEqual({key: rows[key]["verdict"] for key in ("roadTypes.types.carLanes", "roadTypes.types.speedLimitKmh",
+                                                                "serviceCoverage.services", "housing.total.households")},
+                         {"roadTypes.types.carLanes": "differs", "roadTypes.types.speedLimitKmh": "same",
+                          "serviceCoverage.services": "own_total", "housing.total.households": "own_total"})
+
+    def tree(self, **change):
+        parts = {"version": "0.9.0-x.1", "helper": "a + b", "other": "1", "note": "", "extension": "x * 2", **change}
+        with tempfile.TemporaryDirectory() as temp:
+            for name, text in (
+                    ("Mod.cs", 'namespace N { public class Mod { public const string Version = "%(version)s"; } }'),
+                    ("Ext.cs", "namespace N { static class Ext { public static int Twice(this int x) => %(extension)s; } }"),
+                    ("Facts.cs", """namespace N { public sealed partial class RequestHandlers {
+                        // %(note)s
+                        private readonly (int First, int Second) m_Pair = (1, 2);
+                        partial void RegisterMainFacts() {
+                            AddFacts("water", "p", "s", ReadWater);
+                            AddFacts("power", "p", "s", ReadPower);
+                        }
+                        private object ReadWater(int c) { return new { sum = Sum(c, m_Pair.First), v = Mod.Version }; }
+                        private object ReadPower(int c) { var Other = new List<int>(); return Pick<int>(c.Twice()); }
+                        private T Pick<T>(T v) where T : struct { return v; }
+                        private int Other() { return %(other)s; }
+                    } }"""),
+                    ("More.cs", "namespace N { public sealed partial class RequestHandlers { int Sum(int a, int b) => %(helper)s; } }")):
+                (Path(temp) / name).write_text(text % parts, encoding="utf-8")
+            return city_facts_source.tree_fingerprints(Path(temp))
+
+    def test_a_fingerprint_follows_what_the_section_uses_and_nothing_else(self):
+        version, base = self.tree()
+        self.assertEqual((version, set(base)), ("0.9.0-x.1", {"water", "power"}))
+        self.assertEqual(self.tree(version="0.9.0-x.2", note="改了注释", other="2")[1], base)
+        for change, moved in (({"helper": "a - b"}, {"water"}), ({"extension": "x * 3"}, {"power"})):
+            now = self.tree(**change)[1]
+            self.assertEqual({name for name in base if now[name] != base[name]}, moved, change)
 
 
 class ChecklistTests(ReconcileCase):

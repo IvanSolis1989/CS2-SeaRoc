@@ -1,0 +1,461 @@
+{
+ "schema_version": 1,
+ "purpose": "/city/facts 里没有面板可比的行、以及和图标个数比的行，对照游戏源码核对的结论；四种结论的含义、怎么用和怎么更新见 scripts/city_facts_source.py",
+ "checked": {
+  "game_version": "1.7.0f1 (1452.d68f) [6384.36357]",
+  "game_dll_sha256": "7e90cbafeccca140f70e91fd7f57c5c4bda5c1a7797187eb01bc05f6593b2760",
+  "bridge_version": "0.9.0-searoc.8",
+  "bridge_source_tree": "645d64246cc384dad6ab32f26b97d92df141afb2",
+  "checked_at": "2026-12-26",
+  "sections": {
+   "climate": "79028b2d5f4f4f6a",
+   "companies": "2ee50c3bff10ed3a",
+   "electricity": "d012ee18986f4484",
+   "garbage": "6d0b95761d490fbf",
+   "healthcare": "7c55cf292ec34e1a",
+   "housing": "3e165f4209628851",
+   "leisure": "cbf84e41f13a71a7",
+   "naturalResources": "bb17245fd04c8338",
+   "pollutionSources": "03baf23bab7545c9",
+   "roadTypes": "583083408545b731",
+   "safety": "c13f8e04d9e5fd54",
+   "serviceCoverage": "dce124a9ec492056",
+   "trade": "a14cab8c8e3990b6",
+   "water": "70ee1bd026b85437"
+  }
+ },
+ "rows": {
+  "climate.electricityMultiplierNow": {
+   "verdict": "same",
+   "bridge": "Facts.City.cs ReadClimateFacts：GetTemperatureMultiplier(SampleClimate(currentDate).temperature)",
+   "game": "Game.Simulation.AdjustElectricityConsumptionSystem.OnUpdate：GetTemperatureMultiplier(ClimateSystem.temperature)；ClimateSystem.OnUpdate 用同一个 SampleClimate 填 temperature",
+   "why": "调的是游戏同一个函数、同一条温度曲线，天气覆盖也一并生效；倍率无单位，只多了保留三位小数",
+   "second_source": null
+  },
+  "climate.year.electricityMultiplierPeak": {
+   "verdict": "own_total",
+   "bridge": "Facts.City.cs ReadClimateFacts：全年每小时取一点，取 GetTemperatureMultiplier 的最大值",
+   "game": "Game.Simulation.ClimateSystem.SampleClimate(prefab, t) 与 AdjustElectricityConsumptionSystem.GetTemperatureMultiplier",
+   "why": "游戏没有“全年最高”这个数；每个取样点用的是游戏自己的两个函数，桥只取最大值。每小时一点，真正的峰值最多略高一点",
+   "second_source": null
+  },
+  "electricity.destroyedPlants.capacity": {
+   "verdict": "own_total",
+   "bridge": "Facts.Utility.cs DestroyedCapacity：带 Destroyed 的 ElectricityProducer.m_Capacity 之和",
+   "game": "Game.Simulation.ElectricityStatisticsSystem 的产能任务：所有 ElectricityProducer.m_Capacity 之和，只排除 Temp、Deleted",
+   "why": "同一字段，桥只取其中已毁的部分，正是面板发电数多算进去的那一份；10000 = 1 MW",
+   "second_source": null
+  },
+  "electricity.producersByType.solar.nominalCapacity": {
+   "verdict": "own_total",
+   "bridge": "Facts.Utility.cs ReadPowerPlants：合并在用扩建件后的 SolarPoweredData.m_Production 之和",
+   "game": "Game.Simulation.PowerPlantAISystem.PowerPlantTickJob.GetSolarProduction：效率 × m_Production × 日照",
+   "why": "就是游戏公式里效率 100%、满日照时的值；合并规则同 UpgradeUtils.CombineStats（停用的扩建件不算）。电站面板 ElectricitySection 只写当前能力和产量，不显示额定，人在面板上看不到这个数；全城合计也是桥自己加的",
+   "second_source": null
+  },
+  "electricity.mixedSolarMax": {
+   "verdict": "differs",
+   "bridge": "Facts.Utility.cs ReadPowerPlants：混合电站逐座 min(当前能力, 光伏额定) 之和",
+   "game": "Game.Simulation.PowerPlantAISystem.PowerPlantTickJob.GetSolarProduction：光伏部分最多为 效率 × m_Production",
+   "why": "桥漏乘效率。电站效率能超过 100%（r108 实测到 118%），这时光伏真正的上限比桥给的高，“上限”不成立",
+   "second_source": null
+  },
+  "electricity.transformers.items": {
+   "verdict": "same",
+   "bridge": "Facts.Utility.cs ReadTransformer、ReadTransformerMarkers",
+   "game": "Game.Simulation.TransformerData.GetTransformerData（选中变电站的 TransformerSection.OnProcess 调它）",
+   "why": "容量都是高、低压端子容量和的较小者，流量都取阀节点到低压端子的流边；负载 = |流量| ÷ 容量，面板给的就是这两个数",
+   "second_source": null
+  },
+  "water.pumps.capacity": {
+   "verdict": "own_total",
+   "bridge": "Facts.Utility.cs ReadPumps：没毁的 WaterPumpingStation.m_Capacity 之和",
+   "game": "Game.Simulation.WaterStatisticsSystem.CountPumpCapacityJob：全部 WaterPumpingStation.m_Capacity 之和",
+   "why": "同一字段，桥排除了已毁的；加回 pumps.destroyed.capacity 就是面板数。统计每 128 帧算一次，会差一点",
+   "second_source": "waterInfo.waterCapacity 减 pumps.destroyed.capacity，r90–r99 相差不超过 0.1%"
+  },
+  "water.outlets.capacity": {
+   "verdict": "own_total",
+   "bridge": "Facts.Utility.cs ReadOutlets：没毁的 SewageOutlet.m_Capacity 之和",
+   "game": "Game.Simulation.WaterStatisticsSystem.CountOutletCapacityJob：全部 SewageOutlet.m_Capacity 之和",
+   "why": "同一字段，桥排除了已毁的。城里没有泵站时游戏不算这一项，面板恒为 0，桥照常累加",
+   "second_source": "waterInfo.sewageCapacity 减 outlets.destroyed.capacity，r90–r99 相差不超过 0.1%"
+  },
+  "water.pumps.polluted": {
+   "verdict": "same",
+   "bridge": "Facts.Utility.cs ReadPumps：m_Pollution > WaterPipeParameterData.m_MaxToleratedPollution",
+   "game": "Game.Simulation.WaterPumpingStationAISystem.PumpTickJob：同一条件时挂 m_DirtyWaterPumpNotification 图标",
+   "why": "条件逐字相同，桥排除了已毁的泵站",
+   "second_source": "图标 Dirty Water Pump Notification 的个数，每次更新都按同一条件增减"
+  },
+  "water.pumps.items": {
+   "verdict": "same",
+   "bridge": "Facts.Utility.cs ReadPumps：m_Capacity；水源取自合并扩建件后的 m_Types",
+   "game": "Game.UI.InGame.WaterSection.OnProcess：m_Capacity；PumpTickJob 按 m_Types 的地下水、地表水两位取水",
+   "why": "能力是面板显示的同一字段；水源按游戏抽水时判断的同两个标志位",
+   "second_source": "各泵站能力之和应等于 pumps.capacity"
+  },
+  "garbage.industrialOnlyProcessingRate": {
+   "verdict": "own_total",
+   "bridge": "Facts.Utility.cs ReadGarbageFacts：m_IndustrialWasteOnly 的设施，效率 × m_ProcessingSpeed",
+   "game": "Game.UI.InGame.GarbageInfoviewUISystem.UpdateGarbageJob：效率 × 合并扩建件后的 m_ProcessingSpeed，效率为 0 的跳过",
+   "why": "和已对上的“每月处理能力”是同一个式子，只多了游戏自己的 m_IndustrialWasteOnly 条件；千克每月；只算工业垃圾设施的合计游戏不显示",
+   "second_source": null
+  },
+  "safety.fire.engines": {
+   "verdict": "own_total",
+   "bridge": "Facts.Social.cs ReadSocialFire：合并扩建件后的 FireStationData.m_FireEngineCapacity 之和",
+   "game": "Game.UI.InGame.VehiclesSection.OnProcess：m_FireEngineCapacity + m_FireHelicopterCapacity",
+   "why": "消防车这一项和建筑面板同源、同样不乘效率；面板把直升机加在一起显示，有直升机时要减掉再比；全城合计是桥自己加的",
+   "second_source": null
+  },
+  "housing.total.homes": {
+   "verdict": "same",
+   "bridge": "Facts.Economy.cs ReadHousingFacts：PropertyUtils.GetResidentialProperties 之和",
+   "game": "Game.Simulation.CountResidentialPropertySystem.CountResidentialPropertyJob：m_TotalProperties 三档之和",
+   "why": "筛选条件（排除弃置、公园、危房、已毁）、要求的预制体数据和取数函数都相同",
+   "second_source": null
+  },
+  "housing.total.households": {
+   "verdict": "own_total",
+   "bridge": "Facts.Economy.cs ReadHousingFacts：Renter 里带 Household 的个数",
+   "game": "Game.Simulation.CountResidentialPropertySystem.CountResidentialPropertyJob 算空置时的已住户数；Game.UI.InGame.ResidentsSection.TryCountHouseholds（选中一座楼或一个片区时的户数）",
+   "why": "单栋楼的数法相同，全城合计是桥自己加的。不能用游戏的总套数减空置去推：m_FreeProperties 只计挂牌（PropertyOnMarket、PropertyToBeOnMarket）的楼。CountHouseholdDataSystem 的 m_MovedInHouseholdCount 也不是它：不看有没有租到住宅",
+   "second_source": "serviceCoverage.households 是桥里另一段代码数的，应相等（同源，只能查漏）"
+  },
+  "companies.companies": {
+   "verdict": "same",
+   "bridge": "Facts.Economy.cs ReadCompanyFacts、MakesWeightlessProduct",
+   "game": "Game.UI.InGame.CompanyInfoviewUISystem.GetCommercialProfitability、GetIndustrialProfitability、GetOfficeProfitability 里的计数",
+   "why": "三类的筛选（有 Profitability、PropertyRenter、CompanyStatisticData；产品无重量的算办公）相同，是面板算平均盈利的分母",
+   "second_source": "同一批公司算出的平均盈利已和面板对上"
+  },
+  "companies.unprofitablePercent": {
+   "verdict": "own_total",
+   "bridge": "Facts.Economy.cs AddCompany：m_Profit < 0 的占比",
+   "game": "Game.Simulation.CompanyUtils.GetCompanyProfitability：以 0 为界，负利润落在 0–127、正利润落在 127–255",
+   "why": "同一字段、同一分界；占比是桥自己算的，游戏不显示",
+   "second_source": null
+  },
+  "naturalResources.fertility.remainingPercent": {
+   "verdict": "own_total",
+   "bridge": "Facts.Environment.cs SampleTileResources：按重叠面积加权的（原始量 − 已用）÷ 原始量",
+   "game": "Game.Areas.AreaResourceSystem.UpdateAreaResourcesJob.CalculateNaturalResources：同样的取格、加权",
+   "why": "已用取 m_Fertility.m_Used，余量不小于 0，两边一致；原始量的合计和百分比是桥自己算的",
+   "second_source": "availableFromCells 应约等于面板同源的 available，r96–r99 相差不超过 0.03%"
+  },
+  "naturalResources.ore.remainingPercent": {
+   "verdict": "own_total",
+   "bridge": "Facts.Environment.cs SampleTileResources：按重叠面积加权的（原始量 − 已用）÷ 原始量",
+   "game": "Game.Areas.AreaResourceSystem.UpdateAreaResourcesJob.CalculateNaturalResources：同样的取格、加权和政策修正",
+   "why": "已用取 m_Ore.m_Used，余量不小于 0，两边一致；原始量的合计和百分比是桥自己算的",
+   "second_source": "availableFromCells 应约等于面板同源的 available，r96–r99 相差不超过 0.03%"
+  },
+  "naturalResources.oil.remainingPercent": {
+   "verdict": "own_total",
+   "bridge": "Facts.Environment.cs SampleTileResources：按重叠面积加权的（原始量 − 已用）÷ 原始量",
+   "game": "Game.Areas.AreaResourceSystem.UpdateAreaResourcesJob.CalculateNaturalResources：同样的取格、加权和政策修正",
+   "why": "已用取 m_Oil.m_Used，余量不小于 0，两边一致；原始量的合计和百分比是桥自己算的",
+   "second_source": "availableFromCells 应约等于面板同源的 available，r96–r99 相差不超过 0.03%"
+  },
+  "naturalResources.fish.remainingPercent": {
+   "verdict": "own_total",
+   "bridge": "Facts.Environment.cs SampleTileResources：已用取 m_Fish.m_Used",
+   "game": "Game.Areas.AreaResourceSystem.UpdateAreaResourcesJob.CalculateNaturalResources（渔业区那一段）：m_Fish.m_Base − m_Fish.m_Used",
+   "why": "和真正捕鱼时扣减的算法一致。但同一行的“可用”照抄面板，面板走 NaturalResourceCell.GetUsedResources，错把石油已用量当成鱼的，偏大（r99 大 3.3%）；要鱼的余量看 availableFromCells",
+   "second_source": null
+  },
+  "naturalResources.forest.remainingPercent": {
+   "verdict": "same",
+   "bridge": "Facts.Environment.cs ReadNaturalResourceFacts：恒为空",
+   "game": "游戏不保存森林的原始量",
+   "why": "桥如实返回空，没有数可错",
+   "second_source": null,
+   "null_ok": true
+  },
+  "naturalResources.groundWater.available": {
+   "verdict": "differs",
+   "bridge": "Facts.Environment.cs SampleTileResources：m_Amount × 重叠比例",
+   "game": "Game.Areas.AreaResourceSystem.UpdateAreaResourcesJob.CalculateNaturalResources：碰到地块三角形外框的格子整格累加 m_Amount，不按重叠面积折算",
+   "why": "桥按重叠面积折算，游戏整格算进来且相邻三角形会重复算，所以游戏的数更大。桥的更接近实有水量，但不是游戏的口径",
+   "second_source": null
+  },
+  "naturalResources.groundWater.remainingPercent": {
+   "verdict": "unknown",
+   "bridge": "Facts.Environment.cs SampleTileResources：m_Amount ÷ m_Max，按重叠面积加权",
+   "game": "Game.Areas.AreaResourceSystem.UpdateAreaResourcesJob.CalculateNaturalResources：碰到地块三角形外框的格子整格累加 m_Amount，不按重叠面积折算",
+   "why": "游戏没有按地块合计 m_Max 的地方，找不到可比的算法",
+   "second_source": null
+  },
+  "naturalResources.groundWater.polluted": {
+   "verdict": "unknown",
+   "bridge": "Facts.Environment.cs SampleTileResources：m_Polluted × 重叠比例",
+   "game": "Game.Areas.AreaResourceSystem.UpdateAreaResourcesJob.CalculateNaturalResources：碰到地块三角形外框的格子整格累加 m_Amount，不按重叠面积折算",
+   "why": "游戏没有按地块合计 m_Polluted 的地方，找不到可比的算法",
+   "second_source": null
+  },
+  "leisure.facilities": {
+   "verdict": "same",
+   "bridge": "Facts.Environment.cs ReadLeisureFacts：LeisureUtils.GetProviderVisitors",
+   "game": "Game.UI.InGame.ParkVisitorsSection.OnProcess：LeisureUtils.GetProviderVisitors，同样传 m_MixedBuildingCompanyRentPercentage",
+   "why": "调的是面板同一个函数；找经营者的顺序同 CityLeisureStatisticsSystem.TryGetLeisureProvider",
+   "second_source": null
+  },
+  "trade.importSharePercent": {
+   "verdict": "own_total",
+   "bridge": "Facts.Economy.cs TradeRow.ToFact：max(0, 用量 − 产量) ÷ 用量，用量先减去占位需求",
+   "game": "Game.UI.InGame.OutsideConnectionsInfoviewUISystem.UpdateCache：进口 = 用量 − min(用量, 产量)；占位需求见 IndustrialDemandSystem.UpdateIndustrialDemandJob",
+   "why": "分子就是面板的进口量，分母是游戏同一份用量；扣掉的占位值（办公 1、没人买的工业品 100）和游戏写入的条件一致。比例本身游戏不显示",
+   "second_source": "可由同一行的 cityConsumption、cityProduction 复算；measuredNetImport 是外部连接的实际流量，只能看大致方向"
+  },
+  "pollutionSources.topSources": {
+   "verdict": "same",
+   "bridge": "Facts.Environment.cs ReadPollutionSourceFacts：BuildingPollutionAddSystem.GetBuildingPollution 后再 UpdatePollutionData、取整",
+   "game": "Game.Simulation.BuildingPollutionAddSystem.BuildingPolluteJob：同一函数、同样的收尾和取整；选中建筑的 PollutionSection.GetPollution 也调它",
+   "why": "调的是游戏同一个函数。面板只显示低、中、高的档位，不显示数值",
+   "second_source": null
+  },
+  "roadTypes.unreadableSegments": {
+   "verdict": "own_total",
+   "bridge": "Facts.Transport.cs ReadRoadTypeFacts：没有 Composition 或 NetCompositionData 的路段数",
+   "game": "Game.Prefabs.NetCompositionSystem 生成 NetCompositionData",
+   "why": "游戏没有这个数；它只数桥自己没能读的路段，有就说明清单不全",
+   "second_source": null
+  },
+  "roadTypes.types.speedLimitKmh": {
+   "verdict": "same",
+   "bridge": "Facts.Transport.cs ReadRoadTypeFacts：m_SpeedLimit × 3.6 ÷ 2",
+   "game": "Game.Prefabs.NetInitializeSystem 存 m_SpeedLimit ÷ 3.6；路牌资产 EU_Speedlimit50 存 100，即牌面数的两倍",
+   "why": "换算由 14 种路牌资产逐个核对",
+   "second_source": null
+  },
+  "roadTypes.types.isHighway": {
+   "verdict": "same",
+   "bridge": "Facts.Transport.cs ReadRoadTypeFacts：RoadData.m_Flags 的 UseHighwayRules",
+   "game": "Game.Prefabs.RoadFlags.UseHighwayRules",
+   "why": "就是游戏原值",
+   "second_source": null
+  },
+  "roadTypes.types.carLanes": {
+   "verdict": "differs",
+   "bridge": "Facts.Transport.cs ReadRoadLayout、MergeRoadLayouts：去掉自行车专用道和两头断开的停靠湾，取这种路最长的一种车道布置",
+   "game": "Game.Prefabs.NetCompositionSystem.InitializeCompositionJob：条件是 (m_Flags & 12) == 8，只跳过 Master，其余 Road 车道都算，按方向分两类",
+   "why": "游戏只在算道路优先级时数过车道，那里不去掉自行车道和停靠湾，也不按布置合并，两个数会不同。桥的数更接近人看路面数出来的",
+   "second_source": "预制体名里的车道数，如 Highway Oneway - 3 lanes"
+  },
+  "serviceCoverage.services": {
+   "verdict": "own_total",
+   "bridge": "Facts.Social.cs ReadServiceCoverageFacts：NetUtils.GetServiceCoverage(道路边, 服务, m_CurvePosition) > 0",
+   "game": "Game.Simulation.CitizenHappinessSystem.GetHealthcareBonuses 等：NetUtils.GetServiceCoverage(同样的参数)",
+   "why": "单栋楼的覆盖值用的是游戏同一个函数和同一个取样点。但这一行显示的“多少栋有覆盖”不是游戏的数：游戏把覆盖值按大小折成幸福、健康加成（教育还先减去一个中性值），没有“大于 0 就算有覆盖”的判断，也没有合计。再弱的覆盖也会被桥算进去",
+   "second_source": null
+  },
+  "healthcare.deathcare.waitingForTransport": {
+   "verdict": "differs",
+   "bridge": "Facts.Social.cs CountSocialBodiesWaiting",
+   "game": "Game.Simulation.HealthProblemSystem.HealthProblemJob.Execute、RequestVehicleIfNeeded",
+   "why": "其余条件一致，只差一处：灵车已到、正在装运的遗体，游戏不再算等待，桥还算。会短暂多算几具，不会少算",
+   "second_source": null
+  },
+  "water.buildingsWithoutWater": {
+   "verdict": "same",
+   "bridge": "Facts.Utility.cs：m_FreshCooldownCounter >= DispatchWaterSystem.kAlertCooldown 的楼数",
+   "game": "Game.Simulation.DispatchWaterSystem.DispatchWaterJob.HandleCooldown：计数到 kAlertCooldown 时挂 m_WaterNotification（Water Notification），恢复时摘",
+   "why": "门槛是同一个常量，计数和图标在同一段任务里改",
+   "second_source": "notifications.countsByType 的 Water Notification；两边都是 0 时比不出图标名对不对"
+  },
+  "water.buildingsWithDirtyWater": {
+   "verdict": "same",
+   "bridge": "Facts.Utility.cs：m_Pollution > m_MaxToleratedPollution 的楼数",
+   "game": "Game.Simulation.DispatchWaterSystem.DispatchWaterJob.Execute：同一条件跨过上限时挂、摘 m_DirtyWaterNotification（Dirty Water）",
+   "why": "条件相同，同一段任务里改",
+   "second_source": "notifications.countsByType 的 Dirty Water；两边都是 0 时比不出图标名对不对"
+  },
+  "water.buildingsWithSewageBackup": {
+   "verdict": "same",
+   "bridge": "Facts.Utility.cs：m_SewageCooldownCounter >= DispatchWaterSystem.kAlertCooldown 的楼数",
+   "game": "Game.Simulation.DispatchWaterSystem.DispatchWaterJob.HandleCooldown：同缺水，挂 m_SewageNotification（Sewage Notification）",
+   "why": "门槛是同一个常量，计数和图标在同一段任务里改",
+   "second_source": "notifications.countsByType 的 Sewage Notification；两边都是 0 时比不出图标名对不对"
+  },
+  "garbage.uncollected.buildingsOverWarning": {
+   "verdict": "same",
+   "bridge": "Facts.Utility.cs ReadGarbageFacts：m_Garbage > m_WarningGarbageLimit 的楼数",
+   "game": "Game.Simulation.GarbageAccumulationSystem 越过 m_WarningGarbageLimit 时挂 m_GarbageNotificationPrefab（Garbage Notification），GarbageTruckAISystem 收到不超过它时摘",
+   "why": "门槛是同一个参数，大于才算，两边一致",
+   "second_source": "notifications.countsByType 的 Garbage Notification；两边都是 0 时比不出图标名对不对"
+  },
+  "housing.highRent.buildingsWithWarning": {
+   "verdict": "same",
+   "bridge": "Facts.Economy.cs ReadHousingFacts、HasHighRentWarning：带 BuildingFlags.HighRentWarning 的住宅楼数",
+   "game": "Game.Simulation.RentAdjustSystem.AdjustRentJob 挂、摘 m_HighRentNotification（Rent Too High）时同时改这个标志；弃置时由 BuildingUpkeepSystem 摘",
+   "why": "直接数游戏打的标志，只多了住宅楼这个条件",
+   "second_source": "notifications.countsByType 的 Rent Too High；两边都是 0 时比不出图标名对不对"
+  },
+  "housing.abandonedBuildings": {
+   "verdict": "same",
+   "bridge": "Facts.Economy.cs CountZonedBuildings<Abandoned>：带 Abandoned 的住宅楼数",
+   "game": "Game.Simulation.BuildingUpkeepSystem 加 Abandoned 时挂 m_AbandonedNotification（Abandoned）",
+   "why": "直接数游戏打的标志，只多了住宅楼这个条件；非住宅的另列一项",
+   "second_source": "notifications.countsByType 的 Abandoned；两边都是 0 时比不出图标名对不对"
+  }
+ },
+ "bridges": {
+  "0.9.0-searoc.5": {
+   "climate": "79028b2d5f4f4f6a",
+   "companies": "9ff3adbd41374b9e",
+   "education": "2fa83ad99f791fc3",
+   "electricity": "2541d36293268796",
+   "freight": "017f34ca67c515d8",
+   "garbage": "3f12c15c09df63d8",
+   "happiness": "a517eff39a1444b4",
+   "healthcare": "6060f4e274d002cc",
+   "housing": "ed8d00b8cba95779",
+   "landUse": "890ae0828e5be590",
+   "leisure": "2b6ef6c556be7501",
+   "naturalResources": "74531cf620b83bbf",
+   "parking": "71e5fc2b0cb8bd98",
+   "pollutionSources": "97d74808319a36e6",
+   "population": "4dc7281fe51235c5",
+   "roadTypes": "17f9d38250a2978b",
+   "safety": "3fc609e08360af2e",
+   "serviceCoverage": "dce124a9ec492056",
+   "settings": "d1cc0b0993165a16",
+   "trade": "22af1918d2907cec",
+   "traffic": "b283a2517d53cc71",
+   "transit": "aee0485ed54ede6e",
+   "water": "20f9485166e09102",
+   "workplaces": "f49ce7d0fc294a0e"
+  },
+  "0.9.0-searoc.6": {
+   "climate": "79028b2d5f4f4f6a",
+   "companies": "56eaa42ba350c78f",
+   "education": "ec2de5cec73367b2",
+   "electricity": "d012ee18986f4484",
+   "freight": "1538c90aed01f118",
+   "garbage": "6d0b95761d490fbf",
+   "happiness": "a517eff39a1444b4",
+   "healthcare": "7c55cf292ec34e1a",
+   "housing": "3e165f4209628851",
+   "landUse": "6974fbe4e427bf6e",
+   "leisure": "cbf84e41f13a71a7",
+   "naturalResources": "bb17245fd04c8338",
+   "parking": "1e3569040c4ffde1",
+   "pollutionSources": "03baf23bab7545c9",
+   "population": "4dc7281fe51235c5",
+   "roadTypes": "583083408545b731",
+   "safety": "c13f8e04d9e5fd54",
+   "serviceCoverage": "dce124a9ec492056",
+   "settings": "d1cc0b0993165a16",
+   "trade": "a14cab8c8e3990b6",
+   "traffic": "976bcd8b79393131",
+   "transit": "879eebd25dc01cee",
+   "water": "70ee1bd026b85437",
+   "workplaces": "f49ce7d0fc294a0e"
+  },
+  "0.9.0-searoc.7": {
+   "climate": "79028b2d5f4f4f6a",
+   "companies": "56eaa42ba350c78f",
+   "education": "ec2de5cec73367b2",
+   "electricity": "d012ee18986f4484",
+   "freight": "1538c90aed01f118",
+   "garbage": "6d0b95761d490fbf",
+   "happiness": "a517eff39a1444b4",
+   "healthcare": "7c55cf292ec34e1a",
+   "housing": "3e165f4209628851",
+   "landUse": "6974fbe4e427bf6e",
+   "leisure": "cbf84e41f13a71a7",
+   "naturalResources": "bb17245fd04c8338",
+   "parking": "1e3569040c4ffde1",
+   "pollutionSources": "03baf23bab7545c9",
+   "population": "4dc7281fe51235c5",
+   "roadTypes": "583083408545b731",
+   "safety": "c13f8e04d9e5fd54",
+   "serviceCoverage": "dce124a9ec492056",
+   "settings": "d1cc0b0993165a16",
+   "trade": "a14cab8c8e3990b6",
+   "traffic": "976bcd8b79393131",
+   "transit": "879eebd25dc01cee",
+   "water": "70ee1bd026b85437",
+   "workplaces": "f49ce7d0fc294a0e"
+  },
+  "0.9.0-searoc.8": {
+   "climate": "79028b2d5f4f4f6a",
+   "companies": "2ee50c3bff10ed3a",
+   "education": "ec2de5cec73367b2",
+   "electricity": "d012ee18986f4484",
+   "freight": "1538c90aed01f118",
+   "garbage": "6d0b95761d490fbf",
+   "happiness": "a517eff39a1444b4",
+   "healthcare": "7c55cf292ec34e1a",
+   "housing": "3e165f4209628851",
+   "landUse": "6974fbe4e427bf6e",
+   "leisure": "cbf84e41f13a71a7",
+   "naturalResources": "bb17245fd04c8338",
+   "parking": "1e3569040c4ffde1",
+   "pollutionSources": "03baf23bab7545c9",
+   "population": "4dc7281fe51235c5",
+   "roadTypes": "583083408545b731",
+   "safety": "c13f8e04d9e5fd54",
+   "serviceCoverage": "dce124a9ec492056",
+   "settings": "d1cc0b0993165a16",
+   "trade": "a14cab8c8e3990b6",
+   "traffic": "976bcd8b79393131",
+   "transit": "879eebd25dc01cee",
+   "water": "70ee1bd026b85437",
+   "workplaces": "f49ce7d0fc294a0e"
+  },
+  "0.9.0-searoc.19": {
+   "climate": "79028b2d5f4f4f6a",
+   "companies": "2ee50c3bff10ed3a",
+   "education": "ec2de5cec73367b2",
+   "electricity": "d012ee18986f4484",
+   "freight": "1538c90aed01f118",
+   "garbage": "6d0b95761d490fbf",
+   "happiness": "a517eff39a1444b4",
+   "healthcare": "7c55cf292ec34e1a",
+   "housing": "3e165f4209628851",
+   "landUse": "6974fbe4e427bf6e",
+   "leisure": "cbf84e41f13a71a7",
+   "naturalResources": "bb17245fd04c8338",
+   "parking": "1e3569040c4ffde1",
+   "pollutionSources": "03baf23bab7545c9",
+   "population": "4dc7281fe51235c5",
+   "roadTypes": "583083408545b731",
+   "safety": "c13f8e04d9e5fd54",
+   "serviceCoverage": "dce124a9ec492056",
+   "settings": "d1cc0b0993165a16",
+   "trade": "a14cab8c8e3990b6",
+   "traffic": "976bcd8b79393131",
+   "transit": "879eebd25dc01cee",
+   "water": "70ee1bd026b85437",
+   "workplaces": "f49ce7d0fc294a0e"
+  },
+  "0.9.0-searoc.20": {
+   "climate": "79028b2d5f4f4f6a",
+   "companies": "2ee50c3bff10ed3a",
+   "education": "ec2de5cec73367b2",
+   "electricity": "d012ee18986f4484",
+   "freight": "1538c90aed01f118",
+   "garbage": "6d0b95761d490fbf",
+   "happiness": "a517eff39a1444b4",
+   "healthcare": "7c55cf292ec34e1a",
+   "housing": "3e165f4209628851",
+   "landUse": "6974fbe4e427bf6e",
+   "leisure": "cbf84e41f13a71a7",
+   "naturalResources": "bb17245fd04c8338",
+   "parking": "1e3569040c4ffde1",
+   "pollutionSources": "03baf23bab7545c9",
+   "population": "4dc7281fe51235c5",
+   "roadTypes": "583083408545b731",
+   "safety": "c13f8e04d9e5fd54",
+   "serviceCoverage": "dce124a9ec492056",
+   "settings": "d1cc0b0993165a16",
+   "trade": "a14cab8c8e3990b6",
+   "traffic": "976bcd8b79393131",
+   "transit": "879eebd25dc01cee",
+   "water": "70ee1bd026b85437",
+   "workplaces": "f49ce7d0fc294a0e"
+  }
+ }
+}
