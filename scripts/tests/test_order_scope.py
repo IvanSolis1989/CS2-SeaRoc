@@ -247,5 +247,103 @@ class ParkRunTests(ExecutorCase):
         self.assertFalse(self.lock_path.exists())
 
 
+class ParkingRunTests(ExecutorCase):
+    def setUp(self):
+        super().setUp()
+        plan = self.small_plan()
+        plan["phases"][1]["growth_window_hours"] = 0
+        asset = {"building": {"lotMeters": {"width": 8, "depth": 8}}}
+        plan["prefabs"].update(ParkingHall02=asset, ParkingHall04=asset)
+        plan["facilities"] = [{"id": name, "phase": 2, "prefab": prefab, "place": "free", "x": x, "z": 12,
+                               "rotation": 180, "service": "parking"} for name, prefab, x in
+                              (("parking-a", "ParkingHall02", 192), ("parking-b", "ParkingHall04", 208))]
+        self.start(plan)
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        self.compile(2)
+        order = self.order(2)
+        order["synthetic"] = False
+        path = self.dir / "accepted-parking-snapshot.json"
+        raw = {"road_graph": {}}
+        order["snapshot_sha256"] = pe.city_plan._snapshot_sha256(raw)
+        pe.dump_json(raw, str(path))
+        self.wo = self.dir / "work-orders" / "plan-a-p2.json"
+        pe._save(self.wo, order)
+        self.audit(**{**full(), **{k: order[k] for k in WHO}, "input": str(path), "build_blockers": [scope.BLIND],
+                      "observability": [{"metric": "nonrenewable_remaining_depletion", "status": scope.BLIND}]})
+        self.city.preview = {"preview": True, "applied": False, "verdict": "pass", "errorCount": 0, "willHide": 0,
+                             "warnings": [], "warningCount": 0, "coverage": {"gameValidated": True},
+                             "unchanged": {"status": "PASS", "changed": []},
+                             "willDemolish": {"count": 0, "items": [], "truncated": False},
+                             "result": {"modified": 0, "deletedCount": 0, "deleted": [], "deletedTruncated": False}}
+        self.city.posts.clear()
+        self.proof = {"report": {"step": "parking-a"}, "scene": {"frame": order["snapshot_frame"]},
+                      "binding": scope._park_binding(order, scope.parking_pending(order, "parking-a"))}
+
+    def run_parking(self):
+        return self.run_order(2, parking_step="parking-a", parking_utilities={"placeholder": "fake native evidence"},
+                              gap_fill_approval=None, settle=False)
+
+    def test_dispatches_only_named_step_and_leaves_unrelated_steps_identical(self):
+        before = self.order(2)
+        with patch.object(scope, "parking_evidence", return_value=self.proof), patch.object(scope, "confirm_park_scene"), \
+                patch.object(scope, "parking_idle"), patch.object(scope, "retest_parking", return_value={"building": entity(42)}):
+            result = self.run_parking()
+            self.assertEqual(result["code"], "PARKING_STEP_DONE", result)
+        self.assertEqual(result["sent"], 1)
+        self.assertEqual(result["parking_readback"]["building"], entity(42))
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place", "/build/place"])
+        self.assertEqual([s for s in self.order(2)["steps"] if s["op_id"] != "parking-a"],
+                         [s for s in before["steps"] if s["op_id"] != "parking-a"])
+        result = self.run_parking()
+        self.assertEqual(result["code"], "ORDER_SCOPE_WORK")
+        self.assertEqual(len(self.city.posts), 2)
+
+    def test_failed_post_readback_remains_unknown_and_cannot_be_resent(self):
+        with patch.object(scope, "parking_evidence", return_value=self.proof), patch.object(scope, "confirm_park_scene"), \
+                patch.object(scope, "parking_idle"), patch.object(scope, "retest_parking",
+                    side_effect=scope.ScopeRejected("STOP_LINE", "new native outage")):
+            result = self.run_parking()
+        self.assertEqual(result["code"], "STOP_LINE", result)
+        actual = next(s for s in self.order(2)["steps"] if s["op_id"] == "parking-a")
+        self.assertEqual(actual["state"], "unknown")
+        self.assertTrue(actual["result"]["parking_dispatched"])
+        self.assertEqual(self.run_parking()["code"], "ORDER_SCOPE_WORK")
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place", "/build/place"])
+
+    def test_incomplete_native_impact_retains_failure_without_writing(self):
+        self.city.preview["result"].update(modified=2, deletedTruncated=True)
+        with patch.object(scope, "parking_evidence", return_value=self.proof):
+            result = self.run_parking()
+        self.assertEqual(result["code"], "ORDER_SCOPE_PREVIEW", result)
+        self.assertEqual(result["reason"]["result"]["modified"], 2)
+        self.assertTrue(result["reason"]["result"]["deletedTruncated"])
+        self.assertEqual(result["sent"], 0)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place"])
+
+    def test_native_frontage_receipt_is_building_and_frame_bound(self):
+        order = self.order(2)
+        native = {"frame": order["snapshot_frame"]}
+        site = SimpleNamespace(cells=[(0, 0), (24, 24)], front=(12, 0))
+        fallback = self.city.get
+        with patch.object(scope, "_park_scene", return_value=native), patch.object(scope, "parking_idle"), \
+                patch.object(scope, "_parking_site", return_value=(site, (42, 1))), patch.object(scope, "_read_checked"), \
+                patch.object(scope, "_finish"), patch.object(scope, "_park_water") as check, \
+                patch.object(self.city, "get", side_effect=lambda path, query: {"native": query}
+                             if path == "/city/road-utility-evidence" else fallback(path, query)), \
+                patch.object(scope.jr, "affected_junctions", return_value=({}, [], [])), \
+                patch.object(scope, "_separate_traffic", return_value=[]), patch.object(scope.pilot, "revalidate_live"):
+            receipt = pe.verify_park_water(order, "parking-a", "snapshot-analyst", transport=self.city, parking=True)
+            self.assertEqual(receipt["native"]["native"], {"index": "42", "version": "1"})
+            self.assertEqual(check.call_args.args[-1], ("electricity", "water", "sewage"))
+            self.assertEqual(self.city.posts, [])
+            for change in ({"kind": "order_scope_park_water"}, {"scene": {"frame": native["frame"] + 1}},
+                           {"binding": {**receipt["binding"], "step": "parking-b"}}):
+                with self.subTest(change=change):
+                    result = self.run_order(2, parking_step="parking-a", parking_utilities={**receipt, **change},
+                                            gap_fill_approval=None, settle=False)
+                    self.assertEqual(result["code"], "ORDER_SCOPE_WATER", result)
+            self.assertEqual(self.city.posts, [])
+
+
 if __name__ == "__main__":
     unittest.main()

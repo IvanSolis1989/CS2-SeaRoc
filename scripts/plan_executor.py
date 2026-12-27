@@ -256,7 +256,7 @@ FAULT_ICONS = re.compile(r"Not Connected$|^No (Road|Car|Pedestrian|Train|Track) 
 BASELINE_SLOT = re.compile(r"pre_wo_slot_[1-5]")
 LIFELINE_WORK = {"road", "path", "power", "pipe", *city_plan.UTILITY_SERVICES}
 PLACE_ROUTES = ("/build/place", "/build/place/shoreline", "/transit/stops/place")
-HINTS = ("ends", "placed_at", "sent_frame", "sent_at", "sent_revision", "zone_anyway", "before", "removed", "done", "zoned_over", "installed_before", "aim", "carry", "gone")  # 桥吸附后的实际位置、发出时的帧号、时刻和 revision、破例依据、改前值、删掉对象和改划时框里建筑的信息，重编时要带过来
+HINTS = ("ends", "placed_at", "sent_frame", "sent_at", "sent_revision", "zone_anyway", "before", "removed", "done", "zoned_over", "installed_before", "aim", "carry", "gone", "parking_dispatched", "parking_readback")  # 重编时保留发送记录和现场回读线索
 # 买地、删除、改现有行政区和建成后设置：不修东西，发送前读现值，回读相等才算完成。
 CHANGE_KINDS = ("tiles", "line_removed", "district_removed", "district_shape", "district_renamed", "line_setting", "setting",
                 *plan_buildings.DRY_KINDS)
@@ -3449,7 +3449,8 @@ class _Run:
                  skip: Iterable[str] = (), skip_reason: str | None = None, hold: sim_hold.Hold | None = None,
                  zone_anyway: str | None = None, bottlenecks_max: int = 0, keep_going: bool = False,
                  wanted: Callable[[dict[str, Any]], bool] | None = None, sim_params: dict[str, Any] | None = None,
-                 settle: bool = True, housing_night: str | None = None, park_water: dict[str, Any] | None = None) -> None:
+                 settle: bool = True, housing_night: str | None = None, park_water: dict[str, Any] | None = None,
+                 parking_step: str | None = None) -> None:
         self.path, self.order, self.bridge, self.settling = path, order, bridge, settle
         self.housing_night = housing_night  # 市长准许 0–8 点放住宅的原话，没有就照旧不放
         self.keep_going, self.wanted, self.sim_params = keep_going, wanted, sim_params
@@ -3483,6 +3484,7 @@ class _Run:
         self.urgent: set[str] = set()  # 旧的已拆、新的没建成的搬迁
         self.park_scope: dict[str, Any] | None = None
         self.park_water = park_water
+        self.parking_step = parking_step
 
     def save(self) -> None:
         _save(self.path, self.order)
@@ -3534,6 +3536,8 @@ class _Run:
                     f"连接线端点离立交真实路端都不小于 {city_plan.SNAP_M:.0f} m，接不上。把端点改到 real_ends 上，重新报批后续办")})
 
     def go(self) -> None:
+        if self.parking_step is not None:
+            return self.place_parking()
         self.recheck()
         self.settle_clearing()
         lost = self.rolled_back()
@@ -3569,6 +3573,24 @@ class _Run:
         self.at = None
         self.check_clock()
         _require_restored(self.site, self.order)
+
+    def place_parking(self) -> None:
+        import order_scope
+
+        self.at = self.parking_step
+        try:
+            step = order_scope.parking_pending(self.order, self.parking_step)
+            self.ask_mayor(step)
+            if (rework_run.half_open(self.order) or self.order.get("restore") or
+                    any(s["state"] in ("sent", "unknown") for s in self.order["steps"])):
+                raise Halt("ORDER_SCOPE_WORK", "有拆改未还或已发未定步骤，须先确认现场")
+            self.park_scope = order_scope.parking_evidence(self.summary, self.order, step, self.plan,
+                                                           self.bridge.read, self.park_water)
+            self.build(step)
+            if self.sent != 1 or step["state"] != "ok":
+                raise Halt("PARKING_READBACK_UNVERIFIED", "只在本次唯一正式请求读回建成后确认完成")
+        except order_scope.ScopeRejected as exc:
+            raise Halt(exc.code, exc.reason) from exc
 
     def keep_for_mayor(self) -> None:
         """开工前一次记下全部扣着的步骤，成批修路时也不会带上。市长原话补进记录后，下次运行照常发。"""
@@ -3798,6 +3820,8 @@ class _Run:
 
     def allow(self, step: dict[str, Any]) -> None:
         self.ask_mayor(step)
+        if step.get("result", {}).get("parking_dispatched"):
+            raise Halt("ORDER_SCOPE_WORK", "此停车场已发过单项施工，须独立核现场，不能重发")
         if step["expect"]["kind"] == "zone":
             import zoning_pilot  # noqa: PLC0415  只在划区发送前读单框试放记录
 
@@ -3808,7 +3832,9 @@ class _Run:
             if fenced:
                 raise Halt("PILOT_REVIEW_REQUIRED", "该框已有一次试放发送占用，允许独立回读，禁止再次发送")
         red = self.summary.get("build_allowed") is not True
-        scoped = red and self._local_audit_candidate(step)
+        parking_step = getattr(self, "parking_step", None)
+        scoped = (parking_step == step["op_id"] and self.park_scope is not None
+                  if parking_step else red and self._local_audit_candidate(step))
         blocked = None if scoped else _scope_block(self.summary, step)
         if not blocked and red and not scoped:
             blocked = _red_light_approval_block(self.order, self.summary, step, self.gap_approval)
@@ -4001,6 +4027,8 @@ class _Run:
         self.save()
 
     def build(self, step: dict[str, Any]) -> None:
+        if step["result"].get("parking_dispatched") and not step["result"].get("parking_readback"):
+            raise Halt("PARKING_READBACK_UNVERIFIED", "停车场先前已发送但缺独立落地回读，禁止再次派发")
         if self.settled_elsewhere(step):
             return
         solid = step["expect"]["kind"] in ("net", "building", "extractor", "upgrade", "building_upgrade", *city_plan.ROADWORK_KINDS)
@@ -4010,6 +4038,8 @@ class _Run:
         else:
             found = self.site.find(step)
             if found == "built":
+                if self.parking_step:
+                    raise Halt("ORDER_SCOPE_WORK", "停车场已在场，本次没有发出正式施工")
                 return self.done(step)
             if found == "missing":
                 step.pop("was_built", None)
@@ -4568,7 +4598,7 @@ class _Run:
             if step["expect"]["kind"] == "upgrade" and _unchanged(status, body):
                 self.unchanged = True
                 return False
-            if not _no_preview(status, body):
+            if self.parking_step or not _no_preview(status, body):
                 return self.judge(step, path, status, body)
         if path and step["route"].startswith("/build/") and self.summary.get("build_allowed") is not True:
             raise Halt("PREVIEW_UNAVAILABLE", "体检有严重问题时，补缺口和治堵都须先预演；当前桥没有真预演，可能直接拆掉现有建筑，须换桥或人工接管")
@@ -4595,7 +4625,7 @@ class _Run:
             changes = (info.get("input") or {}).get("changes") or {}
             if changes.get("effective") is False:
                 raise _not_effective(step, "没有施工", {"notInPrefabMask": changes.get("notInPrefabMask")})
-        records = self.inspect_demolition(info, [step]) if verdict in ("pass", "needs_approval") else []
+        records = self.inspect_demolition(info, [step]) if not self.parking_step and verdict in ("pass", "needs_approval") else []
         authorized_growables = False
         if self.park_scope and self.park_scope["report"]["step"] == step["op_id"]:
             import order_scope
@@ -4603,7 +4633,10 @@ class _Run:
             # Classify through the ordinary reader first and stop before any
             # clearing operation if the result contains other changes.
             try:
-                authorized_growables = order_scope.finish_park(self.park_scope, status, info, self.bridge.read, records)
+                if self.parking_step:
+                    order_scope.finish_parking(self.park_scope, status, info, self.bridge.read)
+                else:
+                    authorized_growables = order_scope.finish_park(self.park_scope, status, info, self.bridge.read, records)
             except order_scope.ScopeRejected as exc:
                 raise Halt(exc.code, exc.reason) from exc
             self.park_scope["report"]["growable_removals"] = len(records)
@@ -4758,6 +4791,9 @@ class _Run:
                 raise Halt("ORDER_SCOPE_CHANGED", "局部核验后正式批准、体检或发送参数已变化")
             try:
                 order_scope.confirm_park_scene(self.park_scope, self.bridge.read)
+                if self.parking_step:
+                    order_scope.parking_idle(self.bridge.read)
+                    order_scope.parking_building(step, self.bridge.read)
             except order_scope.ScopeRejected as exc:
                 raise Halt(exc.code, exc.reason) from exc
             result["order_scope"] = self.park_scope["report"]
@@ -4769,6 +4805,9 @@ class _Run:
         result.pop("response", None)
         result.pop("batch", None)
         result.update(sent_revision=self.order["revision"], sent_at=now_iso(), sent_frame=self.clock)
+        if self.parking_step:
+            result["parking_dispatched"] = True
+            step["was_sent"] = True
         step.update(state="sent", attempts=step["attempts"] + 1)
         self.save()
         confirmed = False
@@ -4777,6 +4816,9 @@ class _Run:
         except bridge_guard.BridgeTransportError as exc:
             result["response"] = {"error": exc.code, "detail": str(exc)}
         except bridge_guard.BridgeGuardError:
+            if self.parking_step:
+                result.pop("parking_dispatched", None)
+                step["was_sent"] = False
             self.not_sent(step)  # 守卫没有放行，请求没有发出
             raise
         else:
@@ -4793,6 +4835,11 @@ class _Run:
             if confirmed and isinstance(body, dict) and step["expect"]["kind"] == "net":
                 self.keep_ends(step, *((body.get(end) or {}).get("position") for end in ("start", "end")))
             if status == 409 and isinstance(body, dict) and body.get("error") == "would_demolish":
+                if self.parking_step:
+                    self.sent += 1
+                    step["state"] = "failed"
+                    self.save()
+                    raise Halt("NEEDS_APPROVAL", result["response"])
                 self.not_sent(step)
                 raise Halt("NEEDS_APPROVAL", result["response"])
         self.sent += 1
@@ -5058,6 +5105,15 @@ class _Run:
             self.save()
             raise Halt("STEP_UNKNOWN", {"why": why, "response": step["result"].get("response")})
         if found == "built":
+            if self.parking_step:
+                import order_scope
+
+                try:
+                    step["result"]["parking_readback"] = order_scope.retest_parking(self.park_scope, step, self.bridge.read)
+                except order_scope.ScopeRejected as exc:
+                    step["state"] = "unknown"
+                    self.save()
+                    raise Halt(exc.code, exc.reason) from exc
             self.done(step)
             return True
         if found == "partial":  # 一步分几次发：做了一部分，剩下的接着发
@@ -5629,7 +5685,7 @@ def _settle_initial_popup(bridge: _Bridge, order: dict[str, Any], hold: sim_hold
 
 
 def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str, skip: set[str] = frozenset(),
-               hold: sim_hold.Hold | None = None, skip_reason: str | None = None) -> _Ready:
+               hold: sim_hold.Hold | None = None, skip_reason: str | None = None, *, parking: bool = False) -> _Ready:
     """开工前逐项核对，缺一即停。先查离线项，都通过才访问游戏；给了 hold（短暂停）就在这时自己停下。"""
     _require_local_traffic_settled(order)
     plan, held = _check_order(order)
@@ -5642,7 +5698,12 @@ def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str, skip: set[
         raise Halt("WORK_ORDER_STALE", "工单没有记快照帧号（旧版工单，或快照里没有 state.simulation），"
                                        "短暂停须重新采集、体检并 compile")
 
-    state = _settle_initial_popup(bridge, order, hold, allow_popup_dismiss=False)
+    if parking:
+        state = _game_state(bridge, order)
+        if popups.held(state["simulation"]):
+            raise Halt("POPUP_NEEDS_MAYOR", "停车场单项施工需要普通暂停，保持现有界面和倍速")
+    else:
+        state = _settle_initial_popup(bridge, order, hold, allow_popup_dismiss=False)
     sim = state["simulation"]
     growing = next((s for s in order["steps"] if s["state"] != "ok" and s["op_id"] not in skip), {}).get("route") == "/sim/run"
     if sim["paused"] is not True and not growing:
@@ -5661,7 +5722,8 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
         skip: Iterable[str] = (), skip_reason: str | None = None, brief: bool = False, zone_anyway: str | None = None,
         keep_going: bool = False, wanted: Callable[[dict[str, Any]], bool] | None = None, bottlenecks_max: int = 0,
         sim_params: dict[str, Any] | None = None, settle: bool = True, housing_night: str | None = None,
-        park_water: dict[str, Any] | None = None,
+        park_water: dict[str, Any] | None = None, parking_step: str | None = None,
+        parking_utilities: dict[str, Any] | None = None,
         transport: Callable[..., Any] | None = None) -> dict[str, Any]:
     """keep_going、wanted、sim_params、bottlenecks_max 供 build_campaign.py 连续施工：没建成且现场没变的步骤记 result.blocked
     后继续；wanted 返回假的步骤这次不做；sim_params 并进推进模拟的请求；bottlenecks_max 是放地时容许的瓶颈数（死锁仍须为 0）；
@@ -5676,17 +5738,25 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
         if order["synthetic"] and transport is None:
             raise Halt("SYNTHETIC_WORK_ORDER", "演练工单不能对着真实游戏施工")
         skip = set(skip)
-        earlier = _earlier_orders(path.parent, order["proposal_id"], order["phase"])  # 读不出就在停下游戏之前报错
-        ready = _preflight(order, bridge, baseline, skip, hold, skip_reason)
-        _inherit(order, earlier, city_plan.demolished_lines(ready.plan, order["phase"]))  # 一次编几期时，前面的期后来才建
-        job = _Run(path, order, bridge, ready, max_ops=max_ops, max_seconds=max_seconds,
+        parking = parking_step is not None
+        if parking or parking_utilities is not None:
+            if (not _text(parking_step) or not isinstance(parking_utilities, dict) or
+                    max_ops < 1 or any((brief, skip, skip_reason, without_preview, gap_fill_approval, zone_anyway,
+                                        keep_going, wanted, park_water, sim_params, housing_night))):
+                raise Halt("ORDER_SCOPE_WORK", "须点名一个停车场并附局部三网回执；保持已经暂停的现场，不能混用免预演或其他施工选项")
+        earlier = {} if parking else _earlier_orders(path.parent, order["proposal_id"], order["phase"])
+        ready = _preflight(order, bridge, baseline, skip, hold, skip_reason, parking=parking)
+        if not parking:
+            _inherit(order, earlier, city_plan.demolished_lines(ready.plan, order["phase"]))
+        job = _Run(path, order, bridge, ready, max_ops=min(1, max_ops) if parking else max_ops, max_seconds=max_seconds,
                    without_preview=without_preview if _text(without_preview) else None, receipt=tia_receipt,
                    gap_approval=plan_rework.approved_steps(ready.plan, gap_fill_approval), no_batch=no_batch, skip=skip, skip_reason=skip_reason, hold=hold,
                    zone_anyway=zone_anyway if _text(zone_anyway) else None, bottlenecks_max=bottlenecks_max,
                    keep_going=keep_going, wanted=wanted,
-                   sim_params=sim_params, settle=settle, housing_night=housing_night, park_water=park_water)
+                   sim_params=sim_params, settle=settle, housing_night=housing_night,
+                   park_water=parking_utilities if parking else park_water, parking_step=parking_step)
         job.go()
-        stop = {"code": "PHASE_DONE",
+        stop = {"code": "PARKING_STEP_DONE", "reason": "只完成并回读点名停车场，其他步骤留在原工单"} if parking else {"code": "PHASE_DONE",
                 "reason": "除点名跳过的步骤外，本期步骤全部完成" if job.skipped else "本期步骤全部完成"}
         # 连续施工会记下没建成的、略过这次不做的，这种工单不能写成完工。
         if (keep_going or wanted) and (left := [s for s in order["steps"] if s["state"] != "ok" and s["op_id"] not in job.skipped]):
@@ -5723,12 +5793,14 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
     if job:
         order["last_stop"] = {**stop, **held, **popups.receipt(bridge), **rework_run.open_note(order), "op_id": job.at, "at": now_iso()}
         job.save()
-    return {"ok": stop["code"] in ("PHASE_DONE", "LIMIT_REACHED"), "wo_id": order["wo_id"], **stop,
+    return {"ok": stop["code"] in ("PHASE_DONE", "PARKING_STEP_DONE", "LIMIT_REACHED"), "wo_id": order["wo_id"], **stop,
             "op_id": job and job.at, "sent": job.sent if job else 0, "states": _states(order),
             "skipped": job.skipped if job else [], **held, **popups.receipt(bridge),
             **({"interventions": job.interventions} if job and job.interventions else {}),
             **({"blocked": blocked} if keep_going or blocked else {}),
             **({"mayor_hold": dict(waiting)} if waiting else {}),
+            **({"parking_readback": next(s["result"]["parking_readback"] for s in order["steps"] if s["op_id"] == parking_step)}
+               if stop["code"] == "PARKING_STEP_DONE" else {}),
             **(growth_note(order, job.plan) if job else {}), **rework_run.open_note(order),
             **({"relocations": moved} if (moved := rework_run.summary(order)) else {}),
             "demolished": _demolished_brief(job.demolished, job.zoned) if job else [],
@@ -5993,19 +6065,23 @@ class _VerifyGrid:
 
 
 def verify_park_water(order: dict[str, Any], op_id: str, role: str, snapshot: str | None = None,
-                      lock_token: str | None = None, transport: Callable[..., Any] | None = None) -> dict[str, Any]:
+                      lock_token: str | None = None, transport: Callable[..., Any] | None = None, *,
+                      parking: bool = False) -> dict[str, Any]:
     """Use the existing read-only verifier's role and the trusted full audit input."""
     import order_scope
 
     if role != "snapshot-analyst" or snapshot or lock_token:
-        raise Halt("ORDER_SCOPE_ROLE", "公园供水由采数席只读取得，使用正式体检输入，不带 --snapshot 或施工锁")
+        raise Halt("ORDER_SCOPE_ROLE", "设施管网由采数席只读取证，使用正式体检输入，不带 --snapshot 或施工锁")
     plan, held = _check_order(order)
     summary = _audit_summary(order)
     step = next((s for s in order["steps"] if s["op_id"] == op_id), None)
-    if step is None or step["source"] in held or not order_scope.park_candidate(summary, order, step, set()):
+    if step is None or step["source"] in held or not (parking or order_scope.park_candidate(summary, order, step, set())):
         raise Halt("ORDER_SCOPE_WORK", "只可采集已批准且未发送的单独公园步骤；其它同工单待办须先核清")
     bridge = _Bridge(role, None, transport)
     try:
+        if parking:
+            order_scope.parking_pending(order, op_id)
+            return order_scope.parking_evidence(summary, order, step, plan, bridge.read)
         return order_scope.capture_park_water(summary, order, step, plan, _layout(plan), bridge.read)
     except order_scope.ScopeRejected as exc:
         raise Halt(exc.code, exc.reason) from exc
@@ -6328,6 +6404,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--tia-receipt", default=None, help="高密分区的 TIA 准入回执")
     r.add_argument("--gap-fill-approval", default=None, help="体检有严重问题时，市长对本轮补缺口或治堵的批准（JSON）")
     r.add_argument("--park-water-evidence", default=None, help="沿路小公园局部核验的采数席原生供水回执（JSON）")
+    r.add_argument("--parking-step", default=None, help="原批准工单中本次唯一施工的停车场步骤编号")
+    r.add_argument("--parking-utilities-evidence", default=None, help="采数席核验停车场正面道路三网的同帧回执（JSON）")
     r.add_argument("--no-batch", action="store_true", help="道路逐段修，不成片修")
     r.add_argument("--skip", action="append", default=[], metavar="步骤编号", help="本次点名跳过的划区或设施步骤，可重复")
     r.add_argument("--skip-reason", default=None, help="跳过的原因，记进工单")
@@ -6348,7 +6426,9 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--role", choices=("builder-ops", "snapshot-analyst"), default="builder-ops")
     v.add_argument("--lock-token", default=None, help="builder-ops 必填")
     v.add_argument("--snapshot", default=None, help="施工前的快照，用来找多出来的路")
-    v.add_argument("--park-water", metavar="步骤编号", help="采数席只读核对同暂停帧的沿路公园供水证据")
+    facility_evidence = v.add_mutually_exclusive_group()
+    facility_evidence.add_argument("--park-water", metavar="步骤编号", help="采数席只读核对同暂停帧的沿路公园供水证据")
+    facility_evidence.add_argument("--parking-utilities", metavar="步骤编号", help="采数席只读核对同暂停帧的停车场正面水电污接续")
     s = sub.add_parser("status", help="查看进度，不访问游戏")
     sub.add_parser("preview", help="只预演、不落地，可试多个变体；选项见 preview --help", add_help=False)
     for command in (r, o, v, s):
@@ -6376,6 +6456,8 @@ def main(argv: list[str] | None = None) -> int:
                          tia_receipt=load_json(args.tia_receipt) if args.tia_receipt else None,
                          gap_fill_approval=load_json(args.gap_fill_approval) if args.gap_fill_approval else None,
                          park_water=load_json(args.park_water_evidence) if args.park_water_evidence else None,
+                         parking_step=args.parking_step,
+                         parking_utilities=load_json(args.parking_utilities_evidence) if args.parking_utilities_evidence else None,
                          no_batch=args.no_batch, skip=args.skip, skip_reason=args.skip_reason, brief=args.brief, zone_anyway=args.zone_anyway)
         elif args.command == "observe":
             result = observe(args.wo, args.lock_token, args.out, hours=args.hours, interval=args.interval,
@@ -6383,8 +6465,9 @@ def main(argv: list[str] | None = None) -> int:
                              stop_on_faults=args.stop_on_faults, handoff_on_faults=not (args.stop_on_faults or args.keep_observing_faults),
                              preserve_pause=True)
         elif args.command == "verify":
-            if args.park_water:
-                result = verify_park_water(load_json(args.wo), args.park_water, args.role, args.snapshot, args.lock_token)
+            if args.park_water or args.parking_utilities:
+                result = verify_park_water(load_json(args.wo), args.park_water or args.parking_utilities, args.role,
+                                           args.snapshot, args.lock_token, parking=bool(args.parking_utilities))
             else:
                 result = verify(load_json(args.wo), role=args.role, lock_token=args.lock_token,
                                 baseline=load_json(args.snapshot) if args.snapshot else None,

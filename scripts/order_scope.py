@@ -98,7 +98,7 @@ def _identity(left: dict, right: dict, *, run: bool = True) -> bool:
     return a["synthetic"] is False and b["synthetic"] is False and all(a[k] is not None and a[k] == b[k] for k in keys)
 
 
-def _assessment(summary: dict, who: dict) -> dict:
+def _assessment(summary: dict, who: dict, *, allow_green: bool = False) -> dict:
     """Return auditable decisions about blockers that have a known evidence path."""
     code = "ORDER_SCOPE_AUDIT"
     _require(_identity(summary, who) and all(summary.get(k) is True for k in (
@@ -108,7 +108,8 @@ def _assessment(summary: dict, who: dict) -> dict:
         and summary.get("build_scope") == "NORMAL" and summary.get("health_blockers") == [], code,
         "专项核验仍需同存档、运行和版本的正式完整健康体检；审批、数据或安全异常须先解决")
     blockers = summary.get("build_blockers")
-    _require(isinstance(blockers, list) and bool(blockers) and all(isinstance(b, str) for b in blockers), code,
+    _require(isinstance(blockers, list) and (bool(blockers) or allow_green and summary.get("build_allowed") is True)
+             and all(isinstance(b, str) for b in blockers), code,
              "无法识别正式体检的具体阻断")
     _require(all(b in (BLIND, ABNORMAL) or b.startswith("JAM_TOLERANCE_NOT_APPLIED:") and ABNORMAL in blockers
                  for b in blockers), code, {"unresolved": blockers})
@@ -352,8 +353,9 @@ def _park_frontage(snapshot: dict, plan: dict, facility: dict, roads: dict, site
     return sc.voltage_edge_key(row["road"])
 
 
-def _park_water(body: dict, snapshot: dict, scene: dict, frontage: tuple[int, int], facts: dict) -> None:
-    """Reuse native utility identity and reciprocal water flow-edge verification."""
+def _park_water(body: dict, snapshot: dict, scene: dict, frontage: tuple[int, int], facts: dict,
+                networks=("water",)) -> None:
+    """Verify native utility identity and reciprocal flow edges on the frontage."""
     graph = snapshot["road_graph"]
     road = jr._native_rows(graph["roads"], "road", "全城路网")[frontage]
     nodes, _ = jr._index_graph(graph)
@@ -369,7 +371,8 @@ def _park_water(body: dict, snapshot: dict, scene: dict, frontage: tuple[int, in
         "edits_since_checkpoint": alive["editsSinceCheckpoint"],
         "bridge_version": facts.get("bridge_version"), "game_version": facts.get("game_version"),
     })
-    local_admission.validate_connected_utility(body["networks"]["water"], "water")
+    for network in networks:
+        local_admission.validate_connected_utility(body["networks"][network], network)
 
 
 def _park_site(order: dict, step: dict, plan: dict, layout: tuple, snapshot: dict):
@@ -468,3 +471,169 @@ def confirm_park_scene(proof: dict, read) -> None:
         _finish(read, proof["scene"])
     except zp.Rejected as exc:
         raise ScopeRejected(exc.code, str(exc)) from exc
+
+
+PARKING_PREFABS = frozenset({"ParkingHall02", "ParkingHall04"})
+PARKING_NETWORKS = ("electricity", "water", "sewage")
+
+
+def parking_pending(order: dict, step_id: str) -> dict:
+    step = next((s for s in order["steps"] if s["op_id"] == step_id), {})
+    params, expected, result = (step.get(k) or {} for k in ("params", "expect", "result"))
+    _require(step.get("source") == step_id and step.get("route") == "/build/place"
+             and step.get("work") == "parking" and expected.get("kind") == "building"
+             and params.get("prefab") in PARKING_PREFABS and expected.get("prefab") == params["prefab"]
+             and params.keys() == {"prefab", "x", "z", "rotation"} and not step.get("resolve")
+             and not step.get("accept_warnings") and not step.get("demolish_approval"),
+             "ORDER_SCOPE_WORK", "须点名原批准工单中的一个独立停车场原样放置步骤")
+    _require(step.get("state") == "pending" and type(step.get("attempts")) is int and step["attempts"] == 0
+             and step.get("was_sent", False) is False and not step.get("was_built")
+             and not any(key in result for key in ("sent_at", "sent_frame", "sent_revision", "response",
+                                                   "done", "parking_dispatched")),
+             "ORDER_SCOPE_WORK", "停车场已有施工历史或状态未定，须核对现场，不能单项重发")
+    return step
+
+
+def _parking_site(order: dict, step: dict, plan: dict, snapshot: dict):
+    matches = [f for f in plan["facilities"] if f["id"] == step["source"]
+               and f["phase"] == order["phase"] and f["service"] == "parking"
+               and f["prefab"] == step["params"]["prefab"] and f["place"] == "free"]
+    code = "ORDER_SCOPE_ACCESS"
+    _require(len(matches) == 1, code, "停车场必须对应唯一已批准的原位设施")
+    site = city_plan._site(plan, matches[0], {})
+    _require(min(site.size) > 0, code, "缺少原批停车场尺寸")
+    front = tuple(a - b for a, b in zip(site.front, site.at))
+    roads = []
+    for row in snapshot["road_graph"]["roads"]:
+        prefab = row["prefab"]
+        if row.get("partOfBuilding") is not False or not city_plan._serves_lots(prefab):
+            continue
+        points = city_plan._road_points(row)
+        distance, fraction = city_plan._nearest(points, site.front)
+        half_width = city_plan._prefab_number(plan, prefab, "network", "width") / 2
+        if half_width <= 0:
+            _require(distance > city_plan.ROAD_ACCESS_M + site.size[0], code, "门口候选道路缺原批路幅")
+            continue
+        if not -city_plan.SNAP_M <= distance - half_width <= city_plan.ROAD_ACCESS_M or not 0 < fraction < 1:
+            continue
+        at, elevation = pilot._deck_at(row, site.front)
+        toward = tuple(a - b for a, b in zip(at, site.at))
+        if sum(a * b for a, b in zip(front, toward)) < math.hypot(*front) ** 2:
+            continue
+        heading = city_plan._heading(points, fraction)
+        if abs(sum(a * b for a, b in zip(front, heading))) > math.sqrt(1 - 0.95 ** 2) * math.hypot(*front):
+            continue
+        distance = math.dist(at, site.front)
+        if not -city_plan.SNAP_M <= distance - half_width <= city_plan.ROAD_ACCESS_M:
+            continue
+        ground = sc._terrain_height_at(snapshot["terrain"], *at)[0]
+        _require(ground is not None, code, "缺门口道路与地面的实际相对高程")
+        if abs(elevation - ground) < city_plan.ELEVATION_LIMIT_M:
+            roads.append(sc.voltage_edge_key(row["road"]))
+    _require(len(roads) == 1 and roads[0] is not None, code, "停车场正面未唯一对回版本化原生地面道路")
+    return site, roads[0]
+
+
+def parking_idle(read) -> None:
+    from hub_joint_preview import _idle
+
+    _require(_idle(read("/build/tools/status")), "ORDER_SCOPE_TOOLS", "本单须证实工具空闲且无临时对象或待清场")
+
+
+def parking_building(step: dict, read, *, after: bool = False) -> dict | None:
+    expected = step["expect"]
+    at, prefab = expected["at"], expected["prefab"]
+    response = read("/city/buildings/near", x=at[0], z=at[1], limit=300, query=prefab, radius=2 * city_plan.CELL_M)
+    rows = response.get("buildings")
+    _require(isinstance(rows, list) and type(response.get("matched")) is int and response["matched"] == len(rows),
+             "ORDER_SCOPE_WORK", "同款建筑清单不完整")
+    matching = [row for row in rows if row.get("prefab") == prefab]
+    if not after:
+        _require(not matching, "ORDER_SCOPE_WORK", "目标原址已有同款建筑或有邻近偏位对象")
+        return None
+    valid = [row for row in matching if sc.voltage_edge_key(row.get("entity")) is not None
+             and math.dist((row["position"]["x"], row["position"]["z"]), at) <= city_plan.SNAP_M
+             and type(row.get("facingDegrees")) in (int, float)
+             and abs((row["facingDegrees"] - expected["rotation"] + 180) % 360 - 180) <= 0.5]
+    _require(len(matching) == len(valid) == 1, "PARKING_READBACK_UNVERIFIED", "未读回唯一原位停车场实体")
+    return valid[0]
+
+
+def parking_evidence(summary: dict, order: dict, step: dict, plan: dict, read, receipt: dict | None = None) -> dict:
+    try:
+        assessment = _assessment(summary, order, allow_green=True)
+        snapshot = load_json(summary["input"])
+        _require(city_plan._snapshot_sha256(snapshot) == order["snapshot_sha256"], "ORDER_SCOPE_IDENTITY",
+                 "局部核验须使用正式工单编制所用的同一快照")
+        scene = _park_scene(snapshot, summary, order, read)
+        _require(scene["frame"] == order["snapshot_frame"], "ORDER_SCOPE_IDENTITY", "工单与原生核验不在同一帧")
+        facts = _read_checked(read, scene)
+        parking_idle(read)
+        site, frontage = _parking_site(order, step, plan, snapshot)
+        binding = _park_binding(order, step)
+        if receipt is None:
+            native = read("/city/road-utility-evidence", index=frontage[0], version=frontage[1])
+            _park_water(native, snapshot, scene, frontage, facts, PARKING_NETWORKS)
+            _finish(read, scene)
+            return {"kind": "order_scope_parking_utilities", "schema_version": 1, "binding": binding,
+                    "scene": scene, "native": native}
+        _require(receipt.get("kind") == "order_scope_parking_utilities" and receipt.get("schema_version") == 1
+                 and receipt.get("binding") == binding and receipt.get("scene") == scene,
+                 "ORDER_SCOPE_WATER", "停车场须有当前暂停帧、原审批、工单及设施对应的三网接续回执")
+        _park_water(receipt.get("native"), snapshot, scene, frontage, facts, PARKING_NETWORKS)
+        parking_building(step, read)
+        x0, z0, x1, z1 = city_plan._bbox([*site.cells, site.front])
+        route = set()
+        intersections, _, ends = jr.affected_junctions(snapshot["road_graph"],
+            {"polygon": [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]}, route_nodes=route)
+        _require(not ends, "ORDER_SCOPE_ACCESS", {"unverified_network_ends": ends})
+        proof = {"route_nodes": sorted(route | set(intersections.values())), "intersections": intersections,
+                 "frontage_roads": [f"{frontage[0]}:{frontage[1]}"]}
+        outside = _separate_traffic(summary, snapshot, proof, scene)
+        pilot.revalidate_live(_traffic_reader(read), proof, snapshot)
+        _finish(read, scene)
+        return {"report": {**assessment, **proof, "step": step["op_id"], "frame": scene["frame"],
+                           "frontage_utilities": list(PARKING_NETWORKS), "other_traffic_entities": outside},
+                "scene": scene, "binding": binding}
+    except ScopeRejected:
+        raise
+    except (AttributeError, KeyError, TypeError, ValueError, IndexError, OSError) as exc:
+        raise ScopeRejected(getattr(exc, "code", "ORDER_SCOPE_UNVERIFIED"), str(exc)) from exc
+
+
+def finish_parking(proof: dict, status: int, preview: dict, read) -> None:
+    result = preview.get("result") or {}
+    diagnostic = {"http_status": status, "binding": proof["binding"], "scene": proof["scene"],
+                  **{k: preview[k] for k in ("verdict", "coverage", "unchanged", "errorCount", "errors", "warningCount",
+                                             "warnings", "willHide", "willDemolish", "ignoreErrorsEnabled") if k in preview},
+                  "result": {k: result[k] for k in ("deleted", "deletedCount", "deletedTruncated", "modified") if k in result}}
+    try:
+        _require(preview.get("verdict") == "pass" and preview.get("warnings") == [] and preview.get("warningCount") == 0,
+                 "ORDER_SCOPE_PREVIEW", "停车场只可执行无警告、无拆改的原生真预演")
+        finish_park(proof, status, preview, read, [])
+        parking_idle(read)
+    except ScopeRejected as exc:
+        raise ScopeRejected(exc.code, {**diagnostic, "reason": exc.reason}) from exc
+
+
+def retest_parking(proof: dict, step: dict, read) -> dict:
+    try:
+        parking_idle(read)
+        state = read("/state")
+        zp.paused_stamp(state)
+        scene = local._scene(state)
+        original = proof["scene"]
+        identity = original["identity"]
+        expected = {**identity, "editsSinceCheckpoint": identity["editsSinceCheckpoint"] + 1}
+        _require(scene == {**original, "identity": expected}, "ORDER_SCOPE_SCENE",
+                 {"reason": "落地后的载入、帧、暂停或原生编辑计数与单次发送不符",
+                  "expected": {**original, "identity": expected}, "actual": scene})
+        facts = _read_checked(read, scene)
+        placed = parking_building(step, read, after=True)
+        _finish(read, scene)
+        return {"building": placed, "scene": scene, "stop_lines": facts["stop_lines"],
+                "service_status": "RETEST_PENDING", "reason": "停帧已核实建成，启用车位、实际使用与服务连接待独立复测"}
+    except ScopeRejected:
+        raise
+    except (AttributeError, KeyError, TypeError, ValueError, IndexError, OSError) as exc:
+        raise ScopeRejected(getattr(exc, "code", "PARKING_READBACK_UNVERIFIED"), str(exc)) from exc
