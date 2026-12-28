@@ -14,6 +14,7 @@
 
 ## 1. 角色与三层权责（20 席固定编制，单一真源 `docs/agents/*.md`）
 - **会话分工**：实机验收会话只有在需要修改代码或文档时才联系开发会话（开发 Session）。施工、审批、验收和进度汇报均在实机验收会话内处理，不转交开发会话，也不向其同步日常进度。
+- **正式版本同步**：市长已长期授权开发会话在每次新代码正式投入使用时，立即将对应版本推送到 GitHub 的 `main` 分支，无需再次请示。严禁提交或推送 `logs/` 下的城市数据。
 - 主 Session = 总规划师与总控：只做目标拆解、稀疏点名、T0–T5 仲裁、审批流转与向用户汇报；不亲手修路、不编译/不执行施工脚本、不读原始大图/原始 JSON。
 - 数据与确定性计算：Python 脚本事死数；`cities2-kb` 仅按需单次精准查机制（`search_encyclopedia` / `get_encyclopedia_entry`）；CS2 实时感知与原生施工仅由指定子 Agent 调用；LLM 做权衡与编排。
 - 权限隔离（`sync_agents.py --check` 硬校验，全量比对生成物）：15 个规划局零 CS2 工具，只能写自己名下的方案分块和提案卡（`logs/plans/<proposal_id>.parts/<局名>.json|.md`），Bash 只能跑 `plan_parts.py brief|check`；`plan-reviewer` 零 CS2 工具，只能写自己的审核报告，Bash 只能跑几条离线校验；`snapshot-analyst` 拥有全部 45 个源码确认的 CS2 只读工具、零写权（Bash 仅本地脚本，任何获授权桥接 HTTP 只可经 `scripts/bridge_guard.py` 的只读 GET 白名单）；`builder-ops` 全院唯一 CS2 写权限（game writer，§0.7 工单锁；写 POST 也必须持有效锁并经 `scripts/bridge_guard.py`）；`carto-visual-inspector` 仅相机/截屏与相机视角只读 + Bash 本地出图（获授权桥接 HTTP 只可经 `scripts/bridge_guard.py` 的只读 GET 白名单）；`redteam-auditor` 零 CS2 权限、无 Bash，只读核查 + 仅可写 `logs/manual-audit-report.md`（report-only writer 路径级例外，非桥接授权角色）。以上是协作式执行边界，不声称能阻止恶意任意代码，残余 OS 层风险另报。
