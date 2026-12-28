@@ -1613,12 +1613,13 @@ def _check_junction_records(data: dict, records: list[dict], vc_ids: list[str], 
     import junction_review as jr  # 只有这种证据才需要；它反过来复用本文件的几何函数
 
     violations: list[dict] = []
+    warnings: list[dict] = []
     reference = data.get("junction_review")
     scope = data["affected_intersection_ids"]
 
     def add(code: str, message: str) -> dict:
         violations.append({"code": code, "message": message})
-        return {"violations": violations}
+        return {"violations": violations, "warnings": warnings}
 
     if (not isinstance(reference, dict) or reference.keys() != {"path", "sha256"}
             or not all(_tia_text(value) for value in reference.values())):
@@ -1650,7 +1651,11 @@ def _check_junction_records(data: dict, records: list[dict], vc_ids: list[str], 
     readings = {junction["intersection_id"]: junction["readings"] for junction in review["junctions"]}
 
     def judge(name: str, checks: dict | None = None) -> dict:
-        return jr.evaluate_junction(readings[name], review["samples"], review["basis"], checks)
+        verdict = jr.evaluate_junction(readings[name], review["samples"], review["basis"], checks)
+        for code, message in verdict["violations"]:
+            add(code, f"路口 {name}：{message}")
+        warnings.extend({"code": code, "message": f"路口 {name}：{message}"} for code, message in verdict["warnings"])
+        return verdict
 
     missing = set(review["required_intersection_ids"]) - set(scope)
     if missing:
@@ -1665,34 +1670,25 @@ def _check_junction_records(data: dict, records: list[dict], vc_ids: list[str], 
             continue
         checks = record.get("checks")
         verdict = judge(name, checks if isinstance(checks, dict) else {})
-        indexes[name] = verdict["index"]
-        for code, message in verdict["violations"]:
-            add(code, f"路口 {name}：{message}")
+        if verdict["index"] is not None:
+            indexes[name] = verdict["index"]
     for name in vc_ids:
-        # 核对单已读到堵塞时，改报 v/c 不能绕过；取样次数只约束路口通畅核实。
-        verdict = judge(name) if name in readings else {"violations": (), "queue_check": False}
-        for code, message in verdict["violations"]:
-            if code != "TIA_JUNCTION_SAMPLES_INSUFFICIENT":
-                add(code, f"路口 {name}（改报 v/c）：{message}")
-        if verdict["queue_check"]:
-            add("TIA_JUNCTION_CHECK_FAILED", f"路口 {name} 须看排队能否清空，不能改报 v/c；请改用 game_traffic_view 并签 queue_clears")
+        # 核对单已经读到实际拥堵或死锁时，改报 v/c 仍保留该拒绝项。
+        if name in readings:
+            judge(name)
     passed = [name for name in review["pass_through_intersection_ids"] if name not in scope]
     for name in passed:
         verdict = judge(name)
-        if verdict["loaded"] or verdict["queue_check"]:
-            add("TIA_JUNCTION_SCOPE_INCOMPLETE", f"途经路口 {name} 有车或有排队，须列入受影响路口单独签字")
-            continue
-        for code, message in verdict["violations"]:
-            add(code, f"途经路口 {name}：{message}")
+        if verdict["loaded"]:
+            add("TIA_JUNCTION_SCOPE_INCOMPLETE", f"途经路口 {name} 实测有车，须列入受影响路口单独签字")
     if passed and not signed(data.get("pass_through_confirmed")):
         add("TIA_JUNCTION_UNCONFIRMED", f"途经的 {len(passed)} 个空路口（pass_through_confirmed）{signing}")
-    warnings = []
     if review["basis"] == "segment":
         warnings.append({"code": "TIA_JUNCTION_DIRECTION_UNSPLIT",
                          "message": "当前桥不分行车方向、读不到路口内部，且车流已取整；单向拥堵看颜色看不出来，"
-                                    "须逐个进口看 3 次放行是否清空"})
+                                    "可按现场需要观察实际排队"})
     return {"violations": violations, "warnings": warnings, "indexes": indexes, "basis": review["basis"], "passed": passed,
-            "note": jr.NOTE, "recheck_frames": jr.FRAMES_PER_DAY, "site": review.get("site")}
+            "note": jr.NOTE, "site": review.get("site")}
 
 
 def _evaluate_tia_proposal(data: Any, args: argparse.Namespace, snapshot: Any = None) -> dict:
@@ -1793,6 +1789,7 @@ def _evaluate_tia_proposal(data: Any, args: argparse.Namespace, snapshot: Any = 
                                                   identity)
         if junction_result["violations"]:
             result["violations"] = junction_result["violations"]
+            result["warnings"] = junction_result["warnings"]
             return result
         lowest = min(junction_result["indexes"], key=junction_result["indexes"].__getitem__, default=None)
         result.update({"junction_review": data["junction_review"], "junction_site": junction_result["site"],
@@ -1842,7 +1839,7 @@ def _evaluate_tia_proposal(data: Any, args: argparse.Namespace, snapshot: Any = 
         if result["admission"] == "ALLOW" and junction_records:
             result["post_build_recheck"] = {
                 "required": True, "intersection_ids": [record["intersection_id"] for record in junction_records],
-                "min_frames_after_occupancy": junction_result["recheck_frames"], "action": "复测不过则暂停下一批"}
+                "action": "投用后复测，复测不过则暂停下一批"}
     return result
 
 

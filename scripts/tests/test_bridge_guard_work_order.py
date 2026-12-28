@@ -91,11 +91,87 @@ class WorkOrderGuardTests(unittest.TestCase):
             self.summary.write_text(json.dumps(audit), encoding="utf-8")
             self.assertTrue(self.authorize("POST", "/build/zone?zone=EU", lock.token)["allowed"])
 
+    def test_approved_extraction_binds_exact_road_and_owner_without_unlocking_bare_requests(self):
+        audit = {"save_id": "s", "revision": 2, "synthetic": False, "build_allowed": False,
+                 "build_blockers": ["FORECAST_BREACHED"]}
+        self.summary.write_text(json.dumps(audit), encoding="utf-8")
+        route = "/build/specialized-area"
+        place = {"op_id": "mine", "route": route, "params": {"type": "ore", "variant": "Ore Placeholder"},
+                 "expect": {"kind": "extractor"}, "resolve": {"kind": "lot_road"}}
+        area = {"op_id": "mine#area", "route": route, "params": {"points": "8,8;16,8;16,16"},
+                "expect": {"kind": "extractor_area"}, "resolve": {"kind": "extractor"}}
+        placing = route + "?type=ore&variant=Ore+Placeholder&road=3%3A2&side=left&t=0.5"
+        shaping = route + "?points=8%2C8%3B16%2C8%3B16%2C16&building=5%3A3"
+        with self.lock() as lock:
+            record = bg.validate_work_order_lock(lock.token, lock_path=self.lock_path)
+            scope = bg._plan_zone_scope(record, [place, area], frozenset({"mine", "mine#area"}), lock.token)
+            self.denied("BRIDGE_BUILD_SCOPE", "POST", placing, lock.token,
+                        plan_zone=bg._PlanZoneRequest(scope, "mine", placing))
+            scope = bg._bind_plan_zone_resolution(scope, "mine", {"road": "3:2", "side": "left", "t": 0.5})
+            scope = bg._bind_plan_zone_resolution(scope, "mine#area", {"building": "5:3"})
+            for op, target in (("mine", placing), ("mine#area", shaping)):
+                for path in (target, target + "&dryRun=true"):
+                    self.assertTrue(self.authorize("POST", path, lock.token,
+                                                   plan_zone=bg._PlanZoneRequest(scope, op, path))["allowed"])
+                    self.denied("BRIDGE_BUILD_SCOPE", "POST", path, lock.token)
+            for op, target in (("mine", placing.replace("3%3A2", "3%3A1")),
+                               ("mine", placing + "&side=right"), ("mine", placing.replace("ore&", "oil&")),
+                               ("mine#area", shaping.replace("5%3A3", "5%3A2")),
+                               ("mine#area", shaping.replace("16%2C16", "16%2C24")), ("other-owner", shaping),
+                               ("mine", placing + "&dryRun=true&allowDemolish=true")):
+                self.denied("BRIDGE_BUILD_SCOPE", "POST", target, lock.token,
+                            plan_zone=bg._PlanZoneRequest(scope, op, target))
+            self.ledger({"kind": "restore", "slot": "pre_wo_slot_2"})
+            self.denied("BRIDGE_ROLLBACK_BLOCKED", "POST", placing, lock.token,
+                        plan_zone=bg._PlanZoneRequest(scope, "mine", placing))
+            self.ledger()
+        with self.lock() as lock:
+            self.denied("BRIDGE_BUILD_SCOPE", "POST", shaping, lock.token,
+                        plan_zone=bg._PlanZoneRequest(scope, "mine#area", shaping))
+
+    def test_approved_commerce_does_not_admit_office_or_housing(self):
+        route = "/build/zone"
+        zones = ["EU Commercial Low", "Office Low", "EU Residential Low"]
+        steps = [{"op_id": zone, "route": route, "params": {"zone": zone, "x1": 8},
+                  "expect": {"kind": "zone", "zone": zone}} for zone in zones]
+        with self.lock() as lock:
+            record = bg.validate_work_order_lock(lock.token, lock_path=self.lock_path)
+            scope = bg._plan_zone_scope(record, steps, frozenset(zones), lock.token)
+            where = route + "?zone=EU+Commercial+Low&x1=8"
+            self.assertTrue(self.authorize("POST", where, lock.token,
+                                           plan_zone=bg._PlanZoneRequest(scope, zones[0], where))["allowed"])
+            for where, op in ((where.replace("x1=8", "x1=0"), zones[0]),
+                              (route + "?zone=Office+Low&x1=8", zones[1]),
+                              (route + "?zone=EU+Residential+Low&x1=8", zones[2])):
+                self.denied("BRIDGE_BUILD_SCOPE", "POST", where, lock.token,
+                            plan_zone=bg._PlanZoneRequest(scope, op, where))
+
     def ledger(self, pending=None, floor: int = 0) -> None:
         path = self.lock_path.parent / "rollback" / "ledger.json"
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps({"cities": {"s|false": {"session_guid": "g", "revision_floor": floor}}, "slots": {},
                                     "pending": pending, "history": []}), encoding="utf-8")
+
+    def test_batch_archive_is_bound_to_exact_pending_save_and_current_order(self):
+        name = "post-wo-r2-f12345-20261228102618000000"
+        path = f"/game/save?name={name}"
+        record = {"save_id": "s", "run_id": "r", "wo_id": "w", "synthetic": False, "revision": 2}
+        pending = {"kind": "save", "archive": True, "slot": name, "record": record}
+        with self.lock() as lock:
+            self.denied("BRIDGE_ROLLBACK_ONLY", "POST", path, lock.token)
+            self.denied("BRIDGE_ROLLBACK_BLOCKED", "POST", path, lock.token, rollback=True)
+            self.ledger(pending)
+            self.assertTrue(self.authorize("POST", path, lock.token, rollback=True)["allowed"])
+            self.denied("BRIDGE_ROLLBACK_BLOCKED", "POST", "/build/road?x=1", lock.token)
+            for query in (f"name={name}&name=", f"name=other&name={name}", f"name={name}&x=1", f"Name={name}",
+                          f"name={name.upper()}", f"name=some%2F{name}", f"name={name}."):
+                for rollback in (True, False):
+                    self.denied("BRIDGE_ROLLBACK_ONLY", "POST", f"/game/save?{query}", lock.token, rollback=rollback)
+            for changes in ({"archive": False}, {"slot": "pre_wo_slot_1"},
+                            *({"record": {**record, key: value}} for key, value in
+                              (("save_id", "s2"), ("run_id", "r2"), ("wo_id", "w2"), ("synthetic", 0), ("revision", 3)))):
+                self.ledger({**pending, **changes})
+                self.denied("BRIDGE_ROLLBACK_BLOCKED", "POST", path, lock.token, rollback=True)
 
     def test_loading_and_baseline_slots_belong_to_the_rollback_script(self):
         managed = ["/game/load?slot=pre_wo_slot_1", "/game/load?saveId=x", *(f"/game/save?{query}" for query in (

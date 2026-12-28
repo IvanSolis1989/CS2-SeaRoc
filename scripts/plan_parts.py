@@ -220,19 +220,20 @@ def _sources(plan: dict[str, Any], plan_path: str | Path) -> tuple[set[str], set
             status = ((step.get("result") or {}).get("response") or {}).get("status")
             names = {str(step.get("source")), str(step.get("source")).split("/")[0]}
             listed |= names
-            if step.get("state") in ("ok", "sent", "unknown") or step.get("state") == "failed" and status == 200:
+            state = step.get("state")
+            if step.get("was_sent") is True or state in ("ok", "sent", "unknown") or state == "failed" and status == 200:
                 built |= names
     return built, listed - built
 
 
 def combine(plan: dict[str, Any], parts: dict[str, dict[str, Any]], plan_path: str | Path,
-            snapshot: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, tuple[str, str]], list[dict[str, Any]], _Refusals]:
+            snapshot: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, tuple[str, str]], list[dict[str, Any]], set[str], _Refusals]:
     """把各局的 set、remove 并进方案，核对归属、撞车、开工和节点。
 
-    返回（新方案, 编号 → (局, 动作), zone_fill 条目, 拒绝理由）。内容没变的条目不算动过。
+    返回（新方案, 编号 → (局, 动作), zone_fill 条目, 已发条目编号, 拒绝理由）。内容没变的条目不算动过。
     """
     sha = cp.plan_sha256(plan)
-    started = {p["no"] for p in plan["phases"] if consultation.started(plan, p["no"], plan_path)}
+    started = {p["no"] for p in plan["phases"] if consultation.started(plan, p["no"], plan_path, plan_sha=sha)}
     sent, unbuilt = _sources(plan, plan_path)
     old = {item["id"]: (kind, item) for kind in COLLECTIONS for item in plan.get(kind) or []}
     # 零散工单建的没有按期工单文件：批过的分期里，快照已经对得上现状路或建筑的，同样按已建冻结。
@@ -284,11 +285,12 @@ def combine(plan: dict[str, Any], parts: dict[str, dict[str, Any]], plan_path: s
                     refused.add([agent], item_id, f"无法归类（{'，'.join(f'{k}={thing.get(k)}' for k in keys)}）：在 plan_parts.py 的归属表里加一行")
                 elif who != agent:
                     refused.add([agent], item_id, f"归 {who}：从本局分块里删掉，意见写进 notes")
-            busy = sorted(started & {thing.get("phase") for thing in things})
-            if busy and not (was is not None and item_id in unbuilt and len({thing.get("phase") for thing in things}) == 1):
-                refused.add([agent], item_id, f"在已开工的第 {'、'.join(map(str, busy))} 期，除了没建成的条目，不许改、删、新增：放到没开工的分期另编一条")
-            elif was is not None and item_id in sent:
-                refused.add([agent], item_id, "的施工步骤已经在工单里发出过，不许改、删：从本局分块里去掉，要动它写进 notes 交主控")
+            phases = {thing.get("phase") for thing in things}
+            busy = sorted(started & phases)
+            if was is not None and busy and not (item_id in unbuilt and len(phases) == 1):
+                refused.add([agent], item_id, f"在已开工的第 {'、'.join(map(str, busy))} 期，除了确知没建成的条目，不许改、删")
+            elif item_id in sent:
+                refused.add([agent], item_id, "的施工步骤已经在工单里发出过，不许改、删或复用编号：从本局分块里去掉，要动它写进 notes 交主控")
         changes[item_id] = agent, "removed" if action == "remove" else "replaced" if was else "added"
         if action == "remove":
             gone.add(item_id)
@@ -352,15 +354,13 @@ def combine(plan: dict[str, Any], parts: dict[str, dict[str, Any]], plan_path: s
                 continue
             if owner("zones", entry) != agent:
                 refused.add([agent], item_id, f"的区划 {entry['zone']} 归 {owner('zones', entry) or '（归属表认不出）'}：从本局分块里删掉")
-            if entry["phase"] in started:
-                refused.add([agent], item_id, f"在已开工的第 {entry['phase']} 期：改到没开工的分期")
             if cp._named_density(entry["zone"]) not in (None, entry["density"]):
                 refused.add([agent], item_id, f"的区划名 {entry['zone']} 与 density={entry['density']} 对不上：两个改成一致")
             twin = next((f["agent"] for f in fills if f["id"] == item_id), None)
             if twin:
                 refused.add({agent, twin}, item_id, "这个 zone_fill 编号用了两次：换一个")
             fills.append({**entry, "agent": agent})
-    return merged, changes, fills, refused
+    return merged, changes, fills, sent, refused
 
 
 def assemble(plan: dict[str, Any], parts: dict[str, dict[str, Any]], plan_path: str | Path,
@@ -369,7 +369,7 @@ def assemble(plan: dict[str, Any], parts: dict[str, dict[str, Any]], plan_path: 
     errors = cp._format_errors(plan)
     if errors:
         raise ValueError(f"BAD_PLAN: {errors[0]['message']}")
-    merged, changes, fills, refused = combine(plan, parts, plan_path, snapshot)
+    merged, changes, fills, sent, refused = combine(plan, parts, plan_path, snapshot)
     if not refused:
         items = {str(item.get("id")): item for kind in COLLECTIONS for item in merged.get(kind) or []}
         for error in cp._format_errors(merged):
@@ -394,6 +394,8 @@ def assemble(plan: dict[str, Any], parts: dict[str, dict[str, Any]], plan_path: 
         for zone, agent in zones:
             if zone["id"] in taken:
                 refused.add([agent], zone["id"], "是 zone_fill 展开出的编号，方案里已经有了：换 zone_fill 的 id")
+            elif zone["id"] in sent:
+                refused.add([agent], zone["id"], "是 zone_fill 展开出的编号，工单已经发出过：换 zone_fill 的 id")
             changes[zone["id"]] = agent, "zone_fill"
         merged = {**merged, "zones": [*(merged.get("zones") or []), *(zone for zone, _ in zones)]}
     if not refused:  # 放在最后：hold 可以点名本次新增的和 zone_fill 展开出的编号
@@ -911,8 +913,9 @@ def brief(plan: dict[str, Any], agent: str, plan_path: str | Path, snapshot: dic
         spread = Counter(item.get("phase") for item in owned if item.get("phase") is not None)
         items[kind] = {"count": len(owned), "phases": {str(no): spread[no] for no in sorted(spread)}}
         mine |= {str(item[key]) for item in owned for key in ("prefab", "minor", "major", "variant") if item.get(key)}
-    out = {"agent": agent, "proposal_id": plan.get("proposal_id"), "base_sha256": cp.plan_sha256(plan), "scope": AGENTS[agent],
-           "started_phases": [p["no"] for p in plan["phases"] if consultation.started(plan, p["no"], plan_path)],
+    sha = cp.plan_sha256(plan)
+    out = {"agent": agent, "proposal_id": plan.get("proposal_id"), "base_sha256": sha, "scope": AGENTS[agent],
+           "started_phases": [p["no"] for p in plan["phases"] if consultation.started(plan, p["no"], plan_path, plan_sha=sha)],
            "items": items, "prefabs": {"mine": sorted(mine), "other": sorted(set(plan.get("prefabs") or {}) - mine)},
            "problems": [], **_categories(plan, snapshot or {}, agent)}
     if snapshot is None:

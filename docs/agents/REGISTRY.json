@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "generated_at": "20261228-064112",
+  "generated_at": "20261228-105646",
   "single_writer": "builder-ops",
   "agent_count": 20,
   "permission_model": {
@@ -602,7 +602,7 @@
     {
       "name": "cs2-city-checkup",
       "source": "docs/skills/cs2-city-checkup/SKILL.md",
-      "description": "全城只读体检：一键采集/校验/全套体检/时序前馈/出 2D 审计图/刷新市长驾驶舱，identity 隔离与 TIA 施工前判定，不改动城市。",
+      "description": "全城只读体检、时序诊断、2D 审计图与驾驶舱。",
       "targets": [
         ".claude/skills/cs2-city-checkup/SKILL.md",
         ".opencode/skills/cs2-city-checkup/SKILL.md",
@@ -612,7 +612,7 @@
     {
       "name": "cs2-fix-traffic",
       "source": "docs/skills/cs2-fix-traffic/SKILL.md",
-      "description": "立体治堵闭环：先体检定位拥堵，按客货分离→立体分流→停车拦截→公交分流→路口渠化分层治理，先慢深思再原子施工与复测。",
+      "description": "按实际道路、车流和下游影响制定治堵方案，按批准串行施工并读回复测。",
       "targets": [
         ".claude/skills/cs2-fix-traffic/SKILL.md",
         ".opencode/skills/cs2-fix-traffic/SKILL.md",
@@ -622,7 +622,7 @@
     {
       "name": "cs2-live-probe",
       "source": "docs/skills/cs2-live-probe/SKILL.md",
-      "description": "进游戏首次只读对表：未锁定存档前先做只读探测、身份绑定、源码能力对表与人工面板确认，含 BRIDGE_OFFLINE 纯截图参谋降级，不施工、不写档。",
+      "description": "进入或切换存档时只读确认存档身份、经济模式与现装桥的可读范围。",
       "targets": [
         ".claude/skills/cs2-live-probe/SKILL.md",
         ".opencode/skills/cs2-live-probe/SKILL.md",
@@ -632,7 +632,7 @@
     {
       "name": "cs2-plan-district",
       "source": "docs/skills/cs2-plan-district/SKILL.md",
-      "description": "新区开荒与全城总规：先查可建地块和地形约束，全城选案前完成景观骨架联审，按 System 2 会诊、TIA 施工前判定和审批分期实施。",
+      "description": "新区与全城总规，实际地形和接续约束下比较方案、报批并按工程依赖分期。",
       "targets": [
         ".claude/skills/cs2-plan-district/SKILL.md",
         ".opencode/skills/cs2-plan-district/SKILL.md",

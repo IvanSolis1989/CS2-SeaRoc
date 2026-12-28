@@ -29,8 +29,8 @@
                   res.health_ok/city_health_ok=false、critical_services 非空、或步骤健康失败；
                   触发 health_blockers=NON_FORECAST_HEALTH_FAIL）
   build_allowed   pipeline_ok + city_health_ok + 身份绑定 + 模式确认 + 无 UNOBSERVABLE 人工盲区阻断 + 无人工认定异常
-  gap_fill_allowed 健康红灯以外的门禁都过、且有能靠补建解决的缺口（判断见 gap_fill.py）；
-  traffic_fix_allowed 同样的门禁都过、且有要靠修路改路消除的红灯；
+  gap_fill_allowed 全城证据本身有效，且识别出可补的缺口（见 gap_fill.py）；
+  traffic_fix_allowed 全城证据本身有效，且识别出可修的堵点；两项仍需市长批准和工单核验；
                   只说明哪些设施补得上，不改上面几项，每单仍要市长批准，不放行划区
   ok              总门禁 = build_allowed（禁止把 T1/breached/盲区包装成绿灯）
 快照不完整或结构不合格时，city_health_ok 等健康结论为 null（未评估），只报采数类阻断。
@@ -38,7 +38,7 @@
 低流畅长排队要连续两次读数都在同一处才算（或没有可比的上一次读数）；只出现这一次的列为待观察。
 每次的读数记在总索引的 traffic_history 里，下一次体检从 --out 指向的旧结果读回。
 批准文件写了 jam_tolerance 时（判断在 jam_tolerance.py）：只因堵点拦、死锁为 0、瓶颈不超上限也没涨过头，
-build_allowed 给 true、状态记 MAYOR_TOLERATED（不是正常）；否则照旧拦并写明是哪条。没写时结果不变。
+原全城条件都满足则保留 MAYOR_TOLERATED。适用工单独立按原批准核当前数量和已观测涨幅，不等固定时长。
 """
 from __future__ import annotations
 import argparse, json, math, re, sys, time, traceback, uuid
@@ -428,6 +428,16 @@ def _remember(entries: list[dict[str, Any]], clock: dict[str, Any],
     merged = jammed + [spot for spot in same if spot not in jammed]
     return [e for e in entries if e["frame"] != clock["frame"]] + [
         {**{key: clock[key] for key in ("frame", "game_time", "load")}, "jammed": merged, **(extra or {})}]
+
+
+def _previous_bottlenecks(entries: Any, clock: dict[str, Any], terms: dict[str, Any]) -> dict[str, Any] | None:
+    """区分同次载入较早的真实读数、同帧重跑和其它载入。"""
+    if clock["frame"] is None or clock["load"] is None or not isinstance(entries, list):
+        return None
+    return max((entry for entry in entries if isinstance(entry, dict) and entry.get("load") == clock["load"]
+                and entry.get("jam_terms") == terms and source_contract._finite_num(entry.get("bottlenecks"))
+                and source_contract._finite_num(entry.get("frame")) and entry["frame"] < clock["frame"]),
+               key=lambda entry: entry["frame"], default=None)
 
 
 def _unpowered(data: dict[str, Any]) -> int:
@@ -991,6 +1001,10 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
     jam = _traffic_readings(data, previous)
     jammed_now = jam.pop("jammed")
     tolerated = jam_tolerance.find(eff_save_id, syn, approval, plans_dir)  # 没有批准文件写容许条件时为 None
+    tolerance = tolerated["tolerance"] if tolerated else None
+    tolerance_terms = jam_tolerance.terms(tolerance) if tolerance else None
+    prior_count = (_previous_bottlenecks(history.get(history_key), clock, tolerance_terms)
+                   if tolerance_terms else None)
     watch = jam.get("low_flow_watch") or []
     watch_text = _watch_text(watch) if watch else None
     jam_text = "快照读数超线（" + "，".join(
@@ -1071,7 +1085,7 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
     steps: dict[str, dict[str, Any]] = {}
     all_obs: dict[str, dict[str, Any]] = {}
     gap_sources: list[dict[str, Any]] = []
-    gap_blockers: list[str] = []
+    gap_diagnostics: list[str] = []
     gap_cash: float | None = None
     zoning_land: dict[str, Any] | None = None
     empty_lines: list[str] | None = None
@@ -1395,7 +1409,7 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
                 idle_lines = res["summary"].get("lines_without_vehicles")
             elif step in ("city_systems", "road_hierarchy") and res["summary"]["by_severity"].get("critical", 0) > sum(
                     i.get("severity") == "critical" for i in res["issues"]):
-                gap_blockers.append(f"GAP_FILL_EVIDENCE:{step}:TRUNCATED")
+                gap_diagnostics.append(f"GAP_FILL_EVIDENCE:{step}:TRUNCATED")
             missing_lifelines = (_missing_lifelines(res, health_info, undeveloped=undeveloped)
                                  if step in ("city_growth", "city_systems") and no_residents else [])
             explicit_health_flags: list[bool] = []
@@ -1506,12 +1520,12 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
         }
 
     overview = data.get("city_overview")
+    population_with_move_in = overview.get("populationWithMoveIn") if isinstance(overview, dict) else None
     # 通过契约校验的读数才能当下一次的“上一次”。
     if schema_ok and not identity_errors and clock["frame"] is not None and jammed_now is not None:
-        counted = ({"bottlenecks": jam_tolerance.baseline(
-            tolerated["tolerance"], jam["bottlenecks"],
-            overview.get("populationWithMoveIn") if isinstance(overview, dict) else None, previous)}
-                   if tolerated and tolerated["tolerance"] and jam["bottlenecks"] is not None else None)  # 有容许条件才记处数，供下次比涨幅
+        counted = ({"bottlenecks": jam_tolerance.baseline(tolerance, jam["bottlenecks"], population_with_move_in, prior_count),
+                    "jam_terms": tolerance_terms}
+                   if tolerance and jam["bottlenecks"] is not None else None)
         history = {**history, history_key: _remember(kept, clock, jammed_now, counted)}
     if watch_text:
         policy_warnings.append({"code": "TRAFFIC_LOW_FLOW_WATCH", "source": "snapshot", "message": watch_text})
@@ -1649,7 +1663,7 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
         build_blockers = [*(["IDENTITY_BLOCKED", *identity_errors] if identity_errors else []),
                           "PIPELINE_NOT_OK", *scope_blockers, "HEALTH_NOT_EVALUATED"]
     build_blockers = list(dict.fromkeys(build_blockers))
-    # 健康以外的门禁，正常施工和补缺口都要过。
+    # 保留全城综合结论。已批准工单另核本单的实际施工条件。
     gates_ok = bool(full_scope_ok and pipeline_ok and identity_ok
                     and not needs_confirm and bool(mode) and not unobservable_blocking
                     and not admission_denied_steps and manual_clearance_ok)
@@ -1660,15 +1674,15 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
                      **({"detail": jam_text, "places": jam["places"]} if tok == TRAFFIC_METRIC and jam["abnormal"]
                         else {"detail": "人工看面板认定异常"})}
                     for tok in manual_abnormal_valid for category in abnormal[tok]]
-    if not gates_ok:
-        gap_blockers.insert(0, "GATES_NOT_OK")
-    # 不健康却说不出是哪一项，属于证据不足，不能按缺口处理。
+    evidence_ok = full_scope_ok and pipeline_ok and identity_ok and not needs_confirm and bool(mode)
+    gap_blockers = [] if evidence_ok else ["GATES_NOT_OK"]
     explained = {src["step"] for src in gap_sources}
     unhealthy = [*non_forecast_health_fail,
                  *([] if not assessed or forecast_health_ok or nothing_to_forecast else ["forecast"])]
-    gap_blockers += [f"GAP_FILL_EVIDENCE:{name}:{steps[name].get('status')}"
-                     for name in unhealthy if name not in explained]
-    gap = gap_fill.review(gap_sources, build_allowed=build_allowed, mode=mode, cash=gap_cash, blockers=gap_blockers)
+    gap_diagnostics += [f"GAP_FILL_EVIDENCE:{name}:{steps[name].get('status')}"
+                        for name in unhealthy if name not in explained]
+    gap = gap_fill.review(gap_sources, build_allowed=build_allowed, mode=mode, cash=gap_cash,
+                          blockers=gap_blockers, diagnostics=gap_diagnostics)
 
     if identity_errors:
         top_status = "IDENTITY_BLOCKED"
@@ -1712,10 +1726,14 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
         record = all_obs.get(TRAFFIC_METRIC) or {}
         flagged = record.get("status") == "MANUAL_ABNORMAL"
         by_snapshot = flagged and record.get("confirmed_by") == "snapshot_reading"
+        # 裸划区仍使用原全城结论。此处不把仅对已批工单有效的放宽转写成全城绿灯。
+        city_jam_allowed = bool(tolerance and previous and source_contract._finite_num(previous.get("bottlenecks"))
+                                and not jam_tolerance.over(tolerance, jam, population_with_move_in, previous))
         tolerance_section = jam_tolerance.section(
-            tolerated, jam, overview.get("populationWithMoveIn") if isinstance(overview, dict) else None, previous,
+            tolerated, jam, population_with_move_in, prior_count,
             read_jam=by_snapshot, by_person=flagged and not by_snapshot,
-            others=[b for b in build_blockers if b not in jam_blockers], unpowered=_unpowered(data))
+            others=[b for b in build_blockers if b not in jam_blockers], unpowered=_unpowered(data),
+            comparable_for_city=city_jam_allowed)
         policy_warnings.append({"code": "JAM_TOLERANCE", "source": tolerated["approval"],
                                 "message": tolerance_section["message"]})
         if tolerance_section["applied"]:
@@ -1756,7 +1774,8 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
             "manual_confirmed_items": manual_confirmed_items,
             "manual_proxy_items": manual_proxy_items,
             "health_evaluated": assessed,
-            "traffic_readings": {k: v for k, v in jam.items() if k != "places"},  # 堵点位置在 traffic_fix 里
+            "traffic_readings": {**{k: v for k, v in jam.items() if k != "places"},
+                                 "population_with_move_in": population_with_move_in},  # 堵点位置在 traffic_fix 里
             "traffic_history": history,
             "water_damage": _water_damage(data),
             "zoning_land": zoning_land,  # 可划、已划、长满和需求；地不够时带 message、advice，只作提醒

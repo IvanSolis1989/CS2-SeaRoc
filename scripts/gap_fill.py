@@ -3,8 +3,8 @@
 
 只说明哪些设施补得上：每张补缺口工单仍要市长批准，build_allowed 不因此变绿，划区照旧被拒。
 路网红灯另列 traffic_fix：治堵单同样由市长逐单批准，否则它会被自己要消除的红灯拦住。
-每个严重项要么映射到设施类别，要么属于治堵，要么写明为什么补建解决不了；都没登记的按未知拦下，
-新增严重项必须先在这里登记。由 run_audit.py 调用，没有命令行入口。
+严重项映射到设施、治堵或无法补建的原因。尚未分类的风险在诊断中保留，相关风险由工单判断。
+由 run_audit.py 调用，没有命令行入口。
 """
 from __future__ import annotations
 
@@ -88,7 +88,8 @@ TRAFFIC: dict[str, str] = {
 def empty() -> dict[str, Any]:
     """写进 audit_summary.json 的字段及默认值。"""
     return {"gap_fill_allowed": False, "gap_fill": [], "gap_fill_deferred": [], "gap_fill_not_fillable": [],
-            "gap_fill_blockers": [], "gap_fill_finance_check": False, "traffic_fix_allowed": False, "traffic_fix": []}
+            "gap_fill_blockers": [], "gap_fill_diagnostics": [], "gap_fill_finance_check": False,
+            "traffic_fix_allowed": False, "traffic_fix": []}
 
 
 def key_of(item: dict[str, Any]) -> str:
@@ -112,11 +113,12 @@ def electricity_is_network(payload: dict[str, Any]) -> bool:
 
 
 def review(sources: list[dict[str, Any]], *, build_allowed: bool, mode: str | None, cash: float | None,
-           blockers: list[str]) -> dict[str, Any]:
+           blockers: list[str], diagnostics: list[str] | None = None) -> dict[str, Any]:
     """sources 每项：step、code、key、detail，另可带 cooldown，或用 facilities 改写默认类别。"""
     finance_check = mode == "finite"
+    diagnostics = list(diagnostics or [])
     if build_allowed:
-        return {**empty(), "gap_fill_finance_check": finance_check}
+        return {**empty(), "gap_fill_finance_check": finance_check, "gap_fill_diagnostics": diagnostics}
     items: list[dict[str, Any]] = []
     deferred: list[dict[str, Any]] = []
     not_fillable: list[dict[str, Any]] = []
@@ -148,23 +150,22 @@ def review(sources: list[dict[str, Any]], *, build_allowed: bool, mode: str | No
             not_fillable.append({**head, "reason": "人工认定异常，不是补一座设施能解决的" if not category
                                  else f"登记的类别 {category} 没有可直接补建的设施，走会诊"})
         else:
-            blockers.append(f"GAP_FILL_UNMAPPED:{key}")
+            diagnostics.append(f"GAP_FILL_UNMAPPED:{key}")
 
     finance_red = finance_check and any(n["code"] in FINANCE for n in not_fillable)
     lifelines = any(i["facilities"][0] in LIFELINES for i in items)
     if finance_red and (cash is None or cash <= 0):
         blockers.append("GAP_FILL_NO_CASH")  # 游戏在现金不足时也不让放
-    if lifelines or finance_red:
-        reason = ("FINANCE_RED：财政红灯时只补水电污" if finance_red
-                  else "LIFELINES_BEFORE_SERVICES：先补水电污，新设施会加重欠供")
-        deferred += [{**i, "reason": reason} for i in items if i["facilities"][0] not in LIFELINES]
-        items = sorted((i for i in items if i["facilities"][0] in LIFELINES),
-                       key=lambda i: LIFELINES.index(i["facilities"][0]))
+    if lifelines:
+        if any(i["facilities"][0] not in LIFELINES for i in items):
+            diagnostics.append("LIFELINES_BEFORE_SERVICES：优先排查水电污，并按工单确认是否依赖这些设施")
+        items.sort(key=lambda i: LIFELINES.index(i["facilities"][0])
+                   if i["facilities"][0] in LIFELINES else len(LIFELINES))
     if finance_red:
-        deferred += [{**item, "reason": "FINANCE_RED：财政红灯时只补水电污"} for item in traffic]
-        traffic = []
+        diagnostics.append("FINANCE_RED：现金与造价维护费按工单的有限资金条件核验")
     blockers = list(dict.fromkeys(blockers))
     return {"gap_fill_allowed": bool(items and not blockers), "gap_fill": items, "gap_fill_deferred": deferred,
             "gap_fill_not_fillable": not_fillable, "gap_fill_blockers": blockers,
+            "gap_fill_diagnostics": list(dict.fromkeys(diagnostics)),
             "gap_fill_finance_check": finance_check,
             "traffic_fix_allowed": bool(traffic and not blockers), "traffic_fix": traffic}

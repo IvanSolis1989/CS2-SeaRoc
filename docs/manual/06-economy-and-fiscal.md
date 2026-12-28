@@ -31,7 +31,7 @@
 | 贷款 `cs2_get_loan` | `currentLoan.amount` 为本金，`dailyInterestRate` 和 `dailyPayment` 为日口径，`creditworthiness` 为当前额度。按本机 `loans` 百科，月度经常性费用是利息，本金须主动偿还 | 月利息成本直接核游戏贷款面板；贷款余额、日口径和月预算分别记录，未读到面板时保留 `UNOBSERVABLE_MANUAL_CHECK`，不直接把日值当月值。 |
 | 地图格 `cs2_tiles_info` / `cs2_list_map_tiles` | 购相连地块需要钱与扩张许可。本地百科 `maptiles` 说明新增格的维护费取决于格价和已购数量。桥返回 `totalTiles,ownedTiles,availableToPurchase,upkeepEnabled,upkeepCostMultiplier`，格清单返回许可余额、资金和候选地块 | 补采格清单，确认当前设置、相邻性和购买后月支出。1.7.0f1 修复重开面板可购格消失的问题，旧界面症状不等同于许可不足。 |
 | 土地/租金/建筑等级 | 地价沿道路扩散，受服务、可达性、污染、需求影响；Economy 2.0 移除虚拟房东：租客共担 upkeep，租金由地价、区划类型、建筑等级、地块面积与空间系数决定；付足 upkeep→建筑状况/等级上升，付不起→下降、弃置/坍塌；等级 1–5 提高容量/效率并提高维护/租金；高租金通知按收入而非现金 | 租金/住房/无家可归细则归 05；本册只取地价/租金对财政、公司成本与税基的影响。 [机制: cities2-kb Economy 2.0][05 分册] |
-| 需求 `cs2_demand` | `residential{householdDemand,buildingDemand{lowDensity,mediumDensity,highDensity},factors}`、`commercial`、`industrial`、`office`、`storage`。需求反映家庭、就业、税收、企业、空置和服务等因素；本版调整了商业需求。 | 叠加 `cash_ok`、生命线及分期约束；先按 05 认定实际方案类型，再核适用的 TIA。 [机制: cities2-kb Zoning Demand + 补丁] |
+| 需求 `cs2_demand` | `residential{householdDemand,buildingDemand{lowDensity,mediumDensity,highDensity},factors}`、`commercial`、`industrial`、`office`、`storage`。需求反映家庭、就业、税收、企业、空置和服务等因素；本版调整了商业需求。 | 财政与生命线情况按本单批准及直接依赖核验；按 05 认定实际方案类型和适用 TIA。 [机制: cities2-kb Zoning Demand + 补丁] |
 | 公司与效率 | Commercial/Industrial/Office 由具名/品牌公司入驻；公司购买投入、付工资/租金/税、销售产出；本地销售利润高于出口（出口越远利润越低、市场会过饱和）；效率默认 100%，受员工幸福、员工数量、城市生产专门化、签名建筑加成、电价、水费、邮递、教育匹配、生病/受伤缺勤等影响；Company Profitability InfoView 仅可人工看平均利润 | MCP 无逐企业盈利/租金/投诉字段（`company_rent_profit_complaints` blind）；公司税按利润逐月征收，可按产品/资源类别差异化；生产链/进出口细则归 11。 [机制: cities2-kb Economy/Production][工具: source_contract.py] |
 | 劳动力与工资 `cs2_labor` | `employed,unemploymentRate,homelessCitizens,homelessnessRate,jobs{total,free,totalByEducation,freeByEducation},ageStructure{children,teens,adults,seniors,totalCitizens}`；工资按教育等级分档；外联通勤工不在本市缴税、不入住、不列入人口/工作地信息；家庭儿童/养老/失业补助为游戏外部转移、不扣市政账 | 工资金额、补助金额与税率起征点为旧快照/版本敏感，不写成规则数值；缺失时 `UNOBSERVABLE_MANUAL_CHECK` 查劳动力/就业面板。 [机制: cities2-kb Citizens][工具: source_contract.py] |
 
@@ -47,7 +47,7 @@
 | `game_economy_mode_unlock_all` | blind | 无法判定 `finite`/`unlimited` → 禁止建设类派单与财政放行结论 | 选项/难度面板 |
 | 关联盲区（跨册） | blind | `transit_daily_riders_capacity`、`leisure_venue_capacity_visitors`、`nonrenewable_remaining_depletion`、`building_occupancy_households`、`service_actual_coverage_capacity` 等仅可人工面板核验，不得按 0/正常填报 | 公交/旅游/资源/住房/服务面板 |
 
-- 统一纪律：凡 blind 字段未取得实测值一律输出 `status:"UNOBSERVABLE_MANUAL_CHECK"` + `manual_check_hint`；`run_audit.py` 存在未人工清理的 UNOBSERVABLE 阻断项时 `build_allowed=false`；人工清理只对当次 `save_id/run_id/synthetic/revision` 生效，换档、改地形或新 revision 必须重扫。 [工具: run_audit.py][人工接管]
+- 统一纪律：blind 缺实测统一记 `UNOBSERVABLE_MANUAL_CHECK` 并附人工核对提示，同次存档身份留证。缺证照实报告；已批独立工程仅按实际直接依赖核验。 [工具: run_audit.py][人工接管]
 
 ## 2. 游戏指标与档案索引
 
@@ -66,7 +66,7 @@
 
 - **模式锁定**：`/state` 无 `economy_mode/unlimited_money/unlock_all`，必须由 `detect_game_mode.py`/`logs/save-profile.json` 锁定；无法确认时输出 `UNOBSERVABLE_MANUAL_CHECK`，请人类市长查看游戏内『选项/难度』面板后 `--confirm finite|unlimited --save`；模式未知时不得给财政/分区放行结论、不得派建设类工单。 [工具: detect_game_mode.py][人工接管]
 - **finite 国库与跑道**：默认现金储备为 **100,000**（`--reserve` 可调）。`money<0` → `CASH_NEGATIVE`（critical），停非必要 CAPEX 并核查现金缺口与支出。`money<reserve` → `CASH_RESERVE_LOW`（high），冻结高维护费新项目。月结余为负且现金为正时，源对齐预算采用 `weeks_to_bankruptcy = cash / |monthly balance| × 4.345`，两项审计的源对齐输入回退计算使用同一换算。`city_growth_check.py` 的 `weekly_balance` 为月结余 ÷ 4.345。旧版独立输入仍按周率解释，手抄月率须先转换为周率，或明确提供 `weeks_to_bankruptcy`。按未舍入跑道判档，报告显示值接近阈值时仍以实际值为准。跑道 **<4 周** 触发 `BANKRUPTCY_RISK`（critical），**4 至不足 8 周** 触发 `CASH_RUNWAY_LOW`（high）。[工具: source_contract.py / city_growth_check.py / audit_city_systems.py]
-- **cash_ok 与扩张条件**：`cash_ok(money,reserve,runway,balance)` 要求 `money≥reserve`、`runway≥8`（若存在）、且当 `balance<0` 时 `money≥2×reserve`；只有 `cash_ok` 且无 utility critical 时，RCI 单项 ≥60 才可作“小批量分区”候选，先按实际方案判定 TIA 类型。高密住宅核街坊、人口与逐路口证据，地标、枢纽和商业加密核逐路口证据（v/c ≤0.85 或市长签字的路口通畅核实），其余普通方案记录 `NOT_APPLICABLE`。需求读数仅用于选候选。 [工具: city_growth_check.py][05 分册]
+- **现金、需求和直接依赖**。全城财政体检的 `cash_ok(money,reserve,runway,balance)` 使用 `money≥reserve`、有跑道数据时 `runway≥8`、`balance<0` 时 `money≥2×reserve`。RCI 单项 ≥60 仅作小批分区候选线。施工仅执行原批准的财政约束和本单所依赖的生命线条件，按实际方案判定 TIA 类型。高密住宅核街坊、人口与逐路口证据，地标、枢纽和商业加密核逐路口证据（v/c ≤0.85 或市长签字的路口通畅核实），其余普通方案记录 `NOT_APPLICABLE`。需求读数仅用于选候选。 [工具: city_growth_check.py][05 分册]
 - **T1 民生例外**：现金低于红线或跑道 <8 周时只冻结高维护费项目；供水/供电/垃圾/医疗等 T1 生命线扩容不冻结，但须在提案卡写明例外依据；现金 <100,000 但供水负载 92% 时先保 T1 供水扩容、同时冻结地铁/地标/大学大医院等高维护费项目。 [工具: city_growth_check.py][机制: 本手册 T1]
 - **储备先补后用（finite）**：有盈余时先把现金补到脚本储备线 100,000，再谈扩张。灾害、停电等突发支出先动用储备，不够再调整其他项目，并在提案卡写明理由。编支出预算时可按支出额另留 1%–3% 作预备额；游戏没有单列科目，只能人工记账，也不能替代储备线。 [标准参考: 预算法（2018）第四十条、第六十六条、第六十九条][工具: city_growth_check.py]
 - **unlimited 骨架先行**：仅解除国库现金与 OPEX 破产拦截；`city_growth_check.py` 骨架清单为：外环/绕城高速 → 地下/高架主干（全立交立体主干） → 高压环网 + ≥2 处变电站 → 轨交骨架 → P+R 预埋；骨架字段属 `infrastructure_skeleton_flags` blind（source-aligned 的 `rail_skeleton` 亦按 unknown），须人工/面板确认，不得把“线路存在”当骨架完成。不得把骨架先行套用到 finite。 [工具: city_growth_check.py][工具: source_contract.py]
@@ -79,7 +79,7 @@
 - **维护费警戒（维护费/收入）**：`>35%` 黄灯（`MAINTENANCE_RATIO_HIGH` medium / `FINITE_MAINTENANCE_HIGH` medium；新增项目必须先算 OPEX，优先低成本分期）；`>50%` 红灯（`MAINTENANCE_RATIO_CRITICAL` high；关停/精简低效高维护设施，避免 OPEX 反噬）。 [工具: city_growth_check.py][工具: audit_city_systems.py]
 - **维护费口径边界**：`maintenance` 非数值或无 maintenance/upkeep 费用键时 `maintenance_known=false`、维护费比输出 `null`，必须标 `UNOBSERVABLE_MANUAL_CHECK` 并请人类查『预算/服务预算』面板费用分项，严禁按 0 算绿；仅拿到总额（balance/income/expenses）而无费用分类时不能断言“哪项维护费最高”。 [工具: city_growth_check.py][工具: source_contract.py][人工接管]
 - **服务预算绩效**：读 `cs2_service_budgets.services[{name,budgetPercent,efficiencyPercent,estimatedUpkeep,buildings}]`，优先处理“预算高、效率低、建筑分散”的服务；削减/精简不得击穿水/电/医疗/消防/垃圾清运最低服务预算；先砍/并低效与空置重复设施（重叠公交线路、空置高 OPEX 场馆），不得为凑盈余牺牲 T1。 [工具: run_audit.py][工具: source_contract.py]
-- **市政余量联动**：水/电/污水/垃圾负载 ≥80% 规划扩容、≥85% 高优先、≥95% 或已提供的容量 ≤0 为 `utility critical`；utility critical 时冻结新增住宅/工业分区（07 主责）。 [工具: city_growth_check.py][07 分册]
+- **市政余量联动**：水/电/污水/垃圾负载 ≥80% 规划扩容、≥85% 高优先、≥95% 或已提供的容量 ≤0 为 `utility critical`；按实际直接依赖识别影响的分区（07 主责）。 [工具: city_growth_check.py][07 分册]
 - **轨交财政复核**：地铁、电车等高维护费方案按已解锁资产、当前走廊客流与换乘需求、建造费、维护费和 finite 现金跑道判断。当前证据不足时先保留站址或扩容既有服务，并复测后再选型。轨交适用的 T0 审批与 TIA 准入按 02/05。[工具: city_growth_check.py][02/05 分册]
 - **预算不可观测**：桥接离线、预算字段缺失或 `service_budgets` 非 source-aligned 数组时，不得用旧快照推算当前 OPEX；保持 `UNOBSERVABLE_MANUAL_CHECK` 并冻结高维护费新项目。 [工具: run_audit.py][人工接管]
 
@@ -123,7 +123,7 @@
 - **公司经济与就业信号**：公司效率受员工幸福/数量、电价、水费、邮递、教育匹配、签名建筑等影响，故服务费与市政可靠性也是营商环境；本地销售优先、出口利润随距离衰减（细节归 11）；`company_rent_profit_complaints` 为 blind，不得编造企业利润/租金精确值。 [机制: cities2-kb Economy][工具: source_contract.py]
 - **高租金/低利润集群与失业 T4**：`audit_city_systems.py` 对单企业按租金负担 ≥40% 或利润率 ≤0 计入风险，同片区 ≥3 家为 `high`、否则 `medium`，只输出最严重前 4 个片区（`company_rent_profit_complaints` 缺失时只能基于人工/代理输入预警）；`city_growth_check.py` 另以 `rent_burden_pct`/`high_rent_pct ≥35%` 或高租金投诉 ≥5 判 `MICRO_HIGH_RENT_RISK`；两套输入口径分别保留、不得混改阈值。失业率 ≥10% 或 `education_mismatch=true` → 高优先级，先查教育/技能匹配（08）并匹配岗位结构；高学历不足先补中学/大学与技能链路，不得先堆高端办公再补教育。 [工具: audit_city_systems.py][工具: city_growth_check.py][08 分册]
 - **需求与税收/就业联动**：1.7.0f1 修正大城市家庭购买结构造成的商业需求下滑，商店更均匀分摊客源，线上购物在大城的性能也有调整。补丁为可放置的非签名建筑增加承载公司的支持，具体资产按面板核查，商业休闲场所仍受库存和当前来客影响。核商业时单看 `demand.commercial` 不足以判定商铺盈利。将需求、商业休闲图层、商家库存、生产平衡及岗位数据按同一时段比较。[1.7.0f1 免费更新](https://store.steampowered.com/news/app/949230/view/704412002724873322)
-- **空缺多时先补人，再谈税**：`labor.jobs.free` 多于失业人数加在途劳动力时，产业、商业、办公只修路不划区（账本按 05 §3.5；项目口径，待市长确认）。刚开业又缺员的亏损，先补住宅再复测，不急着调税。缺员还会压低水泵和电厂出力；就业下降时失业率可能读 0，不单看它。 [实测: 特拉普，2026-12，桥 0.9.0-searoc.5，单城样本：工业空缺 707 时 34 家亏 25 家，住宅住满后亏损 0；另一阶段空缺 538，商业亏损由 5/28 变为 34/54，同期新店多，缺员只是推断原因之一]
+- **空缺多时先补人，再谈税**：`labor.jobs.free` 多于失业人数加在途劳动力时，提示产业、商业、办公可能缺员，作供给节奏参考（账本按 05 §3.5；项目口径，待市长确认）。刚开业又缺员的亏损，先补住宅再复测，不急着调税。缺员还会压低水泵和电厂出力；就业下降时失业率可能读 0，不单看它。 [实测: 特拉普，2026-12，桥 0.9.0-searoc.5，单城样本：工业空缺 707 时 34 家亏 25 家，住宅住满后亏损 0；另一阶段空缺 538，商业亏损由 5/28 变为 34/54，同期新店多，缺员只是推断原因之一]
 
 总规里要随分期改的税费预算写 `settings[]`：`id`、`phase`、`kind`、`key`、`value`、`reason`，随方案批准。
 
@@ -177,8 +177,8 @@
 | 02 轨交/公交 | 票价调整、零票价/低票价、补贴、满载 >90%、冷门线缩编、新地铁/轻轨/有轨预算 | 移交票价/补贴方案与 OPEX 影响；`finite` 轨道纪律按 02 §4.2（客流与候车证据、OPEX 和现金，没有人口门槛），`OPEX/收入 >85%` 不新建地铁/有轨；调票价 2 月、新轨交 3 月冷却；低票价/免票须同步加车扩站，低票价不当无限运能 | [工具: forecast_trends.py][02 分册] |
 | 04 货运/港口陆侧 | 进口依赖 >50%/>75%、资源枯竭后重构货运走廊、仓储/货运铁路/货运站投资 | 06 交进口依赖风险（精确或代理状态）、财政补贴/税基影响与货运走廊预算；货运路由/重卡禁行/站场选址由 04 与 11 主导；外部运价梯度/仓储细节归 04/11，不写成精确费率阈值 | [工具: audit_city_systems.py][11/04 分册] |
 | 05 用地/住房 | 高租金/地价预警、`HIGH_RENT_LOW_PROFIT_CLUSTER`、无家可归上升、拟调土地/住房相关税费或补贴 | 05 主责住房供给/小地块/地价与租金监测/TIA；06 提供允许范围内税率/服务费/补贴组合与冷却提醒；分类税率方案先核对受影响类别及净财政影响；政策后复测 `land_value_index`/`high_rent_pct`/无家可归 | [论文概念: Walker 2024 Land 模拟模型][规划纪律][工具: forecast_trends.py][05 分册] |
-| 07 市政生命线 | 水/电/污水/垃圾负载 80%/85%/95%、utility critical、拟调电/水/垃圾服务费或服务预算 | 07 主责容量与 T1；06 核 OPEX/服务预算与费用 `sliderRange`；utility critical 时冻结新增住宅/工业分区；T1 民生扩容不因现金红线冻结；不得削减水/电/医疗/消防/垃圾最低服务预算凑盈余 | [工具: city_growth_check.py][07 分册] |
-| 08 教育/医疗/福祉 | 拟调教育/医疗/福祉预算、学校干预、办公需求与高学历不足、失业/技能错配、无家可归福利兜底 | 08 主责教育/医疗/福祉容量与覆盖；06 核 OPEX 与服务预算绩效（不替 08 判学位绿灯）；学校干预 6 月冷却（`elementary_saturation_pct`）；高学历不足先补教育链路再扩办公 | [工具: forecast_trends.py][08 分册] |
+| 07 市政生命线 | 水/电/污水/垃圾负载 80%/85%/95%、utility critical、拟调电/水/垃圾服务费或服务预算 | 07 主责容量与 T1；06 核 OPEX/服务预算与费用 `sliderRange`；按实际直接依赖识别影响的分区；T1 民生扩容不因现金红线冻结；不得削减水/电/医疗/消防/垃圾最低服务预算凑盈余 | [工具: city_growth_check.py][07 分册] |
+| 08 教育/医疗/福祉 | 拟调教育/医疗/福祉预算、学校干预、办公需求与高学历不足、失业/技能错配、无家可归福利兜底 | 08 主责教育/医疗/福祉容量与覆盖；06 核 OPEX 与服务预算绩效（不替 08 判学位绿灯）；学校干预 6 月冷却（`elementary_saturation_pct`）；高学历不足提示优先补教育链路 | [工具: forecast_trends.py][08 分册] |
 | 09 生态/污染 | 拟上高污染产业/高级工业污染治理、生态价值保护/修复补贴、污染 T1 红线 | 09 主责污染/生态/噪声缓冲；高级工业污染治理须先核垃圾处理余量（07/11）；06 只核财政成本与生态价值概念（ELVT 不作税率公式）；污染 T1 指标出 `T1_REDLINE_OVERRIDE` 立即处置 | [机制: cities2-kb Policies][论文概念: ELVT 2024][09 分册] |
 | 10 设计/政策/大项目 | `gridmaps.landValue` 片区诊断、分类财政政策联审、大型地标、滨水与天际线项目 | 10 根据 `aesthetic_redlines` 复核风貌并组织 T0 审批；06 核分类政策的影响范围与净财政影响，以及项目建造费、维护费与现金流。地价栅格用于方案比较。大型项目保留基准档和 2D 视觉复核。 | [工具: source_contract.py][10 分册] |
 | 11 产业/资源/供应链 | 产业扩区、进口依赖、资源枯竭 <25%/<10%、工业资源分类和住宅教育等级税率复核、产业税基与转型预算 | 11 主责资源/生产链/供应链/布局；06 主责税率、负税补贴、预算与 OPEX；枯竭预警触发财政转型与税基多元化；工业资源税率作用于该资源类别的符合企业；复核分类净收支与就业 | [工具: audit_city_systems.py][11 分册] |
@@ -210,10 +210,10 @@
 | 阶段 | 财政动作 | 就业/税基动作 | 联动 08/05 服务分诊 |
 |---|---|---|---|
 | P0 0 人口白纸 | 锁模式；以现金 ≥100,000、跑道 ≥8 周为扩张前提（不足先守低成本与 T1 底线）；暂缓购买新地图格并核当前维护费设置；不建高 OPEX 大项目；服务预算保持基本覆盖 | 首块低密住宅 bootstrap 单次 ≤1 完整街坊；沿已通水电道路预留小规模本地特产原料→加工点（11），不宣称进口闭环达标；不急于贷款 | 0 人口且无需求点覆盖体检为 `BOOTSTRAP/NOT_APPLICABLE`（不得伪造 100%）；预留小学/诊所/小游园/公交站用地 |
-| P1 首批入住至约 1200 人 | 首块入住后重跑预算/OPEX/维护费；维护费未知先查『预算/服务预算』面板；跑道 <8 周或现金 <红线冻结高维护费项目 | RCI 单项 ≥60 且 `cash_ok`、无 utility critical 才小批量分区（批量与停手见 05 §3.6）；小企业经营与技能错配先查风险成因，税率决策按分类核实范围与净收支；职住就近+技能匹配（05） | 需求点出现后重检覆盖，缺小学/诊所/小游园/公交站先补齐；Health 负分先治污染/给排水/医疗（08） |
+| P1 首批入住至约 1200 人 | 首块入住后重跑预算/OPEX/维护费；维护费未知先查『预算/服务预算』面板；跑道 <8 周或现金 <红线冻结高维护费项目 | RCI 单项 ≥60 可提示小批分区，按原批准和实际生命线依赖执行（批量与停手见 05 §3.6）；小企业经营与技能错配先查风险成因，税率决策按分类核实范围与净收支；职住就近+技能匹配（05） | 需求点出现后更新覆盖，记录小学、诊所、小游园及公交缺口。Health 负分按成因排查污染、给排水和医疗（08） |
 | P2 约 1200–5000 人 | `OPEX/收入 ≤85%`（>70% 即观察；无正收入有支出按净亏红灯）；维护费/收入 ≤35%；现金 <红线或跑道 <8 周冻结高维护费项目、不得新增贷款；不买无时序地块 | 扩加工/商业/办公就业但办公须匹配受教育人口（08/11）；本地供应/进口依赖按 11 工具口径与精确/代理状态（代理只作预警）；失业 ≥10% 或技能错配介入；不依赖单一税基 | 新增住宅片区同步核查小学、基层医疗、公园和地面公交服务（08/05）；学校干预 6 月冷却；Health vs Well-being 分诊先治健康红线 |
 
-- **人机手操接力（不对人类提脚本名）**：触发暂停 = 模式未知、关键字段 `UNOBSERVABLE_MANUAL_CHECK`、桥接离线、T0 人类审批（拆改/主干路立交/滨水/水坝海岸/地形平整/新片区总规）或 CS2MCP 不支持的复杂操作；人类只需自然语言说明目标或报读面板数值/截图，不需输入脚本名或技术参数；人类财政/就业侧核对面板：①选项/难度确认 `finite/unlimited`；②预算/服务预算维护费分项；③税率/服务费面板当前值与可调范围；④贷款面板；⑤企业与生产/进口统计。回传格式：“面板名 + 读数/截图 + 游戏内日期 + 是否改动存档”，主控按 `save_id/run_id/synthetic/revision` 绑定，旧 revision 读数不复用；人工补数后只清对应 UNOBSERVABLE 并重跑体检，若仍有未清盲区或 T0 未批保持 `build_allowed=false`；每次只推进一个可逆小步并复测现金/OPEX/失业/覆盖 KPI。 [工具: run_audit.py][人工接管]
+- **人机手操接力（不对人类提脚本名）**：触发对应工作暂停 = 模式未知、直接相关关键字段缺证、桥接离线、T0 人类审批（拆改/主干路立交/滨水/水坝海岸/地形平整/新片区总规）或 CS2MCP 不支持的复杂操作；人类只需自然语言说明目标或报读面板数值/截图，不需输入脚本名或技术参数；人类财政/就业侧核对面板：①选项/难度确认 `finite/unlimited`；②预算/服务预算维护费分项；③税率/服务费面板当前值与可调范围；④贷款面板；⑤企业与生产/进口统计。回传格式：“面板名 + 读数/截图 + 游戏内日期 + 是否改动存档”，主控按 `save_id/run_id/synthetic/revision` 绑定，旧 revision 读数不复用；人工补数后只清对应 UNOBSERVABLE 并重跑体检，未清盲区记入原体检，T0 未批的步骤停办；每次只推进一个可逆小步并复测现金/OPEX/失业/覆盖 KPI。 [工具: run_audit.py][人工接管]
 
 ## 10. 来源与复核记录
 

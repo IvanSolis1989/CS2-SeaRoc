@@ -85,7 +85,7 @@ class TrafficReadingTests(AuditCase):
         self.assertEqual(statuses(refused)[TRAFFIC], "MANUAL_ABNORMAL")
         self.assertEqual(refused["manual_clearance_errors"],
                          ["TRAFFIC_CONFIRM_REJECTED:bottlenecks=1,deadlocks=0,low_flow_queues=1"])
-        self.assertEqual((refused["build_allowed"], refused["traffic_fix_allowed"]), (False, False))
+        self.assertEqual((refused["build_allowed"], refused["traffic_fix_allowed"]), (False, True))
 
         result = self.audit(data, manual_confirmed_metrics=others)
         self.assertEqual((result["build_allowed"], result["traffic_fix_allowed"]), (False, True))

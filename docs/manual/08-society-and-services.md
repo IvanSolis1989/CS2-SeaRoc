@@ -162,7 +162,7 @@
 
 ### 4.2 覆盖判定、补点与状态口径（check_service_coverage.py）
 
-- **分档**：单项服务覆盖率 ≥90% → `ok`（绿）；≥70% 且 <90% → `warn`（黄）；<70% → `critical`（红）；设施数为 0 → `missing_service`（红灯，不得算作“有覆盖”）；`health_ok = not critical_services`，任一 `critical`/`missing_service` 使 `health_ok=false` 并阻断 `build_allowed`（配合 `run_audit.py` 全量门禁）。诊所、小学、小公园的 `critical` 另按下一条核对游戏读数。[工具: check_service_coverage.py / run_audit.py]
+- **分档**：单项服务覆盖率 ≥90% → `ok`（绿）；≥70% 且 <90% → `warn`（黄）；<70% → `critical`（红）；设施数为 0 → `missing_service`（红灯，不得算作“有覆盖”）；`health_ok = not critical_services`，任一 `critical`/`missing_service` 使全城体检记 `health_ok=false`。覆盖和容量缺口按计划记录，已批独立工程按实际直接依赖核验。诊所、小学、小公园的 `critical` 另按下一条核对游戏读数。[工具: check_service_coverage.py / run_audit.py]
 - **诊所、小学、小公园先看游戏读数再定停不停工**（市长 2026-12-26 同意，原话“可以”，只限这三类）：直线半径是规划代理，游戏按道路算覆盖。代理 <70% 时，同一份快照里游戏自己的读数齐全且良好，就降为 `warn`，不停工。[工具: check_service_coverage.py][项目口径]
 
   | 服务 | 游戏读数（`city_facts`） | 降为提醒的条件，须同时满足 |
@@ -179,7 +179,7 @@
 - **盲区聚合与补点**：默认 200 m 网格聚合未覆盖需求点（可 `--grid-m` 覆盖），输出质心坐标按 8 m 对齐；需求点来自 `demand_points`，缺省时从 `buildings` 取（住宅关键词 `residential/house/apartment` 或 `demand` 未置 false）；先报告完全缺失的服务。对已有设施的服务按未覆盖需求点数排序补点；某簇未覆盖需求点 ≥ `max(2, int(需求点总数×10%))` 标 high，默认最多 12 条建议（`--max-suggestions` 可调）；半径可用 `--rule KEY=M` 覆盖，单项诊断 CLI 可用 `--required` 调整必查表；正式 full 走默认集合。身份字段 `--save-id/--run-id/--synthetic/--revision` 必须完整。[工具: check_service_coverage.py]
 - **四类状态严格区分**：
   - **BOOTSTRAP**：无需求点且已核实人口为 0→ `status=BOOTSTRAP`、`applicable=false`、`reason=NOT_APPLICABLE`，输出最小路网/供电与给排水/首块低密住宅/首批入住重检的基线建议；**绝不得视为 100% 覆盖或住宅扩量绿灯**。[工具: check_service_coverage.py]
-  - **DATA_MISSING**：无需求点但人口缺失或大于 0（含 1–5000 人） → `status=DATA_MISSING`、`reason=DEMAND_DATA_MISSING`、`health_ok=false` 阻断 `build_allowed`；须人工查服务/建筑面板或补采后重跑，不得套用 BOOTSTRAP。[工具: check_service_coverage.py]
+  - **DATA_MISSING**：无需求点但人口缺失或大于 0（含 1–5000 人） → `status=DATA_MISSING`、`reason=DEMAND_DATA_MISSING`、`health_ok=false`；需要核实该覆盖时查服务/建筑面板或补采，不得套用 BOOTSTRAP。[工具: check_service_coverage.py]
   - **missing_service**：有需求点但某服务设施数为 0 → 红灯并生成补点建议；不得用 BOOTSTRAP 免除补建。[工具: check_service_coverage.py]
   - **输入不全/无法计算**：源码对齐输入先通过快照架构和坐标校验，再复核 prefab 与站点类型分类。独立覆盖脚本会跳过无有效坐标的条目，不单独保证返回 `DATA_MISSING`。发现丢坐标或漏清单时须补采，禁止据剩余样本当成全区覆盖证据。[工具: source_contract.py]
 - **几何不等于容量**：状态按需求点计数覆盖率判定，加权覆盖率单独展示。两者均为几何代理，不能证明学位/床位/接纳能力/排队/可达时间；`service_actual_coverage_capacity` 与 `building_occupancy_households` 为 blind，提案卡须同时写“几何覆盖 + 人工容量证据状态”；每新增住宅片区同步核查小学、基层医疗、公园和地面公交的步行可达与面板容量。[工具: source_contract.py][人工接管]
@@ -225,7 +225,7 @@
 | `labor_market` / `statistics_crime_rate` | source_direct | 可直读失业、无家可归、年龄结构、分学历岗位、犯罪率（须校验 schema/时效） | — |
 | `facility_classification` / `service_distance_coverage` | derived | 由建筑/站点坐标 + 规则半径推算；prefab 误分类或坐标缺失须复核 | 地图/截图核对设施位置与类型 |
 
-- **统一纪律**：任一 blind 字段缺实测即输出 `status=UNOBSERVABLE_MANUAL_CHECK` + `manual_check_hint`（面板名/截图/游戏日期），不得按 0、0% 或“正常”填报；`run_audit.py` 未清理的 UNOBSERVABLE 阻断项使 `build_allowed=false`。人工清障仅对当次 `save_id/run_id/synthetic/revision` 有效，换档/改地形/新 revision 后重扫重验，旧读数作废。[工具: run_audit.py / source_contract.py]
+- **统一纪律**：任一 blind 字段缺实测即输出 `status=UNOBSERVABLE_MANUAL_CHECK` + `manual_check_hint`（面板名/截图/游戏日期），不得按 0、0% 或“正常”填报；全城体检保留未核项；只有直接关联工程的缺证按本单处理。人工清障仅对当次 `save_id/run_id/synthetic/revision` 有效，换档/改地形/新 revision 后重扫重验，旧读数作废。[工具: run_audit.py / source_contract.py]
 
 ### 4.5 服务故障诊断与验收次序
 
@@ -299,14 +299,14 @@
 - **启动顺序**：先锁定模式与身份（`finite/unlimited` 查看 `logs/save-profile.json`/`detect_game_mode.py`；无法确认时人工看选项/难度面板）；做基线体检与全量契约校验。零人口零需求点时只输出覆盖基线，仍按 07 核电、水、污水门禁。预留小学、基层医疗、公园、地面公交站用地。 [工具: run_audit.py / check_service_coverage.py][人工接管]
 - **P0 0 人口白纸**：服务覆盖 BOOTSTRAP，记录最小路网/水电气三通/首块低密住宅/首批入住重检建议；预留 4 类基本设施用地；不先建高密住宅或高维护费大学/大医院/地标。[工具: T4]
 - **P1 首批入住至约 1200 人**：首批需求点出现后重跑覆盖，缺失服务红灯优先补小学/诊所/小游园/公交站；每新增住宅片区同步核查基本服务；做 Health vs Well-being 分诊，Health 先治 Pollution/给排水/医疗；不得把有需求点缺设施当 BOOTSTRAP，不得用公园掩盖 Health 负分。[工具: check_service_coverage.py / audit_city_systems.py]
-- **P2 约 1200–5000 人**：学位饱和度 >85% 黄灯、>100% 红灯，小学容量优先；覆盖目标 ≥90% 绿；先报缺失服务，再按未覆盖需求点数选择补点；教育容量与福祉/犯罪/休闲/出生死亡缺实测一律人工查面板；不因 RCI 高或人口目标放宽学位/覆盖红线，不先建办公后补学校，不把几何覆盖当实际容量。[工具: audit_city_systems.py][人工接管]
+- **P2 约 1200–5000 人**：学位饱和度 >85% 黄灯、>100% 红灯，小学容量优先；覆盖目标 ≥90% 绿；先报缺失服务，再按未覆盖需求点数选择补点；教育容量、福祉、犯罪、休闲和出生死亡缺实测时留待有关面板核对；RCI 或人口目标不能替代实测学位和覆盖，几何覆盖不能代替实际容量；办公工程与学校规划按直接依赖办理。[工具: audit_city_systems.py][人工接管]
 
 ### 8.1 人机手操接力（不对人类提脚本名）
 
-- **触发暂停**：模式未知、关键字段 `UNOBSERVABLE`、桥接离线、属 T0 人类审批（拆现有设施/改主干路立交/动滨水天际线或留白/水坝海岸/地形平整/新片区总规）或 CS2MCP 不支持的复杂操作。[人工接管]
+- **按本工程处理阻断**。模式未知、桥接离线、未获适用 T0 审批或现装桥不支持本工单必要操作时，停止受影响的工作。关键字段 `UNOBSERVABLE` 只有在本项实际接入、保护或必要前序无法核实时才停止该项。无关盲区保留在体检，独立已批工作按本单条件继续。 [人工接管]
 - **接力原则**：人类市长只需用自然语言说明目标或报读面板数值/截图，不需输入脚本名或技术参数；主控内部完成工具映射、权限校验与提案卡生成，不把操作成本转嫁给用户。[人工接管]
 - **人类操作清单（08 侧）**：① 游戏内『选项/难度』确认 `finite/unlimited`；② 教育面板各学段容量/在读；③ 幸福度因子明细与城市服务负面因子；④ 医疗/教育/休闲/公园实际容量/排队/使用状态；⑤ 人口面板出生/死亡/年龄结构；⑥ 休闲/旅游场馆容量与访客；⑦ 曲线道路噪声几何或不支持操作截图留证。[人工接管]
-- **回传格式与放行**：按同一存档身份记录面板、适用范围、游戏内日期、读数和单位或截图、证据引用及通过/异常结论。原始快照保持原生字段，仅对已有同口径通过证据的对应项作 CLI 确认并重跑体检。异常走健康阻断或暂停派工；看不到读数时继续报盲区。体检摘要中的确认标记须与附件一起核对，T0 另行批准。[工具: run_audit.py][人工接管]
+- **回传格式与工程相关性**：按同一存档身份记录面板、适用范围、游戏内日期、读数和单位或截图、证据引用及通过/异常结论。原始快照保持原生字段，仅对已有同口径通过证据的对应项作 CLI 确认并重跑体检。异常按全城体检原口径报告，只有直接关联本工程的故障按该工单停办。看不到读数时继续报盲区。体检摘要中的确认标记须与附件一起核对，T0 另行批准。[工具: run_audit.py][人工接管]
 
 ## 9. 来源与复核记录
 

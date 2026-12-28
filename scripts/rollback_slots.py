@@ -62,6 +62,7 @@ NEVER = datetime.fromtimestamp(0, timezone.utc)
 UNSEEN = "玩家手工改动桥看不到，帧数相同也不代表没有未保存的施工；开始读档前请市长确认"
 
 IDENTITY = ("save_id", "synthetic", "wo_id", "run_id", "revision")
+ARCHIVE_RECORD = (*IDENTITY, "session_guid", "city_name", "frame")
 RECORD = (*IDENTITY, "session_guid", "city_name", "frame", "population", "money", "options", "pinned_by", "abandoned",
           "discarded", "backup", "files")
 PENDING = {"save": ("started_at", "record", "last_save_before", "approval", "needs"),
@@ -150,13 +151,19 @@ def _faults(ledger: dict[str, Any]) -> list[str]:
     records = [(f"slots.{name}", slot, (*RECORD, "saved_at", "save_options")) for name, slot in slots.items()]
     if pending:
         restore = pending["kind"] == "restore"
-        wanted.append(("pending", pending, PENDING[pending["kind"]]))
-        if restore:
+        if pending["kind"] == "save" and pending.get("archive") is True:
+            if bridge_guard.ARCHIVE_SAVE_NAME.fullmatch(pending["slot"]) is None:
+                return ["pending.slot 不是批后独立存档名"]
+            wanted.append(("pending", pending, ("started_at", "last_save_before")))
+            wanted.append(("pending.record", pending.get("record"), ARCHIVE_RECORD))
+        elif restore:
+            wanted.append(("pending", pending, PENDING["restore"]))
             wanted.append(("pending.lock", pending.get("lock"), IDENTITY))
             if pending.get("stage") != "loading":
                 wanted.append(("pending", pending, ("new_revision", "abandoned")))
             wanted.append(("slots", slots, (pending["slot"], *((HOLD,) if pending.get("hold") else ()))))
         else:
+            wanted.append(("pending", pending, PENDING["save"]))
             records.append(("pending.record", pending.get("record"), RECORD))
     found = [f"{where} 缺 {field}" for where, item, fields in (*wanted, *records) for field in fields
              if not isinstance(item, dict) or field not in item]
@@ -189,6 +196,10 @@ class Rollback:
             return self._briefly(lambda: self._save(approval)) if brief else self._save(approval)
 
         return self._run(work)
+
+    def archive(self) -> dict[str, Any]:
+        """同一工单做完一批后另存；不登记、覆盖或轮换五个回滚基准槽。"""
+        return self._run(self._archive)
 
     def restore(self, slot: str, *, execute: bool = False, approved_by: str | None = None, evidence: str | None = None,
                 skip_hold: bool = False) -> dict[str, Any]:
@@ -335,16 +346,18 @@ class Rollback:
         if pending["kind"] == "restore" and pending["hold"]:
             self.ledger["slots"][HOLD]["pinned_by"] = None
         self._commit()
-        if pending["kind"] == "save":
+        if pending["kind"] == "save" and pending.get("archive") is not True:
             shutil.rmtree(self.home / pending["record"]["backup"], ignore_errors=True)
 
     # -------------------------------------------------------------- 读写桥
 
     def _call(self, method: str, path: str, params: dict[str, Any], *, timeout: float = 15.0) -> tuple[int, Any]:
+        name = params.get("name", "")
         reply = bridge_guard.guarded_request(
             method, f"{path}?{urlencode(params)}" if params else path, role=bridge_guard.WRITER_ROLE, lock_token=self.token,
             lock_path=self.lock_path, timeout=timeout, transport=self.transport, return_http_error=True,
-            rollback=path.startswith("/game/"))  # 守卫的回滚通道只收读档和槽位存档，/sim/* 按普通写请求放行
+            rollback=path == "/game/load" or path == "/game/save" and (
+                work_order_lock.is_rollback_slot(name) or bridge_guard.ARCHIVE_SAVE_NAME.fullmatch(name) is not None))
         body = reply.get("body")
         try:
             body = json.loads(body)
@@ -445,6 +458,43 @@ class Rollback:
         needs = [*self._doubts(lock, state), *needs]
         self._need(needs, approval)
         return self._store(slot, lock, state, approval, needs)
+
+    def _archive(self) -> dict[str, Any]:
+        lock = self._writer()
+        state = self._state()
+        if state.get("cityLoaded") is not True:
+            raise Stop("CITY_NOT_READY", "游戏里没有打开城市")
+        self._own_city(lock, state)
+        session, frame, started = state["session"], state["simulation"]["frameIndex"], _now()
+        stamp = datetime.fromisoformat(started).strftime("%Y%m%d%H%M%S%f")
+        name = f"post-wo-r{lock['revision']}-f{frame}-{stamp}"
+        if self._entry(name) is not None:
+            raise Stop("ARCHIVE_ALREADY_EXISTS", name)
+        record = {**{key: lock[key] for key in IDENTITY}, "session_guid": session["sessionGuid"],
+                  "city_name": state["cityName"], "frame": frame}
+        self.ledger["pending"] = {"kind": "save", "archive": True, "slot": name, "started_at": started, "record": record,
+                                  "last_save_before": session.get("lastSave")}
+        self._commit()
+        self._post("/game/save", name=name)
+        return self._finish_archive()
+
+    def _finish_archive(self) -> dict[str, Any]:
+        pending = self.ledger["pending"]
+        name, record = pending["slot"], pending["record"]
+        try:
+            entry = self._completed_save(name, pending["started_at"], pending["last_save_before"], record["frame"],
+                                         record["session_guid"])
+        except Stop as stop:
+            if stop.exit_code == 4:
+                self._drop()
+            raise Stop(stop.code, {"archive": name, "detail": stop.reason}, stop.exit_code) from stop
+        result = {"code": "ARCHIVED", "name": name, "city": record["city_name"], "frame": record["frame"],
+                  "saved_at": entry["lastModified"]}
+        self._note("archive", name=name, frame=record["frame"], saved_at=entry["lastModified"],
+                   lock={key: record[key] for key in IDENTITY})
+        self.ledger["pending"] = None
+        self._commit()
+        return result
 
     def _save_unregistered(self, state: dict[str, Any]) -> dict[str, Any]:
         """旧桥：只发一次存档，看列表里的时间确认。没有可核对的完成信号，所以不登记，也不留 pending。"""
@@ -554,32 +604,39 @@ class Rollback:
         self._post("/game/save", name=slot)
         return self._finish_save()
 
+    def _completed_save(self, name: str, started: str, before: dict[str, Any] | None, frame: int,
+                        guid: str) -> dict[str, Any]:
+        """等同一次原生写盘完成，并从本地存档列表确认实际档。"""
+        def saved() -> dict[str, Any] | None:
+            last = (self._read("/state").get("session") or {}).get("lastSave") or {}
+            if last.get("name") != name or last.get("startedAt") == (before or {}).get("startedAt"):
+                return None
+            if last.get("status") == "failed":
+                raise Stop("SAVE_FAILED", {"slot": name, "error": last.get("error")}, 4)
+            if last.get("status") != "completed":
+                return None
+            if last.get("frameIndex") != frame:
+                raise Stop("SAVE_MISMATCH", f"存档帧 {last.get('frameIndex')} 与开始时的 {frame} 不同，存档期间游戏没有保持暂停", 4)
+            entry = self._entry(name)  # 列表可能晚一点才刷新
+            return entry if entry and _when(entry.get("lastModified")) >= _when(started) else None
+
+        entry = self._until(saved, "SAVE_PENDING", f"{name} 还没有确认写完")
+        if entry.get("valid") is not True or entry.get("sessionGuid") != guid:
+            raise Stop("SAVE_MISMATCH", {"message": f"{name} 读回来不是本城的有效存档", "found": entry}, 4)
+        return entry
+
     def _finish_save(self) -> dict[str, Any]:
         pending = self.ledger["pending"]
         slot, record = pending["slot"], pending["record"]
-
-        def failed(code: str, reason: Any) -> Stop:
-            self._drop()
-            return Stop(code, reason, 4)
-
-        def saved() -> dict[str, Any] | None:
-            last = (self._read("/state").get("session") or {}).get("lastSave") or {}
-            if last.get("name") != slot or last.get("startedAt") == (pending["last_save_before"] or {}).get("startedAt"):
-                return None
-            if last.get("status") == "failed":
-                raise failed("SAVE_FAILED", {"slot": slot, "error": last.get("error"), "message": (
-                    "没有存成，台账仍是上一份记录；游戏会先删旧档再写新档，原来那份可能已经不在")})
-            if last.get("status") != "completed":
-                return None
-            if last.get("frameIndex") != record["frame"]:
-                raise failed("SAVE_MISMATCH", f"存档帧 {last.get('frameIndex')} 与开始时的 {record['frame']} 不同，"
-                                              "存档期间游戏没有保持暂停；没有登记，请暂停后重存")
-            entry = self._entry(slot)  # 列表可能晚一点才刷新
-            return entry if entry and _when(entry.get("lastModified")) >= _when(pending["started_at"]) else None
-
-        entry = self._until(saved, "SAVE_PENDING", f"{slot} 还没有确认写完")
-        if entry.get("valid") is not True or entry.get("sessionGuid") != record["session_guid"]:
-            raise failed("SAVE_MISMATCH", {"message": f"{slot} 读回来不是本城的有效存档，没有登记", "found": entry})
+        try:
+            entry = self._completed_save(slot, pending["started_at"], pending["last_save_before"], record["frame"],
+                                         record["session_guid"])
+        except Stop as stop:
+            if stop.exit_code == 4:
+                self._drop()
+                if stop.code == "SAVE_FAILED":
+                    stop.reason["message"] = "没有存成，台账仍是上一份记录；游戏会先删旧档再写新档，原来那份可能已经不在"
+            raise
         old = self.ledger["slots"].get(slot)
         self.ledger["slots"][slot] = {**record, "saved_at": entry["lastModified"], "save_options": entry.get("options")}
         city = self.ledger["cities"].setdefault(work_order_lock.city_key(*_city(record)), {"revision_floor": 0})
@@ -826,6 +883,8 @@ class Rollback:
             raise Stop("LOCK_MISMATCH", "未收尾的操作属于另一座城市，须用那座城市的锁接续")
         if pending["kind"] == "restore":
             return self._finish_restore()
+        if pending.get("archive") is True:
+            return self._finish_archive()
         if pending.get("resume_speed"):
             self.simulation = {"note": f"save --brief 停下的游戏没有自动恢复（停下前 {pending['resume_speed']} 倍速），"
                                        "wait 也不代为放开；仍停着就请在游戏里放开"}

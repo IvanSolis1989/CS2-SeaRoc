@@ -183,7 +183,7 @@
 
 - **前置**：锁定 `finite`/`unlimited` 模式画像；确认 `save_id`/`run_id`/`synthetic`/`revision`；full 快照 + schema 校验通过；`logs/lessons-learned.md` 已读；大型项目先跑 TIA 并通过人类市长 T0 审批与 2 个备选方案。[规则: AGENTS §2/§5; 工具: TIA]
 - **基准与试点**：先存基准槽（重大改线/税制切换前必存）或记录基准快照指标；一次只试点小批次（新建/调整景点、酒店商业或接驳线），保留 `logs/city-log.md` 与空间注册表坐标/z_layer（不占 `reserved_corridors`）。
-- **施工纪律**：仅 `builder-ops` 持 `logs/work-order.lock` 原子施工，暂停模拟、对支持的步骤预演、先路后楼；12 局只出提案与验收标准，不写游戏、不改脚本/预算。[规则: AGENTS §0/§6]
+- **施工纪律**：仅 `builder-ops` 持 `logs/work-order.lock` 原子施工，每批存一次可恢复基准和批后档，对本单原生预演并逐项读回，只查直接前序，结果未知不重发；12 局只出提案与验收标准，不写游戏、不改脚本/预算。[规则: AGENTS §0/§6]
 - **验收复测**：新 revision 重扫后复测：休闲 >90%/<10%（有数据时）/人工面板、`traffic` 流量/瓶颈、`gridmaps.landValue` 摘要、`budget` OPEX、`labor` 无家可归、`city_overview` 幸福度/健康、公园 15 分钟覆盖；恶化且超阈值按基准槽回滚或由主控仲裁。
 - **冷却观察**：调税/票价 2 个月、新轨交/立交 3 个月、学校 6 个月；冷却期只观察与记录 `interventions`，除 T1 存亡红线外不得反向微调/误判回滚。[工具:T4 forecast_trends.py]
 

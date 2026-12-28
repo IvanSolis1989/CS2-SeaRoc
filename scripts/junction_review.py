@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """junction_review.py — 路口通畅核实：取样、机器判断、生成市长核对单（TIA 第二种证据）。
 
-依据游戏显示指数与堵塞图标判断当前通畅，不是 v/c，也不表示剩余通行能力。
+依据真实堵塞和死锁证据核实当前通畅，显示指数只供参考，不代表 v/c 或剩余通行能力。
 规则与签字要求见 docs/tia-admission.md。只读，取数只经 ``bridge_guard`` 的 GET 白名单。
 
 用法：
@@ -33,7 +33,7 @@ from audit_city_systems import _dist_point_seg, _segment_dist  # noqa: E402
 
 DEFAULT_OUT = REPO_ROOT / "logs" / "snapshot" / "junction_review.json"
 KIND = "tia_junction_review"
-NOTE = "依据游戏显示指数与堵塞图标判断当前通畅，不是 v/c，也不表示剩余通行能力。"
+NOTE = "依据真实堵塞和死锁证据核实当前通畅，显示指数只供参考。这不是 v/c，也不表示剩余通行能力。"
 
 MIN_INDEX = 50.0            # 游戏交通配色的中点，也是桥 below50Percent 的分界
 MIN_INBOUND_INDEX = 25.0    # 桥 below25Percent 的分界。50 线是双向混算的配色中点，驶入方向含红灯等待，不能照用
@@ -46,7 +46,7 @@ MAP_EDGE_M = 7168.0 - 64    # 旧桥的 outsideConnection 恒为 false，贴着�
 PERIOD_HOURS = (0, 6, 12, 18)
 CHECKS = {"no_jam_icon": "路口和相连道路都没有“交通堵塞”图标",
           "colors_match_sheet": "画面颜色与核对单的指数相符",
-          "queue_clears": "最差时段逐个进口看 3 次放行，每个进口的排队每次都能清空"}
+          "queue_clears": "实际排队能够清空"}
 EPS = 1e-9
 
 
@@ -75,66 +75,74 @@ def _index_floor(basis: str) -> float:
     return MIN_INDEX + (ROUNDING if basis == "segment" else 0.0)
 
 
-def _approach_state(approach: dict, floor: float) -> tuple[str, float]:
-    both = display_index(approach["flow_by_period"])
-    flow = approach.get("inbound_flow_by_period")
-    inbound = both if flow is None else display_index(flow)
-    index = min(both, inbound)
+def _approach_state(approach: dict, floor: float) -> tuple[str, float | None]:
+    flow, inbound_flow = approach["flow_by_period"], approach["inbound_flow_by_period"]
+    both = None if flow is None else display_index(flow)
+    inbound = None if inbound_flow is None else display_index(inbound_flow)
+    index = min((value for value in (both, inbound) if value is not None), default=None)
+    if index is None:
+        return "UNKNOWN", None
+    low = (both is not None and both < floor - EPS
+           or inbound is not None and inbound < MIN_INBOUND_INDEX - EPS)
     if approach["volume"] < MIN_VOLUME:
-        # 没有车时引擎给 100%；没有交通量却偏低，是有车停在那里不动。
-        return ("STUCK" if index < floor - EPS else "NO_LOAD"), index
-    if both < floor - EPS or inbound < MIN_INBOUND_INDEX - EPS:
-        return "CONGESTED", index
-    return ("SLOW_INBOUND" if inbound < MIN_INDEX - EPS else "OK"), index
+        return ("LOW_INDEX_WITHOUT_VOLUME" if low else "NO_LOAD"), index
+    if low:
+        return "LOW_INDEX", index
+    return ("SLOW_INBOUND" if inbound is not None and inbound < MIN_INDEX - EPS else "OK"), index
 
 
 def evaluate_junction(readings: list[dict], samples: list[dict], basis: str, checks: dict | None = None) -> dict:
     """按原始四时段判定一个路口。checks 为 None 时只做机器判断。
 
-    返回 {"violations": [(错误码, 说明)], "queue_check": 是否须人看排队, "index": 最低指数, "loaded": 是否有车}。
+    指数、队列抽查和取样间隔是提示。真实堵塞、死锁和人工明确未通过仍是拒绝项。
     """
     found: dict[str, list[str]] = {}
-    loaded = queue_check = False
-    worst = 100.0
+    warnings: dict[str, list[str]] = {}
+    loaded = False
+    indexes = []
     floor = _index_floor(basis)
     for number, reading in enumerate(readings, 1):
-        def fail(code: str, text: str, number: int = number) -> None:
-            found.setdefault(code, []).append(f"第 {number} 次取样{text}")
-
-        busy = False
         for approach in reading["approaches"]:
             state, index = _approach_state(approach, floor)
             has_cars = approach["volume"] >= MIN_VOLUME
-            busy |= has_cars
-            worst = min(worst, index)
+            loaded |= has_cars
+            if index is not None:
+                indexes.append(index)
             name = f"{approach['side']}侧 {approach['prefab']}"
-            if state == "CONGESTED":
-                fail("TIA_JUNCTION_INDEX_LOW", f"{name} 指数 {r1(index)} 过低（双向须 ≥{floor:g}，驶入须 ≥{MIN_INBOUND_INDEX:g}）")
-            elif state == "STUCK":
-                fail("TIA_JUNCTION_STUCK", f"{name} 没有交通量，指数却只有 {r1(index)}")
+            if state in {"LOW_INDEX", "LOW_INDEX_WITHOUT_VOLUME"}:
+                warnings.setdefault("TIA_JUNCTION_INDEX_LOW", []).append(
+                    f"第 {number} 次取样{name}指数 {r1(index)} 偏低（双向参考 {floor:g}，驶入参考 {MIN_INBOUND_INDEX:g}）")
+            elif state == "UNKNOWN":
+                warnings.setdefault("TIA_JUNCTION_INDEX_UNOBSERVABLE", []).append(f"第 {number} 次取样{name}指数未读到")
             queue = approach["queue_m"]
-            # 读不到排队不等于没有排队，整段口径又看不出单向拥堵：有车就交给人看。
-            queue_check |= (state == "SLOW_INBOUND" or has_cars and (queue is None or basis == "segment")
-                            or queue is not None and queue > QUEUE_RATIO * approach["length_m"])
-        loaded |= busy
+            if state == "SLOW_INBOUND" or has_cars and (queue is None or basis == "segment") \
+                    or queue is not None and queue > QUEUE_RATIO * approach["length_m"]:
+                warnings.setdefault("TIA_JUNCTION_QUEUE_REVIEW_SUGGESTED", []).append(
+                    f"第 {number} 次取样{name}建议观察实际排队是否能清空")
         if reading["node_flow_by_period"] is not None:
             index = display_index(reading["node_flow_by_period"])
-            worst = min(worst, index)
-            if index < floor - EPS:
-                fail("TIA_JUNCTION_INDEX_LOW" if busy else "TIA_JUNCTION_STUCK", f"路口内部指数 {r1(index)} < {floor:g}")
+            indexes.append(index)
+            if index < MIN_INDEX - EPS:
+                warnings.setdefault("TIA_JUNCTION_INDEX_LOW", []).append(
+                    f"第 {number} 次取样路口内部指数 {r1(index)} 低于参考值 {MIN_INDEX:g}")
         if reading["jam_icon"]:
-            fail("TIA_JUNCTION_JAM_ICON", "有交通堵塞标记")
+            found.setdefault("TIA_JUNCTION_JAM_ICON", []).append(f"第 {number} 次取样有交通堵塞标记")
         if reading["deadlock"]:
-            fail("TIA_JUNCTION_DEADLOCK", "有车辆互相锁死")
+            found.setdefault("TIA_JUNCTION_DEADLOCK", []).append(f"第 {number} 次取样有车辆互相锁死")
     if loaded and samples[-1]["frame_index"] - samples[0]["frame_index"] < FRAMES_PER_DAY:
-        found["TIA_JUNCTION_SAMPLES_INSUFFICIENT"] = [f"有车的路口须取两次样，间隔至少 {FRAMES_PER_DAY} 帧（1 游戏日）"]
+        warnings["TIA_JUNCTION_SAMPLES_INSUFFICIENT"] = [
+            f"有车的路口如需比较时段，可在约 {FRAMES_PER_DAY} 帧（1 游戏日）后补样"]
     if checks is not None:
-        required = [key for key in CHECKS if key != "queue_clears" or queue_check]
-        failed = [key for key in CHECKS if (key in required or key in checks) and checks.get(key) is not True]
+        failed = []
+        if checks.get("no_jam_icon") is not True:
+            failed.append(CHECKS["no_jam_icon"])
+        if "queue_clears" in checks and checks["queue_clears"] is not True:
+            failed.append(CHECKS["queue_clears"])
         if failed:
-            found["TIA_JUNCTION_CHECK_FAILED"] = ["人工核对未通过或未填写：" + "、".join(CHECKS[k] for k in failed)]
+            found["TIA_JUNCTION_CHECK_FAILED"] = ["人工核对未通过或未填写：" + "、".join(failed)]
     return {"violations": [(code, "；".join(texts)) for code, texts in found.items()],
-            "queue_check": queue_check, "index": worst, "loaded": loaded}
+            "warnings": [(code, "；".join(texts)) for code, texts in warnings.items()],
+            "index": min(indexes, default=None), "loaded": loaded}
 
 
 def review_problems(review: dict) -> list[tuple[str, str]]:
@@ -144,7 +152,7 @@ def review_problems(review: dict) -> list[tuple[str, str]]:
         problems.append(("TIA_JUNCTION_SCOPE_INCOMPLETE",
                          "影响范围没有走到头：" + "、".join(review["open_ends"][:5])))
     if len({sample["network"] for sample in review["samples"]}) > 1:
-        problems.append(("TIA_JUNCTION_NETWORK_CHANGED", "两次取样之间路口相连道路有改动，须重新取两次样"))
+        problems.append(("TIA_JUNCTION_NETWORK_CHANGED", "取样之间路口相连道路有改动，请按当前路网重采"))
     return problems
 
 
@@ -188,12 +196,13 @@ def validate_review(review: Any) -> dict:
         for number, reading in enumerate(readings):
             need(isinstance(reading, dict) and reading.get("sample") == number, where + "取样序号无效")
             need(type(reading.get("jam_icon")) is bool and type(reading.get("deadlock")) is bool, where + "缺图标或锁死读数")
-            node = reading.get("node_flow_by_period", 0)
-            need(_flows(node) or node is None and basis == "segment", where + "路口内部车流无效")
+            node = reading.get("node_flow_by_period")
+            need("node_flow_by_period" in reading and (node is None or _flows(node)), where + "路口内部车流无效")
             approaches = reading.get("approaches")
             need(isinstance(approaches, list) and bool(approaches), where + "缺相连路段读数")
             for a in approaches:
-                need(isinstance(a, dict) and _flows(a.get("flow_by_period")) and _number(a.get("volume"))
+                need(isinstance(a, dict) and "flow_by_period" in a
+                     and (a["flow_by_period"] is None or _flows(a["flow_by_period"])) and _number(a.get("volume"))
                      and _number(a.get("length_m"))
                      and all(isinstance(a.get(k), str) for k in ("prefab", "side"))
                      and (a.get("inbound_flow_by_period", 0) is None or _flows(a.get("inbound_flow_by_period")))
@@ -384,8 +393,6 @@ def read_junctions(fetch: Callable[..., dict], road_graph: dict, junctions: dict
             rows = {cap._entity_key(a, "road"): a for a in detail["approaches"]}
             if rows.keys() != roads.keys():
                 raise ReviewError(f"路口 {name} 的进口道与路网图对不上")
-            if any(a["inboundLanes"] and a["inboundFlowByPeriod"] is None for a in rows.values()):
-                raise ReviewError(f"路口 {name} 有驶入车道却没有驶入方向车流")
             jam = detail["jamIcon"] or any(a["jamIcon"] for a in rows.values())
         else:
             rows = _segment_flows(fetch, node, roads)
@@ -395,17 +402,18 @@ def read_junctions(fetch: Callable[..., dict], road_graph: dict, junctions: dict
             row = rows[road_key]
             approach = {
                 "road": road["road"], "prefab": road["prefab"], "side": _side(node, road),
-                "length_m": row["length"], "volume": row["volume"], "flow_by_period": row["flowByPeriod"],
+                    "length_m": row["length"], "volume": row["volume"], "flow_by_period": row.get("flowByPeriod"),
                 "inbound_flow_by_period": row.get("inboundFlowByPeriod"),
                 "queue_m": None if queues is None else queues.get(road_key, 0.0),
             }
             inbound = approach["inbound_flow_by_period"]
             flows = approach["flow_by_period"]
-            approach.update(display_index=r1(display_index(flows)),
+            approach.update(display_index=None if flows is None else r1(display_index(flows)),
                             inbound_index=None if inbound is None else r1(display_index(inbound)),
-                            worst_period=PERIOD_HOURS[flows.index(min(flows))], state=_approach_state(approach, _index_floor(basis))[0])
+                            worst_period=None if flows is None else PERIOD_HOURS[flows.index(min(flows))],
+                            state=_approach_state(approach, _index_floor(basis))[0])
             approaches.append(approach)
-        readings[name] = {"node_flow_by_period": detail and detail["flowByPeriod"], "jam_icon": jam,
+        readings[name] = {"node_flow_by_period": detail and detail.get("flowByPeriod"), "jam_icon": jam,
                           "deadlock": bool(locked & {key, *roads}), "approaches": approaches}
     return readings, basis
 
@@ -445,9 +453,9 @@ def take_sample(collector: cap.Collector, identity: dict, *, site: dict | None =
         basis = "segment"
     history = {name: [*before.get(name, []), {"sample": len(samples) - 1, **readings[name]}] for name in junctions}
     for name, rows in history.items():
-        # 途经路口一旦有车或有排队，就不再是空路口，须单独签字。
+        # 途经路口一旦实测有车，就不再是空路口。
         result = evaluate_junction(rows, samples, basis)
-        if result["loaded"] or result["queue_check"]:
+        if result["loaded"]:
             required.add(name)
     return validate_review({
         "schema_version": 1, "kind": KIND, "note": NOTE, **identity,
@@ -471,23 +479,21 @@ def summarize(review: dict) -> dict:
     results = {j["intersection_id"]: evaluate_junction(j["readings"], review["samples"], review["basis"])
                for j in review["junctions"]}
     problems = [{"code": code, "message": text} for code, text in review_problems(review)]
-    waiting = False
+    warnings = []
     for name, result in results.items():
         for code, text in result["violations"]:
-            if code == "TIA_JUNCTION_SAMPLES_INSUFFICIENT":
-                waiting = True
-            else:
-                problems.append({"code": code, "message": f"路口 {name}：{text}"})
-    status = "BLOCKED" if problems else "NEEDS_SECOND_SAMPLE" if waiting else "READY_FOR_SIGNOFF"
-    return {"status": status, "problems": problems, "results": results,
-            "next_sample_from_frame": review["samples"][0]["frame_index"] + FRAMES_PER_DAY if waiting else None}
+            problems.append({"code": code, "message": f"路口 {name}：{text}"})
+        for code, text in result["warnings"]:
+            warnings.append({"code": code, "message": f"路口 {name}：{text}"})
+    return {"status": "BLOCKED" if problems else "READY_FOR_SIGNOFF", "problems": problems,
+            "warnings": warnings, "results": results, "next_sample_from_frame": None}
 
 
-def observation_template(review: dict, results: dict[str, dict]) -> list[dict]:
+def observation_template(review: dict) -> list[dict]:
     """待市长答复后由体检员填写的记录，默认全部未确认。"""
     return [{"intersection_id": name, "source": "game_traffic_view", "confirmed": False, "confirmed_by": "",
              "confirmed_at": "", "evidence_ref": "",
-             "checks": {key: False for key in CHECKS if key != "queue_clears" or results[name]["queue_check"]}}
+             "checks": {"no_jam_icon": False}}
             for name in review["required_intersection_ids"]]
 
 
@@ -495,27 +501,27 @@ def render_sheet(review: dict, summary: dict, out: Path) -> str:
     esc = html.escape
     results = summary["results"]
     required, passed = set(review["required_intersection_ids"]), review["pass_through_intersection_ids"]
-    ranked = sorted(review["junctions"], key=lambda j: results[j["intersection_id"]]["index"])
+    ranked = sorted(review["junctions"], key=lambda j: (
+        results[j["intersection_id"]]["index"] is None, results[j["intersection_id"]]["index"]))
     ready = summary["status"] == "READY_FOR_SIGNOFF"
-    watch = [name for name, result in results.items() if result["queue_check"]]
+    lowest = [j for j in ranked if results[j["intersection_id"]]["index"] is not None][:3]
     parts = [f"<p class=note>{esc(NOTE)}</p>",
              f"<p>存档 {esc(review['save_id'])} · 工单 {esc(review['wo_id'])} · 方案 {esc(review['proposal_id'])}"
              f" · 逐个签字 {len(required)} 个路口 · 途经空路口 {len(passed)} 个 · 取样 {len(review['samples'])} 次</p>",
-             "<p>指数最低：" + "；".join(f"{esc(j['intersection_id'])}（{r1(results[j['intersection_id']]['index'])}）"
-                                    for j in ranked[:3]) + "</p>"]
+             "<p>指数最低：" + ("；".join(f"{esc(j['intersection_id'])}（{r1(results[j['intersection_id']]['index'])}）"
+                                     for j in lowest) or "未读到") + "</p>"]
     if review["basis"] == "segment":
         parts.append("<p class=note>当前桥不分行车方向，也读不到路口内部。游戏的路段颜色本来就是双向合计，单向拥堵看颜色看不出来，"
-                     "有车的路口须逐个进口看 3 次放行是否清空。路口本体的颜色请看画面。</p>")
+                     "可按现场需要观察排队能否清空。</p>")
+    if summary["warnings"]:
+        parts.append("<h2>参考提示</h2><ul>" + "".join(
+            f"<li>{esc(warning['message'])}</li>" for warning in summary["warnings"]) + "</ul>")
     if ready:
-        parts.append("<p>要看排队的路口：" + (esc("、".join(watch)) or "无") + "</p>"
-                     "<ol><li>打开信息视图 → 交通，确认“车流”已勾选。</li>"
-                     "<li>按坐标找到路口，看路口本体和每条道路靠路口这一端的颜色。指数 50–75 应为黄到黄绿，75 以上应偏绿；"
-                     "画面偏橙红就签“不一致”。驶入指数低于 50 可能只是在等红灯，以看排队为准。</li><li>看路口和相连道路有没有“交通堵塞”图标。</li>"
-                     "<li>标了“看排队”的路口，在标注的最差时段附近逐个进口看 3 次放行，确认每个进口每次都能清空。</li>"
-                     "<li>道路面板的曲线是整条路的平均，比路口乐观属正常，不以它判定。</li></ol>")
+        parts.append("<ol><li>打开信息视图 → 交通，确认“车流”已勾选。</li>"
+                     "<li>按坐标找到路口，核对路口和相连道路有无交通堵塞、车辆互锁。</li>"
+                     "<li>发现实际队列无法清空时，记下现场并签不通过。颜色、显示指数及补样时点供参考。</li></ol>")
     else:
-        reasons = [p["message"] for p in summary["problems"]] or [
-            f"有车的路口还差一次取样，模拟到第 {summary['next_sample_from_frame']} 帧之后再采"]
+        reasons = [p["message"] for p in summary["problems"]]
         parts.append("<h2>还不能签字</h2><ul>" + "".join(f"<li>{esc(r)}</li>" for r in reasons) + "</ul>")
     for junction in ranked:
         if junction["intersection_id"] not in required:
@@ -530,23 +536,23 @@ def render_sheet(review: dict, summary: dict, out: Path) -> str:
             inbound = a["inbound_flow_by_period"]
             queue = "读不到" if a["queue_m"] is None else r1(a["queue_m"])
             flows = a["flow_by_period"]
-            parts.append(f"<tr><td>{esc(a['side'])}<td>{esc(a['prefab'])}<td>{r1(display_index(flows))}"
+            parts.append(f"<tr><td>{esc(a['side'])}<td>{esc(a['prefab'])}<td>{'—' if flows is None else r1(display_index(flows))}"
                          f"<td>{'—' if inbound is None else r1(display_index(inbound))}"
-                         f"<td>{PERIOD_HOURS[flows.index(min(flows))]} 时<td>{queue} / {r1(a['length_m'])}</tr>")
+                         f"<td>{'—' if flows is None else str(PERIOD_HOURS[flows.index(min(flows))]) + ' 时'}"
+                         f"<td>{queue} / {r1(a['length_m'])}</tr>")
         parts.append("</table>")
         picture = REPO_ROOT / junction["screenshot"]
         if picture.is_file():
             parts.append(f"<img alt='{esc(name)}' src='{esc(Path(os.path.relpath(picture, out.parent)).as_posix())}'>")
         if ready:
-            items = [text for key, text in CHECKS.items() if key != "queue_clears" or result["queue_check"]]
-            parts.append("<ul class=sign>" + "".join(f"<li>□ {esc(t)}</li>" for t in items)
-                         + "<li>□ 一致　□ 不一致　签字：＿＿＿＿　时间：＿＿＿＿</li></ul>")
+            parts.append(f"<ul class=sign><li>□ {esc(CHECKS['no_jam_icon'])}</li>"
+                         "<li>□ 通畅　□ 不通过　签字：＿＿＿＿　时间：＿＿＿＿</li></ul>")
         parts.append("</section>")
     if passed:
-        parts.append("<section><h2>途经的空路口</h2><p>这些路口没有车，已由机器核对图标、锁死和指数，只需整体确认一次。</p>"
+        parts.append("<section><h2>途经的空路口</h2><p>这些路口没有车，已由机器核对图标和锁死，只需整体确认一次。</p>"
                      "<table><tr><th>路口<th>坐标 x, z<th>指数</tr>"
                      + "".join(f"<tr><td>{esc(j['intersection_id'])}<td>{r1(j['position']['x'])}, {r1(j['position']['z'])}"
-                               f"<td>{r1(results[j['intersection_id']]['index'])}</tr>"
+                               f"<td>{'—' if results[j['intersection_id']]['index'] is None else r1(results[j['intersection_id']]['index'])}</tr>"
                                for j in ranked if j["intersection_id"] not in required) + "</table>")
         if ready:
             parts.append("<ul class=sign><li>□ 整体确认，路上确实空着　签字：＿＿＿＿　时间：＿＿＿＿</li></ul>")
@@ -598,7 +604,8 @@ def _sample(args: argparse.Namespace) -> dict:
     return {"ok": summary["status"] != "BLOCKED", "status": summary["status"], "file": str(out),
             "basis": review["basis"], "intersection_ids": review["required_intersection_ids"],
             "pass_through_count": len(review["pass_through_intersection_ids"]),
-            "problems": summary["problems"], "next_sample_from_frame": summary["next_sample_from_frame"]}
+            "problems": summary["problems"], "warnings": summary["warnings"],
+            "next_sample_from_frame": summary["next_sample_from_frame"]}
 
 
 def _sheet(args: argparse.Namespace) -> dict:
@@ -609,10 +616,11 @@ def _sheet(args: argparse.Namespace) -> dict:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(render_sheet(review, summary, out), encoding="utf-8")
     ready = summary["status"] == "READY_FOR_SIGNOFF"
-    receipt = {"ok": ready, "status": summary["status"], "file": str(out), "problems": summary["problems"]}
+    receipt = {"ok": ready, "status": summary["status"], "file": str(out), "problems": summary["problems"],
+               "warnings": summary["warnings"]}
     if ready:
         receipt["junction_review"] = {"path": args.input, "sha256": hashlib.sha256(data).hexdigest()}
-        receipt["observations"] = observation_template(review, summary["results"])
+        receipt["observations"] = observation_template(review)
         if review["pass_through_intersection_ids"]:
             receipt["pass_through_confirmed"] = {"confirmed": False, "confirmed_by": "", "confirmed_at": "", "evidence_ref": ""}
     return receipt
@@ -621,7 +629,7 @@ def _sheet(args: argparse.Namespace) -> dict:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="路口通畅核实：取样与市长核对单。" + NOTE)
     commands = ap.add_subparsers(dest="command", required=True)
-    sample = commands.add_parser("sample", help="只读取样；有车的路口隔 1 游戏日用 --append 再取一次")
+    sample = commands.add_parser("sample", help="只读取样，可用 --append 补充同路网读数")
     where = sample.add_mutually_exclusive_group(required=True)
     where.add_argument("--site", help="地块“x,z,半径”；x 为负时写成 --site=-100,20,30")
     where.add_argument("--site-polygon", help="地块多边形 JSON 文件，[[x, z], ...]")

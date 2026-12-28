@@ -182,7 +182,7 @@ class GapFillTests(CityFactsCase):
         self.assertGreater(population, 0)
         self.assertEqual((healthy["population"], result["population"]), (population, population))
 
-    def test_every_other_gate_still_applies(self):
+    def test_evidence_validity_still_applies_and_unrelated_diagnostics_stay_visible(self):
         data = city(school=False)
         incomplete = copy.deepcopy(data)
         incomplete["coverage"]["complete"] = False
@@ -191,23 +191,28 @@ class GapFillTests(CityFactsCase):
         gap_in_terrain = copy.deepcopy(data)
         gap_in_terrain["terrain"]["heights"][7] = None
         for label, snapshot, options in (
-                ("盲区未确认", data, {"leave_blind": ["traffic_v_c_queue_lanes_speed"]}),
                 ("模式未定", data, {"mode_arg": None}),
                 ("非全城体检", data, {"suite": "utility"}),
                 ("覆盖不全", incomplete, {}),
                 ("身份冲突", {**data, "save_id": "other"}, {}),
                 ("地形高程缺一格", gap_in_terrain, {}),
-                ("时序未登记", data, {"timeseries": self.dir / "none.jsonl"}),
                 ("TIA 不过", high_density, {})):
             with self.subTest(label):
                 result = self.run_city(snapshot, **options)
                 self.assertFalse(result["gap_fill_allowed"])
                 self.assertFalse(result["build_allowed"])
-        # 治堵单同样不豁免别的门禁。
+        for label, options in (("盲区未确认", {"leave_blind": ["traffic_v_c_queue_lanes_speed"]}),
+                               ("时序未登记", {"timeseries": self.dir / "none.jsonl"})):
+            with self.subTest(label):
+                result = self.run_city(data, **options)
+                self.assertTrue(result["gap_fill_allowed"])
+                self.assertEqual(facilities(result), ["primary_school"])
+                self.assertFalse(result["build_allowed"])
         jam = ["traffic_v_c_queue_lanes_speed"]
-        self.assertTrue(self.run_city(city(), abnormal=jam)["traffic_fix_allowed"])
-        for label, snapshot, options in (("盲区未确认", city(), {"leave_blind": ["zoning_landuse_polygons"]}),
-                                         ("模式未定", city(), {"mode_arg": None}), ("非全城体检", city(), {"suite": "traffic"}),
+        blocked_city = self.run_city(city(), abnormal=jam, leave_blind=["zoning_landuse_polygons"])
+        self.assertTrue(blocked_city["traffic_fix_allowed"])
+        self.assertFalse(blocked_city["build_allowed"])
+        for label, snapshot, options in (("模式未定", city(), {"mode_arg": None}), ("非全城体检", city(), {"suite": "traffic"}),
                                          ("身份冲突", {**city(), "save_id": "other"}, {})):
             with self.subTest(label, kind="治堵"):
                 self.assertFalse(self.run_city(snapshot, abnormal=jam, **options)["traffic_fix_allowed"])
@@ -229,7 +234,9 @@ class GapFillTests(CityFactsCase):
                 result = self.run_city(city(school=False), abnormal=wrong, confirm=also_confirmed)
                 self.assertIn("MANUAL_CLEARANCE_INVALID", result["build_blockers"])
                 self.assertIn(f"{error}:{wrong[0]}", result["manual_clearance_errors"])
-                self.assertFalse(result["gap_fill_allowed"])
+                self.assertTrue(result["gap_fill_allowed"])
+                self.assertFalse(result["build_allowed"])
+                self.assertEqual(facilities(result), ["primary_school"])
 
     def test_a_coverage_gap_is_only_filled_for_the_named_service(self):
         for category, listed in (("clinic", ["clinic"]), ("small_park", ["small_park"]), ("middle_school", ["middle_school"]),
@@ -255,12 +262,12 @@ class GapFillTests(CityFactsCase):
                 self.assertIn("CoalPowerPlant01", item["prefabs"])
                 self.assertEqual("SolarPowerStation01" in item["prefabs"], key == "UTILITY_ELECTRICITY_CRITICAL")
 
-    def test_deficit_leaves_only_lifelines_and_empty_treasury_leaves_nothing(self):
+    def test_deficit_is_diagnostic_and_the_actual_cash_gate_still_applies(self):
         short = (100, 140, 100)
         cases = (
-            ("赤字缺小学", {"money": 900_000}, "finite", [], ["primary_school"], False),
-            ("赤字又缺电", {"money": 900_000, "electricity": short}, "finite", ["electricity"], ["primary_school"], True),
-            ("没钱又缺电", {"money": -5_000, "electricity": short}, "finite", ["electricity"], ["primary_school"], False),
+            ("赤字缺小学", {"money": 900_000}, "finite", ["primary_school"], [], True),
+            ("赤字又缺电", {"money": 900_000, "electricity": short}, "finite", ["electricity", "primary_school"], [], True),
+            ("没钱又缺电", {"money": -5_000, "electricity": short}, "finite", ["electricity", "primary_school"], [], False),
             ("无限资金", {"money": 900_000}, "unlimited", ["primary_school"], [], True))
         for label, change, mode, listed, deferred, allowed in cases:
             with self.subTest(label):
@@ -275,9 +282,10 @@ class GapFillTests(CityFactsCase):
             with self.subTest(facility):
                 result = self.run_city(city(school=False, electricity=electricity))
                 self.assertTrue(result["gap_fill_allowed"])
-                self.assertEqual([(i["facilities"], i["check_network_first"]) for i in result["gap_fill"]], [([facility], network)])
-                self.assertEqual(codes(result["gap_fill_deferred"]), ["primary_school"])
-                self.assertIn("LIFELINES_BEFORE_SERVICES", result["gap_fill_deferred"][0]["reason"])
+                self.assertEqual([(i["facilities"], i["check_network_first"]) for i in result["gap_fill"]],
+                                 [([facility], network), (["primary_school"], False)])
+                self.assertEqual(result["gap_fill_deferred"], [])
+                self.assertTrue(any(note.startswith("LIFELINES_BEFORE_SERVICES") for note in result["gap_fill_diagnostics"]))
 
     def test_building_level_alarms_ask_to_check_the_network_first(self):
         for facts, facility in ((facts_block(water=water(buildingsWithSewageBackup=9)), "sewage"),
@@ -342,8 +350,9 @@ class GapFillTests(CityFactsCase):
         real = run_audit.audit_road_hierarchy.audit
         with patch.object(run_audit.audit_road_hierarchy, "audit", lambda data, **_: real(data, max_issues=0)):
             cut = self.audit_map(highway_map(("Small Road", 4, 10)))
-        self.assertEqual((cut["traffic_fix_allowed"], cut["gap_fill_allowed"]), (False, False))
-        self.assertIn("GAP_FILL_EVIDENCE:road_hierarchy:TRUNCATED", cut["gap_fill_blockers"])
+        self.assertEqual((cut["traffic_fix_allowed"], cut["gap_fill_allowed"]), (False, True))
+        self.assertFalse(cut["build_allowed"])
+        self.assertIn("GAP_FILL_EVIDENCE:road_hierarchy:TRUNCATED", cut["gap_fill_diagnostics"])
 
     def test_one_frame_of_queueing_is_reported_but_never_stops_the_city(self):
         # 桥给的排队是单帧快照，等一次红灯也会排满；清单截断或读数过期时不用。
@@ -375,15 +384,18 @@ class GapFillTests(CityFactsCase):
 
         with patch.object(run_audit.audit_city_systems, "audit", cut):
             result = self.run_city(city(school=False))
-        self.assertFalse(result["gap_fill_allowed"])
-        self.assertEqual(result["gap_fill_blockers"], ["GAP_FILL_EVIDENCE:city_systems:TRUNCATED"])
+        self.assertTrue(result["gap_fill_allowed"])
+        self.assertFalse(result["build_allowed"])
+        self.assertEqual(result["gap_fill_diagnostics"], ["GAP_FILL_EVIDENCE:city_systems:TRUNCATED"])
 
-    def test_road_works_wait_while_the_treasury_is_red(self):
-        for mode, cash, allowed in (("unlimited", None, True), ("finite", 1, False), ("finite", -1, False)):
+    def test_road_works_keep_cost_checks_in_finite_mode(self):
+        for mode, cash, allowed in (("unlimited", None, True), ("finite", 1, True), ("finite", -1, False)):
             with self.subTest(mode=mode, cash=cash):
                 result = review("SINGLE_POINT_OF_FAILURE_BRIDGE", "CASH_NEGATIVE", mode=mode, cash=cash)
                 self.assertEqual(result["traffic_fix_allowed"], allowed)
-                self.assertEqual(codes(result["gap_fill_deferred"]), [] if allowed else ["SINGLE_POINT_OF_FAILURE_BRIDGE"])
+                self.assertEqual(codes(result["traffic_fix"]), ["SINGLE_POINT_OF_FAILURE_BRIDGE"])
+                self.assertEqual(result["gap_fill_finance_check"], mode == "finite")
+                self.assertEqual("GAP_FILL_NO_CASH" in result["gap_fill_blockers"], not allowed)
 
     def test_dashboard_shows_the_list_only_for_the_same_city(self):
         profile = self.dir / "profile.json"
@@ -395,11 +407,11 @@ class GapFillTests(CityFactsCase):
         ctx = render_dashboard.collect(**paths, **IDENTITY)
         self.assertTrue(ctx["gap_fill_allowed"], ctx["identity_issues"])
         page = render_dashboard.render_html(ctx)
-        self.assertRegex(page, r"只放行补缺口</span> electricity；每单仍要市长批准，不得划区")
-        self.assertRegex(page, r"暂缓：primary_school（LIFELINES_BEFORE_SERVICES")
+        self.assertIn("补缺候选</span> electricity、primary_school。逐单批准并核当前影响。", page)
+        self.assertIn("LIFELINES_BEFORE_SERVICES", page)
         other = render_dashboard.collect(**paths, **{**IDENTITY, "run_id": "other-run"})
         self.assertIs(other["gap_fill_allowed"], False)
-        self.assertNotIn("只放行补缺口", render_dashboard.render_html(other))
+        self.assertNotIn("补缺候选", render_dashboard.render_html(other))
 
 
 def review(*keys, mode="unlimited", cash=None):
@@ -463,10 +475,12 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual({f"service:{s}" for s in check_service_coverage.REQUIRED_DEFAULT} - registered, set())
         self.assertEqual(set(forecast_trends.DEFAULT_TH) - registered, set())
 
-    def test_an_unregistered_code_blocks(self):
+    def test_an_unregistered_code_remains_diagnostic(self):
         self.assertTrue(review("service:clinic")["gap_fill_allowed"])
         blocked = review("service:clinic", "NEW_RISK")
-        self.assertEqual((blocked["gap_fill_allowed"], blocked["gap_fill_blockers"]), (False, ["GAP_FILL_UNMAPPED:NEW_RISK"]))
+        self.assertEqual((blocked["gap_fill_allowed"], blocked["gap_fill_blockers"], blocked["gap_fill_diagnostics"]),
+                         (True, [], ["GAP_FILL_UNMAPPED:NEW_RISK"]))
+        self.assertFalse(review("NEW_RISK")["gap_fill_allowed"])
 
 
 if __name__ == "__main__":

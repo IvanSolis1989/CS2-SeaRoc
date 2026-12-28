@@ -1,10 +1,10 @@
 # CS2MCP 三端接入备忘
 
-> 新电脑先看[施工工具迁移指南](construction-portability.md)。本仓施工基线为 `0.9.0-searoc.8`，配套原版 83 工具服务。下文保留各版部署历史，§1 的上游原版桥、§11 以后的候选桥都不属于本次施工安装。
+> 新电脑先看[施工工具迁移指南](construction-portability.md)。本仓施工基线为 `0.9.0-searoc.8`，配套原版 83 工具服务。§10 记录当前 .8 的部署和恢复；其他桥版本保留历史索引。
 
 > 文中 `<REPO_ROOT>`、`<CS2_GAME_DIR>`、`%USERPROFILE%` 为本机环境占位符；不要把真实用户名或绝对路径写入公开仓库。
 
-- 部署日期：2026-12-19
+- 初次接入记录日期：2026-12-19
 - 工程目录：`<REPO_ROOT>`（本仓库根目录）
 - 游戏安装目录：`<CS2_GAME_DIR>`（默认 Steam 路径形如 `<SteamLibrary>/steamapps/common/Cities Skylines II`）
 - 上游仓库：`https://github.com/LancerComet/cities-skylines-2-mcp`（提交 `d035511273b912bf505aece3f31355f8d370f22d`，Apache-2.0）
@@ -14,8 +14,8 @@
 
 | 组件 | 命令 | 产物 / 部署位置 |
 |---|---|---|
-| 游戏内 Mod（C#） | `dotnet build CS2MCP.Bridge\CS2MCP.Bridge.csproj -p:GamePath="<CS2_GAME_DIR>"` | `%USERPROFILE%\AppData\LocalLow\Colossal Order\Cities Skylines II\Mods\CS2MCP\CS2MCP.dll`（600,064 B）与 `CS2MCP.pdb` |
-| MCP Server（TypeScript） | `cd mcp-server; npm install; npm run build` | `<REPO_ROOT>/vendor/cities-skylines-2-mcp/mcp-server/dist/index.js`（97,039 B） |
+| 游戏内桥（C#） | 由[迁移指南的 .8 构建流程](construction-portability.md#2-还原施工桥)生成 Release 产物 | 另获批准并确认退出后按 §10 安装 DLL 和 PDB |
+| MCP Server（TypeScript） | 按迁移指南从锁定的原版服务检出构建 | <REPO_ROOT>/vendor/cities-skylines-2-mcp/mcp-server/dist/index.js |
 
 - 构建环境：.NET SDK 8.0.428、Node.js v24.16.0、npm 11.13.0。
 - 未创建 `mcp-server/.env`；全部使用默认值（桥接地址 `http://127.0.0.1:8642`，无共享令牌）。
@@ -105,121 +105,27 @@ Copy-Item "$env:USERPROFILE\.config\opencode\opencode.jsonc.bak-cs2-<timestamp>"
 
 ## 7. 地形平整隔离候选
 
-本候选在 LancerComet 的锁定版本上增加 `cs2_terraform`。§8、§9 的候选依次叠加在它之上，实机验收时只替换一次 DLL，用 §9 的产物即可。在一个单独检出上重放 [源码补丁](../patches/cs2mcp/cs2-terraform.patch)，保留原 vendor、生产工具注册和已安装的桥接。补丁与许可出处见 [上游锁](upstream-lock.json)，候选的实机状态见 [变更日志](../CHANGELOG.md)。
-
-### 重建与证据
-
-将已恢复的 LancerComet 基线独立克隆到 `.local/upstreams/cs2mcp-terraform`，再将 `$cs2TerrainCheckout` 指向这个候选。在 SeaRoc 根目录执行以下命令，先核对准确基线与干净状态再应用补丁。
-
-```powershell
-$cs2TerrainBase = 'd035511273b912bf505aece3f31355f8d370f22d'
-$cs2TerrainPatch = (Resolve-Path 'patches/cs2mcp/cs2-terraform.patch').Path
-if ((git -C $cs2TerrainCheckout rev-parse HEAD) -ne $cs2TerrainBase) { throw 'Wrong base' }
-if (git -C $cs2TerrainCheckout status --porcelain) { throw 'Checkout must be clean' }
-git -C $cs2TerrainCheckout apply --index --check --unidiff-zero $cs2TerrainPatch
-if ($LASTEXITCODE -ne 0) { throw 'Patch preflight failed' }
-git -C $cs2TerrainCheckout apply --index --unidiff-zero $cs2TerrainPatch
-if ($LASTEXITCODE -ne 0) { throw 'Patch application failed' }
-dotnet build (Join-Path $cs2TerrainCheckout 'CS2MCP.Bridge/CS2MCP.Bridge.csproj') -p:SkipDeploy=true
-if ($LASTEXITCODE -ne 0) { throw 'Bridge build failed' }
-npm --prefix (Join-Path $cs2TerrainCheckout 'mcp-server') ci
-if ($LASTEXITCODE -ne 0) { throw 'MCP dependency restore failed' }
-npm --prefix (Join-Path $cs2TerrainCheckout 'mcp-server') test
-```
-
-### 使用和实机放行
-
-- 候选桥默认禁用地形端点。经批准在目标存档副本验收时，游戏进程才设置 `CS2MCP_TERRAFORM_ENABLED=1` 并启用现有 `CS2MCP_TOKEN` 鉴权。候选 DLL 只替换同一个桥，另存现用 DLL 以便恢复。源补丁重放和编译均使用 `SkipDeploy`，已安装桥在这两步中照常保留。
-- 新工具当前用于 `level` 局部平整，每次提交 1–8 个有明确目标高程的刷点。默认 `dry_run=true`，回执包含刷心高程及原生笔刷范围。实际写入前按同档同 revision 逐刷确认完整范围落在批准边界内，并核实目标高程、基准档和停工条件。流向和改动结果须实机复测。
-- 只有 `builder-ops` 持当前正式工单锁时走 `bridge_guard.py` 的专用候选路由，锁与真机身份、模式及批准记录逐项核对。用候选 MCP 时，在本工单的独立进程中以 `CS2_TERRAFORM_GUARD` 指向项目守卫脚本，并继承 `CS2_WORK_ORDER_TOKEN`。常驻客户端保持既有工具集。守卫也接受持锁者经 stdin 传入 `lock_token` 与请求 `body` 的专用调用，令牌值保留在工单进程范围内。
-- 首验使用 `26983845` 的有备份副本，选远离道路、建筑和水岸的小块区域。先预检，再按已批准工单单次应用，用 `cs2_terrain` 及原版高度图层核对改动位置和周边。请求超时、中断或回执与目标不符时保留「可能有改动」结果，停工并读回，避免重复刷地。恢复走基准档，确认恢复结果，并在任何真实地形变化后按新 revision 复采。
+历史地形平整候选的构建及试验记录。现装没有经确认的原生平整工单入口时按人工接管。原记录见 Git 的 `ab740e5:docs/mcp-setup.md` 本节。
 
 ## 8. 城市读数隔离候选
 
-在 §7 的候选之上增加只读端点 `/city/facts`、MCP 工具 `cs2_city_facts`，以及 `/city/road-graph` 的可选参数 `curves=true`。读数来自游戏信息面板使用的系统和组件，算法按本机 build `26983845` 的程序集核对，尚未在游戏里对表。现有端点的默认返回不变。
-
-### 重建
-
-`$cs2FactsCheckout` 指向基线的独立克隆。先按 §7 的步骤应用地形补丁，再叠加 [读数补丁](../patches/cs2mcp/cs2-city-facts.patch)：
-
-```powershell
-$cs2FactsPatch = (Resolve-Path 'patches/cs2mcp/cs2-city-facts.patch').Path
-git -C $cs2FactsCheckout apply --index --check $cs2FactsPatch
-if ($LASTEXITCODE -ne 0) { throw 'Patch preflight failed' }
-git -C $cs2FactsCheckout apply --index $cs2FactsPatch
-if ($LASTEXITCODE -ne 0) { throw 'Patch application failed' }
-git -C $cs2FactsCheckout write-tree   # 与 upstream-lock.json 的 candidate_source_tree 一致
-dotnet build (Join-Path $cs2FactsCheckout 'CS2MCP.Bridge/CS2MCP.Bridge.csproj') -c Release -p:SkipDeploy=true
-npm --prefix (Join-Path $cs2FactsCheckout 'mcp-server') ci
-npm --prefix (Join-Path $cs2FactsCheckout 'mcp-server') test
-```
-
-### 实机验收
-
-1. 退出游戏。备份 `Mods\CS2MCP\CS2MCP.dll`，再换成候选 `bin/Release/CS2MCP.dll`。三端的 MCP 注册不用改，采集脚本直接经守卫读取新端点。
-2. 载入存档副本，放开时间约 40 秒后暂停。
-3. 采集：`python scripts/capture_snapshot.py --save-id <save_id> --run-id <run_id> --revision <revision>`，回执应为 `CAPTURED_FULL` 且 `city_facts:true`。
-4. 对表，保持暂停。回执 `panel_readings:true` 时先自动对账：`python scripts/city_facts.py reconcile --input logs/snapshot/raw_latest.json --out logs/snapshot/facts-check.md --evidence-out logs/snapshot/facts-check.json`，再看清单里不符和取不到的行。没有这项读数时用 `python scripts/city_facts.py table --input logs/snapshot/raw_latest.json --out logs/snapshot/facts-table.md` 逐项填写面板读数。选一座已有居民、电厂、学校和商业的城市，空白地图上多数读数为 0，比不出对错。
-5. 整区一致的分区用 `python scripts/city_facts.py confirm-batch --input logs/snapshot/raw_latest.json --check logs/snapshot/facts-check.json --checked-by <核对人>` 一次登记。其余看完后用 `python scripts/city_facts.py confirm --input logs/snapshot/raw_latest.json --section <分区> --checked-by <核对人> --evidence <清单或截图位置>` 登记。不一致的把面板数字和读数一并记下，用于修正口径；看过后仍要登记，每个不符行加 `--explain "<行名>=<理由>"`。
-6. 登记时序并体检：`python scripts/record_metrics.py --input logs/snapshot/raw_latest.json`，再运行 `run_audit.py --profile full`。
-7. 恢复现用版本：退出游戏，换回备份的 DLL。登记按桥版本失效，盲区自动回到人工核对。
+历史城市读数对表。当前采集与面板核对按实际 .8 字段及 [面板补充证据](panel-evidence.md) 办理。原记录见 Git 的 `ab740e5:docs/mcp-setup.md` 本节。
 
 ## 9. 规划与施工隔离候选
 
-在 §8 的候选之上依次叠加 [规划补丁](../patches/cs2mcp/cs2-planning.patch)、[读档回滚补丁](../patches/cs2mcp/cs2-save-rollback.patch) 和 [路网、公交与面板补丁](../patches/cs2mcp/cs2-network-transit-panels.patch)，桥版本 `0.9.0-searoc.5`，能力见 [真值表 §2.5](capability-truth-matrix.md#25-候选桥的规划与施工能力待实机)。重建方法同 §8，每叠一层执行一次 `git apply --index`，`write-tree` 应依次等于上游锁 `cs2_planning`、`cs2_save_rollback`、`cs2_network_transit_panels` 的 `candidate_source_tree`。本机已重建在 `.local/upstreams/cs2mcp-network`，产物为 `CS2MCP.Bridge/bin/Release/CS2MCP.dll`。
-
-实机验收后又叠加一层 [验收修复补丁](../patches/cs2mcp/cs2-acceptance-hardening.patch)，桥版本 `0.9.0-searoc.6`，`write-tree` 应等于上游锁 `cs2_acceptance_hardening` 的 `candidate_source_tree`，本机在 `.local/upstreams/cs2mcp-hardening`。它不改 searoc.5 的参数和旧字段，只增加字段；换装前先做下面的「searoc.6 补充验收」。
-
-叠加读档回滚补丁后，编译默认不再复制进游戏目录，只有明确加 `-p:DeployToGame=true` 才复制；之前各层仍会默认复制，必须带 `-p:SkipDeploy=true`。
-
-### 实机验收
-
-先完成 §8 的步骤 1–6，再用同一存档副本依次验证，任一步不符就停，换回备份 DLL：
-
-1. **外部连接与地形**：`capture_snapshot.py` 的回执不应再有缺少外部连接的说明；`find_buildable_zone.py --review-live` 返回 `REVIEWED_8M`。
-2. **真预演不改城市**：暂停时采一次快照，对空地接路、压住宅接路、拆一栋带停车位的建筑各预演几次，再采一次。两次快照除时间外应一致，压住宅的预演应为 `needs_approval` 或 `blocked`（`errors` 只有 `WouldDemolishBuildings`）并列出那栋楼。
-3. **预制立交**：预演并放一座，核对 `newNetEnds` 与 `netEnds` 换算的坐标，再接一条路。
-4. **小总规**：用 `docs/examples/city-plan.sample.json` 的格式写一期小方案，走完 `validate`、`approve`、`compile`、`run`、`verify`。
-5. **路口指数**：挑 10 个以上信号路口，记下显示指数和是否真堵，用来校准 50 和 25 两条线。
-6. **存基准和回滚**：
-   - 用 `rollback_slots.py save` 存一份，核对游戏存档列表里的槽名和时间。五个槽若都是旧档，第一次会要求批准，先把要留的几份在游戏里另存。
-   - 暂停中接一条路，再 `restore` 预览，`unsaved_edits` 应不为 0。加 `--execute` 后核对那条路没了、人口和日期回到存档时、游戏保持暂停，记下读档用了多久。
-   - 凭批准读回 `pre_restore_hold`，那条路应当回来。
-   - 弹出错误提示时再读一次档，关掉提示后游戏应仍然暂停。
-7. **成片路网**：
-   - 空地上预演并落地 3×3 网格，核对 9 个路口都接通；再试丁字接反向、弯路与直路相交两次、三段接到同一条现有路上、新十字正好落在现有路上。
-   - 在坡地重做一次网格，看共用路口有没有合上、路面是否正常。这是这项功能最大的未知。
-   - 让其中一段坡度过大，整批应当一段不建，只有那段报错。
-   - 记下 10、30、60、120 段时预演和落地各用多久，用来校准每批 60 段的上限。
-8. **公交预演**：放站、建线前各预演一次，记下线路预演用了多久。预演后地图上不应有残线残站。把两站之间的路断开，预演应指出是哪两站。线路预演中途切换一次工具，看有没有残留。
-9. **面板读数**：暂停、面板全关时采集一次，再打开电力、供水、垃圾、教育、交通面板，屏幕数字应与 `panel_readings` 相同。面板开着再采一次，数字不应翻倍，界面不闪。
-
-### searoc.6 补充验收
-
-换装前由市长退出游戏并备份现用 DLL；换装后用可丢弃的存档副本验证，施工中的城市先不动：
-
-1. **缺资产存档**（期间不要另存，也不要存基准槽）：`cs2_game_state` 的 `missingAssets.missingPrefabs` 应大于 0；建筑清单、通知和 `cs2_city_facts` 全部分区都应成功；核对 `housing.unknownPrefab`、`landUse.unknownPrefabBuildings`。正常存档应为 0。
-2. **拆除清单**：拆一栋派出所的预演，`demolition.target` 恰好 1 项；画一条与高速平面相接的路，高速应在 `rebuiltRoads`、不在 `collateral`；压住宅接路，住宅应在 `collateral`。三种各实建一次，核对结果与清单一致。
-3. **换掉旧路**：在已直接相连的两个路口间换一种路，预演应见 `existingBetweenEnds`，实建回执 `replaced` 列出旧段；全新路段的 `replaced` 应为空。
-4. **忽略错误**：开着游戏的忽略错误做一次违规摆放，`errorsIgnored` 应为 `true`；关掉后应为 `false`，违规仍被拒。
-5. **立交和站牌**：`cs2_prefab_info` 能查站牌；放一座立交，核对 `netEnds` 的道路、朝向和高程。
-6. **出图**：开着信息视图和面板，用 `cs2_screenshot` 的 `clean=true` 截图，图里应没有界面，截完原样恢复。
-
-存档占用：每份约 285 MB，五个基准槽加一份保留档约 1.7 GB。`logs/rollback/abandoned/` 保留被放弃的登记表和时序，不自动清理。读回某个槽后，快速存档会写进那个槽，手动存档请另起名。
-
-报「当前桥没有真预演，什么都没建」说明游戏里仍是旧 DLL，不要改用原路由重试。预演中断后看 `cs2_tool_status` 的 `residue.errorMarkers`，工具空闲时不为 0 就停止施工：残留标记会让下一次建造拆掉那栋楼。
+历史规划与施工候选及试验记录。项目施工使用下面的 .8 部署说明及[点名施工](construction-portability.md#4-点名施工)。原记录见 Git 的 `ab740e5:docs/mcp-setup.md` 本节。
 
 ## 10. 换装 searoc.8
 
 `0.9.0-searoc.8` 已用于实机点名建设和划区。以下是从旧版升级的操作记录，首次安装没有旧文件时跳过备份步骤。新机器须单独确认游戏版本、实际载入的桥和存档。构建与补丁见上游锁的 `cs2_junction_controls`、`cs2_city_actions`。
 
-换之前先确认主仓库里的脚本已经带上本批改动（守卫清单、采集、体检）。脚本是旧的，新接口会被守卫拦下。
+换装使用同批确认的本地脚本和桥文件，未经授权不更换。
 
 ### 10.1 停工和存档
 
 1. 让总控停下施工：当前工单做完，或停在已经回读核对过的步骤。
 2. 仓库里没有 `logs/work-order.lock`；`logs/rollback/ledger.json` 的 `pending` 是空的。
-3. 在游戏里另存两次，起两个新名字并记下。“恢复用”那份只在换回去时读，验收时别动它；“验收用”那份给新桥做验收。
+3. 保留市长确认的回退档及其身份。市长另批测试档时按批准范围单独保存。
 4. 关掉游戏。
 
 ### 10.2 备份和换文件
@@ -254,7 +160,7 @@ Get-FileHash "$new\CS2MCP.dll","$mod\CS2MCP.dll","$new\CS2MCP.pdb","$mod\CS2MCP.
 
 ### 10.3 开游戏后确认版本
 
-开游戏，载入 10.1 的**验收用**那份，保持暂停。让总控调 `cs2_ping`：`version` 应为 `0.9.0-searoc.8`，`capabilities` 应有 23 项，里面有 `companies`、`roadUpgradeEdit`、`junctionPreview`。版本不对就是没换上。
+由市长重开游戏，载入获准的存档。由授权角色只读取 `cs2_ping`：`version` 应为 `0.9.0-searoc.8`，`capabilities` 应有 23 项，里面有 `companies`、`roadUpgradeEdit`、`junctionPreview`。版本不对就是没换上。
 
 ### 10.4 MCP 服务要不要一起换
 
@@ -265,36 +171,15 @@ Get-FileHash "$new\CS2MCP.dll","$mod\CS2MCP.dll","$new\CS2MCP.pdb","$mod\CS2MCP.
 - 一处行为变化：`cs2_upgrade_road` 在新桥上只增加写明的升级件，不再整段覆盖原有的升级。
 - 带 113 个工具的新服务在 `.local/upstreams/cs2mcp-actions/mcp-server`，本次不注册，新工具也没有写进任何角色的名单。
 
-### 10.5 只读对表
+### 10.5 核对当前实际能力
 
-暂停时采一次快照并跑全套体检。应看到：
+使用已核的存档和桥版本。迁移核对限于当次部署实际涉及的接口，只有市长另行批准的部署试验才在对应测试档进行。游戏版本或桥版本变化后，沿用面板记录前先核当前来源是否仍适用。
 
-- 回执有 `bridge_readings`，含 `companies`、`road_condition`、`service_vehicles`、`taxes_detail` 四项，`failed_blocks` 里没有以 `bridge_readings` 开头的项。
-- 桥版本变了，以前按「游戏版本 + 桥版本」做的面板对表全部作废，体检会重新要求对表。按 §8 重对。
-- 打开公司、道路养护、服务建筑和税收面板，抽几项和快照数字对一下。缺原料的混凝土厂、矿物厂要分清是没库存还是运费高。
-- `/city/fees` 的 `sliderRange` 现在是滑块上下限，可能为 `null`。
-
-任一步不符就按 10.7 换回去。
+.8 可用工具与读数见[源码能力真值表](capability-truth-matrix.md)。正常工程按[点名施工](construction-portability.md#4-点名施工)用当前原生预演和完工读回，不为进场运行旧候选的模拟或整套功能试验。
 
 ### 10.6 每类能力的最小实机验收
 
-只在“验收用”那份存档上做。暂停中先预演，预演不改城市才实做。新接口没有客户端工具，由 `builder-ops` 持工单锁经 `scripts/bridge_guard.py` 发请求。下面每一项都是**未实机验证**。
-
-| 能力 | 最小做法 | 通过标准 |
-|---|---|---|
-| searoc.6 全部 | §9「searoc.6 补充验收」六步 | 按那一节 |
-| 路口禁转和斑马线 | 一个路口先预演再设置 | 预演不改城市；`/city/road-graph` 读回 `control`、`approaches` 与所设一致 |
-| 开采区、填埋区预演 | 放置或重画都走 `/build/preview/specialized-area`；正式路径带 `dryRun=true` 会被守卫当成划区 | 城市不变，回执有 `verdict` |
-| 建筑扩建件 | 一栋建筑先读清单，预演、装一个、再拆掉 | 装拆后清单对得上 |
-| 停用、停车费、历史锁定、服务分区 | 各先 `dryRun`，改一项再改回 | 面板同步变化 |
-| 重建 | 对完好建筑、清理中的废墟各试一次；再找一个清理完的废墟预演，要用服务建筑或地标的 | 前两次应拒绝，后一次能预演。分区自己长出来的住宅、商铺，清理完也会拒绝；没有合适的废墟就记为没验 |
-| 收费和分项税率 | 越界值和正常值各 `dryRun` 一次，正常值改一项再改回 | 越界被拒；面板一致 |
-| 发展树 | 只做 `dryRun`，不购买（买了不能退） | 回执的点数和节点与面板一致 |
-| 渡轮和船线 | 预演后建一条客运线 | 线路列表能读回，类型为 `ferry` 或 `ship` |
-| 工作路线（捕捞等） | 预演、建一条、删掉 | 删后列表里没有 |
-| 道路升级 | 在一段空路上加 `busLane`、`bikeLane`，再移除 | 原有升级保留；预演或回执带 `effective=false` 时记下路型和画面上有没有效果（这种路型可能没有对应部件；总规施工遇到会停在 `UPGRADE_NOT_EFFECTIVE`，不记为建成）；`/city/road-upgrades` 的车道和画面一致 |
-| 建筑接口接路 | 接一段路到发电厂接口（先预演） | 接上且通电 |
-| 公司、磨损、车辆出勤、车流来去、水样、电信 | 各读一次 | 与面板大体一致 |
+历史部署试验索引。旧试验用例见 Git 的 `ab740e5:docs/mcp-setup.md` 第 10.6 节。
 
 ### 10.7 换回去
 
@@ -307,18 +192,12 @@ Copy-Item "$bak\CS2MCP.dll","$bak\CS2MCP.pdb" $mod -Force
 Get-FileHash "$mod\CS2MCP.dll"
 ```
 
-哈希应回到 `ad261419…`。开游戏，`cs2_ping` 显示 `0.9.0-searoc.5`，读 10.1 的“恢复用”那份，不要读“验收用”那份。
+哈希应回到 `ad261419…`。经市长批准回退后由本人重开、选择获准的回退档。由授权角色读实际版本并核对载入身份。
 
 ## 11. searoc.9 三网局部证据候选
 
-对照 [上游锁](upstream-lock.json) 的 `cs2_road_utility_evidence`。将补丁叠加在严格匹配的 `.8` 源码树，核对新树、Release DLL 和 PDB 哈希。构建带 `SkipDeploy=true` 与 `DeployToGame=false`，保留实际换装审批和原候选回滚依据。此版未新增 MCP 工具，已配置的 MCP 服务继续使用。
-
-换装前另存当前暂停帧，等存档报告同名同帧、工单锁空，再由市长正常退出游戏。确认游戏进程退出后才更换 DLL/PDB，保留换装前原文件和哈希。换好通知市长自行启动和选择验收存档。三网取证由采数员核对 `roadUtilityEvidence` 能力、桥版本、读档实例和实际暂停帧；重开后不得沿用旧加载实例的现场证据。 [局部入口](local-traffic-fix.md)
-
-原生流图、真预演的目标结构和施工后的现场证据均需按各自阶段核对。北进口实例须验证同宽换型、两端按 `invert` 正确对应且三个频道分别有来源。三网保留、求解时效和实机行为仍待验证。
+历史候选。当前 .8 工程按[点名治堵](local-traffic-fix.md)现有证据范围办理。原记录见 Git 的 `ab740e5:docs/mcp-setup.md` 本节。
 
 ## 12. searoc.10 单段换型影响明细候选
 
-在上游锁 `cs2_road_preview_impact` 指定的 `.9` 源码树上叠加候选补丁。隔离重放后核对源码树，按 §11 的构建和备份流程校验 Release DLL/PDB。安装窗口另行确认。此候选未实机验证。
-
-采数员沿用 `.9` 的三网只读入口。施工员通过 `local_traffic_run.py --preview-only` 使用现有真预演路由读取影响对象。清单出现范围外实体、未知对象或缺项时保留拒绝回执。三网连续性、设施保护和四项停手线仍按 [局部准入](local-traffic-fix.md) 核验。
+历史候选。当前 .8 原生回执按实际字段记录。原记录见 Git 的 `ab740e5:docs/mcp-setup.md` 本节。

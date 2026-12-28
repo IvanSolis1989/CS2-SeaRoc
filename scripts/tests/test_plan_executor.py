@@ -24,6 +24,9 @@ from test_city_plan import sample, snapshot  # noqa: E402
 
 SLOT = "pre_wo_slot_1"
 BASIS = "市长 12-22 批准旧桥免预演"
+VALID_AUDIT = {"audit_scope": "full", "coverage_scope": "full", "coverage_status": "OK",
+               "coverage_complete": True, "pipeline_ok": True, "identity_ok": True,
+               "mode": "unlimited", "needs_user_confirmation": False}
 
 
 def xz(x: float, z: float) -> dict:
@@ -70,6 +73,8 @@ class FakeCity:
         self.next: list = []  # 下一次正式请求的特殊应答：函数(建造动作) -> 应答
         # 推进中读的数。人口按每游戏小时 per_hour 增加；facts 为 None 即旧桥，没有 /city/facts。
         self.population, self.per_hour, self.bottlenecks, self.deadlocks = 5000, 0, 0, 0
+        self.stopped_vehicles, self.driving_vehicles = 4, 0
+        self.deadlock_items: list[dict] = []
         self.game_time = "2027-01-03 12:00"
         self.facts: dict | None = None
         self.icons: list[dict] = []  # /city/notifications 的条目
@@ -99,6 +104,8 @@ class FakeCity:
         data = snapshot()
         data["revision"], data["run_id"] = revision, f"snap-{revision}"
         data["state"] = {**data["state"], "simulation": {"frameIndex": self.frame}}
+        if self.session is not None:
+            data["state"]["session"] = dict(self.session)
         for net in self.nets:
             data["road_graph"]["roads"].append({**{k: v for k, v in net.items() if k != "curve"}, "controls": net["curve"]})
         if self.station_tracks:  # 同一段两张图里都有时按轨道算
@@ -210,7 +217,8 @@ class FakeCity:
             count = self.bottlenecks() if callable(self.bottlenecks) else self.bottlenecks
             return {"cityTrafficFlowPercent": 71, "bottlenecks": {"count": count, "lanes": 0, "items": []}}
         if path == "/city/vehicles":
-            return {"stoppedVehicles": 4, "queueHeads": self.queue_heads, "deadlocks": {"count": self.deadlocks, "items": []}}
+            return {"stoppedVehicles": self.stopped_vehicles, "drivingVehicles": self.driving_vehicles,
+                    "queueHeads": self.queue_heads, "deadlocks": {"count": self.deadlocks, "items": self.deadlock_items}}
         if path == "/city/facts":
             if self.facts is None:
                 return 404, {"error": "unknown endpoint: /city/facts"}
@@ -478,7 +486,7 @@ class ExecutorCase(unittest.TestCase):
         for i, item in enumerate(fields.get("gap_fill", [])):
             item.setdefault("key", f"GAP_{i}")
         self.summary_path.write_text(json.dumps({
-            "save_id": "sample-plan-save", "revision": str(self.revision), "synthetic": True, "audit_scope": "full",
+            **VALID_AUDIT, "save_id": "sample-plan-save", "revision": str(self.revision), "synthetic": True,
             "build_allowed": True, "build_scope": "NORMAL", "gap_fill_allowed": False, "gap_fill": [],
             "build_blockers": [], "population": 5000, **fields}), encoding="utf-8")
 
@@ -512,7 +520,8 @@ class ExecutorCase(unittest.TestCase):
         path = self.dir / "work-orders" / f"plan-a-p{phase}.json"
         who = {key: self.order(phase)[key] for key in ("save_id", "run_id", "wo_id", "synthetic", "revision")}
         record = work_order_lock.acquire(**{**who, **(lock or {})}, lock_path=self.lock_path)
-        options.setdefault("gap_fill_approval", self.gap_approval())
+        gap_approval = self.gap_approval()
+        options.setdefault("gap_fill_approval", gap_approval if gap_approval["codes"] else None)
         try:
             return pe.run(path, options.pop("token", record["token"]), options.pop("baseline", SLOT),
                           transport=self.city, **{"max_ops": 500, "max_seconds": 600, **options})
@@ -599,7 +608,7 @@ class ExtractionTests(ExecutorCase):
         self.assertEqual(len(self.sent()), 2)
         self.assertEqual(len(self.city.areas), 1)
 
-    def test_interrupted_redraw_resumes_without_placing_again(self):
+    def test_interrupted_redraw_does_not_send_an_unconfirmed_second_time(self):
         self.start(self.lot_plan())
         self.city.add_net("Large Road", [(-600, 0), (0, 0)])
         self.city.add_net("Small Road", [(0, 0), (480, 0)])
@@ -607,9 +616,11 @@ class ExtractionTests(ExecutorCase):
         with self.assertRaises(KeyboardInterrupt):
             self.run_order(without_preview=BASIS)
         self.assertEqual(self.states()["X1#area"], "sent")
-        self.assertEqual(self.run_order(without_preview=BASIS)["code"], "PHASE_DONE")
+        before = copy.deepcopy(self.city.areas)
+        resumed = self.run_order(without_preview=BASIS)
+        self.assertEqual((resumed["code"], resumed["sent"], self.states()["X1#area"]), ("STEP_UNKNOWN", 0, "unknown"), resumed)
         self.assertEqual(len(self.city.areas), 1)
-        self.assertEqual(self.city.areas[0]["surfaceArea"], 32400)
+        self.assertEqual((len(self.sent()), self.city.areas), (2, before))
 
     def test_broken_or_shifted_lot_stops_without_placing(self):
         self.roads_first()
@@ -734,6 +745,22 @@ class PreflightTests(ExecutorCase):
         self.audit(audit_scope="traffic")
         self.refused("AUDIT_MISMATCH")
 
+    def test_valid_red_audit_is_preserved_and_only_selected_work_is_sent(self):
+        self.start()
+        blockers = ["UNOBSERVABLE_MANUAL_CHECK", "NON_FORECAST_CRITICAL", "FORECAST_BREACHED"]
+        self.audit(build_allowed=False, build_scope="LIFELINES_FIRST", pipeline_ok=False, build_blockers=blockers)
+        choose = lambda step: step["op_id"] == "L1#1"
+        self.refused("AUDIT_BLOCKED", wanted=choose, max_ops=1)
+
+        self.audit(build_allowed=False, build_scope="LIFELINES_FIRST", build_blockers=blockers)
+        result = self.run_order(wanted=choose, max_ops=1)
+        self.assertEqual((result["code"], result["sent"]), ("PHASE_PARTIAL", 1), result)
+        self.assertEqual(result["city_audit"]["build_blockers"], blockers)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/road/connect", "/build/road/connect"])
+        self.assertEqual(self.states(), {"L1#1": "ok", "L2#1": "pending"})
+        replay = self.run_order(wanted=choose, max_ops=1)
+        self.assertEqual((replay["code"], replay["sent"], len(self.city.formal())), ("PHASE_PARTIAL", 0, 1), replay)
+
     def test_baseline_must_be_this_city_saved_after_compile(self):
         self.start()
         stale = [{"name": SLOT, "cityName": "别的城"}, {"name": SLOT, "cityName": "新港", "lastModified": now(days=-1)},
@@ -777,24 +804,41 @@ class PreflightTests(ExecutorCase):
         self.city.session = None  # 旧桥读不回来，就不给这条提示
         self.assertNotIn("rollback", self.run_order())
 
-    def test_later_phase_waits_for_the_roads_of_earlier_ones(self):
-        self.write_plan(sample())
-        with self.assertRaises(pe.Halt) as caught:
-            self.compile(2)
-        self.assertEqual(caught.exception.code, "EARLIER_PHASE_INCOMPLETE")
-        self.assertRegex(caught.exception.reason, r"第 1 期 \d+ 段（")
-        for step in pe._plan_steps(sample(), 1):
-            if step["expect"]["kind"] == "net":
-                self.city.build(step["route"], {k: str(v) for k, v in step["params"].items()})
-        self.city.nets[0]["prefab"] = "Medium Road"  # 后来升级过的路也算修过
-        self.compile(2)
-        # 编制以后又读回没有第 1 期的旧档。
-        self.city.nets.clear()
-        self.refused_phase_2("SAVE_ROLLED_BACK")
+    def test_earlier_road_checks_are_limited_to_real_dependencies(self):
+        plan = self.small_plan(facilities=[
+            {"id": "LocalSchool", "phase": 2, "service": "education", "prefab": "ElementarySchool01",
+             "place": "roadside", "link": "L1", "side": "left", "t": 0.4},
+            {"id": "OtherSchool", "phase": 2, "service": "education", "prefab": "ElementarySchool01",
+             "place": "roadside", "link": "L2", "side": "right", "t": 0.6},
+        ])
+        self.write_plan(plan)
+        roads = pe.check_earlier(plan, self.city.snapshot(self.revision), 2)
+        self.assertEqual(roads, {"LocalSchool": ["L1"], "OtherSchool": ["L2"]})
 
-    def refused_phase_2(self, code: str) -> None:
-        result = self.run_order(2)
-        self.assertEqual((result["code"], self.city.formal()), (code, []), result)
+        self.city.add_net("Small Road", [(-600, 0), (0, 0)])
+        self.assertEqual(pe.check_earlier(plan, self.city.snapshot(self.revision), 2), roads)
+        self.city.nets[0]["prefab"] = "Large Road"
+        self.assertEqual(pe.check_earlier(plan, self.city.snapshot(self.revision), 2), {"OtherSchool": ["L2"]})
+        self.assertTrue(self.compile(2)["ok"])
+        choose = lambda step: step["op_id"] == "LocalSchool"
+        done = self.run_order(2, wanted=choose, max_ops=1)
+        self.assertEqual((done["code"], done["sent"]), ("PHASE_PARTIAL", 1), done)
+        self.assertEqual([path for path, _ in self.city.formal()], ["/build/place"])
+        self.assertEqual(self.states(2)["OtherSchool"], "pending")
+
+        blocked = self.run_order(2, wanted=lambda step: step["op_id"] == "OtherSchool", max_ops=1)
+        self.assertEqual((blocked["code"], blocked["sent"]), ("DEPENDENCY_PENDING", 0), blocked)
+        self.assertEqual(self.states(2)["OtherSchool"], "pending")
+        self.assertEqual(len(self.city.formal()), 1)
+
+    def test_facility_grid_segment_reference_is_versioned_by_its_step(self):
+        plan = sample()
+        missing = pe.check_earlier(plan, self.city.snapshot(self.revision), 2)
+        self.assertEqual(missing["F6"], ["G1/z2/1"])
+        self.city.add_net("Small Road", [(160, 320), (320, 320)])
+        partially_built = pe.check_earlier(plan, self.city.snapshot(self.revision), 2)
+        self.assertNotIn("F6", partially_built)
+        self.assertIn("L5#1", partially_built)
 
     def test_demo_order_never_reaches_the_real_game(self):
         self.start()
@@ -809,22 +853,21 @@ def order_zones(plan_path: Path) -> list[dict]:
 
 
 class ScopeTests(unittest.TestCase):
-    """体检摘要决定哪些步骤能做。"""
+    """核实摘要有效性与专项匹配，保留原项目审批和实际施工守卫。"""
     hosts: list = []
 
     def block(self, summary: dict, route: str, work: str, **params) -> str | None:
         found = pe._scope_block(summary, {"route": route, "work": work, "params": params, "hosts": self.hosts})
         return found and found[0]
 
-    def test_lifelines_first(self):
-        summary = {"build_allowed": True, "build_scope": "LIFELINES_FIRST"}
-        for work in ("road", "power", "pipe"):
-            self.assertIsNone(self.block(summary, "/build/road/connect", work))
-        for work in ("electricity", "water", "sewage"):
-            self.assertIsNone(self.block(summary, "/build/place", work, prefab="X"))
-        for route, work in (("/build/road/connect", "track"), ("/build/place", "education"), ("/build/zone", "zone"),
-                            ("/transit/lines/create", "transit_line"), ("/sim/run", "sim")):
-            self.assertEqual(self.block(summary, route, work), "LIFELINES_FIRST", work)
+    def test_city_priority_and_unrelated_health_are_reported_without_blocking(self):
+        summary = {**VALID_AUDIT, "build_allowed": False, "build_scope": "LIFELINES_FIRST",
+                   "build_blockers": ["FORECAST_BREACHED", "NON_FORECAST_CRITICAL", "UNOBSERVABLE_MANUAL_CHECK"],
+                   "manual_clearance_ok": False, "gap_fill_allowed": False, "traffic_fix_allowed": False}
+        for route, work in (("/build/road/connect", "road"), ("/build/place", "education"),
+                            ("/transit/lines/create", "transit_line")):
+            with self.subTest(route=route):
+                self.assertIsNone(self.block(summary, route, work))
 
     def test_gap_fill_range(self):
         school, power = ("primary_school", "ElementarySchool01"), ("substation", "TransformerStation01")
@@ -857,15 +900,18 @@ class ScopeTests(unittest.TestCase):
         for (kind, prefab), scope, hosts, route, work, params, ok in cases:
             summary = {"build_allowed": False, "build_scope": scope, "gap_fill_allowed": True,
                        "gap_fill": [{"facilities": [kind], "prefabs": [prefab]}]}
-            self.hosts = hosts
             with self.subTest(kind=kind, scope=scope, route=route, work=work, params=params, hosts=hosts):
-                self.assertEqual(self.block(summary, route, work, **params), None if ok else "GAP_FILL_ONLY")
+                step = {"route": route, "work": work, "params": params, "hosts": hosts}
+                self.assertEqual(bool(pe._gap_items(summary, step)), ok)
 
-    def test_unhealthy_city_blocks_everything(self):
-        for summary in ({"build_allowed": False, "build_scope": "NORMAL"}, {"build_scope": "LIFELINES_FIRST"},
-                        {"build_allowed": True}):
-            self.assertEqual(self.block(summary, "/build/road/connect", "road"), "AUDIT_BLOCKED")
-        self.assertIsNone(self.block({"build_allowed": True, "build_scope": "NORMAL"}, "/build/zone", "zone"))
+    def test_incomplete_or_mismatched_audit_still_blocks(self):
+        for fields in ({"audit_scope": "traffic"}, {"pipeline_ok": False}, {"coverage_complete": False},
+                       {"coverage_status": "LEGACY_UNVERIFIED"}, {"identity_ok": False},
+                       {"mode": None}, {"needs_user_confirmation": True}):
+            with self.subTest(fields=fields):
+                summary = {**VALID_AUDIT, "build_allowed": True, "build_scope": "NORMAL", **fields}
+                self.assertEqual(self.block(summary, "/build/road/connect", "road"), "AUDIT_BLOCKED")
+        self.assertEqual(self.block({"build_allowed": True, "build_scope": "NORMAL"}, "/build/zone", "zone"), "AUDIT_BLOCKED")
 
     def test_high_density_needs_matching_tia_receipt(self):
         order = {"wo_id": "plan-a-p1", "proposal_id": "plan-a", "plan_sha256": "a" * 64,
@@ -905,11 +951,11 @@ class ScopeTests(unittest.TestCase):
                 found = pe._tia_block(order, receipt, kind, population, 2, 30, zones)
                 self.assertEqual(found and found[0], code)
         self.assertEqual(pe._tia_block(order, good, housing, 207, 2, None, zones)[0], "TIA_HOUSING_MISMATCH")  # 方案没写增量
-        # 停下时要说清两次取样各在什么时候做。
+        # 现有真实路口证据仍要入回执，不一律规定等一天取第二样。
         text = pe._tia_block(order, None, housing, 207, 2, 30, zones)[1]
-        steps = ["停在检查点时做首次", "1 游戏日", "revision 加一", "第二次取样", "市长签字", "--tia-receipt"]
-        self.assertEqual(sorted(map(text.index, steps[:-1])), list(map(text.index, steps[:-1])))
-        self.assertIn(steps[-1], text)
+        for phrase in ("真实路口通行证据", "市长签字", "plan_sha256", "--tia-receipt"):
+            self.assertIn(phrase, text)
+        self.assertNotIn("1 游戏日", text)
 
 
 class ZoningTests(ExecutorCase):
@@ -920,14 +966,14 @@ class ZoningTests(ExecutorCase):
         self.start(plan)
         stopped = self.run_order()
         self.assertEqual(stopped["code"], "CHECKPOINT")
-        self.assertIn("首次路口取样", stopped["reason"])
+        self.assertIn("真实路口通行证据", stopped["reason"])
         self.next_revision()
         self.assertEqual(self.run_order()["code"], "TIA_REQUIRED")
         receipt = self.receipt()
         self.assertEqual(self.run_order(tia_receipt=self.receipt(housing={"population": 10000, "blocks": 1, "population_increment": 500}))["code"],
                          "TIA_HOUSING_MISMATCH")
         # 执行器放行之后摘要被换掉，守卫在正式划区时仍会拦下，且不算发出过。
-        with patch.object(pe._Run, "allow", lambda run, step: self.audit(build_scope="LIFELINES_FIRST")):
+        with patch.object(pe._Run, "allow", lambda run, step: self.audit(revision="999")):
             self.assertEqual(self.run_order(tia_receipt=receipt)["code"], "BRIDGE_BUILD_SCOPE")
         self.assertNotIn("/build/zone", [path for path, _ in self.city.formal()])
         self.assertEqual((self.order()["steps"][-1]["state"], self.order()["steps"][-1]["attempts"]), ("pending", 0))
@@ -937,7 +983,8 @@ class ZoningTests(ExecutorCase):
     def test_kind_of_tia_follows_the_zone(self):
         plan = self.small_plan()
         for zone, density, kind in (("EU Residential High", "high", "high_density_housing"),
-                                    ("Office High", "high", "commercial_intensification"),
+                                    ("Office High", "high", None),
+                                    ("Industrial Manufacturing", "high", None),
                                     ("Commercial High", "high", "commercial_intensification"),
                                     ("Residential Low", "low", None)):
             plan["zones"] = [{"id": "Z1", "phase": 1, "zone": zone, "density": density, "rect": [0, 0, 160, 80]}]
@@ -1118,18 +1165,29 @@ class SaveTests(unittest.TestCase):
 
 
 class CheckpointTests(ExecutorCase):
-    def test_second_stop_gives_the_real_reason(self):
-        self.audit(build_scope="LIFELINES_FIRST")
-        self.start(self.small_plan(zones=[{"id": "Z1", "phase": 1, "zone": "Residential Low", "density": "low", "rect": [0, 0, 160, 80]}]))
+    def test_checkpoint_reuses_scope_without_treating_city_health_as_a_veto(self):
+        self.start(self.small_plan(zones=[{"id": "Z1", "phase": 1, "zone": "EU Commercial Low", "density": "low",
+                                           "rect": [0, 0, 160, 80]}]))
         self.assertEqual(self.run_order()["code"], "CHECKPOINT")
-        for audit, words in (({"build_allowed": False, "build_blockers": ["NON_FORECAST_CRITICAL"],
-                               "critical_steps": ["road_hierarchy"]}, ("NON_FORECAST_CRITICAL", "road_hierarchy")),
-                             ({"build_scope": "LIFELINES_FIRST"}, ("LIFELINES_FIRST",))):
-            self.next_revision(**audit)
-            stopped = self.run_order()
-            self.assertEqual(stopped["code"], "AUDIT_BLOCKED", stopped)
-            for word in words:
-                self.assertIn(word, stopped["reason"])
+        self.next_revision(build_allowed=False, coverage_complete=False, build_blockers=["COVERAGE_INCOMPLETE"])
+        stopped = self.run_order()
+        self.assertEqual((stopped["code"], stopped["sent"]), ("AUDIT_BLOCKED", 0), stopped)
+        self.audit(build_allowed=False, build_blockers=["NON_FORECAST_CRITICAL"],
+                   critical_steps=["education"])
+        done = self.run_order()
+        self.assertEqual((done["code"], done["sent"]), ("PHASE_DONE", 1), done)
+        self.assertEqual(done["city_audit"]["build_blockers"], ["NON_FORECAST_CRITICAL"])
+
+    def test_bootstrap_lifelines_still_stop_residential_zoning(self):
+        self.city.population = 0
+        self.audit(build_scope="LIFELINES_FIRST", population=0, bootstrap_requirements=["electricity", "water"])
+        self.start(self.small_plan(zones=[{"id": "Z1", "phase": 1, "zone": "Residential Low", "density": "low",
+                                           "rect": [0, 0, 160, 80]}]))
+        self.assertEqual(self.run_order()["code"], "CHECKPOINT")
+        self.next_revision(build_scope="LIFELINES_FIRST", population=0, bootstrap_requirements=["electricity", "water"])
+        stopped = self.run_order()
+        self.assertIn(stopped["code"], ("LIFELINES_FIRST", "BRIDGE_BUILD_SCOPE"), stopped)
+        self.assertEqual((stopped["op_id"], stopped["sent"]), ("Z1", 0), stopped)
 
 
 class PreviewTests(ExecutorCase):
@@ -1188,7 +1246,7 @@ class PreviewTests(ExecutorCase):
         self.city.preview = preview
         # 补缺口状态下，批准过也不拆。
         self.audit(build_allowed=False, gap_fill_allowed=True, gap_fill=[{"facilities": ["road"], "prefabs": []}])
-        self.assertEqual(self.run_order()["code"], "GAP_FILL_ONLY")
+        self.assertEqual(self.run_order()["code"], "GAP_FILL_APPROVAL_REQUIRED")
         self.assertEqual(self.city.formal(), [])
         self.audit()
         # 只放行写明的那一步，下一步仍要请示。
@@ -1223,10 +1281,14 @@ class ResumeTests(ExecutorCase):
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
         self.assertEqual(len(self.city.formal()), 2)
 
-    def test_timeout_not_built_counts_one_retry(self):
+    def test_timeout_without_a_site_readback_does_not_send_again(self):
         self.city.next = [timeout(built=False)]
-        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
-        self.assertEqual([s["attempts"] for s in self.order()["steps"]], [2, 1])
+        for _ in range(2):
+            result = self.run_order()
+            self.assertEqual(result["code"], "STEP_UNKNOWN", result)
+            self.assertEqual(self.states(), {"L1#1": "unknown", "L2#1": "pending"})
+            self.assertEqual(len(self.city.formal()), 1)
+        self.assertEqual([s["attempts"] for s in self.order()["steps"]], [1, 0])
 
     def test_timeout_with_busy_tool_stops_then_recovers(self):
         def stuck(build):
@@ -1242,13 +1304,17 @@ class ResumeTests(ExecutorCase):
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
         self.assertEqual(len(self.city.formal()), 2)
 
-    def test_two_failures_stop_for_good(self):
-        refused = (409, {"error": "connect_road blocked by game validation (SteepSlope); nothing was changed"})
-        self.city.next = [lambda build: refused, lambda build: refused]
-        result = self.run_order()
-        self.assertEqual((result["code"], result["reason"]["response"]["body"]), ("RETRY_LIMIT", refused[1]))
-        self.assertEqual(self.run_order()["code"], "STEP_FAILED")
-        self.assertEqual(len(self.city.formal()), 2)
+    def test_refusal_does_not_retry_and_preserves_native_response(self):
+        for status, first, later in ((409, "STEP_UNKNOWN", "STEP_UNKNOWN"),
+                                     (422, "REQUEST_REFUSED", "STEP_FAILED")):
+            with self.subTest(status=status):
+                self.setUp()
+                refused = (status, {"error": "connect_road blocked by game validation (SteepSlope)", "applied": False})
+                self.city.next = [lambda build: refused]
+                result = self.run_order()
+                self.assertEqual((result["code"], result["reason"]["response"]["body"]), (first, refused[1]))
+                self.assertEqual(self.run_order()["code"], later)
+                self.assertEqual(len(self.city.formal()), 1)
 
     def test_success_reply_without_result_on_site_is_not_repeated(self):
         self.city.next = [lambda build: {"built": True}]
@@ -1278,6 +1344,7 @@ class ResumeTests(ExecutorCase):
     def test_rolled_back_save_is_noticed(self):
         self.run_order(max_ops=1)
         self.city.nets.clear()
+        self.city.frame -= 1
         self.assertEqual(self.run_order()["code"], "SAVE_ROLLED_BACK")
         self.assertEqual(self.verify()["recorded_ok_but_missing"], ["L1#1"])
         self.next_revision()
@@ -1290,6 +1357,7 @@ class ResumeTests(ExecutorCase):
         self.next_revision()
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
         self.city.nets.clear()
+        self.city.frame -= 1
         self.assertEqual(self.run_order()["code"], "SAVE_ROLLED_BACK")
         self.next_revision()
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
@@ -1310,6 +1378,7 @@ class ResumeTests(ExecutorCase):
                 self.assertEqual(len(self.city.formal()), 2)
                 self.assertTrue(self.verify()["complete"])
                 self.city.nets.clear()
+                self.city.frame -= 1
                 self.assertEqual(self.run_order()["code"], "SAVE_ROLLED_BACK")
                 self.next_revision()
 
@@ -1553,7 +1622,7 @@ class GapFillRunTests(ExecutorCase):
         self.next_revision(build_allowed=False, gap_fill_allowed=True,
                            gap_fill=[{"facilities": ["primary_school"], "prefabs": ["ElementarySchool01"]}])
         stopped = self.run_order()  # 学校补上，划区仍拦
-        self.assertEqual((stopped["code"], stopped["op_id"], stopped["sent"]), ("GAP_FILL_ONLY", "Z1", 1))
+        self.assertEqual((stopped["code"], stopped["op_id"], stopped["sent"]), ("GAP_FILL_APPROVAL_REQUIRED", "Z1", 1))
 
     def test_road_a_listed_facility_stands_on(self):
         plan = self.small_plan(facilities=[{"id": "F", "phase": 1, "service": "education", "prefab": "ElementarySchool01",
@@ -1561,8 +1630,8 @@ class GapFillRunTests(ExecutorCase):
         self.audit(build_allowed=False, gap_fill_allowed=True, gap_fill=[{"facilities": ["primary_school"], "prefabs": ["ElementarySchool01"]}])
         self.start(plan)
         stopped = self.run_order()
-        self.assertEqual((stopped["code"], stopped["op_id"], stopped["sent"]), ("GAP_FILL_ONLY", "L2#1", 1))
-        self.assertIn("加进已完成的一期", stopped["reason"])
+        self.assertEqual((stopped["code"], stopped["op_id"], stopped["sent"]), ("GAP_FILL_APPROVAL_REQUIRED", "L2#1", 1))
+        self.assertEqual(stopped["reason"]["op"], "L2#1")
 
     def test_road_works_for_a_red_light_need_the_mayor_to_name_them(self):
         red = {"build_allowed": False, "traffic_fix_allowed": True, "traffic_fix": [{"key": "SHORT_LINK_SPILLBACK_RISK"}]}
@@ -1575,23 +1644,25 @@ class GapFillRunTests(ExecutorCase):
             with self.subTest(name):
                 stopped = self.run_order(gap_fill_approval={**allow, **change})
                 self.assertEqual((stopped["code"], stopped["sent"]), ("TRAFFIC_FIX_APPROVAL_REQUIRED", 0))
-                self.assertEqual(stopped["reason"]["roads"], ["L1", "L2"])
+                self.assertEqual(stopped["reason"]["op"], "L1#1")
         stopped = self.run_order(gap_fill_approval=allow)  # 只批了 L1，修完停在 L2
         self.assertEqual((stopped["code"], stopped["op_id"], stopped["sent"]), ("TRAFFIC_FIX_APPROVAL_REQUIRED", "L2#1", 1))
         stopped = self.run_order(gap_fill_approval={**allow, "steps": ["L2#1"]})
         self.assertEqual((stopped["code"], stopped["sent"]), ("CHECKPOINT", 1))
 
     def test_only_road_works_pass_as_traffic_fixes(self):
-        summary = {"build_allowed": False, "build_scope": "NORMAL", "traffic_fix_allowed": True, "traffic_fix": [{"key": "K"}]}
+        summary = {**VALID_AUDIT, "build_allowed": False, "build_scope": "NORMAL", "traffic_fix_allowed": False,
+                   "traffic_fix": [{"key": "K"}]}
+        approval = {"steps": ["A"], "codes": ["K"]}
         for route, work, ok in (("/build/road/connect", "road", True), ("/build/place", "road", True),
                                 ("/build/place", "education", False), ("/build/road/connect", "track", False),
                                 ("/build/road/connect", "pipe", False), ("/build/zone", "zone", False),
                                 ("/transit/lines/create", "transit_line", False), ("/sim/run", "sim", False)):
             step = {"op_id": "A#1", "source": "A", "route": route, "work": work, "params": {}, "hosts": []}
             with self.subTest(route=route, work=work):
-                found = pe._scope_block(summary, step)
-                self.assertEqual(found and found[0], None if ok else "TRAFFIC_FIX_ONLY")
-                self.assertEqual((pe._scope_block({**summary, "traffic_fix_allowed": False}, step) or [None])[0], "AUDIT_BLOCKED")
+                self.assertIs(pe._is_traffic_fix(summary, step, approval), ok)
+                self.assertFalse(pe._is_traffic_fix(summary, step, {"steps": ["different"], "codes": ["K"]}))
+                self.assertFalse(pe._is_traffic_fix(summary, step, {"steps": ["A"], "codes": ["different"]}))
 
     def test_approved_demolition_is_part_of_a_traffic_fix_but_not_of_gap_filling(self):
         house = {"prefab": "House A", "position": {"x": 60, "y": 0, "z": 0}, "building": True}
@@ -1617,13 +1688,21 @@ class GapFillRunTests(ExecutorCase):
             with self.subTest(approval=approval):
                 self.assertIs(pe._is_traffic_fix(summary, step, approval), traffic)
 
+    def test_green_audit_with_no_incident_does_not_authorize_a_fake_traffic_code(self):
+        self.start()
+        self.audit(build_allowed=True, traffic_fix=[])
+        forged = self.gap_approval(codes=["NOT-A-REAL-INCIDENT"], steps=["L1"])
+        result = self.run_order(gap_fill_approval=forged)
+        self.assertEqual((result["code"], result["op_id"], result["sent"], self.city.formal()),
+                         ("TRAFFIC_FIX_APPROVAL_REQUIRED", "L1#1", 0, []), result)
+
     def test_a_free_standing_facility_cannot_claim_a_road(self):
         plan = self.small_plan(facilities=[{"id": "F", "phase": 1, "service": "education", "prefab": "ElementarySchool01",
                                             "place": "free", "x": 300, "z": 400, "rotation": 0, "link": "L1"}])
         self.audit(build_allowed=False, gap_fill_allowed=True, gap_fill=[{"facilities": ["primary_school"], "prefabs": ["ElementarySchool01"]}])
         self.start(plan)
         stopped = self.run_order()
-        self.assertEqual((stopped["code"], stopped["op_id"], stopped["sent"]), ("GAP_FILL_ONLY", "L1#1", 0))
+        self.assertEqual((stopped["code"], stopped["op_id"], stopped["sent"]), ("GAP_FILL_APPROVAL_REQUIRED", "L1#1", 0))
 
     def test_each_round_needs_its_own_approval(self):
         plan = self.small_plan(facilities=[{"id": "F", "phase": 1, "service": "education", "prefab": "ElementarySchool01",
@@ -1631,14 +1710,15 @@ class GapFillRunTests(ExecutorCase):
         self.audit(build_allowed=False, gap_fill_allowed=True, gap_fill_finance_check=True,
                    gap_fill=[{"key": "service:primary_school", "facilities": ["primary_school"], "prefabs": ["ElementarySchool01"]}])
         self.start(plan)
-        for name, approval in (("没有批准", None), ("批准的是别的缺口", self.gap_approval(codes=["service:clinic"], cost_note="1")),
+        for name, approval in (("没有批准", self.gap_approval(approved_by=None)),
+                               ("批准的是别的缺口", self.gap_approval(codes=["service:clinic"], cost_note="1")),
                                ("上一轮的批准", self.gap_approval(revision=0, cost_note="1")),
                                ("没有批准人", self.gap_approval(approved_by="", cost_note="1")),
                                ("有限资金没写造价", self.gap_approval())):
             with self.subTest(name):
                 stopped = self.run_order(gap_fill_approval=approval)
                 self.assertEqual((stopped["code"], stopped["sent"]), ("GAP_FILL_APPROVAL_REQUIRED", 0))
-                self.assertEqual(stopped["reason"]["codes"], ["service:primary_school"])
+                self.assertEqual(stopped["reason"]["op"], "L1#1")
         self.assertEqual(self.run_order(gap_fill_approval=self.gap_approval(cost_note="造价 5 万，月维护 2 千"))["sent"], 1)
 
     def test_old_bridge_never_fills_gaps_unpreviewed(self):
@@ -1648,7 +1728,7 @@ class GapFillRunTests(ExecutorCase):
         self.start(self.small_plan())
         stopped = self.run_order(without_preview=BASIS)
         self.assertEqual((stopped["code"], stopped["sent"]), ("PREVIEW_UNAVAILABLE", 0))
-        self.assertIn("没有真预演", stopped["reason"])
+        self.assertIn("须用原生真预演", stopped["reason"])
 
 
 class LineNameTests(ExecutorCase):
@@ -1743,7 +1823,7 @@ class TransitPreviewTests(ExecutorCase):
             {"facilities": ["bus_stop"], "prefabs": ["EU_BusStop01"]}, {"facilities": ["bus_depot"], "prefabs": ["BusDepot01"]}])
         stopped = self.run_order(without_preview=BASIS)
         self.assertEqual((stopped["code"], stopped["op_id"], stopped["sent"]), ("PREVIEW_UNAVAILABLE", "BD", 2))
-        self.assertIn("须换桥", stopped["reason"])
+        self.assertIn("须用原生真预演", stopped["reason"])
 
 
 class NewBridgeCase(ExecutorCase):
@@ -1836,30 +1916,32 @@ class BatchTests(NewBridgeCase):
         self.assertEqual(self.city.formal(), [])
 
     def test_no_reply(self):
-        for built, attempts, sends in ((True, 1, 1), (False, 2, 2)):
+        for built in (True, False):
             with self.subTest(built=built):
                 self.new_city()
                 ops = self.start_grid()
                 self.city.next = [timeout(built)]
-                self.assertEqual(self.run_order()["code"], "PHASE_DONE")
-                self.assertEqual(self.batches(), [ops] * sends)
-                self.assertEqual({s["attempts"] for s in self.order()["steps"]}, {attempts})
-                self.assertEqual(len(self.city.nets), len(ops))
+                for _ in range(2):
+                    result = self.run_order()
+                    self.assertEqual(result["code"], "PHASE_DONE" if built else "STEP_UNKNOWN", result)
+                    self.assertEqual(self.batches(), [ops])
+                self.assertEqual({s["attempts"] for s in self.order()["steps"]}, {1})
+                self.assertEqual(len(self.city.nets), len(ops) if built else 0)
 
-    def test_two_refusals_stop_and_a_new_round_starts_over(self):
+    def test_batch_conflict_preserves_reason_without_resending(self):
         ops = self.start_grid()
         refused = (409, {"error": "network_incomplete", "applied": False})
-        self.city.next = [lambda build: refused] * 2
+        self.city.next = [lambda build: refused]
         stopped = self.run_order()
-        self.assertEqual((stopped["code"], stopped["reason"]["response"]["body"], stopped["sent"]), ("RETRY_LIMIT", refused[1], 2))
-        self.assertEqual(self.run_order()["code"], "STEP_FAILED")
+        self.assertEqual((stopped["code"], stopped["reason"]["response"]["body"], stopped["sent"]),
+                         ("STEP_UNKNOWN", refused[1], 1), stopped)
+        self.assertEqual(self.run_order()["code"], "STEP_UNKNOWN")
         self.assertEqual((self.city.nets, self.singles()), ([], 0))
         self.next_revision()
-        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
-        self.assertEqual(self.batches(), [ops] * 3)
+        self.assertEqual(self.run_order()["code"], "STEP_UNKNOWN")
+        self.assertEqual(self.batches(), [ops])
 
-    def test_unknown_batch_is_settled_as_a_whole(self):
-        """工具一直忙：全部记为未知。之后桥做完了、没做成、读回旧档，各按现场认定，重编后也一样。"""
+    def test_unknown_batch_is_settled_only_if_the_whole_batch_is_on_site(self):
         for recompile in (False, True):
             for built in (True, False):
                 with self.subTest(recompile=recompile, built=built):
@@ -1878,10 +1960,11 @@ class BatchTests(NewBridgeCase):
                     if recompile:
                         self.next_revision()
                         self.assertIn(f"@r{self.revision - 1}/", self.order()["steps"][0]["result"]["batch"]["id"])
-                    self.run_order()
-                    self.assertEqual({self.states()[op] for op in ops}, {"ok"})
-                    self.assertEqual((self.batches(), self.singles()), ([ops] * (1 if built else 2), 0))
-                    self.assertEqual(len(self.city.nets), len(ops))
+                    result = self.run_order()
+                    self.assertEqual(result["code"], "PHASE_DONE" if built else "STEP_UNKNOWN", result)
+                    self.assertEqual({self.states()[op] for op in ops}, {"ok" if built else "unknown"})
+                    self.assertEqual((self.batches(), self.singles()), ([ops], 0))
+                    self.assertEqual(len(self.city.nets), len(ops) if built else 0)
 
     def test_killed_around_the_send(self):
         for built in (False, True):
@@ -1895,21 +1978,23 @@ class BatchTests(NewBridgeCase):
                     self.assertEqual({self.states()[op] for op in ops}, {"sent"})  # 发送前整批已落盘
                     if recompile:
                         self.next_revision()
-                    self.run_order()
-                    self.assertEqual({self.states()[op] for op in ops}, {"ok"})
-                    self.assertEqual((len(self.batches()), self.singles(), len(self.city.nets)), (1 if built else 2, 0, len(ops)))
+                    result = self.run_order()
+                    self.assertEqual(result["code"], "PHASE_DONE" if built else "STEP_UNKNOWN", result)
+                    self.assertEqual({self.states()[op] for op in ops}, {"ok" if built else "unknown"})
+                    self.assertEqual((self.batches(), self.singles(), len(self.city.nets)), ([ops], 0, len(ops) if built else 0))
 
     def test_older_save_after_a_batch(self):
         ops = self.start_grid()
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
         self.city.nets.clear()
+        self.city.frame -= 1
         self.assertEqual(self.run_order()["code"], "SAVE_ROLLED_BACK")
         self.next_revision()
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
         self.assertEqual(self.batches(), [ops] * 2)
         ids = {s["result"]["batch"]["id"] for s in self.order()["steps"]}
         self.assertEqual(ids, {f"plan-a-p1@r{self.revision}/{ops[0]}/1"})
-        # 发出后还没认定就读回旧档：重编带过来的“已发出”按现场退回待办，不会当成建好了。
+        # 发出后未认定。只有路不在，未有已合法恢复的原生证据，保持未定。
         self.city.nets.clear()
         self.next_revision()
         self.city.next = [killed(True)]
@@ -1917,8 +2002,8 @@ class BatchTests(NewBridgeCase):
             self.run_order()
         self.city.nets.clear()
         self.next_revision()
-        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
-        self.assertEqual((len(self.batches()), len(self.city.nets)), (4, len(ops)))
+        self.assertEqual(self.run_order()["code"], "STEP_UNKNOWN")
+        self.assertEqual((len(self.batches()), len(self.city.nets)), (3, 0))
 
     def test_far_roads_wait_and_a_straight_chain_stays_in_one_batch(self):
         plan = self.small_plan()
@@ -1934,6 +2019,7 @@ class BatchTests(NewBridgeCase):
         self.assertEqual(self.singles(), 1)
         self.edit_order(lambda order: next(s for s in order["steps"] if s["op_id"] == "C1#1")["result"].update(sent_at="2099-01-01T00:00:00+00:00"))
         del self.city.nets[-1]  # 读回修 C1 之前的档；步骤次序上最后一项 A3 还在
+        self.city.frame -= 1
         self.assertEqual(self.run_order()["code"], "SAVE_ROLLED_BACK")
 
     def test_partly_built_batch(self):
@@ -1947,13 +2033,16 @@ class BatchTests(NewBridgeCase):
                     return {"built": True} if answered else timeout(False)(_)
                 self.city.next = [some]
                 stopped = self.run_order()
-                self.assertEqual((stopped["code"], set(stopped["reason"]["by_step"])), ("READBACK_MISMATCH", set(ops[3:])))
-                self.assertIn("rollback", stopped)
-                self.assertEqual({op: self.states()[op] for op in ops}, {op: "ok" if op in ops[:3] else "failed" for op in ops})
-                self.assertEqual(self.run_order()["code"], "STEP_FAILED")
+                code = "READBACK_MISMATCH" if answered else "STEP_UNKNOWN"
+                self.assertEqual((stopped["code"], set(stopped["reason"]["by_step"])), (code, set(ops[3:])))
+                self.assertEqual("rollback" in stopped, answered)
+                unresolved = "failed" if answered else "unknown"
+                self.assertEqual({op: self.states()[op] for op in ops}, {op: "ok" if op in ops[:3] else unresolved for op in ops})
+                self.assertEqual(self.run_order()["code"], "STEP_FAILED" if answered else "STEP_UNKNOWN")
                 self.next_revision()
-                self.assertEqual(self.run_order()["code"], "PHASE_DONE")
-                self.assertEqual(self.batches(), [ops, ops[3:]])
+                resumed = self.run_order()
+                self.assertEqual((resumed["code"], resumed["sent"], self.batches()), ("STEP_UNKNOWN", 0, [ops]), resumed)
+                self.assertEqual(len(self.city.nets), 3)
 
     def test_success_reply_with_nothing_on_site(self):
         ops = self.start_grid()
@@ -2322,8 +2411,12 @@ class BatchTests(NewBridgeCase):
         self.new_city()
         self.audit(build_allowed=False, traffic_fix_allowed=True, traffic_fix=[{"key": "K"}])
         self.start(self.small_plan())
-        self.assertEqual(self.run_order()["code"], "TRAFFIC_FIX_APPROVAL_REQUIRED")  # 没有批准，一段不发
+        unnamed = self.run_order(gap_fill_approval=self.gap_approval(codes=["K"], steps=[]))
+        self.assertEqual((unnamed["code"], unnamed["sent"]), ("TRAFFIC_FIX_APPROVAL_REQUIRED", 0), unnamed)
         self.assertEqual(self.city.formal(), [])
+        ordinary = self.run_order()
+        self.assertEqual(ordinary["code"], "PHASE_DONE", ordinary)
+        self.assertEqual((self.batches(), self.singles()), ([["L1#1", "L2#1"]], 0))
 
     def test_red_light_demolition_is_left_to_the_single_preview(self):
         """补缺口不含拆改：成批预演里要拆房子的段退回逐段，由逐段那条规则挡下。"""
@@ -2375,11 +2468,18 @@ class InterruptionTests(NewBridgeCase):
         plan["districts"][0]["phase"] = 1
         return plan
 
-    def finish(self) -> None:
+    def finish(self) -> bool:
         for _ in range(4):
-            code = self.run_order(without_preview=BASIS)["code"]
+            result = self.run_order(without_preview=BASIS)
+            code = result["code"]
             if code == "PHASE_DONE":
-                return
+                return True
+            if code == "STEP_UNKNOWN":
+                before = self.city.formal()
+                repeat = self.run_order(without_preview=BASIS)
+                self.assertEqual((repeat["code"], repeat["sent"], self.city.formal()), ("STEP_UNKNOWN", 0, before), repeat)
+                self.assertIn("unknown", self.states().values())
+                return False
             self.assertEqual(code, "CHECKPOINT")
             self.next_revision()
         self.fail("没有完工")
@@ -2413,7 +2513,10 @@ class InterruptionTests(NewBridgeCase):
                         if killed_at_once or code == "PHASE_DONE":
                             break
                         self.next_revision()
-                    self.finish()
+                    if not self.finish():
+                        self.assertTrue(reached)
+                        self.assertFalse(self.verify()["complete"])
+                        continue
                     city = self.city
                     self.assertEqual([len(x) for x in (city.nets, city.buildings, city.stops, city.lines, city.districts)], [3, 1, 2, 1, 1])
                     self.assertEqual(len(city.districts[0]["policies"]), 1)
@@ -2433,10 +2536,10 @@ class InterchangeTests(ExecutorCase):
         plan["prefabs"]["Interchange A"] = {"geometry": {"size": {"x": 160, "y": 10, "z": 160}}, "netEnds": []}
         self.start(plan)
 
-    def test_timeouts_are_settled_by_what_appeared_on_site(self):
-        self.city.next = [timeout(built=False), timeout(built=True)]
+    def test_timeout_is_settled_by_the_interchange_appearing_on_site(self):
+        self.city.next = [timeout(built=True)]
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
-        self.assertEqual([path for path, _ in self.city.formal()], ["/build/place"] * 2 + ["/build/road/connect"] * 2)
+        self.assertEqual([path for path, _ in self.city.formal()], ["/build/place"] + ["/build/road/connect"] * 2)
 
     def test_next_round_keeps_it_and_verify_checks_the_ends(self):
         self.assertEqual(self.run_order(max_ops=1)["code"], "LIMIT_REACHED")
@@ -2456,6 +2559,7 @@ class InterchangeTests(ExecutorCase):
     def test_older_save_after_recompile_rebuilds_it(self):
         self.assertEqual(self.run_order(max_ops=1)["code"], "LIMIT_REACHED")
         self.city.nets.clear()
+        self.city.frame -= 1
         self.assertEqual(self.run_order()["code"], "SAVE_ROLLED_BACK")
         self.next_revision()
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
@@ -2767,9 +2871,11 @@ class GrowableTests(NewBridgeCase):
             with self.assertRaises(KeyboardInterrupt):
                 self.run_order()
         done = self.run_order()
-        self.assertEqual(done["code"], "PHASE_DONE", done)
-        self.assertEqual((self.torn(), self.built()), (["0", "1", "2", "2"], ["/build/network"]))  # 没拆成的那栋才重发
-        self.assertEqual(sorted(r["entity"]["index"] for r in self.order()["removed"]), [0, 1, 2])
+        self.assertEqual(done["code"], "STEP_UNKNOWN", done)
+        self.assertEqual((self.torn(), self.built()), (["0", "1", "2"], []))
+        records = self.order()["removed"]
+        self.assertEqual(sorted(r["entity"]["index"] for r in records if not r.get("unconfirmed")), [0, 1])
+        self.assertEqual([r["entity"]["index"] for r in records if r.get("unconfirmed")], [2])
 
     def test_building_that_will_not_go_stops(self):
         self.city.sticky = True
@@ -2882,8 +2988,8 @@ class DriftTests(ExecutorCase):
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
 
 
-class ZoningGateTests(ExecutorCase):
-    """城里有几千人以后，堵着的时候和凌晨不放地。"""
+class ZoningGateTests(NewBridgeCase):
+    """划区保留批准的交通条件，凌晨和全城停驶数只作观察。"""
 
     def ready(self, zone: str = "Residential Low", density: str = "low") -> None:
         self.start(self.small_plan(zones=[{"id": f"Z{n}", "phase": 1, "zone": zone, "density": density, "rect": [160 * n, 0, 160 * n + 80, 80]}
@@ -2895,49 +3001,71 @@ class ZoningGateTests(ExecutorCase):
     def zones(self) -> int:
         return sum(path == "/build/zone" for path, _ in self.city.formal())
 
-    def test_no_housing_before_dawn_and_nothing_while_jammed(self):
-        for name, changes, code in (("凌晨 4 点", {"game_time": "2027-01-05 04:00"}, "ZONING_HOUR"),
-                                    ("读不到钟点", {"game_time": None}, "ZONING_HOUR"),
-                                    ("白天有瓶颈", {"bottlenecks": 3}, "ZONING_BUSY"), ("有死锁", {"deadlocks": 1}, "ZONING_BUSY")):
-            with self.subTest(name):
+    def test_night_and_stopped_vehicles_do_not_block_an_approved_zone(self):
+        for population, game_time in ((28000, "2027-01-05 04:00"), (900, None)):
+            with self.subTest(population=population, game_time=game_time):
                 self.setUp()
                 self.ready()
-                for key, value in changes.items():
-                    setattr(self.city, key, value)
-                stopped = self.run_order()
-                self.assertEqual((stopped["code"], self.zones()), (code, 0), stopped)
-                done = self.run_order(zone_anyway="市长同意先放这两块")
-                if name == "有死锁":  # 死锁不许破例
-                    self.assertEqual((done["code"], self.zones()), (code, 0), done)
-                    continue
+                self.city.population = population
+                self.city.game_time = game_time
+                self.city.stopped_vehicles = 8000
+                done = self.run_order()
                 self.assertEqual((done["code"], self.zones()), ("PHASE_DONE", 2), done)
-                kept = [s["result"].get("zone_anyway", {}).get("code") for s in self.order()["steps"] if s["route"] == "/build/zone"]
-                self.assertEqual(kept, [code] * 2)
 
-    def test_campaign_bottleneck_allowance_never_covers_deadlocks(self):
-        for name, jams, locks, result in (("在容许内", 3, 0, ("PHASE_DONE", 2)), ("超出容许", 4, 0, ("ZONING_BUSY", 0)),
-                                          ("有死锁", 0, 1, ("ZONING_BUSY", 0))):
-            with self.subTest(name):
+    def test_local_deadlock_blocks_the_affected_zone_below_5000_people(self):
+        self.city.session["loadedFrameIndex"] = 600
+        self.ready("EU Commercial Low")
+        self.city.population = 900
+        self.city.deadlocks = 1
+        self.city.deadlock_items = [{"locations": [{"position": xz(24, 24)}], "vehiclesInLoop": 2}]
+        self.city.frame += 1
+        stopped = self.run_order()
+        self.assertEqual((stopped["code"], stopped["op_id"], self.zones()), ("STOP_LINE", "Z0", 0), stopped)
+        self.assertTrue(self.order()["construction_snapshot"]["frontage"]["Z0"])
+        self.city.deadlock_items[0]["locations"][0]["position"] = xz(880, 480)
+        self.city.frame += 1
+        done = self.run_order()
+        self.assertEqual((done["code"], self.zones()), ("PHASE_DONE", 2), done)
+
+    def test_campaign_retains_approved_bottleneck_and_driving_vehicle_limits(self):
+        for jams, driving, allowed in ((3, 840, True), (4, 840, False), (3, 841, False)):
+            with self.subTest(jams=jams, driving=driving):
                 self.setUp()
                 self.ready()
-                self.city.bottlenecks, self.city.deadlocks = jams, locks
-                done = self.run_order(bottlenecks_max=3)
-                self.assertEqual((done["code"], self.zones()), result, done)
+                approval_path = Path(self.order()["approval"])
+                approval = json.loads(approval_path.read_text(encoding="utf-8"))
+                approval["zoning_release"] = {"bottlenecks_max": 3, "driving_per_1000": 30, "stopped_per_1000": 4}
+                approval_path.write_text(json.dumps(approval), encoding="utf-8")
+                self.city.bottlenecks, self.city.driving_vehicles, self.city.stopped_vehicles = jams, driving, 8000
+                done = self.run_order(keep_going=True)
+                self.assertEqual(self.zones(), 2 if allowed else 0, done)
+                if allowed:
+                    self.assertEqual(done["code"], "PHASE_DONE", done)
+                else:
+                    self.assertEqual(done["sent"], 0, done)
+                    mark = "实际堵点" if jams > 3 else "每千人实际行驶"
+                    if done["code"] == "ZONING_BUSY":
+                        self.assertEqual(done["op_id"], "Z0", done)
+                        self.assertTrue(any(mark in reason for reason in done["reason"]["reasons"]), done)
+                    else:
+                        self.assertEqual((done["code"], done["blocked"]),
+                                         ("PHASE_PARTIAL", {"Z0": "ZONING_BUSY", "Z1": "ZONING_BUSY"}), done)
+                        for step in self.order()["steps"][-2:]:
+                            self.assertIn(mark, step["result"]["blocked"]["reason"])
 
-    def test_gate_is_for_sending_only_and_the_reason_survives_a_recompile(self):
+    def test_unknown_zone_is_reconciled_after_recompile_without_sending_twice(self):
         self.ready()
-        self.city.game_time = "2027-01-04 21:00"
-        with patch.object(pe._Run, "send", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-            self.run_order()
-        self.edit_order(lambda order: next(s for s in order["steps"] if s["route"] == "/build/zone").update(state="sent", attempts=1))
         self.city.game_time = "2027-01-05 04:00"
-        self.assertEqual((self.run_order()["code"], self.zones()), ("ZONING_HOUR", 0))  # 断在发送途中、现场没建成的要重发，也要查
-        self.assertEqual(self.run_order(zone_anyway="补上一批断掉的")["code"], "PHASE_DONE")
+        self.city.next = [timeout(built=False)]
+        unknown = self.run_order()
+        self.assertEqual((unknown["code"], self.zones()), ("STEP_UNKNOWN", 1), unknown)
         self.next_revision()
-        done = self.run_order()  # 凌晨续办，两块都已建成，只回读
+        unknown = self.run_order()
+        self.assertEqual((unknown["code"], self.zones()), ("STEP_UNKNOWN", 1), unknown)
+        self.city.build(*(next((path, args) for path, args in self.city.formal() if path == "/build/zone")))
+        done = self.run_order()
         self.assertEqual((done["code"], self.zones()), ("PHASE_DONE", 2), done)
-        kept = [s["result"]["zone_anyway"]["reason"] for s in self.order()["steps"] if s["route"] == "/build/zone"]
-        self.assertEqual(kept, ["补上一批断掉的"] * 2)
+        self.assertEqual([s["attempts"] for s in self.order()["steps"] if s["route"] == "/build/zone"], [1, 1])
 
     def test_evening_small_city_and_industry_pass(self):
         for name, zone, changes in (("晚上 9 点", "Residential Low", {"game_time": "2027-01-04 21:00"}),
@@ -3069,18 +3197,19 @@ class StopLineTests(ExecutorCase):
         self.hourly(0, 3, 14, 3, 14, 13, 12, 10, 9, 3)
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
 
-    def test_bottlenecks_stuck_for_four_hours_stop(self):
+    def test_four_hours_of_bottlenecks_without_approved_threshold_are_reported(self):
         self.ready()
         self.city.bottlenecks = 9
-        stopped = self.run_order()
-        self.assertEqual((stopped["code"], len(self.sims()), self.city.speed), ("STOP_LINE", 4, 0), stopped)
-        self.assertIn("瓶颈 9 处", stopped["reason"]["reasons"][0])
+        done = self.run_order()
+        self.assertEqual((done["code"], len(self.sims()), self.city.speed), ("PHASE_DONE", 6, 0), done)
+        growth = next(s for s in self.order()["steps"] if s["op_id"] == "growth#1")
+        self.assertEqual({reading["bottlenecks"] for reading in growth["result"]["readings"]}, {9})
 
-    def test_short_observes_add_up_to_the_bottleneck_window(self):
+    def test_short_observes_keep_the_bottleneck_observation_without_a_default_stop(self):
         self.ready()
         self.city.bottlenecks = 8
         self.assertEqual(self.observe()["code"], "OBSERVE_DONE")
-        self.assertEqual(self.observe()["code"], "STOP_LINE")  # 同一个读数文件接着数，第 4 小时停
+        self.assertEqual(self.observe()["code"], "OBSERVE_DONE")
 
     def test_game_left_running_is_paused_and_read_before_going_on(self):
         self.ready(5)
@@ -3175,16 +3304,23 @@ class StopLineTests(ExecutorCase):
 
     def test_a_phase_that_used_its_quota_stops_and_says_it_is_an_estimate(self):
         self.grown_city(homes=200)  # 420 人
-        stopped = self.run_order(brief=True)  # 工单是新编的，没有开工人口，现场的楼照样算
-        self.assertEqual(stopped["code"], "STOP_LINE", stopped)
+        first = self.run_order()
+        self.assertEqual((first["code"], first["sent"]), ("CHECKPOINT", 2), first)
+        self.next_revision()
+        stopped = self.run_order(brief=True)  # 当前住宅放地仍受既有批准人口额度约束。
+        self.assertEqual((stopped["code"], stopped["sent"]), ("STOP_LINE", 0), stopped)
         quota = stopped["population_quota"]
         self.assertEqual((quota["cap"], quota["own"], quota["left"]), (500, 420, 80))
         self.assertIn("估算", quota["basis"])
 
     def test_own_people_count_before_work_starts_even_when_the_start_was_taken_off(self):
         self.grown_city(homes=200)  # 420 人，停手线 400
+        self.assertEqual(self.run_order()["code"], "CHECKPOINT")
+        self.next_revision()
         order = self.order()
         pe.settle_growth(Mock(read=lambda path, **q: self.city.get(path, q)), order, counting=False)  # 连续施工在等待时停下
+        self.assertEqual(order["growth_own"]["people"], 420)
+        order.pop("growth_base", None)
         self.assertNotIn("growth_base", order)
         self.edit_order(lambda old: (old.clear(), old.update(order)))
         stopped = self.run_order(brief=True)
@@ -3401,21 +3537,18 @@ class BriefTests(ExecutorCase):
         self.assertEqual({k: v for k, v in self.order()["last_stop"]["simulation"].items() if k != "paused_seconds"}, done["simulation"])
         self.assertNotIn("growth_base", self.order())
 
-    def test_snapshot_too_old_rolled_back_or_without_a_frame(self):
+    def test_snapshot_age_alone_allows_work_but_rollback_or_missing_frame_stops(self):
         self.start()  # 快照帧 1000
         hour = int(pe.FRAMES_PER_HOUR)
-        self.city.frame = 1000 + 13 * hour
-        stale = self.brief()
-        self.assertEqual(stale["code"], "SNAPSHOT_STALE", stale)
-        self.assertGreaterEqual(stale["simulation"].pop("paused_seconds"), 0)
-        self.assertEqual(stale["simulation"], {"released": True, "paused": False, "speed": 2.0})  # 恢复成停下前的样子
-        self.assertEqual(self.traffic(), ["pause", "pause"])
         self.city.frame = 500
         rolled = self.brief()
         self.assertEqual(rolled["code"], "SAVE_ROLLED_BACK", rolled)
         self.held(rolled, "SAVE_ROLLED_BACK")
-        self.city.frame = 1000 + 11 * hour
-        self.assertEqual(self.brief()["code"], "PHASE_DONE")
+        self.assertNotIn("road", self.traffic())
+        self.city.frame = 1000 + 13 * hour
+        done = self.brief()
+        self.assertEqual((done["code"], done["sent"]), ("PHASE_DONE", 2), done)
+        self.assertTrue(done["simulation"]["released"], done)
         self.edit_order(lambda order: order.pop("snapshot_frame"))
         self.city.posts.clear()
         old = self.brief()
@@ -3432,7 +3565,8 @@ class BriefTests(ExecutorCase):
         self.assertEqual(self.brief()["code"], "PHASE_DONE")  # 现场比快照晚 72 小时，是自己推进的
         self.city.auto_pause = 0  # 之后市长自己让游戏走了很久
         self.city.frame += 13 * int(pe.FRAMES_PER_HOUR)
-        self.assertEqual(self.brief()["code"], "SNAPSHOT_STALE")
+        done = self.brief()
+        self.assertEqual((done["code"], done["sent"]), ("PHASE_DONE", 0), done)
 
     def test_growth_left_half_way_does_not_age_the_snapshot(self):
         plan = self.small_plan()
@@ -3448,10 +3582,13 @@ class BriefTests(ExecutorCase):
                 return self.brief(speed=None)
         for _ in range(3):
             self.assertEqual(short_run()["code"], "LIMIT_REACHED")
-        self.assertGreater(self.city.frame - taken, pe.SNAPSHOT_STALE_H * pe.FRAMES_PER_HOUR)
+        self.assertGreater(self.city.frame - taken, 12 * pe.FRAMES_PER_HOUR)
         self.city.auto_pause = 0
         self.city.frame += 13 * int(pe.FRAMES_PER_HOUR)  # 续办之间市长自己让游戏走了很久
-        self.assertEqual(short_run()["code"], "SNAPSHOT_STALE")
+        expected = self.order()["steps"][-1]["result"]["target_frame"]
+        done = self.brief(speed=None)
+        self.assertEqual(done["code"], "PHASE_DONE", done)
+        self.assertLessEqual(abs(self.city.frame - expected), 64)
 
     def test_growth_left_half_way_goes_on_for_one_segment_unless_a_line_is_crossed(self):
         plan = self.small_plan()
@@ -3476,7 +3613,7 @@ class BriefTests(ExecutorCase):
                     self.assertIs(half["simulation"]["released"], True, half)
                     self.assertLessEqual(half["simulation"]["auto_pause_frame"] - self.city.frame, pe.GROWTH_SEGMENT_H * pe.FRAMES_PER_HOUR + 1)
 
-    def test_bottleneck_hours_add_up_across_half_way_releases(self):
+    def test_no_default_bottleneck_stop_across_half_way_releases(self):
         plan = self.small_plan()
         plan["phases"][0]["growth_window_hours"] = 72
         self.start(plan)
@@ -3484,26 +3621,22 @@ class BriefTests(ExecutorCase):
         self.next_revision()
         self.city.bottlenecks, codes = 10, []
         start = self.city.frame
-        for _ in range(6):
+        for _ in range(4):
             goal = self.city.frame + 1.8 * pe.FRAMES_PER_HOUR  # 每轮推进约 1.8 游戏小时就用完额度
             with patch.object(pe._Run, "spent", lambda job, goal=goal: self.city.frame >= goal):
                 codes.append(self.brief()["code"])
             if codes[-1] != "LIMIT_REACHED":
                 break
             self.city.run_for(int(pe.FRAMES_PER_HOUR))  # 放开的那一段走完
-        self.assertEqual(codes[-1], "STOP_LINE", codes)
-        self.assertLessEqual(self.city.frame - start, 7 * pe.FRAMES_PER_HOUR)
+        self.assertEqual(codes, ["LIMIT_REACHED"] * 4, codes)
+        self.assertGreater(self.city.frame - start, 4 * pe.FRAMES_PER_HOUR)
 
     def test_an_audit_that_is_merely_unconfirmed_is_not_red_light_work(self):
         self.audit(build_allowed=False, build_blockers=["UNOBSERVABLE_MANUAL_CHECK"])
         self.start()
-        self.city.deadlocks = 3
-        stopped = self.brief()
-        self.assertEqual((stopped["code"], stopped["sent"]), ("STOP_LINE", 0), stopped)
-        self.held(stopped, "STOP_LINE")
-        self.city.deadlocks = 0
-        blocked = self.brief()
-        self.assertEqual((blocked["code"], blocked["simulation"]["released"]), ("AUDIT_BLOCKED", True), blocked)
+        done = self.brief()
+        self.assertEqual((done["code"], done["sent"], done["simulation"]["released"]), ("PHASE_DONE", 2, True), done)
+        self.assertEqual(done["city_audit"]["build_blockers"], ["UNOBSERVABLE_MANUAL_CHECK"])
 
     def test_red_light_work_is_not_stopped_by_what_it_is_there_to_fix(self):
         red = {"build_allowed": False, "traffic_fix_allowed": True, "traffic_fix": [{"key": "K"}]}
@@ -3518,14 +3651,16 @@ class BriefTests(ExecutorCase):
         self.held(self.brief(speed=None, gap_fill_approval=allow, max_seconds=0), "还没做完")  # 这次什么都没发，单子仍是半截
         done = self.brief(speed=None, gap_fill_approval=allow)
         self.assertEqual(done["code"], "PHASE_DONE", done)
-        self.assertEqual(done["simulation"]["auto_pause_frame"], self.city.frame + int(pe.RED_RUN_ON_H * pe.FRAMES_PER_HOUR))
+        self.assertFalse(done["simulation"]["released"], done)
+        self.assertEqual(self.city.speed, 0)
 
     def test_refused_start_on_a_stopped_game_says_why(self):
         self.start()
-        self.city.frame = 1000 + 13 * int(pe.FRAMES_PER_HOUR)
-        stale = self.brief(speed=None)
-        self.assertEqual(stale["code"], "SNAPSHOT_STALE", stale)
-        self.held(stale, "开始前游戏就停着")
+        self.city.frame = 500
+        rolled = self.brief(speed=None)
+        self.assertEqual(rolled["code"], "SAVE_ROLLED_BACK", rolled)
+        self.held(rolled, "SAVE_ROLLED_BACK")
+        self.assertEqual(self.traffic(), [])
 
     def test_a_pause_held_by_the_ui_is_reported(self):
         self.start(self.three_roads(*HIGHWAY_AND_RAMP))
@@ -3536,18 +3671,17 @@ class BriefTests(ExecutorCase):
         self.assertIn("没有停止帧", half["simulation"]["note"])
 
     def test_stop_line_read_after_pausing_keeps_it_paused(self):
-        self.start()
+        self.start(self.small_plan(zones=[{"id": "Z1", "phase": 1, "zone": "Residential Low", "density": "low",
+                                           "rect": [0, 0, 160, 80]}]))
+        self.assertEqual(self.run_order()["code"], "CHECKPOINT")
+        self.next_revision()
+        self.city.posts.clear()
         self.city.deadlocks = 1
+        self.city.deadlock_items = [{"locations": [{"position": xz(24, 24)}], "vehiclesInLoop": 2}]
         stopped = self.brief()
-        self.assertEqual(stopped["code"], "STOP_LINE", stopped)
+        self.assertEqual((stopped["code"], stopped["op_id"], stopped["sent"]), ("STOP_LINE", "Z1", 0), stopped)
         self.held(stopped, "STOP_LINE")
         self.assertEqual(self.traffic(), ["pause"])
-        self.city.deadlocks = 0
-        # 推进过、停下以后城市没再自己走：人口上限 500 接着原来的起点查。
-        self.edit_order(lambda order: order.update(growth_base={"population": 4500}))
-        stopped = self.brief(speed=None)
-        self.assertEqual(stopped["code"], "STOP_LINE", stopped)
-        self.assertIn("人口已增加 500", stopped["reason"]["reasons"][0])
 
     def test_no_breath_inside_an_expressway_group_but_one_after_it(self):
         self.start(self.three_roads(*HIGHWAY_AND_RAMP))
@@ -3565,8 +3699,8 @@ class BriefTests(ExecutorCase):
         again = self.brief(max_ops=0)
         self.assertEqual(again["code"], "LIMIT_REACHED", again)
         self.held(again, "只建了 0/2")
-        rest = self.brief()
-        self.assertEqual((rest["code"], rest["simulation"]["released"]), ("PHASE_DONE", True), rest)
+        rest = self.brief(speed=None)
+        self.assertEqual((rest["code"], rest["simulation"]["released"], self.city.speed), ("PHASE_DONE", False, 0), rest)
 
     def cut_a_highway(self) -> dict:
         """第一段路施工时拆掉远处的一段高速，预演如实列出。"""
@@ -4060,6 +4194,22 @@ class RoadworkCase(ExecutorCase):
 
 
 class RoadworkRunTests(RoadworkCase):
+    def test_roadwork_checks_deadlock_on_its_actual_versioned_target(self) -> None:
+        self.city.add_net("Small Road", [(1000, 600), (1200, 600)])
+        self.start(self.plan(self.work("replace", TOP_SEG, prefab=ONEWAY)))
+        target = self.city.net(3)["road"]
+        self.city.deadlocks = 1
+        self.city.deadlock_items = [{"vehiclesInLoop": 2, "locations": [{"entity": target}]}]
+        halted = self.run_order(brief=True)
+        self.assertEqual((halted["code"], halted["sent"], self.sent("/build/road/replace")),
+                         ("STOP_LINE", 0, []), halted)
+        self.assertEqual(halted["reason"]["related"][0]["matched_by"], "entity", halted)
+        self.assertFalse(halted["simulation"]["released"], halted)
+
+        self.city.deadlock_items[0]["locations"][0]["entity"] = self.city.net(6)["road"]
+        done = self.run_order(brief=True)
+        self.assertEqual((done["code"], done["sent"], len(self.sent("/build/road/replace"))), ("PHASE_DONE", 2, 2), done)
+
     def test_split_road_is_replaced_in_two_sends_by_direction(self) -> None:
         self.start(self.plan(self.work("replace", TOP_SEG, prefab=ONEWAY)))
         out = self.run_order()
@@ -4129,14 +4279,16 @@ class RoadworkRunTests(RoadworkCase):
         self.assertEqual(self.run_order()["code"], "DEVIATED")
         self.assertEqual(self.sent("/build/road/replace"), [])
 
-    def test_resume_after_the_process_dies_sends_only_the_rest(self) -> None:
+    def test_resume_after_the_process_dies_retains_partial_roadwork_unknown(self) -> None:
         self.start(self.plan(self.work("replace", TOP_SEG, prefab=ONEWAY)))
         self.city.next = [killed(True)]
         with self.assertRaises(KeyboardInterrupt):
             self.run_order()
         self.assertEqual(self.order()["steps"][0]["state"], "sent")
-        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
-        self.assertEqual([q["roads"] for q in self.sent("/build/road/replace")], ["3:1", "4:1"])
+        resumed = self.run_order()
+        self.assertEqual((resumed["code"], resumed["sent"]), ("STEP_UNKNOWN", 0), resumed)
+        self.assertEqual([q["roads"] for q in self.sent("/build/road/replace")], ["3:1"])
+        self.assertEqual((self.city.net(3)["prefab"], self.city.net(4)["prefab"]), (ONEWAY, "Small Road"))
 
     def test_half_done_roadwork_keeps_the_game_paused_and_recompile_finishes(self) -> None:
         plan = self.plan(self.work("replace", TOP_SEG, prefab=ONEWAY))
@@ -4179,7 +4331,8 @@ class RoadworkRunTests(RoadworkCase):
         self.revision = 3
         self.audit()
         self.compile(2)  # 前一期那段路已经拆了，不再要求它在快照里
-        self.assertEqual(self.order(2)["foundation"]["op_id"], "L1#1")
+        self.assertEqual(self.order(2)["unverified_road_dependencies"], {})
+        self.assertEqual(self.run_order(2)["sent"], 0)
 
     def test_trunk_demolition_needs_the_signed_t0(self) -> None:
         plan = self.plan(self.work("demolish", {"prefab": "Large Road", "from": [-600, 200], "to": [-600, 400]}))
@@ -4328,11 +4481,13 @@ class UpgradeRunTests(RoadworkCase):
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
         self.assertEqual(len(self.sent("/build/upgrade")), 1)  # done 随重编带过来，不重发去抹掉之后的设置
 
-    def test_no_receipt_is_sent_again(self) -> None:
+    def test_no_receipt_or_effective_readback_keeps_the_upgrade_unknown(self) -> None:
         self.start(self.upgraded("trees"))
         self.city.next = [timeout(True)]
-        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
-        self.assertEqual(len(self.sent("/build/upgrade")), 2)
+        for _ in range(2):
+            result = self.run_order()
+            self.assertEqual(result["code"], "STEP_UNKNOWN", result)
+        self.assertEqual(len(self.sent("/build/upgrade")), 1)
 
     def test_new_names_are_listed_as_unsupported_on_the_installed_bridge(self) -> None:
         self.start(self.upgraded("trees", "busLane"))
@@ -4383,7 +4538,8 @@ class UpgradeRunTests(RoadworkCase):
         out = self.run_order(keep_going=True)  # 已经改了现场，连续施工也停下
         self.assertEqual(out["code"], "UPGRADE_NOT_EFFECTIVE", out)
         step = self.order()["steps"][0]
-        self.assertEqual((len(self.sent("/build/upgrade")), step["state"], step["result"].get("done")), (1, "sent", None))
+        self.assertEqual((len(self.sent("/build/upgrade")), step["state"], step["result"].get("done")), (1, "failed", None))
+        self.assertIn("notInPrefabMask", step["result"]["ineffective"])
         self.city.reports = {"receipt", "readback"}  # 续办靠读回认出来，不认请求过的标志
         out = self.run_order()
         self.assertEqual(out["code"], "UPGRADE_NOT_EFFECTIVE", out)
@@ -4696,12 +4852,19 @@ class DezoneRunTests(ExecutorCase):
         self.assertEqual(out["code"], "PHASE_DONE", out)
         self.assertEqual(self.sent("/build/demolish"), [])
 
-    def test_red_audit_holds_the_dezone(self) -> None:
+    def test_approved_dezone_uses_its_native_preview_when_the_audit_is_red(self) -> None:
         self.start(self.plan(self.dezone()))
-        self.audit(build_allowed=False, build_scope="GAP_FILL_ONLY")
+        self.audit(build_allowed=False, build_scope="GAP_FILL_ONLY", pipeline_ok=False)
         out = self.build_all()
-        self.assertIn(out["code"], ("AUDIT_BLOCKED", "GAP_FILL_ONLY"), out)
+        self.assertEqual((out["code"], out["sent"]), ("AUDIT_BLOCKED", 0), out)
         self.assertEqual(self.city.formal(), [])
+        self.audit(build_allowed=False, build_scope="GAP_FILL_ONLY", build_blockers=["FORECAST_BREACHED"])
+        out = self.build_all()
+        self.assertEqual(out["code"], "PHASE_DONE", out)
+        self.assertEqual([q["zone"] for q in self.sent("/build/zone")], ["None"])
+        self.assertEqual(len(self.sent("/build/preview/zone")), 1)
+        self.assertEqual([r["prefab"] for r in self.order()["removed"]], [HOME_PREFAB])
+        self.assertEqual(self.cell_zones(), {-1})
 
     def test_later_dezone_is_not_reported_against_the_earlier_zone(self) -> None:
         self.city.buildings = []
@@ -4870,10 +5033,11 @@ class OccupiedZoneTests(ExecutorCase):
         self.assertEqual((stopped["code"], stopped["demolished"]), ("NEEDS_APPROVAL", []), stopped)
         self.assertEqual({cell[2] for cell in self.city.cells if cell[0] < 160 and cell[1] < 96}, {0})
 
-    def test_red_audit_still_holds_it(self):
+    def test_invalid_audit_still_stops_occupied_commercial_rezoning(self):
         self.ready()
-        self.audit(build_allowed=False, build_scope=None)
-        self.assertNotEqual(self.run_order()["code"], "PHASE_DONE")
+        self.audit(build_allowed=False, build_scope=None, pipeline_ok=False)
+        stopped = self.run_order()
+        self.assertEqual((stopped["code"], stopped["sent"], stopped["demolished"]), ("AUDIT_BLOCKED", 0, []), stopped)
         self.assertEqual(self.zones(), [])
 
     def test_buildings_are_read_only_when_cells_are_occupied(self):
@@ -5049,7 +5213,7 @@ class ChangeTests(ExecutorCase):
         self.assertEqual(sorted(result["interventions"]), [
             "tax_fare:fee Electricity 0.2→0.3", "tax_fare:resource_tax Grain 10→4", "tax_fare:tax Industrial 10→12"])
 
-    def test_lost_receipt_is_read_back_before_resending(self):
+    def test_lost_receipt_requires_a_positive_readback_without_resending(self):
         for applied in (True, False):
             with self.subTest(applied=applied):
                 self.setUp()
@@ -5058,9 +5222,9 @@ class ChangeTests(ExecutorCase):
                 self.city.next = [timeout(applied)]
                 self.city.posts.clear()
                 result = self.run_order(without_preview=BASIS)
-                self.assertEqual(result["code"], "PHASE_DONE", result)
-                self.assertEqual(len(self.sent("/city/taxes/set")), 1 if applied else 2)
-                self.assertEqual(self.city.taxes["Office"], 7)
+                self.assertEqual(result["code"], "PHASE_DONE" if applied else "STEP_UNKNOWN", result)
+                self.assertEqual(len(self.sent("/city/taxes/set")), 1)
+                self.assertEqual(self.city.taxes["Office"], 7 if applied else 10)
 
     def test_later_phase_value_supersedes_earlier_one(self):
         self.write_plan(self.plan(settings=[setting("S1", "tax", "Office", 12), setting("S2", "tax", "Office", 9, phase=2)]))
@@ -5163,22 +5327,23 @@ class ChangeTests(ExecutorCase):
         self.assertEqual(self.results()["R"]["removed"]["name"], "港区")
         self.assertTrue(self.verify()["complete"], self.verify())
 
-    def test_tiles_are_bought_first_and_a_refusal_stops(self):
+    def test_tiles_are_bought_first_and_an_unclassified_conflict_stops_without_resending(self):
         tiles = [{"id": "M", "phase": 1, "tiles": [[0, -2000]]}]
         self.start(self.plan(tiles=tiles, settings=[setting("S", "tax", "Office", 7)]))
         self.city.next = [lambda build: (409, {"error": "purchase refused by the game: not enough money"})]
         result = self.run_order(without_preview=BASIS)
-        self.assertEqual(result["code"], "TILES_REFUSED", result)
+        self.assertEqual(result["code"], "STEP_UNKNOWN", result)
+        self.assertIn("not enough money", result["reason"]["response"]["body"]["error"])
         self.assertEqual((self.city.taxes["Office"], len(self.city.formal())), (10, 1))  # 买不成就停，后面的不做
-        self.assertEqual(self.run_order(without_preview=BASIS)["code"], "PHASE_DONE")
-        self.assertEqual([path for path, _ in self.city.formal()][1:3], ["/city/tiles/buy", "/build/road/connect"])
-        self.assertTrue(city_plan.tile_at(self.city.tiles, (0, -2000))["owned"])
+        self.assertEqual(self.run_order(without_preview=BASIS)["code"], "STEP_UNKNOWN")
+        self.assertEqual([path for path, _ in self.city.formal()], ["/city/tiles/buy"])
+        self.assertFalse(city_plan.tile_at(self.city.tiles, (0, -2000))["owned"])
 
 
     REMOVE_OLD = [{"id": "R", "phase": 1, "kind": "line", "type": "bus", "name": "旧线"}]
 
     def test_an_unsent_or_refused_removal_is_not_taken_as_deleted(self):
-        refusal = [lambda build: (409, {"error": "refused"})]
+        refusal = [lambda build: (422, {"error": "refused"})]
         for label, first, reply in (("没发出", {}, []), ("被拒绝", {"without_preview": BASIS}, refusal)):
             for renamed, code in ((False, "PHASE_DONE"), (True, "REMOVAL_TARGET_NOT_FOUND")):
                 with self.subTest(label=label, renamed=renamed):
@@ -5196,7 +5361,10 @@ class ChangeTests(ExecutorCase):
                     else:
                         self.city.lines[0]["stopList"].append({"isStop": True, "position": xz(0, 0)})
                     result = self.run_order(without_preview=BASIS)
-                    self.assertEqual((result["code"], len(self.city.lines)), (code, int(renamed)), result)
+                    if first:
+                        self.assertEqual((result["code"], result["sent"], len(self.city.lines)), ("STEP_FAILED", 0, 1), result)
+                    else:
+                        self.assertEqual((result["code"], len(self.city.lines)), (code, int(renamed)), result)
 
     def test_a_lost_removal_is_not_done_just_because_the_target_was_edited(self):
         square = [(100, 300), (300, 300), (300, 500), (100, 500)]
@@ -5315,7 +5483,11 @@ class ChangeTests(ExecutorCase):
                 self.city.taxes["Office"] = 10
                 spoil()
                 self.city.posts.clear()
-                self.run_order(without_preview=BASIS)
+                result = self.run_order(without_preview=BASIS)
+                if spoil is rolled_back:
+                    self.assertEqual((result["code"], result["sent"]), ("SAVE_ROLLED_BACK", 0), result)
+                    self.assertEqual(self.sent("/city/taxes/set"), [])
+                    continue
                 self.assertEqual(self.sent("/city/taxes/set"),
                                  [] if spoil is restored_after_both else [{"area": "Office", "rate": "12"}])
 
@@ -5326,9 +5498,10 @@ class ChangeTests(ExecutorCase):
         result = self.run_order(without_preview=BASIS)
         self.assertEqual((self.results()["S"]["before"], result["interventions"]), (20, ["tax_fare:tax Office 20→7"]), result)
 
-    def test_lifelines_first_still_buys_tiles(self):
+    def test_valid_audit_does_not_block_approved_tiles_or_bypass_tax_scope(self):
         tiles = [{"id": "M", "phase": 1, "tiles": [[0, -2000]]}]
-        for fields, bought in (({"build_scope": "LIFELINES_FIRST"}, True), ({"build_allowed": False}, False)):
+        for fields, bought in (({"build_scope": "LIFELINES_FIRST"}, True), ({"build_allowed": False}, True),
+                               ({"coverage_complete": False}, False)):
             with self.subTest(fields=fields):
                 self.setUp()
                 self.start(self.plan(tiles=tiles, settings=[setting("S", "tax", "Office", 7)]))
@@ -5371,8 +5544,9 @@ class MayorHoldTests(NewBridgeCase):
         self.record(state="等答复", hold=["L3"])  # 结果未定之后才扣上
         self.city.busy = False
         done = self.run_order()
-        self.assertEqual((done["code"], done["mayor_hold"]), ("PHASE_DONE", {"产业局：接路要市长定": ["L3#1"]}), done)
-        self.assertEqual([[op.split("#")[0] for op in batch] for batch in self.batches()], [["L1", "L2", "L3"], ["L1", "L2"]])
+        self.assertEqual((done["code"], done["sent"]), ("STEP_UNKNOWN", 0), done)
+        self.assertEqual({self.states()[f"L{i}#1"] for i in (1, 2, 3)}, {"unknown"})
+        self.assertEqual([[op.split("#")[0] for op in batch] for batch in self.batches()], [["L1", "L2", "L3"]])
 
 
 def stuck_once(city) -> None:
@@ -5385,7 +5559,7 @@ def stuck_once(city) -> None:
 
 
 class MayorHoldSendTests(ExecutorCase):
-    """此前发过、没建成的步骤，之后被扣住：回读确认没建成就不再发；已经建成的照常记完成。"""
+    """临时扣留不改历史发送状态，确定建成才允许记完成。"""
 
     record = MayorHoldTests.record
 
@@ -5399,14 +5573,13 @@ class MayorHoldSendTests(ExecutorCase):
     def states(self) -> dict:
         return {s["source"]: (s["state"], (s["result"].get("blocked") or {}).get("code")) for s in self.order()["steps"]}
 
-    def test_single_road_not_resent_and_the_stop_names_what_is_held(self):
+    def test_single_road_not_resent_even_if_held_since_the_last_send(self):
         self.start()
         done = self.held_after_unknown("L1")
         self.assertEqual(len(self.city.formal()), 1)
-        self.assertEqual(self.states()["L1"], ("pending", pe.MAYOR_HOLD))
-        # 下游 L2 接不上，原因里先说上游扣着
-        self.assertEqual(done["code"], "NOT_JOINED", done)
-        self.assertIn("L1（产业局：接路要市长定）", done["reason"]["mayor_hold"])
+        self.assertEqual(self.states()["L1"], ("unknown", None))
+        self.assertEqual(self.states()["L2"], ("pending", None))
+        self.assertEqual((done["code"], done["op_id"], done["sent"]), ("STEP_UNKNOWN", "L1#1", 0), done)
 
     def test_built_after_timeout_is_recorded_even_if_held(self):
         self.start()
@@ -5418,18 +5591,19 @@ class MayorHoldSendTests(ExecutorCase):
         done = self.run_order()
         self.assertEqual((done["code"], self.states()["L1"]), ("PHASE_DONE", ("ok", None)), done)
 
-    def test_hold_beats_the_retry_limit(self):
+    def test_unknown_send_stops_without_retrying_or_advancing_to_other_holds(self):
         self.start()
         stuck_once(self.city)
         self.run_order()
         self.city.busy = False
         stuck_once(self.city)
-        self.run_order()  # 第二次也没建成：次数用完
+        second = self.run_order()
+        self.assertEqual((second["code"], second["sent"]), ("STEP_UNKNOWN", 0), second)
         self.record(state="等答复", hold=["L2"])
         self.record(state="等答复", hold=["L1"])
         self.city.busy = False
         done = self.run_order()
-        self.assertEqual((self.states()["L1"], len(self.city.formal())), (("pending", pe.MAYOR_HOLD), 2), done)
+        self.assertEqual((self.states()["L1"], len(self.city.formal())), (("unknown", None), 1), done)
 
     def test_setting_sent_but_not_applied_is_not_resent_once_held(self):
         self.city = ChangeCity()
@@ -5448,8 +5622,7 @@ class MayorHoldSendTests(ExecutorCase):
         self.record(state="等答复", hold=["S"])
         self.city.busy = False
         done = self.run_order(without_preview=BASIS)
-        self.assertEqual((done["code"], done.get("mayor_hold"), len(self.city.formal())),
-                         ("PHASE_DONE", {"产业局：接路要市长定": ["S"]}, sent), done)
+        self.assertEqual((done["code"], done["op_id"], len(self.city.formal())), ("STEP_UNKNOWN", "S", sent), done)
 
 
 if __name__ == "__main__":

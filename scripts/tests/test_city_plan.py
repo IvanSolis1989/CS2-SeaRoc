@@ -1365,6 +1365,28 @@ class HighDensityTests(unittest.TestCase):
         plan["zones"] = [{"id": "H", "phase": phase, "zone": name, "density": "high", "rect": rect}]
         return plan
 
+    def test_tia_sites_and_planning_warnings_use_the_same_applicability(self):
+        data = snapshot()
+        data["city_overview"] = {"population": 10000}
+        for name, kind, density in (
+            ("EU Residential High", "high_density_housing", "high"),
+            ("Mixed Housing", "high_density_housing", "high"),
+            ("High Density", "high_density_housing", "high"),
+            ("EU Commercial High", "commercial_intensification", "high"),
+            ("Office High", None, "high"),
+            ("Industrial High", None, "high"),
+            ("Commercial Low", None, "low"),
+        ):
+            with self.subTest(name=name):
+                plan = self.dense([0, 0, 160, 160], name)
+                zone = plan["zones"][0]
+                zone["density"] = density
+                self.assertEqual(city_plan.tia_zone_type(zone), kind)
+                self.assertEqual(city_plan.tia_zones(plan, 1), [zone] if kind else [])
+                warnings = city_plan.validate(plan, data)["warnings"]
+                self.assertEqual([row["ids"] for row in warnings if row["code"] == "TIA_REQUIRED"],
+                                 [["H"]] if kind else [])
+
     def test_blocks_follow_streets_inside_grids_and_area_outside(self):
         for rect, name, expected in (
                 ([0, 0, 160, 160], "Residential High", 1),
@@ -2723,7 +2745,8 @@ class EndToEndTests(unittest.TestCase):
 
             ahead = self.run_cli("city_plan.py", "approve", "--plan", str(plan_a), "--phases", "2",
                                  "--approved-by", "市长", "--evidence", "演练")
-            self.assertIn(("EARLIER_PHASE_UNAPPROVED", 1), {(w["code"], w["phase"]) for w in ahead["warnings"]})
+            self.assertEqual(ahead["phases"], [2])
+            self.assertNotIn("EARLIER_PHASE_UNAPPROVED", {w["code"] for w in ahead["warnings"]})
             both = self.run_cli("city_plan.py", "approve", "--plan", str(plan_a), "--phases", "1",
                                 "--approved-by", "市长", "--evidence", "演练")
             self.assertNotIn("EARLIER_PHASE_UNAPPROVED", {w["code"] for w in both["warnings"]})

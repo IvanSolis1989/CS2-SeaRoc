@@ -520,10 +520,37 @@ def _job_zone(name: str) -> bool:
         kind in folded for kind in ("residential", "housing", "office", "mixed"))
 
 
+_EXTRACTION_ROUTE = "/build/specialized-area"
+_EXTRACTION_RESOLUTION = {
+    ("extractor", "lot_road"): frozenset({"road", "side", "t"}),
+    ("extractor_area", "extractor"): frozenset({"building"}),
+}
+
+
+def _extraction_resolution(step: dict[str, Any]) -> frozenset[str]:
+    if step["route"] != _EXTRACTION_ROUTE:
+        return frozenset()
+    return _EXTRACTION_RESOLUTION.get((step["expect"]["kind"], (step.get("resolve") or {}).get("kind")), frozenset())
+
+
+def _plan_zone_step(step: dict[str, Any]) -> bool:
+    """可由批准工单绑定的商工划区或专门化工业步骤。"""
+    return (step["route"] == "/build/zone" and step["expect"]["kind"] == "zone"
+            and _job_zone(step["expect"]["zone"])) or bool(_extraction_resolution(step))
+
+
+class _PlanZoneStep(NamedTuple):
+    op_id: str
+    route: str
+    params: tuple[tuple[str, str], ...]
+    resolve_keys: frozenset[str]
+    resolved: tuple[tuple[str, str], ...] = ()
+
+
 class _PlanZoneScope(NamedTuple):
     lock: tuple[tuple[str, Any], ...]
     token_fingerprint: bytes
-    steps: tuple[tuple[str, tuple[tuple[str, str], ...]], ...]
+    steps: tuple[_PlanZoneStep, ...]
 
 
 class _PlanZoneRequest(NamedTuple):
@@ -540,25 +567,43 @@ def _plan_zone_scope(lock: dict[str, Any], fixed: list[dict[str, Any]], op_ids: 
                      lock_token: str | None) -> _PlanZoneScope:
     """只从计划执行器已经核过批准和写锁的原始步骤生成进程内绑定。"""
     return _PlanZoneScope(tuple(sorted(lock.items())), _token_fingerprint(lock_token), tuple(
-        (step["op_id"], tuple(sorted((key, str(value)) for key, value in step["params"].items())))
-        for step in fixed if step["op_id"] in op_ids and step["route"] == "/build/zone"
-        and step["expect"]["kind"] == "zone" and _job_zone(step["expect"]["zone"])))
+        _PlanZoneStep(step["op_id"], step["route"], tuple(sorted((key, str(value)) for key, value in step["params"].items())),
+                      _extraction_resolution(step))
+        for step in fixed if step["op_id"] in op_ids and _plan_zone_step(step)))
+
+
+def _bind_plan_zone_resolution(scope: _PlanZoneScope, op_id: str, resolved: dict[str, Any]) -> _PlanZoneScope:
+    """绑定同一步现地解析的版本化实体和位置参数，禁止用它替换原批参数。"""
+    steps = []
+    for step in scope.steps:
+        if step.op_id == op_id and step.resolve_keys:
+            exact = resolved.keys() == step.resolve_keys and step.resolve_keys.isdisjoint(dict(step.params))
+            step = step._replace(resolved=tuple(sorted((key, str(value)) for key, value in resolved.items())) if exact else ())
+        steps.append(step)
+    return scope._replace(steps=tuple(steps))
 
 
 def _matches_plan_zone(request: _PlanZoneRequest | None, route: str, target: str, body: Any, lock: dict[str, Any],
                        lock_token: str | None) -> bool:
     if (type(request) is not _PlanZoneRequest or type(request.scope) is not _PlanZoneScope
-            or route != "/build/zone" or body is not None or request.target != target
+            or body is not None or request.target != target
             or request.scope.lock != tuple(sorted(lock.items()))
             or not hmac.compare_digest(request.scope.token_fingerprint, _token_fingerprint(lock_token))):
         return False
-    expected = [query for op_id, query in request.scope.steps if op_id == request.op_id]
+    matched = [step for step in request.scope.steps if step.op_id == request.op_id and step.route == route]
+    if len(matched) != 1:
+        return False
+    [step] = matched
+    if step.resolve_keys and not step.resolved:
+        return False
     actual = urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query, keep_blank_values=True)
-    # 正常预演判定可以在这一笔放置上加入 allowDemolish；实际要发的完整 URL 仍须与请求绑定相同。
-    if ("allowDemolish", "true") in actual:
+    # 专门化工业沿用同路由原生预演，允许的执行器选项不参与方案参数比较。
+    if route == _EXTRACTION_ROUTE and ("dryRun", "true") in actual:
+        actual.remove(("dryRun", "true"))
+    elif ("allowDemolish", "true") in actual:
         actual.remove(("allowDemolish", "true"))
-    return len(expected) == 1 and tuple(sorted(actual)) == expected[0] and any(
-        key == "zone" and _job_zone(value) for key, value in actual)
+    return sorted(actual) == sorted((*step.params, *step.resolved)) and (route != "/build/zone" or any(
+        key == "zone" and _job_zone(value) for key, value in actual))
 
 
 def _is_slot_save(target: str) -> bool:
@@ -567,10 +612,38 @@ def _is_slot_save(target: str) -> bool:
     return any(key.lower() == "name" and work_order_lock.is_rollback_slot(value) for key, value in query)
 
 
+ARCHIVE_SAVE_NAME = re.compile(r"post-wo-r[1-9][0-9]*-f[0-9]+-[0-9]{20}")
+
+
+def _archive_save_check(target: str, lock: dict[str, Any], rollback: bool) -> bool:
+    """批尾存档名专用，只有当前工单已经登记待定保存时才发送。"""
+    query = urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query, keep_blank_values=True)
+    if not any(key.lower() == "name"
+               and ARCHIVE_SAVE_NAME.fullmatch(re.split(r"[\\/]", value)[-1].strip(" .").casefold())
+               for key, value in query):
+        return False
+    if not rollback or len(query) != 1 or query[0][0] != "name" or not ARCHIVE_SAVE_NAME.fullmatch(query[0][1]):
+        raise BridgePathError("BRIDGE_ROLLBACK_ONLY", "batch archives require one canonical name through scripts/rollback_slots.py")
+    name = query[0][1]
+    try:
+        ledger = work_order_lock.read_ledger(work_order_lock.ledger_path(lock["lock_path"]))
+    except work_order_lock.LockError as exc:
+        raise BridgeLockError("BRIDGE_ROLLBACK_BLOCKED", str(exc)) from exc
+    pending = (ledger or {}).get("pending") or {}
+    record = pending.get("record")
+    if not (pending.get("kind") == "save" and pending.get("archive") is True and pending.get("slot") == name
+            and isinstance(record, dict) and all(type(record.get(key)) is type(lock[key]) and record[key] == lock[key]
+                                                for key in ("save_id", "run_id", "wo_id", "synthetic", "revision"))):
+        raise BridgeLockError("BRIDGE_ROLLBACK_BLOCKED", "batch archive must match the active lock and pending archive save")
+    return True
+
+
 def _rollback_check(route: str, target: str, lock: dict[str, Any], rollback: bool) -> None:
     """读档和槽位存档只能由 rollback_slots.py 发出；其余写请求在回滚没有收尾时一律不放行。"""
     if route == "/game/new":
         raise BridgePathError("BRIDGE_PATH_DENIED", "starting a new map is the mayor's decision; do it in the game's own menu")
+    if route == "/game/save" and _archive_save_check(target, lock, rollback):
+        return
     managed = route == "/game/load" or route == "/game/save" and _is_slot_save(target)
     if managed != rollback:
         raise BridgePathError("BRIDGE_ROLLBACK_ONLY", (

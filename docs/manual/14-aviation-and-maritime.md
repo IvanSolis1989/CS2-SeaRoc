@@ -187,7 +187,7 @@
 - [ ] **模式/身份**：`logs/save-profile.json` 模式已锁定；快照绑定 `save_id`/`run_id`/`synthetic`/`revision`；跨 revision 旧审计/地图/时序失效不得接力；工单锁字段完整且 revision 为正整数。 [工具: detect_game_mode.py; work_order_lock.py]
 - [ ] **工具和现场证据**：查 `audit_city_systems.py` 的污染/噪声/水风险，逐项处置 critical/T1 及涉及门户和敏感受体的 high，合看缓冲与游戏图层。核 `find_buildable_zone.py` 候选地、实际货车路径与住区几何、线路负载与换乘。穿行数据缺测时按 §5.3 留人工核验；门户或可动桥的割边风险须有经核实的替代通道，并核增长、预算。 [工具: run_audit.py][本手册 04/09 分册]
 - [ ] **人工证据**：机场/港口真实容量与航线、Seaway/桥高、风向/水流、旅游容量、资产/DLC 可用性等盲区，须附游戏面板/截图时间与来源；无证据保持 `UNOBSERVABLE_MANUAL_CHECK`，不得以 0 或推测放行。 [文档: docs/capability-truth-matrix.md §2.3][人工核验]
-- [ ] **审批/施工**：T0 岸线/海岸/水坝/地形/滨水天际线/重大门户已批；System 2 会诊/TIA 结论（如触发）已附；2 个备选与基准档/滚动槽就绪；builder-ops 持锁，对支持的步骤做 `dryRun`、先路后楼、失败 2 次熔断，完工释放锁并更新 `city-log.md`/`spatial-registry.json`。 [工具: work_order_lock.py; run_audit.py][人工接管]
+- [ ] **审批/施工**：T0 岸线/海岸/水坝/地形/滨水天际线/重大门户已批；System 2 会诊/TIA 结论（如触发）已附；2 个备选与基准档/滚动槽就绪；builder-ops 持锁、每批留基准和批后档，核直接前序，做本单原生预演及读回，结果未知不重发，结束释放锁并更新 `city-log.md`/`spatial-registry.json`。 [工具: work_order_lock.py; run_audit.py][人工接管]
 - [ ] **模型边界声明**：提案卡与回报不得把标准工程数值、dB(A)、吨级、航道尺度、股道/站台尺寸或未验证 OCR 表格当硬阈值；如需新增准则，先核对阅读台账和原文条款并更新转换卡、经独立复核。 [文档: COLLATION_RULES.md §7]
 
 ## 6. excluded_non_cs2 清单
@@ -261,8 +261,8 @@
 - **冷启动前置门禁**（全部满足才提门户）：① 模式已锁定 `finite`/`unlimited` 且身份完整；② 有真实需求证据（旅游/货运/进出口/产业，不只看机场/港口潜在加成）；③ `budget`/现金储备/OPEX 经 06 与 `city_growth_check.py` 校验可承受；④ 陆侧道路/公交/停车余量足够，无单点割边；⑤ 污染/噪声缓冲区与敏感点经 09/工具校验；⑥ 命中高密住宅、地标、枢纽或商业加密的工单先走 [TIA 准入](../tia-admission.md)。街坊和人口限制仅适用于高密住宅，全部适用类型均核受影响路口的人工 v/c 证据或路口通畅核实。 [工具: tia_admission][本手册 05/06/09 分册]
 - **分期建设顺序**：Phase 0 对外连接与预留（公路/铁路/航道/岸线控制、禁在预留地插高密敏感建筑）；Phase 1 小门户/既有设施升级（机场服务/货运站升级或基础 Harbor/Cargo Harbor 小规模；陆侧公交/停车/独立货运门同步）；Phase 1.5 使用率/需求/陆侧与环境复测；Phase 2 扩建/新增模块或轨道接驳；Phase 3 新机场、新港区、可动桥或大型铁路枢纽。第 2、3 阶段的重大工单走 System 2、T0、两案联审和 2D 审图，按需求和财政证据推进，TIA 依工单命中的类型执行。 [理念参考][国标概念: MH/T 5002-2020; JTS 165-2025][人工接管]
 - **冷启动验收底线**：港口/货运污染、噪声和缓冲须核对 critical/T1 与相关 high，并结合受体、图层和布局处置；`find_buildable_zone.py` 无选址硬冲突。回读货车实际走廊、闸口和住区几何，缺日车次或路径输入时穿行判定待核。高负载线路有运力或分流方案，`traffic` 瓶颈和预算/现金符合约束；容量、风向、岸线、桥高和客流按面板/截图留证。 [工具: audit_city_systems.py; find_buildable_zone.py; audit_multimodal_transit.py][人工核验]
-- **施工与留痕**：仅 `builder-ops` 持 `logs/work-order.lock`（含 `owner/token/save_id/run_id/wo_id/synthetic/revision`）执行；先路后楼、对支持的步骤做 `dryRun`、5 槽基准档、失败 2 次熔断；完成/失败必须释放锁并更新 `logs/city-log.md`/`logs/spatial-registry.json`、2D 审计图与复测；复杂海岸/地形/航道/桥隧/资产外观由人类市长手操 `[人工接管]`。 [工具: work_order_lock.py][本手册 10/01 分册]
-- **冷启动不因缺字段而“绿灯”**：`service_coverage` 确认零居民且无需求点时才可 `BOOTSTRAP`；已有居民却无需求点或人口缺证为 `DATA_MISSING`/`health_ok=false` 并阻断；机场/港口容量、航线水深、客货吞吐等无字段时输出 `UNOBSERVABLE_MANUAL_CHECK`，不按 0 放行。 [工具: check_service_coverage.py][文档: INDEX.md]
+- **施工与留痕**：仅 `builder-ops` 持 `logs/work-order.lock`（含 `owner/token/save_id/run_id/wo_id/synthetic/revision`）执行；直接前序优先、对本单适用步骤做原生预演和读回、每批一次基准并批后保存、未知不重发；完成/失败必须释放锁并更新 `logs/city-log.md`/`logs/spatial-registry.json`、2D 审计图与复测；复杂海岸/地形/航道/桥隧/资产外观由人类市长手操 `[人工接管]`。 [工具: work_order_lock.py][本手册 10/01 分册]
+- **冷启动不因缺字段而“绿灯”**：`service_coverage` 确认零居民且无需求点时才可 `BOOTSTRAP`；已有居民却无需求点或人口缺证时，全城体检保留 `DATA_MISSING`/`health_ok=false`；机场/港口容量、航线水深、客货吞吐等无字段时输出 `UNOBSERVABLE_MANUAL_CHECK`，不按 0 放行。 [工具: check_service_coverage.py][文档: INDEX.md]
 
 ### 9.1 0–5000 人阶段允许/禁止边界
 

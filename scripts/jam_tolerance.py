@@ -30,7 +30,6 @@ BOUNDS = {"bottlenecks_max": (int, 1, 200), "bottlenecks_per_1000": (float, 0.01
           "rise_ratio_max": (float, 1.0, 3.0)}
 RISE_DEFAULT = 2.0
 RISE_FLOOR = 0.10  # 处数不超过容许上限的一成（至少 1 处）时不比涨幅：基数很小，多一处就是好几倍。初值，待市长确认
-NO_PREVIOUS = "没有可比的上一次瓶颈数（要有早 0.5–6 游戏小时、且写了容许条件之后的一次体检），过一段游戏时间再体检一次"
 
 
 def read(doc: Any) -> tuple[dict[str, Any] | None, list[str]]:
@@ -125,15 +124,22 @@ def cap(tolerance: dict[str, Any], population: Any) -> int | None:
 
 def over(tolerance: dict[str, Any], jam: dict[str, Any], population: Any,
          previous: dict[str, Any] | None) -> list[str]:
-    """按读数看哪一条没满足；都满足返回空。没有可比的上一次瓶颈数时不放行。"""
-    finite = source_contract._finite_num
-    count, dead, limit = jam["bottlenecks"], jam["deadlocks"], cap(tolerance, population)
-    before = previous.get("bottlenecks") if previous else None
+    """评估已有读数，供全城体检记录。缺少历史样本只影响涨幅可判性。"""
+    dead = jam["deadlocks"]
     wrong = []
-    if not finite(dead):
+    if not source_contract._finite_num(dead):
         wrong.append("死锁数没读到")
     elif dead:
         wrong.append(f"死锁 {dead} 处")
+    return wrong + _bottleneck_reasons(tolerance, jam["bottlenecks"], population, previous)
+
+
+def _bottleneck_reasons(tolerance: dict[str, Any], count: Any, population: Any,
+                        previous: dict[str, Any] | None) -> list[str]:
+    finite = source_contract._finite_num
+    limit = cap(tolerance, population)
+    before = previous.get("bottlenecks") if previous else None
+    wrong = []
     if limit is None:
         wrong.append("含迁入中的人口没读到，按每千人写的上限算不出来")
     if not finite(count):
@@ -141,9 +147,7 @@ def over(tolerance: dict[str, Any], jam: dict[str, Any], population: Any,
         return wrong
     if limit is not None and count > limit:
         wrong.append(f"瓶颈 {count} 处，超过容许上限 {limit} 处")
-    if not finite(before):
-        wrong.append(NO_PREVIOUS)
-    elif _surged(tolerance, count, before, limit):
+    if finite(before) and _surged(tolerance, count, before, limit):
         wrong.append(f"瓶颈从 {before} 处涨到 {count} 处，超过容许涨幅（不超过 {tolerance['rise_ratio_max']:g} 倍）")
     return wrong
 
@@ -168,14 +172,9 @@ def _ranges(phases: list[int]) -> str:
     return "、".join(str(a) if a == b else f"{a}–{b}" for a, b in spans)
 
 
-def awaits_reading(summary: dict[str, Any]) -> bool:
-    """这份红灯只差一次可比的上一次瓶颈数：游戏走过一段再体检一次就能判。"""
-    given = summary.get(FIELD)
-    return isinstance(given, dict) and given.get("reasons") == [NO_PREVIOUS]
-
-
 def section(found: dict[str, Any], jam: dict[str, Any], population: Any, previous: dict[str, Any] | None,
-            *, read_jam: bool, by_person: bool, others: list[str], unpowered: int) -> dict[str, Any]:
+            *, read_jam: bool, by_person: bool, others: list[str], unpowered: int,
+            comparable_for_city: bool) -> dict[str, Any]:
     """体检摘要里的 jam_tolerance。read_jam 是本次由快照读数认定堵；others 是堵点以外的拦截项。
 
     unpowered 是缺电建筑数。体检不把它单独算拦截项，容许条件和停手线一样要求它是 0。
@@ -186,7 +185,8 @@ def section(found: dict[str, Any], jam: dict[str, Any], population: Any, previou
            "bottlenecks": jam["bottlenecks"], "cap": cap(tolerance, population) if tolerance else None,
            "previous_bottlenecks": before, "deadlocks": jam["deadlocks"],
            "low_flow_queues": jam["low_flow_queues"], "population_with_move_in": population,
-           "buildings_without_power": unpowered, "reasons": []}
+           "buildings_without_power": unpowered, "reasons": [],
+           "rise_observed": source_contract._finite_num(before)}
     if not tolerance:
         if found["errors"]:
             out["message"] = "容许条件没生效：" + "；".join(found["errors"])
@@ -206,9 +206,11 @@ def section(found: dict[str, Any], jam: dict[str, Any], population: Any, previou
         out.update(reasons=reasons, message="市长容许条件本次不适用，照旧拦：" + "；".join(reasons))
         return out
     queues = "没读到" if jam["low_flow_queues"] is None else f"{jam['low_flow_queues']} 处"
-    out.update(applied=True, message=(
+    basis = ("；尚无同载入的较早读数可比较涨幅，已批适用工单可按当前上限核验"
+             if not out["rise_observed"] else "")
+    out.update(applied=comparable_for_city, message=(
         f"市长容许（不算正常）：瓶颈 {jam['bottlenecks']} 处（上限 {out['cap']} 处），死锁 0，低流畅长排队 {queues}；"
-        f"依据 {tolerance['date']} 市长原话「{tolerance['quote']}」（{tolerance['proposal_id']} 第 {_ranges(tolerance['phases'])} 期）"))
+        f"依据 {tolerance['date']} 市长原话「{tolerance['quote']}」（{tolerance['proposal_id']} 第 {_ranges(tolerance['phases'])} 期）{basis}"))
     return out
 
 
@@ -234,6 +236,27 @@ def of_order(order: dict[str, Any]) -> dict[str, Any] | None:
     return of_doc(_approval_of(order), order)
 
 
+def terms(tolerance: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in tolerance.items() if key != "phases"}
+
+
+def order_reasons(summary: dict[str, Any], order: dict[str, Any]) -> list[str]:
+    """沿用已批分期的堵点上限和有历史证据的涨幅。现场四项按工单原入口处理。"""
+    current = of_order(order)
+    measured = summary.get("traffic_readings")
+    audited = summary.get(FIELD)
+    if not current or not isinstance(measured, dict):
+        return []
+    previous = None
+    population = measured.get("population_with_move_in")
+    if isinstance(audited, dict) and isinstance(audited.get("tolerance"), dict):
+        if population is None:
+            population = audited.get("population_with_move_in")
+        if terms(current) == terms(audited["tolerance"]):
+            previous = {"bottlenecks": audited.get("previous_bottlenecks")}
+    return _bottleneck_reasons(current, measured.get("bottlenecks"), population, previous)
+
+
 def narrow(summary: dict[str, Any], order: dict[str, Any]) -> dict[str, Any]:
     """靠容许条件放行的摘要，对不适用的工单还原成没有容许条件时的结论。"""
     given = summary.get(FIELD)
@@ -241,9 +264,6 @@ def narrow(summary: dict[str, Any], order: dict[str, Any]) -> dict[str, Any]:
         return summary
     doc = _approval_of(order)
     current, audited = of_doc(doc, order), given.get("tolerance") or {}
-
-    def terms(tolerance: dict[str, Any]) -> dict[str, Any]:
-        return {key: value for key, value in tolerance.items() if key != "phases"}
 
     if current and terms(current) == terms(audited):
         return summary

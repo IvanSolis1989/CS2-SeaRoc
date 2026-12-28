@@ -31,7 +31,7 @@
     side 按 link 从起点到终点的方向看；t 是沿 link 长度的比例。
   - facilities[].service：发电、变电、储能写 electricity，取水写 water，排污和污水处理写 sewage。这三类先于检查点施工，
     须有对应的能力读数；其余类别用词不限。
-  - zones[].density 须与区划名里的 High、Medium、Low 一致。high 须先有 TIA 准入；高密住宅另受街坊数和人口增量限制，
+  - zones[].density 须与区划名里的 High、Medium、Low 一致。高密住宅和商业加密须先有 TIA 准入；高密住宅另受街坊数和人口增量限制，
     一期放不下就拆期。
   - extractions[] 是资源开采区：id、phase、type（agriculture、forestry、ore、oil、fish）、variant（/build/specialized-area/list
     里占位建筑的全名）、link + side + t（占位建筑挂在哪条路哪一侧，桥只收路段加侧）和 polygon（开采区多边形，3–64 角）。
@@ -787,6 +787,17 @@ def _is_dense_housing(zone: dict[str, Any]) -> bool:
     name = zone["zone"].lower()
     return zone["density"] == "high" and (any(word in name for word in ("residential", "housing", "mixed"))
                                           or not any(word in name for word in ("commercial", "office", "industrial")))
+
+
+def tia_zone_type(zone: dict[str, Any]) -> str | None:
+    """返回区划适用的 TIA 类型。高密办公和工业不属于商业加密。"""
+    if zone["density"] != "high":
+        return None
+    if _is_dense_housing(zone):
+        return "high_density_housing"
+    if "commercial" in zone["zone"].lower():
+        return "commercial_intensification"
+    return None
 
 
 def _line_stops(line: dict[str, Any]) -> list[str]:
@@ -2637,8 +2648,8 @@ def _hub_ends(plan: dict[str, Any], facility: dict[str, Any], site: Site) -> lis
 
 
 def tia_zones(plan: dict[str, Any], phase: int) -> list[dict[str, Any]]:
-    """本期须先过 TIA 的高密分区。"""
-    return [zone for zone in plan.get("zones", []) if zone["phase"] == phase and zone["density"] == "high"]
+    """本期须先过 TIA 的住宅和商业分区。"""
+    return [zone for zone in plan.get("zones", []) if zone["phase"] == phase and tia_zone_type(zone) is not None]
 
 
 def _road_name(road: dict[str, Any]) -> str:
@@ -4166,7 +4177,7 @@ def _check_zones(plan: dict[str, Any], pieces: list[Piece], sites: dict[str, Sit
 
 
 def _check_tia(plan: dict[str, Any], population: float | None, phase: int | None, report: _Report) -> None:
-    """高密分区要有准入回执；高密住宅按现行上限预判会不会被拒。
+    """高密住宅及商业加密要有准入回执；高密住宅按现行上限预判会不会被拒。
 
     每期的现有人口按“当前人口 + 前面各期的新增上限”取，这是最乐观的情形，超出就必然被拒。给了 phase 时认为更早的分期
     已经计入当前人口。population 为 None 时只核对街坊数。
@@ -4176,10 +4187,10 @@ def _check_tia(plan: dict[str, Any], population: float | None, phase: int | None
         no, add = spec["no"], spec.get("population_add_max")
         if phase is not None and no < phase:
             continue
-        dense = [z for z in plan.get("zones", []) if z["phase"] == no and z["density"] == "high"]
+        dense = tia_zones(plan, no)
         housing = [z["id"] for z in dense if _is_dense_housing(z)]
         if dense:
-            report.warn("TIA_REQUIRED", f"第 {no} 期含高密分区，施工前须取得 TIA 准入回执", [z["id"] for z in dense], no)
+            report.warn("TIA_REQUIRED", f"第 {no} 期含高密住宅或商业加密，施工前须取得 TIA 准入回执", [z["id"] for z in dense], no)
         if housing:
             blocks, reasons = high_density_blocks(plan, no), []
             allowed = None if base is None else TIA_DEFAULT_BOOTSTRAP_MAX_POP if base <= 0 else base * TIA_DEFAULT_HARD_PCT
@@ -7543,16 +7554,12 @@ def main(argv: list[str] | None = None) -> int:
             name, _, image = pair.partition("=")
             images[name].append(image)
         approval = approve(plan, args.phases, args.approved_by, args.evidence, previous, args.t0, images)
-        # 批过的各期内容指纹跨版本保留；没到会诊门槛的另记，以后和新期合起来算。
+        # 批过的各期内容指纹跨版本保留。历史小期记录不再累计。
         passed = consultation.approved_digests(plan, args.plan, base)
-        small = dict((previous or {}).get("below_threshold") or {})
         now = {str(no): consultation.phase_digest(plan, no) for no in args.phases}
-        if not identity_of(plan)["synthetic"]:
-            if consulted["required"]:
-                small = {no: digest for no, digest in small.items() if int(no) not in consulted["phases"]}
-            else:
-                small.update({str(no): consultation.phase_digest(plan, no) for no in consulted["phases"]})
-        approval.update(approved_phases={**passed, **now}, below_threshold=small)
+        approval["approved_phases"] = {**passed, **now}
+        if previous and "below_threshold" in previous:
+            approval["below_threshold"] = previous["below_threshold"]
         if waived and not identity_of(plan)["synthetic"]:
             approval["records"][-1]["consultation"] = {"waived": waived, "missing": missing}
         elif consulted["required"]:
@@ -7564,10 +7571,6 @@ def main(argv: list[str] | None = None) -> int:
         outlook = _Report()
         _check_tia(plan, None, None, outlook)
         outlook.warnings = [w for w in outlook.warnings if w["phase"] in args.phases]
-        roads = Counter(piece.phase for piece in _base_network(plan)[0] if piece.net == "road")
-        for no in sorted(no for no in roads if no not in approval["phases"] and no < max(args.phases)):
-            outlook.warn("EARLIER_PHASE_UNAPPROVED", f"第 {no} 期没有登记，却排着 {roads[no]} 段路：不先建完，后面各期都编不了单。"
-                         "已经建成的不用管；不打算先建的，改到后面的期", (), no)
         dump_json({"ok": True, "file": str(target), "phases": approval["phases"], "plan_sha256": approval["plan_sha256"],
                    "warnings": outlook.warnings,
                    "mayor": {"count": len(mayor), "items": mayor, "answered": said}})

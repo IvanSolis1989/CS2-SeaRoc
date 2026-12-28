@@ -210,9 +210,9 @@ class JunctionReviewTests(unittest.TestCase):
         bridge.graph = build_grid(6)
         _, receipt = self.sample(bridge, "--site", "150,150,40")
         self.assertEqual((receipt["status"], len(receipt["intersection_ids"]), receipt["pass_through_count"]),
-                         ("NEEDS_SECOND_SAMPLE", 13, 21), receipt)
+                         ("READY_FOR_SIGNOFF", 13, 21), receipt)
         # 第二次取样时，一个途经的空路口开始有车：范围不变，改为单独签字。
-        bridge.frame = receipt["next_sample_from_frame"]
+        bridge.frame += 100
         edge = next(r for r in bridge.graph["roads"] if (r["start"]["x"], r["start"]["z"], r["end"]["z"]) == (500, 300, 400))
         edge["volume"] = 5
         _, receipt = self.sample(bridge, "--append", self.file, run_id="run-2")
@@ -258,18 +258,20 @@ class JunctionReviewTests(unittest.TestCase):
             with self.subTest(basis=basis):
                 bridge = FakeBridge(new)
                 code, receipt = self.sample(bridge, "--site", "0,0,20")
-                self.assertEqual((code, receipt["status"], receipt["basis"]), (0, "NEEDS_SECOND_SAMPLE", basis), receipt)
-                self.assertEqual(self.run_tool(jr, "sheet", "--input", self.file)[1].get("observations"), None)
+                self.assertEqual((code, receipt["status"], receipt["basis"]), (0, "READY_FOR_SIGNOFF", basis), receipt)
+                self.assertIsNone(receipt["next_sample_from_frame"])
+                self.assertIn("TIA_JUNCTION_SAMPLES_INSUFFICIENT", {w["code"] for w in receipt["warnings"]})
+                self.assertTrue(self.run_tool(jr, "sheet", "--input", self.file)[1]["observations"])
                 # 重新读档后实体编号全变，坐标不变，仍能配成两次取样。
-                bridge.graph, bridge.frame = build_graph(base=7000), receipt["next_sample_from_frame"]
+                bridge.graph = build_graph(base=7000)
+                bridge.frame += 100
                 code, receipt = self.sample(bridge, "--append", self.file, run_id="run-2")
                 self.assertEqual((code, receipt["status"]), (0, "READY_FOR_SIGNOFF"), receipt)
                 code, sheet = self.run_tool(jr, "sheet", "--input", self.file)
                 self.assertEqual(code, 0)
                 self.assertIn(jr.NOTE, Path(sheet["file"]).read_text(encoding="utf-8"))
-                # 旧桥读不到排队，有车的路口要多看一项；空路口不用。
-                self.assertEqual([len(o["checks"]) for o in sheet["observations"]], [2, 2 if new else 3])
-                # 只有新桥能证明路口内部通畅；两种都要市长签字，模板本身不得放行。
+                self.assertEqual([o["checks"] for o in sheet["observations"]], [{"no_jam_icon": False}] * 2)
+                # 两种都要市长签字，模板本身不得放行。
                 for signed, expected in ((False, 2), (True, 0)):
                     for record in sheet["observations"]:
                         record.update(confirmed=signed, confirmed_by="市长", evidence_ref="shot.png",
@@ -290,7 +292,6 @@ class JunctionReviewTests(unittest.TestCase):
     def test_machine_failure_blocks_signoff(self):
         loaded_road = 1000 + ROADS.index((5, 6, 120))
         for name, new, changes, code in (
-            ("路段堵", True, {"flow": [90, 30, 85, 32]}, "TIA_JUNCTION_INDEX_LOW"),
             ("新桥图标", True, {"jammed": {loaded_road}}, "TIA_JUNCTION_JAM_ICON"),
             ("旧桥图标", False, {"jammed": {loaded_road}}, "TIA_JUNCTION_JAM_ICON"),
             ("锁死", True, {"locked": {5}}, "TIA_JUNCTION_DEADLOCK"),
@@ -304,6 +305,18 @@ class JunctionReviewTests(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertNotIn("observations", sheet)
                 self.assertNotIn("签字：", Path(sheet["file"]).read_text(encoding="utf-8"))
+
+    def test_low_display_index_is_visible_without_preventing_signoff(self):
+        for new, flow in ((True, [90, 30, 85, 32]), (False, [50] * 4)):
+            with self.subTest(new=new):
+                bridge = FakeBridge(new)
+                bridge.flow = flow
+                code, receipt = self.sample(bridge, "--site", "0,0,20")
+                self.assertEqual((code, receipt["status"], receipt["problems"]), (0, "READY_FOR_SIGNOFF", []))
+                self.assertIn("TIA_JUNCTION_INDEX_LOW", {warning["code"] for warning in receipt["warnings"]})
+                code, sheet = self.run_tool(jr, "sheet", "--input", self.file)
+                self.assertEqual(code, 0)
+                self.assertIn("参考提示", Path(sheet["file"]).read_text(encoding="utf-8"))
 
     def test_road_change_between_samples_is_reported(self):
         bridge = FakeBridge()

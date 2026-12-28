@@ -38,10 +38,11 @@ class ConsultationTests(unittest.TestCase):
         for name in registry:
             self.dispatch(name, name)
         self.plan_path = self.root / "logs/plans/p.json"
-        self.plan = {"proposal_id": "p", "phases": [{"no": 1}, {"no": 2}], "nodes": [{"id": "A", "x": 0, "z": 0}, {"id": "B", "x": 4000, "z": 0}],
+        self.plan = {"proposal_id": "p", "save_id": "city", "synthetic": False, "phases": [{"no": 1}, {"no": 2}],
+                     "nodes": [{"id": "A", "x": 0, "z": 0}, {"id": "B", "x": 4000, "z": 0}],
                      "links": [{"id": "L", "phase": 1, "net": "road", "prefab": "Small Road", "from": "A", "to": "B"}], "grids": [],
-                     "facilities": [], "transit": [],
-                     "zones": [{"id": "Z", "phase": 2, "zone": "Industrial Manufacturing", "density": "low", "rect": [0, 0, 600, 600]}]}
+                     "facilities": [], "transit": [{"id": "Metro", "phase": 1, "type": "metro", "stops": []}],
+                     "zones": [{"id": "Z", "phase": 2, "zone": "Industrial Manufacturing", "density": "high", "rect": [0, 0, 600, 600]}]}
 
     def dispatch(self, agent_id: str, kind: str, text: str = BOOK, asked: dict | None = None, failed: bool = False,
                  raw: str | None = None) -> None:
@@ -168,6 +169,27 @@ class ConsultationTests(unittest.TestCase):
         major, wanted = cs.needs(plan, {2})
         self.assertEqual((major, sorted(wanted)), ([], ["landuse-housing-agent"]))  # 拆的只能是自长建筑，不算大规模
 
+    def test_small_but_genuinely_major_work_still_requires_consultation(self):
+        self.plan["transit"].clear()
+        self.plan["nodes"][1]["x"] = 300
+        self.plan["links"][0].update(prefab="Highway", **{"class": "expressway"})
+        self.assertEqual(cs.needs(self.plan, {1})[0], ["含快速路、匝道或立交"])
+        self.plan["links"][0]["prefab"] = "Small Road"
+        del self.plan["links"][0]["class"]
+        self.plan["facilities"] = [{"id": "Port", "phase": 1, "prefab": "Cargo Harbor", "service": "cargo"}]
+        self.assertEqual(cs.needs(self.plan, {1})[0], ["含机场、港口或轮渡"])
+
+    def test_tia_facility_rulings_do_not_determine_consultation(self):
+        self.plan.update(links=[], zones=[], transit=[], facilities=[
+            {"id": item, "phase": 1, "prefab": prefab, "service": service, "place": "free",
+             "x": i * 500, "z": 500, "rotation": 0}
+            for i, (item, prefab, service) in enumerate((
+                ("U", "University01", "education"), ("H", "Hospital01", "healthcare"),
+                ("B", "BusStation01", "bus_station")), 1)])
+        self.assertEqual(cs.tia_due(self.plan, self.plan_path, [1]), ["U", "H", "B"])
+        with mock.patch.object(cs, "tia_rulings", side_effect=AssertionError("会诊不得使用 TIA 判定")):
+            self.assertFalse(cs.check(self.plan, [1], self.plan_path, self.root)["required"])
+
     def test_removing_a_rail_line_counts_as_major(self):
         bare = {**self.plan, "zones": [], "links": [], "grids": [], "facilities": [], "transit": []}
         for kind, major in (("metro", ["含轨道"]), ("train", ["含轨道"]), ("tram", ["含轨道"]), ("bus", [])):
@@ -179,9 +201,11 @@ class ConsultationTests(unittest.TestCase):
         self.assertEqual(self.problems(), ["没有会诊记录；用 consultation.py template 生成"])
         self.write()
         self.assertEqual(self.problems(), [])
-        self.plan["nodes"][1]["x"] = 800
-        self.plan["zones"][0]["rect"] = [0, 0, 100, 100]
-        self.assertFalse(cs.check(self.plan, [1, 2], self.plan_path, self.root)["required"])
+        self.plan["transit"].clear()
+        self.plan["zones"][0]["density"] = "low"
+        # 4 km 普通路及 36 ha 普通分区单独或合并登记都不触发会诊。
+        for phases in ([1], [2], [1, 2]):
+            self.assertFalse(cs.check(self.plan, phases, self.plan_path, self.root)["required"])
 
     def test_what_is_missing_is_named(self):
         entry = self.write()["entries"][0]
@@ -203,10 +227,7 @@ class ConsultationTests(unittest.TestCase):
                 ("原文是从别的文件看来的", lambda r: r["entries"][0].update(agent_id="other"), "读到过这句原文"),
                 ("读手册时出错了", lambda r: r["entries"][0].update(agent_id="failed"), "读到过这句原文"),
                 ("拿标题当依据", lambda r: r["entries"][0]["basis"][0].update(quote="灯控路口之间最小间距的取值和降级办法"), "找不到这句原文"),
-                ("同一句话截成两条", lambda r: r["entries"][0]["basis"][1].update(section="3.1", quote="干路灯控路口相隔 150 m 以上，不足"), "出自分册的同一条"),
-                ("一句话前后各截一半", lambda r: r["entries"][0].update(basis=[{"section": "3.2", "quote": "主干路用直线和弧线，不留折角"}, {"section": "3.2", "quote": "转向处画相切的弧。"}]), "不足 12 个字"),
                 ("没有这一节", lambda r: r["entries"][0]["basis"][0].update(section="9.9"), "没有小节 9.9"),
-                ("同一句写两遍", lambda r: r["entries"][0].update(basis=[r["entries"][0]["basis"][0]] * 2), "只有 1 条"),
                 ("有条件没了结", lambda r: r["entries"][0].update(verdict="有条件同意", conditions=[{"text": "加一个出口", "resolved": ""}]), "还没写怎么处理"),
                 ("反对却没写理由", lambda r: r["entries"][0].update(verdict="反对"), "没有列出条件或反对的理由"),
                 ("没有提案卡", lambda r: r["entries"][0].update(card="logs/plans/no.md"), "没有这份提案卡"),
@@ -224,6 +245,14 @@ class ConsultationTests(unittest.TestCase):
                 self.assertTrue(any(word in p for p in self.problems()), self.problems())
                 cs.record_path(self.plan, self.plan_path).unlink()
 
+    def test_opinions_do_not_need_a_quota_of_long_quotes(self):
+        record = self.write()
+        path = cs.record_path(self.plan, self.plan_path)
+        for basis in ([], [{"section": "", "quote": ""}], [{"section": "3.1", "quote": "不足时先降级"}]):
+            record["entries"][0]["basis"] = basis
+            path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(self.problems(), [])
+
     def test_plan_changed_after_the_consultation_must_be_explained(self):
         self.write()
         self.plan["zones"][0]["rect"] = [0, 0, 700, 600]
@@ -236,7 +265,7 @@ class ConsultationTests(unittest.TestCase):
     def test_a_later_phase_needs_its_own_entries_and_report(self):
         before = self.write()
         self.plan["phases"].append({"no": 3})
-        self.plan["zones"].append({"id": "Z3", "phase": 3, "zone": "Residential Medium", "density": "medium", "rect": [0, 700, 600, 1300]})
+        self.plan["zones"].append({"id": "Z3", "phase": 3, "zone": "Residential High", "density": "high", "rect": [0, 700, 600, 1300]})
         found = self.problems([3])
         self.assertIn("第 3 期没有红队压测报告", found)
         self.assertTrue(any("landuse-housing-agent 没有会诊第 3 期" in p for p in found), found)
@@ -327,7 +356,7 @@ class ConsultationTests(unittest.TestCase):
         lines = ["# 册", "> 开头说明：这一行在任何小节之前。", "## 0. 核心思想", "第零节的第一句概念话，够十二个字。",
                  "第零节的第二句概念话，够十二个字。", "## 1. 实际机制", "第一节的第一条正文，够十二个字了。", "第一节的第二条正文，够十二个字了。"]
         book.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        for shown, counted in ((lines[:5], False), (lines, True), (lines[5:], True)):
+        for shown, counted in ((lines[:5], False), (lines, True), (lines[5:-1], True)):
             self.assertEqual(cs._read_book([("book.md", "\n".join(shown))], book), counted, shown)
 
     def test_a_removal_counts_until_the_item_is_back(self):
@@ -394,41 +423,27 @@ class ConsultationTests(unittest.TestCase):
             self.assertEqual(code, 0, text)
             self.assertIn("认可出口", json.loads(text)["mayor"]["answered"][0])
 
-    def test_approved_content_is_not_asked_again_and_small_batches_add_up(self):
-        zone = lambda no, x: {"id": f"Z{no}", "phase": no, "zone": "EU Residential Low", "density": "low", "rect": [x, 0, x + 400, 300]}
-        self.plan = {"proposal_id": "p", "phases": [{"no": 1}, {"no": 2}, {"no": 3}], "nodes": [], "links": [], "grids": [],
-                     "facilities": [], "transit": [], "zones": [zone(1, 0), zone(2, 500), zone(3, 1000)]}  # 每期 12 ha
+    def test_legacy_small_phase_records_do_not_enlarge_a_new_consultation(self):
+        self.plan["transit"].clear()
+        self.plan["zones"][0]["density"] = "low"
+        self.plan["phases"].append({"no": 3})
+        self.plan["zones"].append({"id": "Z3", "phase": 3, "zone": "Residential High", "density": "high", "rect": [800, 0, 880, 80]})
         target = self.plan_path.with_name("p.approval.json")
-
-        def approve(phases, *extra):
-            self.plan_path.write_text(json.dumps(self.plan, ensure_ascii=False), encoding="utf-8")
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                code = city_plan.main(["approve", "--plan", str(self.plan_path), "--phases", *map(str, phases),
-                                       "--approved-by", "市长", "--evidence", "对话", *extra])
-            return code, out.getvalue()
-        with mock.patch.object(city_plan, "_format_errors", return_value=[]), mock.patch.object(city_plan, "_check_tia"), \
-                mock.patch.object(city_plan, "load_plan", side_effect=lambda path: self.plan):
-            self.assertEqual(approve([1])[0], 0)  # 单期不到门槛
-            zones = self.plan["zones"]
-            self.plan["phases"].append({"no": 4})
-            zones.append({**zone(4, 1500), "rect": [1500, 0, 1600, 100]})
-            self.assertEqual(approve([4])[0], 0)  # 合起来仍不到门槛，此前登记的期不在本次 --phases 里
-            self.assertEqual(set(json.loads(target.read_text(encoding="utf-8"))["below_threshold"]), {"1", "4"})
-            del zones[-1], self.plan["phases"][-1]
-            code, text = approve([3])
-            self.assertEqual(code, 2)  # 和第 1 期合起来到了门槛
-            self.assertIn("第 1、3 期要会诊（新划区 24 ha）", text)
-            self.assertIn("--base", text)
-            self.assertEqual(approve([1])[0], 0)  # 原样重登已批的不追溯
-            self.assertEqual(approve([3], "--without-consultation", "这次免")[0], 0)
-            self.assertFalse({"1", "3"} & set(json.loads(target.read_text(encoding="utf-8"))["below_threshold"]))  # 合并过的不再挂账
-            self.assertEqual(approve([1, 3])[0], 0)
-            self.plan["zones"][1]["rect"] = [500, 0, 1100, 600]  # 方案改版：第 2 期变大，第 1、3 期没动
-            code, text = approve([2])
-            self.assertEqual(code, 2)
-            self.assertIn("第 2 期要会诊", text)
-            self.assertEqual(approve([1, 3])[0], 0)  # 改版后没动过的分期仍算批过
+        approved = {str(no): cs.phase_digest(self.plan, no) for no in (1, 2)}
+        earlier = {"plan_sha256": "旧版", "phases": [1, 2], "approved_phases": approved, "below_threshold": approved}
+        target.write_text(json.dumps(earlier), encoding="utf-8")
+        result = cs.check(self.plan, [1, 2, 3], self.plan_path, self.root)
+        self.assertEqual((result["phases"], result["major"]), ([3], ["含高密分区"]))
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), earlier)
+        self.plan["zones"][0]["rect"] = [0, 0, 800, 800]
+        result = cs.check(self.plan, [2], self.plan_path, self.root)
+        self.assertEqual((result["phases"], result["required"]), ([2], False))
+        result = cs.check(self.plan, [2, 3], self.plan_path, self.root)
+        self.assertTrue(result["required"])
+        record = cs.template(self.plan, [2, 3], self.plan_path, root=self.root, home=self.root / "home")
+        self.assertEqual(set(record["phase_sha256"]), {"3"})
+        self.assertEqual(record["review"][0]["phases"], [3])
+        self.assertEqual(record["redteam"][0]["phases"], [3])
 
     def test_node_order_is_not_content_and_a_large_plan_asks_tourism(self):
         swapped = {**self.plan, "nodes": list(reversed(self.plan["nodes"]))}
@@ -453,28 +468,31 @@ class ConsultationTests(unittest.TestCase):
         self.assertEqual(cs.fresh_phases(self.plan, [1], self.plan_path), [])
         self.assertEqual(cs.fresh_phases(self.plan, [1, 2], self.plan_path), [2])
         self.assertFalse(cs.check(self.plan, [1, 2], self.plan_path)["required"])
-        self.plan["zones"][0]["density"] = "high"  # 新期自己要会诊，没到门槛的旧期照旧一起带上
-        self.assertEqual(cs.fresh_phases(self.plan, [1, 2], self.plan_path), [1, 2])
-        self.plan["zones"][0]["density"] = "low"
-        self.plan["zones"][0]["rect"] = [0, 0, 500, 500]  # 25 ha，面积自己到门槛
-        self.assertEqual(cs.fresh_phases(self.plan, [1, 2], self.plan_path), [1, 2])
-        self.plan["zones"][0]["rect"] = [0, 0, 300, 500]  # 15 ha，加上旧期自己的 10 ha 才到门槛
-        self.plan["zones"].append({"id": "Old", "phase": 1, "zone": "Commercial Low", "density": "low", "rect": [600, 0, 1100, 200]})
-        digest = cs.phase_digest(self.plan, 1)
-        self.plan_path.with_name("p.approval.json").write_text(
-            json.dumps({"plan_sha256": "旧版", "phases": [1], "approved_phases": {"1": digest}, "below_threshold": {"1": digest}}),
-            encoding="utf-8")
-        self.assertEqual(cs.fresh_phases(self.plan, [1, 2], self.plan_path), [1, 2])
-        self.assertTrue(cs.check(self.plan, [1, 2], self.plan_path)["required"])
+        self.plan["zones"][0]["density"] = "high"
+        self.assertEqual(cs.fresh_phases(self.plan, [1, 2], self.plan_path), [2])
+        self.assertEqual(cs.check(self.plan, [1, 2], self.plan_path)["major"], ["含高密分区"])
 
     def test_work_already_begun_or_approved_as_is_is_not_reopened(self):
-        order = {"steps": [{"source": "L", "route": "/build/road/connect", "state": "ok"}]}
+        old = copy.deepcopy(self.plan)
+        old_path = self.plan_path.with_name("original.json")
+        old_path.write_text(json.dumps(old), encoding="utf-8")
+        order = {"wo_id": "p-p1", "proposal_id": "p", "phase": 1, "save_id": "city", "synthetic": False,
+                 "plan": str(old_path), "plan_sha256": city_plan.plan_sha256(old),
+                 "steps": [{"source": "L", "route": "/build/road/connect", "state": "ok"}]}
         file = self.root / "logs/work-orders/p-p1.json"
         file.write_text(json.dumps(order), encoding="utf-8")
         self.assertEqual(cs.fresh_phases(self.plan, [1, 2], self.plan_path), [2])
-        order["steps"][0]["source"] = "OLD"  # 期号挪给了别的内容，旧工单不能顶用
+        self.plan["zones"][0]["rect"] = [0, 0, 650, 650]  # 另一期变了，原件仍证明工单所指分期。
+        self.assertEqual(cs.fresh_phases(self.plan, [1, 2], self.plan_path), [2])
+        for changed in ({"save_id": "other"}, {"phase": 2}, {"plan_sha256": "wrong"},
+                        {"steps": [{**order["steps"][0], "source": "old-phase-source"}]},
+                        {"steps": [{**order["steps"][0], "state": "pending"}]}):
+            file.write_text(json.dumps({**order, **changed}), encoding="utf-8")
+            self.assertEqual(cs.fresh_phases(self.plan, [1, 2], self.plan_path), [1, 2])
         file.write_text(json.dumps(order), encoding="utf-8")
+        self.plan["nodes"][1]["x"] = 4100  # 来源仍 100% 同名，但本期内容已经变了。
         self.assertEqual(cs.fresh_phases(self.plan, [1, 2], self.plan_path), [1, 2])
+        file.unlink()
         base = copy.deepcopy(self.plan)
         self.plan["zones"][0]["rect"] = [0, 0, 700, 600]
         approval = self.plan_path.with_name("p.approval.json")
@@ -723,7 +741,11 @@ class MayorItemTests(unittest.TestCase):
         # 只靠 M 供路的分区、M 上的路口和升级跟着扣；沿 L 的分区 Z 不扣
         self.assertEqual(sorted(cs.active_holds(plan, self.plan_path, 2, {})), ["Far", "J", "M", "U"])
         order = self.root / "logs/work-orders/p-p1.json"
-        order.write_text(json.dumps({"steps": [{"source": "L", "route": "/build/road/connect", "state": "ok"}]}), encoding="utf-8")
+        original = self.plan_path.with_name("before.json")
+        original.write_text(json.dumps(plan), encoding="utf-8")
+        order.write_text(json.dumps({"wo_id": "p-p1", "proposal_id": "p", "phase": 1, "save_id": "city", "synthetic": False,
+                                     "plan": str(original), "plan_sha256": city_plan.plan_sha256(plan),
+                                     "steps": [{"source": "L", "route": "/build/road/connect", "state": "ok"}]}), encoding="utf-8")
         record = self.write()
         record["entries"][0].update(verdict="有条件同意", conditions=[
             {"text": "第 2 期请市长定", "resolved": "x", "state": "等答复", "hold": ["L"]}])

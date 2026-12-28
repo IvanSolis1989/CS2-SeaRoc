@@ -12,10 +12,11 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from test_plan_executor import ExecutorCase, SLOT, bridge_guard, pe, timeout, work_order_lock
+from test_plan_executor import ExecutorCase, SLOT, bridge_guard, now, pe, timeout, work_order_lock
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 TARGET = "SELECTED"
+SHORELINE_NOT_FOUND = "no shoreline within 29m: both water and land must be in range; pick a point on the water's edge"
 
 
 class PortableReleaseToolsTests(ExecutorCase):
@@ -150,6 +151,8 @@ class PortableReleaseToolsTests(ExecutorCase):
         self.assertEqual(self.lock_path.read_bytes(), original)
 
     def test_relocated_driver_readings_are_get_only_and_keep_unknown_values(self):
+        self.city.driving_vehicles = None
+
         def fake_read(**request):
             self.assertEqual(request["method"], "GET")
             if urlsplit(request["url"]).path == "/city/labor":
@@ -193,7 +196,7 @@ class PortableReleaseToolsTests(ExecutorCase):
         self.next_revision(build_allowed=False, build_blockers=["FORECAST_BREACHED"])
         target = self.steps()[TARGET]
         self.assertEqual((target["state"], target["attempts"], target["result"]["sent_revision"]),
-                         ("pending", 0, old_revision))
+                         ("unknown", 1, old_revision))
         self.assertGreater(self.order()["revision"], old_revision)
         self.assert_restart_refuses_prior_send()
 
@@ -210,6 +213,234 @@ class PortableReleaseToolsTests(ExecutorCase):
                          ("pending", 0, True, old_revision))
         self.assertGreater(self.order()["revision"], old_revision)
         self.assert_restart_refuses_prior_send()
+
+    def batch_plan(self, count):
+        ids = [f"FACILITY-{n}" for n in range(count)]
+        self.start(self.small_plan(facilities=[
+            {"id": key, "phase": 1, "service": "education", "prefab": "ElementarySchool01",
+             "place": "free", "x": 100 + n * 180, "z": 60, "rotation": 0}
+            for n, key in enumerate([*ids, "UNSELECTED"])
+        ]))
+        return ids
+
+    def test_batch_uses_one_lock_and_baseline_and_archives_after_five_and_at_tail(self):
+        selected = self.batch_plan(6)[::-1]
+        prior = self.steps()
+        snapshots = []
+
+        def archive(saver):
+            lock = bridge_guard.validate_work_order_lock(saver.token)
+            self.assertEqual(saver.token, self.save_commands[0][-1])
+            self.assertEqual(lock["wo_id"], self.order()["wo_id"])
+            snapshots.append(len(self.city.formal()))
+            return {"ok": True, "code": "ARCHIVED", "name": f"post-{len(snapshots)}"}
+
+        with patch.object(self.runner.rollback_slots.Rollback, "archive", autospec=True, side_effect=archive):
+            code, saves, calls, output = self.invoke(args=["1", *selected, "--proposal", self.order()["proposal_id"]])
+        self.assertEqual((code, saves, calls, snapshots), (0, 1, 6, [5, 6]), output)
+        self.assertEqual([building["position"]["x"] for building in self.city.buildings], [1000, 820, 640, 460, 280, 100])
+        self.assertEqual({key: val for key, val in self.steps().items() if key not in selected},
+                         {key: val for key, val in prior.items() if key not in selected})
+        receipt_path, = (self.dir / "release-tools" / "z3").glob("r1_*.json")
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        self.assertEqual((receipt["requested_op_ids"], receipt["sent"], receipt["baseline_slot"]), (selected, 6, SLOT))
+        self.assertFalse(self.lock_path.exists())
+
+    def test_group_of_exactly_five_archives_only_once(self):
+        selected = self.batch_plan(5)
+        with patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"}) as archive:
+            code, saves, calls, output = self.invoke(args=["1", *selected])
+        self.assertEqual((code, saves, calls, archive.call_count), (0, 1, 5, 1), output)
+
+    @staticmethod
+    def refusal(*, residue=0):
+        return {"verdict": "blocked", "preview": True, "applied": False,
+                "unchanged": {"status": "RESIDUE" if residue else "PASS", "changed": [],
+                              "residue": {"temp": residue, "errorMarkers": 0, "definitions": 0}}}
+
+    def test_clean_facility_refusal_leaves_other_named_steps_and_batch_archive_available(self):
+        first, second, third = selected = self.batch_plan(3)
+        post = self.city.post
+
+        def bridge_post(path, query):
+            if path == "/build/preview/place" and float(query["x"]) == 280:
+                self.city.posts.append((path, query))
+                return {**self.refusal(), "verdict": "pass", "warnings": [{"type": "NoRoadAccess"}]}
+            return post(path, query)
+
+        with (patch.object(self.city, "post", side_effect=bridge_post),
+              patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"}) as archive):
+            code, saves, calls, output = self.invoke(args=["1", *selected])
+        self.assertIn("BATCH_PARTIAL", output)
+        self.assertEqual((code, saves, calls, archive.call_count), (1, 1, 3, 1), output)
+        self.assertEqual([(op, self.steps()[op]["state"]) for op in selected], [(first, "ok"), (second, "pending"), (third, "ok")])
+        self.assertEqual([float(query["x"]) for _, query in self.city.formal()], [100, 460])
+        receipt_path, = (self.dir / "release-tools" / "z3").glob("r1_*.json")
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        self.assertEqual((receipt["refused"], receipt["steps"][1]["code"]), ([second], "PREVIEW_WARNING"))
+
+    def named_zones(self, zone, **audit):
+        self.audit()
+        self.start(self.small_plan(zones=[{"id": f"Z{n}", "phase": 1, "zone": zone, "density": "low",
+                                          "rect": [n * 160, 0, n * 160 + 80, 80]} for n in (0, 1)]))
+        self.run_order()
+        self.next_revision(**audit)
+        self.city.posts.clear()
+
+    def test_clean_zone_refusal_leaves_other_named_zone_available(self):
+        self.named_zones("EU Commercial Low", build_allowed=False, build_blockers=["FORECAST_BREACHED"])
+        post = self.city.post
+
+        def bridge_post(path, query):
+            if path == "/build/preview/zone" and float(query["x1"]) == 0:
+                self.city.posts.append((path, query))
+                return self.refusal()
+            return post(path, query)
+
+        with (patch.object(self.city, "post", side_effect=bridge_post),
+              patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"}) as archive):
+            code, saves, calls, output = self.invoke(args=["1", "Z0", "Z1"])
+        self.assertIn("BATCH_PARTIAL", output)
+        self.assertEqual((code, saves, calls, archive.call_count), (1, 1, 2, 1), output)
+        self.assertEqual([path for path, _ in self.city.formal()], ["/build/zone"])
+        self.assertEqual((self.steps()["Z0"]["state"], self.steps()["Z1"]["state"]), ("pending", "ok"))
+
+    def same_scene_with_frontage(self):
+        self.city.session = {"sessionGuid": "zone-sample", "loadGeneration": 2, "loadedFrameIndex": self.city.frame}
+        snapshot = self.city.snapshot(self.revision)
+        snapshot["state"]["session"] = self.city.session
+        pe.compile_order(self.plan_path, None, 1, snapshot)
+        self.assertTrue(self.order()["construction_snapshot"]["frontage"]["Z1"])
+        saved_at = now(days=1)
+        self.city.saves = [{"name": SLOT, "cityName": "新港", "local": True, "lastModified": saved_at}]
+        ledger = work_order_lock.ledger_path(self.lock_path)
+        ledger.parent.mkdir()
+        ledger.write_text(json.dumps({"cities": {}, "slots": {SLOT: {
+            **self.identity(), "saved_at": saved_at, "session_guid": self.city.session["sessionGuid"]}},
+            "pending": None, "history": []}), encoding="utf-8")
+
+    def test_local_fault_stops_affected_zone_and_later_independent_zone_runs(self):
+        self.named_zones("EU Commercial Low")
+        self.same_scene_with_frontage()
+        self.city.deadlocks = 1
+        self.city.deadlock_items = [{"locations": [{"position": {"x": 24, "z": 24}}], "vehiclesInLoop": 2}]
+        with patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"}) as archive:
+            code, saves, calls, output = self.invoke(args=["1", "Z0", "Z1"])
+        receipt_path, = (self.dir / "release-tools" / "z3").glob("r1_*.json")
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        self.assertIn("BATCH_PARTIAL", output, [(row["code"], row["reason"]) for row in receipt["steps"]])
+        self.assertEqual((code, saves, calls, archive.call_count), (1, 1, 2, 1), output)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/zone", "/build/zone"])
+        self.assertEqual([float(query["x1"]) for _, query in self.city.posts], [160, 160])
+        self.assertEqual((self.steps()["Z0"]["state"], self.steps()["Z1"]["state"]), ("pending", "ok"))
+        fault = receipt["steps"][0]
+        self.assertEqual((fault["code"], fault["reason"]["op"], fault["reason"]["related"][0]["kind"]),
+                         ("STOP_LINE", "Z0", "deadlocks"))
+
+    def test_unlocalized_deadlock_stops_the_batch(self):
+        self.named_zones("EU Commercial Low")
+        self.same_scene_with_frontage()
+        self.city.deadlocks, self.city.deadlock_items = 1, []
+        with patch.object(self.runner.rollback_slots.Rollback, "archive") as archive:
+            code, saves, calls, output = self.invoke(args=["1", "Z0", "Z1"])
+        self.assertIn("BATCH_STOPPED", output)
+        self.assertEqual((code, saves, calls, self.city.posts, archive.call_count), (1, 1, 1, [], 0), output)
+        receipt_path, = (self.dir / "release-tools" / "z3").glob("r1_*.json")
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        self.assertEqual(receipt["stop_code"], "STOP_LINE")
+        self.assertNotIn("related", receipt["steps"][0]["reason"])
+
+    def test_related_fault_with_unverified_preview_cleanup_stops_the_batch(self):
+        self.named_zones("EU Commercial Low")
+        self.same_scene_with_frontage()
+        self.city.deadlocks = 1
+        self.city.deadlock_items = [{"locations": [{"position": {"x": 24, "z": 24}}], "vehiclesInLoop": 2}]
+
+        def record_preview(order):
+            step = next(step for step in order["steps"] if step["op_id"] == "Z0")
+            step["result"]["preview"] = self.refusal(residue=1)
+
+        self.edit_order(record_preview)
+        with patch.object(self.runner.rollback_slots.Rollback, "archive") as archive:
+            code, saves, calls, output = self.invoke(args=["1", "Z0", "Z1"])
+        self.assertIn("BATCH_STOPPED", output)
+        self.assertEqual((code, saves, calls, self.city.posts, archive.call_count), (1, 1, 1, [], 0), output)
+        receipt_path, = (self.dir / "release-tools" / "z3").glob("r1_*.json")
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        self.assertEqual(receipt["stop_code"], "STOP_LINE")
+        self.assertTrue(receipt["steps"][0]["reason"]["related"])
+
+    def test_preview_residue_stops_batch_before_next_named_step(self):
+        selected = self.batch_plan(2)
+        self.city.preview = self.refusal(residue=1)
+        with patch.object(self.runner.rollback_slots.Rollback, "archive") as archive:
+            code, saves, calls, output = self.invoke(args=["1", *selected])
+        self.assertIn("BATCH_STOPPED", output)
+        self.assertEqual((code, saves, calls, self.city.formal(), archive.call_count), (1, 1, 1, [], 0), output)
+
+    def shoreline_batch(self, failure):
+        self.start(self.small_plan(facilities=[
+            {"id": "SHORE", "phase": 1, "service": "sewage", "prefab": "SewageOutlet01", "place": "shoreline",
+             "x": 124, "z": -500},
+            {"id": "INLAND", "phase": 1, "service": "education", "prefab": "ElementarySchool01", "place": "free",
+             "x": 280, "z": 60, "rotation": 0},
+        ]))
+        post = self.city.post
+
+        def bridge_post(path, query):
+            if path == "/build/preview/place/shoreline":
+                self.city.posts.append((path, query))
+                return failure
+            return post(path, query)
+
+        with (patch.object(self.city, "post", side_effect=bridge_post),
+              patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"}) as archive):
+            code, saves, calls, output = self.invoke(args=["1", "SHORE", "INLAND"])
+        receipt_path, = (self.dir / "release-tools" / "z3").glob("r1_*.json")
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        self.assertEqual(receipt["steps"][0]["code"], "PREVIEW_FAILED", receipt)
+        return (code, saves, calls, archive.call_count), receipt["code"], output
+
+    def test_unstarted_shoreline_preview_rejection_preserves_the_independent_step(self):
+        counts, outcome, output = self.shoreline_batch((409, {"error": SHORELINE_NOT_FOUND}))
+        self.assertEqual((counts, outcome), ((1, 1, 2, 1), "BATCH_PARTIAL"), output)
+        self.assertEqual([path for path, _ in self.city.posts],
+                         ["/build/preview/place/shoreline", "/build/preview/place", "/build/place"])
+        self.assertEqual((self.steps()["SHORE"]["state"], self.steps()["INLAND"]["state"]), ("pending", "ok"))
+
+    def test_shoreline_error_text_does_not_override_pending_cleanup(self):
+        response = {"error": SHORELINE_NOT_FOUND, "applied": False, "cleanupPending": True,
+                    "unchanged": {"status": "NOT_VERIFIED"}}
+        counts, outcome, output = self.shoreline_batch((409, response))
+        self.assertEqual((counts, outcome), ((1, 1, 1, 0), "BATCH_STOPPED"), output)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place/shoreline"])
+        self.assertEqual((self.steps()["SHORE"]["state"], self.steps()["INLAND"]["state"]), ("pending", "pending"))
+
+    def test_404_with_proven_native_cleanup_preserves_the_independent_step(self):
+        counts, outcome, output = self.shoreline_batch((404, self.refusal()))
+        self.assertEqual((counts, outcome), ((1, 1, 2, 1), "BATCH_PARTIAL"), output)
+        self.assertEqual([route for route, _ in self.city.formal()], ["/build/place"])
+
+    def test_bare_409_does_not_allow_the_independent_step(self):
+        counts, outcome, output = self.shoreline_batch((409, {}))
+        self.assertEqual((counts, outcome), ((1, 1, 1, 0), "BATCH_STOPPED"), output)
+        self.assertEqual([path for path, _ in self.city.posts], ["/build/preview/place/shoreline"])
+
+    def test_batch_stops_on_unknown_and_does_not_retry_or_start_the_next_step(self):
+        first, second, third = selected = self.batch_plan(3)
+        self.city.next = [lambda build: build(), timeout(False)]
+        before = self.steps()
+        with patch.object(self.runner.rollback_slots.Rollback, "archive") as archive:
+            code, saves, calls, output = self.invoke(args=["1", *selected])
+            self.assertNotEqual(code, 0, output)
+            self.assertEqual((saves, calls, len(self.city.formal()), archive.call_count), (1, 2, 2, 0), output)
+            code, saves, calls, output = self.invoke(args=["1", *selected])
+            self.assertNotEqual(code, 0, output)
+            self.assertEqual((saves, calls, len(self.city.formal()), archive.call_count), (0, 0, 2, 0), output)
+        self.assertEqual(self.steps()[first]["state"], "ok")
+        self.assertNotEqual(self.steps()[second]["state"], "ok")
+        self.assertEqual(self.steps()[third], before[third])
+        self.assertFalse(self.lock_path.exists())
 
     def assert_restart_refuses_prior_send(self):
         before = self.order_path.read_bytes()

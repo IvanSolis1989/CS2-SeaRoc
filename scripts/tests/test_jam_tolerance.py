@@ -18,7 +18,7 @@ import plan_executor as pe  # noqa: E402
 import run_audit  # noqa: E402
 import source_contract as sc  # noqa: E402
 import test_plan_executor  # noqa: E402  （整个模块引用，免得别处的用例跟着再跑一遍）
-from test_build_campaign import REAL_REFRESH, CampaignCase  # noqa: E402
+from test_build_campaign import REAL_REFRESH, CampaignCase, sample  # noqa: E402
 from test_plan_executor import ExecutorCase  # noqa: E402
 from test_city_facts import facts_block  # noqa: E402
 from test_manual_checks import IDENTITY, METRICS, TRAFFIC, AuditCase, city, row, statuses  # noqa: E402
@@ -61,6 +61,8 @@ class ToleranceAuditCase(AuditCase):
 
     def at(self, hours, data, **extra):
         data["state"]["simulation"]["frameIndex"] = 1_000_000 + int(hours * 262144 / 24)
+        data["state"].setdefault("session", {"sessionGuid": "case-session", "loadGeneration": 2,
+                                             "loadedFrameIndex": 900_000})
         result = self.audit(data, **{"manual_confirmed_metrics": self.others, **extra})
         (self.dir / "out").mkdir(exist_ok=True)
         (self.dir / "out" / "audit_summary.json").write_text(json.dumps(result), encoding="utf-8")
@@ -70,6 +72,10 @@ class ToleranceAuditCase(AuditCase):
         """先记一次可比读数，再体检。"""
         self.at(0, jammed() if before is None else before)
         return self.at(1, data, **extra)
+
+    def applicable_order(self, phase=1, **over):
+        return {"approval": self.plans / "plan-a.approval.json", "proposal_id": "plan-a",
+                "phase": phase, **IDENTITY, **over}
 
     def assertRed(self, result, *reasons):
         self.assertFalse(result["build_allowed"], result.get("jam_tolerance"))
@@ -175,13 +181,45 @@ class StillBlockedTests(ToleranceAuditCase):
         result = self.second(jammed(), manual_confirmed_metrics=self.others[1:])
         self.assertRed(result, "UNOBSERVABLE_MANUAL_CHECK", "JAM_TOLERANCE_NOT_APPLIED")
 
-    def test_without_a_comparable_reading(self):
+    def test_without_a_prior_reading_does_not_wait_or_make_the_city_green(self):
         self.register()
         first = self.at(0, jammed())
-        self.assertRed(first, "没有可比的上一次瓶颈数")
-        self.assertRed(self.at(0.2, jammed()), "没有可比的上一次瓶颈数")  # 隔得太近不算
+        self.assertRed(first, f"MANUAL_ABNORMAL:{TRAFFIC}")
+        self.assertFalse(first["jam_tolerance"]["rise_observed"])
+        self.assertEqual(jam_tolerance.order_reasons(first, self.applicable_order()), [])
+        nearby = self.at(0.2, jammed())
+        self.assertRed(nearby, f"MANUAL_ABNORMAL:{TRAFFIC}")
+        self.assertTrue(nearby["jam_tolerance"]["rise_observed"])
         self.assertTrue(self.at(1, jammed())["build_allowed"])
-        self.assertRed(self.at(8, jammed()), "没有可比的上一次瓶颈数")  # 隔得太久也不算
+        older = self.at(8, jammed())
+        self.assertRed(older, f"MANUAL_ABNORMAL:{TRAFFIC}")
+        self.assertEqual(older["jam_tolerance"]["previous_bottlenecks"], 25)
+        self.assertEqual(jam_tolerance.order_reasons(older, self.applicable_order()), [])
+
+    def test_order_keeps_proven_surge_and_cap_with_or_without_global_alerts(self):
+        self.register()
+        self.at(0, jammed(12))
+        surged = self.at(0.2, jammed(25, deadlocks=(LOOP,)), manual_confirmed_metrics=self.others[1:])
+        reason, = jam_tolerance.order_reasons(surged, self.applicable_order())
+        self.assertIn("瓶颈从 12 处涨到 25 处", reason)
+        self.assertEqual(jam_tolerance.order_reasons(surged, self.applicable_order(phase=8)), [])
+        self.assertEqual(jam_tolerance.order_reasons(surged, self.applicable_order(save_id="other")), [])
+        self.assertEqual(surged["traffic_readings"]["deadlocks"], 1)
+        over = self.at(7, jammed(41))
+        self.assertTrue(any("超过容许上限 40 处" in reason
+                            for reason in jam_tolerance.order_reasons(over, self.applicable_order())))
+
+    def test_same_frame_and_other_load_are_not_proven_surge(self):
+        self.register()
+        self.at(0, jammed(12))
+        repeated = self.at(0, jammed(25))
+        self.assertFalse(repeated["jam_tolerance"]["rise_observed"])
+        next_load = jammed(30)
+        next_load["state"]["session"] = {"sessionGuid": "case-session", "loadGeneration": 3,
+                                         "loadedFrameIndex": 1_000_000}
+        reloaded = self.at(1, next_load)
+        self.assertFalse(reloaded["jam_tolerance"]["rise_observed"])
+        self.assertEqual(jam_tolerance.order_reasons(reloaded, self.applicable_order()), [])
 
     def test_a_person_who_marks_traffic_abnormal_is_not_overruled(self):
         self.register()
@@ -245,13 +283,6 @@ class StillBlockedTests(ToleranceAuditCase):
         for data in (dark(0), icons()):
             (self.dir / "out" / "audit_summary.json").unlink()
             self.assertTrue(self.second(data)["build_allowed"])
-
-    def test_only_a_missing_reading_counts_as_waiting_for_one(self):
-        self.register()
-        self.assertTrue(jam_tolerance.awaits_reading(self.at(0, jammed())))
-        self.assertFalse(jam_tolerance.awaits_reading(self.at(1, jammed(41))))  # 超上限
-        (self.dir / "out" / "audit_summary.json").unlink()
-        self.assertFalse(jam_tolerance.awaits_reading(self.at(0, jammed(deadlocks=(LOOP,)))))
 
     def test_two_files_for_one_save_are_ambiguous(self):
         self.register()
@@ -343,7 +374,7 @@ class ExecutorSummaryTests(ToleranceAuditCase):
                 self.assertEqual((narrowed["build_allowed"], narrowed["traffic_fix_allowed"]), (False, True))
                 self.assertIn(why, narrowed["build_blockers"][-1])
                 self.assertIn(f"MANUAL_ABNORMAL:{TRAFFIC}", narrowed["build_blockers"])
-                self.assertIsNotNone(pe._scope_block(narrowed, {"route": "/build/zone", "work": "zone", "params": {}}))
+                self.assertEqual(jam_tolerance.order_reasons(narrowed, order), [])
 
     def test_revoking_or_editing_takes_effect_without_a_new_audit(self):
         summary = self.summary()
@@ -371,26 +402,20 @@ class StopLineTests(unittest.TestCase):
                                  lines, streak)
         return found
 
-    def test_the_bottleneck_line_moves_to_the_cap_and_nothing_else_does(self):
+    def test_the_bottleneck_tolerance_does_not_change_the_four_stop_lines(self):
         plain = pe._stop_lines(self.PLAN, 1, None)
         relaxed = pe._stop_lines(self.PLAN, 1, None, self.TERMS)
         self.assertNotIn("jam_tolerance", plain)
         self.assertEqual({k: v for k, v in relaxed.items() if k != "jam_tolerance"}, plain)
-        self.assertIn("瓶颈 30 处", self.breaches(plain)[0])
+        self.assertEqual(self.breaches(plain), [])
         self.assertEqual(self.breaches(relaxed), [])
-        self.assertIn("不少于 41 处", self.breaches(relaxed, bottlenecks=41)[0])
         for over, text in (({"deadlocks": 1}, "死锁 1"), ({"no_water": 1}, "缺水建筑 1"), ({"sewage_backup": 1}, "污水倒灌"),
                            ({"no_power": 1}, "缺电建筑 1"), ({"population_with_move_in": 68_000}, "人口已增加")):
             found, = self.breaches(relaxed, **over)
             self.assertIn(text, found)
             self.assertEqual(self.breaches(plain, bottlenecks=0, **over), [found])
 
-    def test_a_hand_tightened_line_and_an_unread_population_stay_strict(self):
-        tight = pe._stop_lines(self.PLAN, 1, {"bottlenecks_min": 5}, self.TERMS)
-        self.assertIn("不少于 5 处", self.breaches(tight)[0])
-        per_head = pe._stop_lines({"phases": [{"no": 1}]}, 1, None, {"bottlenecks_per_1000": 1.0})
-        self.assertEqual(self.breaches(per_head), [])
-        self.assertIn("不少于 8 处", self.breaches(per_head, population_with_move_in=None)[0])
+    def test_written_work_order_does_not_supply_mayoral_terms(self):
         written = pe._stop_lines(self.PLAN, 1, {"jam_tolerance": self.TERMS})  # 工单里手写的不认
         self.assertNotIn("jam_tolerance", written)
 
@@ -414,23 +439,25 @@ class SinglePhaseRunTests(ExecutorCase):
 
     def test_a_covered_phase_zones_within_the_cap(self):
         self.ready()
+        done = self.run_order(keep_going=True)
+        self.assertEqual((done["code"], self.zones()), ("PHASE_DONE", 2), done)
+
+    def test_continuous_release_still_stops_over_the_approved_cap(self):
+        self.ready()
+        self.city.bottlenecks = 41
+        stopped = self.run_order(keep_going=True)
+        self.assertEqual((stopped["code"], stopped["sent"], self.zones()), ("PHASE_PARTIAL", 0, 0), stopped)
+        self.assertEqual(stopped["blocked"], {"Z0": "ZONING_BUSY", "Z1": "ZONING_BUSY"})
+
+    def test_approval_outside_the_phase_does_not_apply_its_tolerance_or_stop_this_order(self):
+        self.ready(phases=[2])
+        self.assertIsNone(jam_tolerance.of_order(self.order()))
         done = self.run_order()
         self.assertEqual((done["code"], self.zones()), ("PHASE_DONE", 2), done)
 
-    def test_what_still_stops_a_single_run(self):
-        for label, terms, changes, code in (
-                ("分期外", {"phases": [2]}, {}, "AUDIT_BLOCKED"), ("超上限", {}, {"bottlenecks": 41}, "ZONING_BUSY"),
-                ("死锁", {}, {"deadlocks": 1}, "ZONING_BUSY")):
-            with self.subTest(label):
-                self.setUp()
-                self.ready(**terms)
-                for key, value in changes.items():
-                    setattr(self.city, key, value)
-                stopped = self.run_order()
-                self.assertEqual((stopped["code"], self.zones()), (code, 0), stopped)
-
-    def test_revoked_or_broken_terms_stop_before_anything(self):
-        for label, change, code in (("撤销", None, "AUDIT_BLOCKED"), ("写错", {"quote": "待确认"}, "JAM_TOLERANCE_INVALID")):
+    def test_revoked_terms_no_longer_apply_and_broken_terms_are_reported(self):
+        for label, change, expected in (("撤销", None, ("PHASE_DONE", 2)),
+                                       ("写错", {"quote": "待确认"}, ("JAM_TOLERANCE_INVALID", 0))):
             with self.subTest(label):
                 self.setUp()
                 path = self.ready()
@@ -441,7 +468,7 @@ class SinglePhaseRunTests(ExecutorCase):
                     del doc["jam_tolerance"]
                 path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
                 stopped = self.run_order()
-                self.assertEqual((stopped["code"], self.zones()), (code, 0), stopped)
+                self.assertEqual((stopped["code"], self.zones()), expected, stopped)
 
 
 class ToleranceCampaignTests(CampaignCase):
@@ -471,11 +498,10 @@ class ToleranceCampaignTests(CampaignCase):
             REAL_REFRESH(job, 1)
         self.assertEqual(seen["approval"], job.approval_path)
 
-    def test_zoning_and_the_stop_line_follow_the_cap(self):
+    def test_campaign_does_not_apply_a_default_bottleneck_stop_line(self):
         self.prepare()
         self.jam()
-        stopped = self.campaign()
-        self.assertEqual(stopped["code"], "STOP_LINE", stopped)
+        self.assertEqual((self.campaign()["code"], len(self.zoned())), ("CAMPAIGN_DONE", 3))
         self.setUp()
         self.prepare()
         self.tolerate()
@@ -483,20 +509,21 @@ class ToleranceCampaignTests(CampaignCase):
         done = self.campaign()
         self.assertEqual((done["code"], len(self.zoned())), ("CAMPAIGN_DONE", 3), done)
 
-    def test_over_the_cap_still_waits(self):
+    def test_over_the_cap_reports_the_blocked_batches_without_retrying(self):
         self.prepare()
         self.tolerate(bottlenecks_max=5)
         self.jam(6)
         stopped = self.campaign()
-        self.assertEqual((stopped["code"], self.zoned()), ("RELEASE_WAIT", []), stopped)
+        self.assertEqual((stopped["code"], self.zoned()), ("CAMPAIGN_PARTIAL", []), stopped)
+        self.assertIn("ZONING_BUSY", {failure["code"] for failure in self.failures()})
 
-    def test_a_phase_outside_the_terms_keeps_the_old_line(self):
+    def test_a_phase_outside_the_terms_does_not_inherit_the_approved_cap(self):
         self.prepare()
-        self.tolerate(phases=[1])
+        self.tolerate(phases=[1], bottlenecks_max=5)
         self.jam(6)
         stopped = self.campaign()
-        # 第 1 期按容许上限放了地，第 2 期照旧等瓶颈清零
-        self.assertEqual((stopped["code"], self.zoned()), ("RELEASE_WAIT", ["Residential Low"]), stopped)
+        self.assertNotIn("Residential Low", self.zoned(), stopped)
+        self.assertIn("ZONING_BUSY", {failure["code"] for failure in self.failures()})
 
     def tolerated_summary(self, **over):
         path = self.plan_path.with_name("plan-a.approval.json")
@@ -505,91 +532,32 @@ class ToleranceCampaignTests(CampaignCase):
         self.audit(mode="unlimited", jam_tolerance={"applied": True, "tolerance": tolerance, "otherwise": {
             "build_allowed": False, "build_blockers": [f"MANUAL_ABNORMAL:{TRAFFIC}"]}}, **over)
 
-    def test_a_tolerated_audit_does_not_start_phases_outside_the_terms(self):
+    def test_an_unrelated_phase_retains_its_own_normal_approval(self):
         self.prepare()
         self.tolerate(phases=[1])
         self.tolerated_summary()
-        stopped = self.campaign()
-        self.assertEqual((stopped["code"], self.built_requests()), ("AUDIT_BLOCKED", []), stopped)
-        self.assertIn("第 2 期不在容许条件的适用分期", stopped["reason"])
+        done = self.campaign()
+        self.assertEqual((done["code"], len(self.zoned())), ("CAMPAIGN_DONE", 3), done)
 
-    AWAITING = {"build_allowed": False, "build_blockers": [f"MANUAL_ABNORMAL:{TRAFFIC}"],
-                "jam_tolerance": {"applied": False, "reasons": [jam_tolerance.NO_PREVIOUS]}}
-
-    def awaiting_until(self, reading):
-        """第 reading 次采集起有了可比读数，之前体检只差这一份。"""
-        plain, taken = self.collect, []
-
-        def collect(job, revision):
-            taken.append((self.city.frame, len(self.built_requests())))
-            self.audit_fields = {} if len(taken) >= reading else self.AWAITING
-            return plain(job, revision)
-        self.collect = collect
-        return taken
-
-    def test_a_red_light_that_only_lacks_a_reading_waits_an_hour(self):
-        hour = 262144 // 24
-        for label, later, recaptures in (("快照还新", 0, 1), ("停工 13 小时", 13 * hour, 2)):
-            with self.subTest(label):
-                self.__dict__.pop("collect", None)  # 上一轮换过的采集
-                self.setUp()
-                self.prepare(**(self.AWAITING if not later else {}))
-                self.tolerate()
-                self.jam()
-                self.city.frame += later
-                taken = self.awaiting_until(recaptures)
-                done = self.campaign()
-                self.assertEqual((done["code"], len(self.zoned())), ("CAMPAIGN_DONE", 3), done)
-                self.assertGreaterEqual(taken[recaptures - 1][0] - taken[0][0], hour if later else 0)
-                self.assertEqual(taken[recaptures - 1][1], 0)  # 读数齐了才开工
-
-    def test_waiting_for_the_evening_does_not_loop_on_an_expired_reading(self):
-        hour = 262144 // 24
-        for start in (8, 21):  # 不写放量条件时每晚放一批，两次体检隔得比 6 小时久
-            with self.subTest(start=start):
-                self.__dict__.pop("collect", None)
-                self.setUp()
-                self.prepare()
-                self.tolerate()
-                self.jam()
-                self.city.frame = (self.city.frame // 262144 + 1) * 262144 + start * hour
-                plain, taken = self.collect, [self.city.frame - hour]
-
-                def collect(job, revision):
-                    self.audit_fields = {} if self.city.frame - taken[-1] <= 6 * hour else self.AWAITING
-                    taken.append(self.city.frame)
-                    return plain(job, revision)
-                self.collect = collect
-                done = self.campaign()
-                self.assertEqual((done["code"], len(self.zoned())), ("CAMPAIGN_DONE", 3), done)
-
-    def test_a_reading_that_never_arrives_still_halts(self):
-        self.prepare(**self.AWAITING)
+    def test_old_summary_missing_previous_does_not_cause_an_extra_audit(self):
+        fields = {"build_allowed": False, "build_blockers": [f"MANUAL_ABNORMAL:{TRAFFIC}"],
+                  "jam_tolerance": {"applied": False, "reasons": ["没有可比的上一次瓶颈数"]}}
+        jobs = sample()
+        for zone in jobs["zones"]:
+            zone.update(zone="Commercial Low", density="low")
+        self.prepare(jobs, **fields)
         self.tolerate()
         self.jam()
-        start = self.city.frame
-        taken = self.awaiting_until(99)
-        stopped = self.campaign()
-        self.assertEqual((stopped["code"], self.built_requests(), len(taken)), ("AUDIT_BLOCKED", [], 2), stopped)
-        self.assertGreaterEqual(self.city.frame - start, 2 * (262144 // 24))
-
-    def test_zoning_outside_the_terms_waits_instead_of_being_refused(self):
-        self.prepare()
-        self.tolerate(phases=[1])
-        plain, turned = self.collect, []
-
-        def collect(job, revision):  # 第 2 期放地前的重检，有一次靠容许条件才绿
-            self.audit_fields = {}
-            lock = bc.work_order_lock.read_lock(bc.bridge_guard.DEFAULT_LOCK_PATH) or {}
-            if lock.get("wo_id") == "plan-a-p2" and not turned:
-                turned.append(True)
-                tolerance = jam_tolerance.read(json.loads(job.approval_path.read_text(encoding="utf-8")))[0]
-                self.audit_fields = {"jam_tolerance": {"applied": True, "tolerance": tolerance, "otherwise": {
-                    "build_allowed": False, "build_blockers": [f"MANUAL_ABNORMAL:{TRAFFIC}"]}}}
-            return plain(job, revision)
-        self.collect = collect
+        self.audit_fields = fields
         done = self.campaign()
-        self.assertEqual((done["code"], len(self.zoned()), turned), ("CAMPAIGN_DONE", 3, [True]), done)
+        self.assertEqual((done["code"], len(self.zoned())), ("CAMPAIGN_DONE", 3), done)
+        with_old_summary = list(self.refreshes)
+        self.setUp()
+        self.prepare(jobs)
+        self.tolerate()
+        self.jam()
+        self.assertEqual(self.campaign()["code"], "CAMPAIGN_DONE")
+        self.assertEqual(self.refreshes, with_old_summary)
 
     def test_deadlocks_and_outages_still_stop(self):
         for label, field in (("死锁", "deadlocks"), ("缺水", "no_water"), ("污水", "sewage"), ("缺电", "no_power")):

@@ -397,6 +397,72 @@ class SaveTests(RollbackCase):
         self.refused("SLOT_CHANGED", 2, self.job("restore", S2, execute=True, **MAYOR))
 
 
+class ArchiveTests(RollbackCase):
+    def test_archive_keeps_the_baseline_and_confirms_a_distinct_local_save(self):
+        self.built()
+        saved_slot, ledger = copy.deepcopy(self.game.files[S1]), self.ledger()
+        result = self.job("archive")
+        self.assertEqual((result["code"], result["frame"]), ("ARCHIVED", self.game.world["frame"]), result)
+        self.assertEqual(self.saved(), [S1, result["name"]])
+        self.assertEqual(self.game.files[S1], saved_slot)
+        actual = self.ledger()
+        event = actual["history"].pop()
+        self.assertEqual((event["action"], event["name"]), ("archive", result["name"]))
+        self.assertEqual(actual, ledger)
+        self.assertEqual(self.game.files[result["name"]]["lastModified"], result["saved_at"])
+        self.assertTrue(self.game.paused)
+
+    def test_unconfirmed_archive_reports_its_name_and_does_not_resend(self):
+        self.built()
+        ledger = self.ledger()
+        self.game.save_ticks = None
+
+        def lost_response(**request):
+            post = request["method"] == "POST" and urlsplit(request["url"]).path == "/game/save"
+            if post:
+                self.assertTrue(self.ledger()["pending"]["archive"])
+                self.game.lose_reply = True
+            try:
+                return self.game(**request)
+            finally:
+                if post:
+                    self.game.offline = True
+
+        result = self.job("archive", transport=lost_response)
+        self.refused("SAVE_PENDING", 3, result)
+        self.assertEqual(self.saved(), [S1, result["reason"]["archive"]])
+        current = self.ledger()
+        pending = current["pending"]
+        self.assertEqual((pending["archive"], pending["slot"]), (True, result["reason"]["archive"]))
+        self.assertEqual({**current, "pending": None}, ledger)
+        self.refused("ROLLBACK_BLOCKED", 3, self.job("archive"))
+        order_lock = work_order_lock.acquire(save_id=SAVE_ID, run_id="run", wo_id="WO-12", synthetic=False,
+                                             revision=7, lock_path=self.lock_path)
+        try:
+            with self.assertRaises(bridge_guard.BridgeLockError) as blocked:
+                bridge_guard.authorize_request("POST", "/build/place", role=bridge_guard.WRITER_ROLE,
+                                               lock_token=order_lock["token"], lock_path=self.lock_path)
+            self.assertEqual(blocked.exception.code, "BRIDGE_ROLLBACK_BLOCKED")
+        finally:
+            work_order_lock.release(order_lock["token"], lock_path=self.lock_path)
+        self.game.offline, self.game.save_ticks = False, 1
+        waited = self.job("wait")
+        self.assertEqual((waited["code"], waited["name"], self.ledger()["pending"]), ("ARCHIVED", pending["slot"], None), waited)
+        self.assertEqual(len(self.saved()), 2)
+
+    def test_mayor_can_resolve_pending_archive_without_touching_the_slots(self):
+        self.built()
+        self.game.save_ticks = None
+        before = self.ledger()
+        result = self.job("archive")
+        self.refused("SAVE_PENDING", 3, result)
+        self.assertEqual(self.office("resolve", **MAYOR)["code"], "RESOLVED")
+        confirmed = self.ledger()
+        self.assertEqual((confirmed["slots"], confirmed["pending"]), (before["slots"], None))
+        self.assertEqual(confirmed["history"][-1]["pending"]["slot"], result["reason"]["archive"])
+        self.assertEqual(len(self.saved()), 2)
+
+
 class BriefTests(RollbackCase):
     """短暂停：save --brief 自己停下和恢复；restore 读档前清掉停止帧。"""
 

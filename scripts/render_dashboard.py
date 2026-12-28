@@ -706,7 +706,7 @@ def render_html(ctx: dict) -> str:
             f"<span>gap_fill_allowed {_bool_badge(None)}</span>"
             "</div>"
             "<p class='note'><b>AUDIT_MISSING · profile-only</b> — 尚无 audit_summary.json，"
-            "仅画像/CLI 身份已解析；没有任何体检绿灯，禁止把未体检当作 city_health_ok=true 或允许施工。</p>"
+            "仅解析了画像或 CLI 身份。全城健康待评估，已批工单按其适用条件核验。</p>"
         )
     else:
         if id_ok:
@@ -717,28 +717,31 @@ def render_html(ctx: dict) -> str:
                 f"<span>build_allowed {_bool_badge(summary.get('build_allowed'))}</span>"
                 f"<span>gap_fill_allowed {_bool_badge(summary.get('gap_fill_allowed'))}</span>"
                 f"<span>ok {_bool_badge(summary.get('ok'))}</span>"
-                f"<span>门禁状态 {badge(summary.get('status') or '—', _status_cls(summary.get('status'), summary.get('ok')))}</span>"
+                f"<span>全城体检 {badge(summary.get('status') or '—', _status_cls(summary.get('status'), summary.get('ok')))}</span>"
                 "</div>")
         else:
             gate_html = ("<div class='gates'>" + badge("IDENTITY_BLOCKED · 体检门禁暂不可信", "bad")
                          + "<span class='muted'>身份不一致/不明时不得展示绿灯门禁</span></div>")
         if id_ok and summary.get("build_scope") == "LIFELINES_FIRST":
             missing = "、".join(str(r) for r in summary.get("bootstrap_requirements") or [])
-            gate_html += "<p class='note'>" + badge("首期只放行道路和生命线", "warn") + _e(f" 还缺：{missing}；不得划区") + "</p>"
+            gate_html += "<p class='note'>" + badge("首期生命线缺口", "warn") + _e(f" {missing}。按工单核对实际依赖。") + "</p>"
         if id_ok and summary.get("gap_fill_allowed") is True:
             kinds = "、".join(dict.fromkeys(f for item in summary["gap_fill"] for f in item["facilities"]))
-            gate_html += ("<p class='note'>" + badge("只放行补缺口", "warn")
-                          + _e(f" {kinds}；每单仍要市长批准，不得划区") + "</p>")
+            gate_html += ("<p class='note'>" + badge("补缺候选", "warn")
+                          + _e(f" {kinds}。逐单批准并核当前影响。") + "</p>")
         if id_ok and summary.get("traffic_fix_allowed") is True:
             fixes = "；".join(f"{item['code']}（{item['direction']}）" for item in summary["traffic_fix"])
-            gate_html += ("<p class='note'>" + badge("可逐单治堵", "warn") + _e(f" {fixes}；每单仍要市长批准，不得划区") + "</p>")
+            gate_html += ("<p class='note'>" + badge("治堵候选", "warn")
+                          + _e(f" {fixes}。由市长点名，按工单核当前影响。") + "</p>")
         if id_ok and (summary.get("gap_fill_allowed") is True or summary.get("traffic_fix_allowed") is True):
             deferred = "；".join(f"{item['code']}（{item['reason']}）" for item in summary["gap_fill_deferred"])
             if deferred:
                 gate_html += "<p class='note'>暂缓：" + _e(deferred) + "</p>"
+        if id_ok and (diagnostics := summary.get("gap_fill_diagnostics")):
+            gate_html += "<p class='note'>补缺与治堵诊断：" + _e("；".join(map(str, diagnostics))) + "</p>"
         blockers = summary.get("build_blockers") or []
         if blockers:
-            gate_html += "<p class='note'>build_blockers：" + _e(", ".join(str(b) for b in blockers)) + "</p>"
+            gate_html += "<p class='note'>全城体检诊断：" + _e(", ".join(str(b) for b in blockers)) + "</p>"
         rows = []
         for name, st in steps.items():
             if not isinstance(st, dict):
@@ -763,7 +766,7 @@ def render_html(ctx: dict) -> str:
             + gate_html +
             "<table><thead><tr><th>步骤</th><th>状态</th><th>问题/优先级</th><th>盲区项</th><th>耗时</th></tr></thead>"
             f"<tbody>{''.join(rows)}</tbody></table>"
-            f"<p class='note'>盲区统一口径：<code>{sc.UNOBSERVABLE}</code> — 必须人工查看游戏内对应面板，不按 0 判绿灯。</p>"
+            f"<p class='note'>盲区 <code>{sc.UNOBSERVABLE}</code> 保留为未核。按工单实际需要核对对应面板。</p>"
         )
 
     # alerts / forecasts
@@ -899,7 +902,7 @@ footer {{ margin-top:16px; color:var(--muted); font-size:12px; }}
   <section class="card"><h2>待拍板方案对比</h2>{decision_html}</section>
 </div>
 <section class="card" style="margin-top:14px"><h2>最新 2D 审计图</h2>{map_html}</section>
-<footer>CS2-SeaRoc 离线驾驶舱 · 盲区状态 {sc.UNOBSERVABLE} 必须人工查看游戏内面板 · 身份校验：save_id/run_id/synthetic 一致才可展示 · 本页无外部网络请求</footer>
+<footer>CS2-SeaRoc 离线驾驶舱 · 盲区状态 {sc.UNOBSERVABLE} 为未核 · 身份校验：save_id/run_id/synthetic 一致才可展示 · 本页无外部网络请求</footer>
 </body>
 </html>
 """

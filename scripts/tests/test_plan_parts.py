@@ -56,11 +56,17 @@ class PlanPartsTests(unittest.TestCase):
         parts = {name.replace("_", "-") + "-agent": body for name, body in parts.items()}
         return "\n".join(r["message"] for r in pp.assemble(self.plan, parts, self.path, self.snapshot)[3])
 
-    def start_phase_one(self) -> None:
+    def write_order(self, phase: int, steps: list[dict], orphaned: list[dict] | None = None) -> None:
         folder = self.root / "work-orders"
-        folder.mkdir()
-        steps = [{"source": "L1", "route": "/build/road/connect", "state": "ok"}]
-        (folder / "p-p1.json").write_text(json.dumps({"steps": steps}), encoding="utf-8")
+        folder.mkdir(exist_ok=True)
+        wo_id = f"p-p{phase}"
+        order = {"wo_id": wo_id, "proposal_id": "p", "phase": phase, "save_id": self.plan["save_id"],
+                 "synthetic": self.plan["synthetic"], "plan_sha256": city_plan.plan_sha256(self.plan),
+                 "steps": steps, "orphaned": orphaned or []}
+        (folder / f"{wo_id}.json").write_text(json.dumps(order), encoding="utf-8")
+
+    def start_phase_one(self) -> None:
+        self.write_order(1, [{"source": "L1", "route": "/build/road/connect", "state": "ok"}])
 
     def test_roadworks_and_upgrades_belong_to_the_road_bureau(self):
         work = {"id": "RW1", "phase": 2, "action": "demolish",
@@ -108,7 +114,7 @@ class PlanPartsTests(unittest.TestCase):
         self.assertEqual(self.refused(road_network=add), "")
         self.assertIn("W1 归 road-network-agent", self.refused(traffic_control=add))
         self.start_phase_one()
-        self.assertIn("已开工", self.refused(traffic_control=self.part(set={"junctions": [{**control, "phase": 1}]})))
+        self.assertEqual(self.refused(traffic_control=self.part(set={"junctions": [{**control, "phase": 1}]})), "")
 
     def test_extractions_and_resource_use_belong_to_industry_and_zone_fill_avoids_the_area(self):
         self.plan["prefabs"]["Farm"] = {"building": {"lotMeters": {"width": 16, "depth": 16}}}
@@ -149,11 +155,11 @@ class PlanPartsTests(unittest.TestCase):
         text = self.refused(road_network=add("L9", "road", "Small Road"), transit_rail=add("T9", "track", "Twoway Subway Track"))
         self.assertIn("road-network-agent、transit-rail-agent：N9 被两个局同时动", text)
 
-    def test_started_phase_is_frozen(self):
+    def test_existing_items_in_started_phase_are_still_protected(self):
         self.start_phase_one()
+        self.assertTrue(pp.consultation.started(self.plan, 1, self.path))
         first = self.plan["links"][0]
-        for body in ({"set": {"links": [{**first, "prefab": "Medium Road"}]}}, {"remove": {"links": ["L1"]}},
-                     {"set": {"links": [{**first, "id": "L8", "from": "N3"}]}}):
+        for body in ({"set": {"links": [{**first, "prefab": "Medium Road"}]}}, {"remove": {"links": ["L1"]}}):
             self.assertIn("第 1 期", self.refused(road_network=self.part(**body)))
         later = {"set": {"links": [{**self.plan["links"][1], "prefab": "Medium Road"}]}}
         self.assertEqual(self.refused(road_network=self.part(**later)), "")
@@ -161,11 +167,59 @@ class PlanPartsTests(unittest.TestCase):
             moved = {"set": {"links": [{**self.plan["links"][1], "phase": phase}]}}
             self.assertIn("不是整数", self.refused(road_network=self.part(**moved)), repr(phase))
 
+    def test_independent_item_appended_to_started_phase_requires_its_own_approval(self):
+        self.start_phase_one()
+        original = json.dumps(self.plan)
+        self.path.write_text(original, encoding="utf-8")
+        old_approval = city_plan.approve(self.plan, [1], "市长", "旧期批准")
+        approval_path = self.path.with_suffix(".approval.json")
+        approval_path.write_text(json.dumps(old_approval), encoding="utf-8")
+        part_dir = self.path.parent / "p.parts"
+        part_dir.mkdir()
+        part_path = part_dir / f"{pp.LANDUSE}.json"
+        added = {**self.plan["zones"][0], "id": "Z2", "rect": [400, -64, 432, -16]}
+        part_path.write_text(json.dumps({"agent": pp.LANDUSE, **self.part(set={"zones": [added]})}), encoding="utf-8")
+
+        self.assertTrue(pp.check(self.plan, part_path, self.path, self.snapshot, [1])["ok"])
+        output = self.path.with_name("p-new.json")
+        result = pp.merge(self.plan, self.path, self.snapshot, output)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), original)
+        self.assertEqual(json.loads(approval_path.read_text(encoding="utf-8")), old_approval)
+        new = city_plan.load_plan(output)
+        self.assertEqual(new, {**self.plan, "zones": [*self.plan["zones"], added]})
+        self.assertIn("APPROVAL_STALE", city_plan.check_approval(new, old_approval, 1))
+
+    def test_started_phase_zone_fill_does_not_reuse_a_previously_sent_id(self):
+        self.start_phase_one()
+        parts = {pp.LANDUSE: self.part(zone_fill=[{**FILL, "phase": 1}])}
+        merged, changes, _, refused = pp.assemble(self.plan, parts, self.path, self.snapshot)
+        self.assertEqual(refused, [])
+        self.assertEqual(merged["zones"][:1], self.plan["zones"])
+        zone_id = next(iter(changes))
+        previous = {"source": zone_id, "route": "/build/zone", "state": "pending", "was_sent": True}
+        self.write_order(1, [{"source": "L1", "route": "/build/road/connect", "state": "ok"}], orphaned=[previous])
+        self.assertIn("工单已经发出过", self.refused(landuse_housing=parts[pp.LANDUSE]))
+        self.assertIn("发出过", self.refused(landuse_housing=self.part(set={
+            "zones": [{**self.plan["zones"][0], "id": zone_id}]})))
+
+    def test_started_phase_append_reports_conflict_with_an_existing_approved_link(self):
+        self.start_phase_one()
+        folder = self.path.parent / "p.parts"
+        folder.mkdir()
+        part_path = folder / f"{pp.ROAD}.json"
+        duplicate = {**self.plan["links"][0], "id": "L8", "prefab": "Small Road"}
+        part_path.write_text(json.dumps({"agent": pp.ROAD, **self.part(set={"links": [duplicate]})}), encoding="utf-8")
+
+        result = pp.check(self.plan, part_path, self.path, self.snapshot, [1])
+        self.assertIn(("error", "COVERED_BY_ROAD", {"L8", "L1"}),
+                      [(row["level"], row["code"], set(row["ids"])) for row in result["problems"]])
+
     def test_sent_steps_are_frozen_even_if_the_phase_reads_as_not_started(self):
         folder = self.root / "work-orders"
         folder.mkdir()
         step = lambda source, state: {"source": source, "route": "/build/road/connect", "state": state}
-        # 三个来源里两个已不在方案里，consultation.started 认不出第 2 期开过工。
+        # 旧工单缺期次身份，consultation.started 认不出第 2 期开过工；已发送条目仍不可改。
         order = {"steps": [step("L2", "ok"), step("GONE1", "ok"), step("GONE2", "ok"), step("T1", "pending")]}
         (folder / "p-p2.json").write_text(json.dumps(order), encoding="utf-8")
         self.assertFalse(pp.consultation.started(self.plan, 2, self.path))
@@ -178,18 +232,15 @@ class PlanPartsTests(unittest.TestCase):
 
     def test_items_that_failed_to_build_can_be_fixed_in_a_started_phase(self):
         """建不成的条目由对应的局改了再建；同一期里建成的照样冻结。"""
-        folder = self.root / "work-orders"
-        folder.mkdir()
         first = {**self.plan["links"][0], "prefab": "Medium Road"}
         for state, status, allowed in (("failed", None, True), ("failed", 409, True), ("pending", None, True),
                                        ("failed", 200, False), ("unknown", None, False), ("ok", 200, False)):
             with self.subTest(state=state, status=status):
                 steps = [{"source": "Z1", "route": "/build/zone", "state": "ok"},
                          {"source": "L1", "route": "/build/road/connect", "state": state, "result": {"response": {"status": status}}}]
-                (folder / "p-p1.json").write_text(json.dumps({"steps": steps}), encoding="utf-8")
+                self.write_order(1, steps)
                 text = self.refused(road_network=self.part(set={"links": [first]}))
                 self.assertEqual(text == "", allowed, text)
-                self.assertIn("第 1 期", self.refused(road_network=self.part(set={"links": [{**first, "id": "L8"}]})))
                 self.assertIn("第 1 期", self.refused(landuse_housing=self.part(remove={"zones": ["Z1"]})))
 
     def test_prefab_type_must_match_net(self):
