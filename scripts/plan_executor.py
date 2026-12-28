@@ -712,20 +712,40 @@ def _gap_items(summary: dict[str, Any], step: dict[str, Any]) -> list[dict[str, 
     return found
 
 
-def _is_traffic_fix(summary: dict[str, Any], step: dict[str, Any], approval: Any = None) -> bool:
+def _traffic_fix_audit_scope(summary: dict[str, Any]) -> bool:
+    """复用 run_audit 的既有判定，只免除全城健康及盲区导致的拦截。"""
+    return (summary.get("gap_fill_blockers") == ["GATES_NOT_OK"]
+            and summary.get("audit_scope") == summary.get("coverage_scope") == "full"
+            and summary.get("coverage_status") == sc.COVERAGE_OK
+            and summary.get("build_scope") in ("NORMAL", "LIFELINES_FIRST")
+            and all(summary.get(key) is True for key in ("coverage_complete", "pipeline_ok", "health_evaluated",
+                                                        "identity_ok", "unobservable_blocking", "manual_clearance_ok"))
+            and summary.get("mode") in ("finite", "unlimited")
+            and all(summary.get(key) is False for key in ("needs_user_confirmation", "tia_admission_denied"))
+            and summary.get("manual_clearance_errors") == [])
+
+
+def _is_traffic_fix(summary: dict[str, Any], step: dict[str, Any], approval: Any = None, *,
+                    for_admission: bool = False) -> bool:
     """按治堵处理的修路或放立交。同一条路也在补缺口范围内时，市长按治堵点了名才算治堵。"""
-    if not (summary.get("build_allowed") is not True and summary.get("traffic_fix_allowed") is True and step["work"] == "road"):
+    if summary.get("build_allowed") is True or step["work"] != "road":
+        return False
+    allowed = summary.get("traffic_fix_allowed")
+    # 市长点名的道路换型和接收段可独立办理，原拆改放行仍按全城审计。
+    if allowed is not True and not (for_admission and allowed is False
+                                    and step.get("route") in ("/build/road/replace", "/build/road/connect")
+                                    and _traffic_fix_audit_scope(summary)):
         return False
     given = approval if isinstance(approval, dict) else {}
     keys = {item.get("key") for item in summary.get("traffic_fix") or []}
     named = {step["op_id"], step["source"]} & set(given.get("steps") or []) and keys & set(given.get("codes") or [])
-    return bool(named) or not _gap_items(summary, step)
+    return bool(named) or (allowed is True and not _gap_items(summary, step))
 
 
 def _red_light_approval_block(order: dict[str, Any], summary: dict[str, Any], step: dict[str, Any],
                               approval: Any) -> tuple[str, Any] | None:
     """分期批准不包括体检有严重问题时的施工，每轮补缺口、治堵都要市长另行批准，写明针对哪些问题；治堵还要点名修哪几条路。"""
-    traffic = _is_traffic_fix(summary, step, approval)
+    traffic = _is_traffic_fix(summary, step, approval, for_admission=True)
     items = summary["traffic_fix"] if traffic else _gap_items(summary, step)
     codes = sorted({str(item.get("key")) for item in items})
     given = approval if isinstance(approval, dict) else {}
@@ -749,11 +769,11 @@ def _red_light_approval_block(order: dict[str, Any], summary: dict[str, Any], st
         + ("批准任一水电污条目，也就放行本期全部道路，立交除外" if summary.get("build_scope") == "LIFELINES_FIRST" else ""))}
 
 
-def _scope_block(summary: dict[str, Any], step: dict[str, Any]) -> tuple[str, str] | None:
+def _scope_block(summary: dict[str, Any], step: dict[str, Any], approval: Any = None) -> tuple[str, str] | None:
     """体检摘要是否允许这一步，不允许时给出 (错误码, 原因)。"""
     scope, work = summary.get("build_scope"), step["work"]
     if summary.get("build_allowed") is not True:
-        if _gap_items(summary, step) or _is_traffic_fix(summary, step):
+        if _gap_items(summary, step) or _is_traffic_fix(summary, step, approval, for_admission=True):
             return None
         if summary.get("gap_fill_allowed") is not True:
             if summary.get("traffic_fix_allowed") is True:
@@ -2657,7 +2677,7 @@ class _Run:
         self.ask_mayor(step)
         blocked = None
         if not self.single_facility:
-            blocked = _scope_block(self.summary, step)
+            blocked = _scope_block(self.summary, step, self.gap_approval)
             if not blocked and self.summary.get("build_allowed") is not True:
                 blocked = _red_light_approval_block(self.order, self.summary, step, self.gap_approval)
         if not blocked and step["tia"]:
