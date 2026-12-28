@@ -168,7 +168,7 @@ def _archive(saver, progress):
     return archive["ok"]
 
 
-def _run_batch(path, phase, op_ids, proposal):
+def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
     if len(set(op_ids)) != len(op_ids):
         raise ValueError("同一批点名步骤不可重复")
     order = load_json(str(path))
@@ -198,6 +198,9 @@ def _run_batch(path, phase, op_ids, proposal):
             if result["code"] not in ("PHASE_DONE", "PHASE_PARTIAL") or step["state"] != "ok":
                 if _can_continue(result, step):
                     progress["refused"].append(op_id)
+                    if stop_on_refusal:
+                        progress.update(stopped_at=op_id, stop_code=result["code"])
+                        break
                     continue
                 return _batch_receipt(phase, {**progress, "code": "BATCH_STOPPED", "stopped_at": op_id,
                                                "stop_code": result["code"]})
@@ -225,12 +228,13 @@ def main(argv=None):
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--proposal", help="方案编号；默认查找相同期次、包含全部点名步骤的唯一工单")
     source.add_argument("--wo", type=Path, help="指定已编制的工单 JSON 路径")
+    parser.add_argument("--stop-on-refusal", action="store_true", help="批次步骤未成功时停止后续步骤")
     args = parser.parse_args(argv)
     try:
         path = _order_path(args.phase, args.op_id, args.proposal, args.wo)
         if len(args.op_id) == 1:
             return _run(path, args.phase, args.op_id[0], args.proposal)
-        return _run_batch(path, args.phase, args.op_id, args.proposal)
+        return _run_batch(path, args.phase, args.op_id, args.proposal, stop_on_refusal=args.stop_on_refusal)
     except (OSError, ValueError, KeyError, work_order_lock.LockError) as exc:
         print(f"工单未完成。{exc}", file=sys.stderr)
         return 1
