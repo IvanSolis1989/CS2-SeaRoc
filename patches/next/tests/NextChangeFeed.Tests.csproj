@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(BridgeSourceDir)/NextChangeFeed.cs" Link="NextChangeFeed.cs" />
+    <Compile Include="$(BridgeSourceDir)/NextReadBudget.cs" Link="NextReadBudget.cs" />
+  </ItemGroup>
+  <Target Name="RequireSource" BeforeTargets="PrepareForBuild" Condition="!Exists('$(BridgeSourceDir)/NextChangeFeed.cs')">
+    <Error Text="Pass BridgeSourceDir to the patched CS2MCP.Bridge source in a standalone checkout." />
+  </Target>
+</Project>

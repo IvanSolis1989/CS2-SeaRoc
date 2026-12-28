@@ -546,6 +546,21 @@
       "action": "shell",
       "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
       "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*next_feed.py* --live*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*-m scripts.next_feed* --live*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*-m next_feed* --live*",
+      "effect": "deny"
     }
   ],
   "agents": {
@@ -1090,6 +1105,21 @@
         {
           "action": "shell",
           "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*next_feed.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m scripts.next_feed* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m next_feed* --live*",
           "effect": "deny"
         }
       ]
@@ -1636,6 +1666,21 @@
           "action": "shell",
           "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
           "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*next_feed.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m scripts.next_feed* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m next_feed* --live*",
+          "effect": "deny"
         }
       ]
     },
@@ -2180,6 +2225,21 @@
           "action": "shell",
           "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
           "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*next_feed.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m scripts.next_feed* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m next_feed* --live*",
+          "effect": "deny"
         }
       ]
     },
@@ -2723,6 +2783,21 @@
         {
           "action": "shell",
           "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*next_feed.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m scripts.next_feed* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m next_feed* --live*",
           "effect": "deny"
         }
       ]
@@ -3269,6 +3344,21 @@
           "action": "shell",
           "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
           "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*next_feed.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m scripts.next_feed* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m next_feed* --live*",
+          "effect": "deny"
         }
       ]
     },
@@ -3813,6 +3903,21 @@
         {
           "action": "shell",
           "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*next_feed.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m scripts.next_feed* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m next_feed* --live*",
           "effect": "deny"
         }
       ]
@@ -4359,6 +4464,21 @@
           "action": "shell",
           "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
           "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*next_feed.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m scripts.next_feed* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m next_feed* --live*",
+          "effect": "deny"
         }
       ]
     },
@@ -4903,6 +5023,21 @@
         {
           "action": "shell",
           "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*next_feed.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m scripts.next_feed* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m next_feed* --live*",
           "effect": "deny"
         }
       ]
@@ -5449,6 +5584,21 @@
           "action": "shell",
           "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
           "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*next_feed.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m scripts.next_feed* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m next_feed* --live*",
+          "effect": "deny"
         }
       ]
     },
@@ -5993,6 +6143,21 @@
         {
           "action": "shell",
           "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*next_feed.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m scripts.next_feed* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m next_feed* --live*",
           "effect": "deny"
         }
       ]
@@ -6539,6 +6704,21 @@
           "action": "shell",
           "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
           "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*next_feed.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m scripts.next_feed* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m next_feed* --live*",
+          "effect": "deny"
         }
       ]
     },
@@ -7083,6 +7263,21 @@
         {
           "action": "shell",
           "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*next_feed.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m scripts.next_feed* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m next_feed* --live*",
           "effect": "deny"
         }
       ]
@@ -11011,6 +11206,21 @@
           "effect": "deny"
         },
         {
+          "action": "shell",
+          "resource": "*next_feed.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m scripts.next_feed* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m next_feed* --live*",
+          "effect": "deny"
+        },
+        {
           "action": "cs2_*",
           "resource": "*",
           "effect": "allow"
@@ -11193,6 +11403,21 @@
         {
           "action": "shell",
           "resource": "*cd *scripts/release-tools/z3*;*py* run.py*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*next_feed.py* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m scripts.next_feed* --live*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*-m next_feed* --live*",
           "effect": "deny"
         },
         {

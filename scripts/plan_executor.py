@@ -1693,11 +1693,66 @@ def _same_shape(area: dict[str, Any], expect: dict[str, Any]) -> bool:
     return abs(area["surfaceArea"] - wanted) <= max(0.02 * wanted, 100.0) and x0 <= x <= x1 and z0 <= z <= z1
 
 
+class _ZoneReadback:
+    """One unpaged native zone-cell response, used only by the read-only verify command."""
+
+    BUCKET_M = 64
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        self.zones, cells = data.get("zones"), data.get("cells")
+        if (data.get("truncated") or data.get("hasMore") or data.get("nextCursor")
+                or data.get("complete") is False):
+            raise ValueError("分区格返回不完整")
+        if not isinstance(self.zones, list) or not isinstance(cells, list):
+            raise ValueError("缺分区格或名称清单")
+        count = data.get("count")
+        if count is None:
+            raise ValueError("缺原生分区格总数")
+        if type(count) is not int or count != len(cells):
+            raise ValueError("分区格声明总数与实收不一致")
+        if data.get("cellSize", 8) != 8:
+            raise ValueError("分区格尺寸不是 8 米")
+        if any(name is not None and not isinstance(name, str) for name in self.zones):
+            raise ValueError("分区格名称清单不合法")
+        self.buckets: dict[tuple[int, int], list[list[Any]]] = defaultdict(list)
+        for cell in cells:
+            if not isinstance(cell, (list, tuple)) or len(cell) != 4:
+                raise ValueError("分区格缺少原生坐标、区划或占用值")
+            x, z, zone, occupied = cell
+            if (not all(type(p) in (int, float) and math.isfinite(p) for p in (x, z))
+                    or type(zone) is not int or not -1 <= zone < len(self.zones) or occupied not in (0, 1)):
+                raise ValueError("分区格坐标、区划索引或占用值不合法")
+            # 桥返回的格心会取整。不同分区块可能有相同格心，保留每条原记录。
+            self.buckets[self._bucket(x), self._bucket(z)].append(cell)
+
+    @classmethod
+    def _bucket(cls, coordinate: float) -> int:
+        return math.floor(coordinate / cls.BUCKET_M)
+
+    def inside(self, rect: list[float]) -> Iterable[list[Any]]:
+        x0, z0, x1, z1 = rect
+        left, bottom, right, top = x0 + 4, z0 + 4, x1 - 4, z1 - 4
+        if left > right or bottom > top:
+            return
+        bx0, bz0, bx1, bz1 = map(self._bucket, (left, bottom, right, top))
+        if (bx1 - bx0 + 1) * (bz1 - bz0 + 1) > len(self.buckets):
+            groups = (group for (x, z), group in self.buckets.items() if bx0 <= x <= bx1 and bz0 <= z <= bz1)
+        else:
+            groups = (self.buckets.get((x, z), ()) for x in range(bx0, bx1 + 1) for z in range(bz0, bz1 + 1))
+        for group in groups:
+            for cell in group:
+                if _inside(cell[0], cell[1], rect, 4):
+                    yield cell
+
+
 class _Site:
     """现场核对。每种 find 返回 built、deviated、missing；认不出返回 None。"""
 
-    def __init__(self, bridge: _Bridge, order: dict[str, Any]) -> None:
+    def __init__(self, bridge: _Bridge, order: dict[str, Any], *, verify_zones: bool = False) -> None:
         self.bridge, self.order = bridge, order
+        self.verify_zones = verify_zones
+        self.zone_grid: _ZoneReadback | None = None
+        self.zone_sample: dict[str, Any] | None = None
         self.taken_over: list[dict[str, Any]] | None = None  # 更晚分期做过的删改和设置步骤，用到时才读
         self.buildings = [s for s in [*order["neighbours"], *order["steps"]] if s["expect"]["kind"] == "building"]
         self.steps = [s for s in order["steps"] if s["expect"]["kind"] == "net"]
@@ -2314,31 +2369,74 @@ class _Site:
             return "deviated" if found else None
         return "built" if _same_corners([tuple(n) for n in found[0]["nodes"]], expect["polygon"]) else "missing"
 
-    def _zone(self, _: dict[str, Any], expect: dict[str, Any]) -> str:
+    def _zone_cells_in(self, rect: list[float], *, remember: bool = False) -> tuple[list[Any], Iterable[list[Any]]] | None:
+        if not self.verify_zones:
+            data = self.bridge.read("/city/zoning/cells")
+            if remember:
+                self.cells = data
+            return data["zones"], (c for c in data["cells"] if _inside(c[0], c[1], rect, 4))
+
+        if self.zone_sample is None:
+            started = datetime.now().astimezone().isoformat()
+            data = self.bridge.read("/city/zoning/cells")
+            received = datetime.now().astimezone().isoformat()
+            cells, native_count = data.get("cells"), data.get("count")
+            self.zone_sample = {"path": "/city/zoning/cells", "scope": "first_read_of_verify",
+                                "native_frame": None, "valid_after_write": False, "started_at": started,
+                                "received_at": received, "count": len(cells) if isinstance(cells, list) else None,
+                                "native_count": native_count if type(native_count) is int else None, "steps": {}}
+            try:
+                self.zone_grid = _ZoneReadback(data)
+            except ValueError as exc:
+                self.zone_sample.update(status="unverifiable", reason=str(exc))
+            else:
+                self.zone_sample["status"] = "observed"
+        if self.zone_grid is None:
+            return None
+        return self.zone_grid.zones, self.zone_grid.inside(rect)
+
+    def _zone(self, step: dict[str, Any], expect: dict[str, Any]) -> str | None:
         """只看整格落在矩形内的格子。已长出建筑的格子不会被重新划区，不算偏差。"""
-        data = self.cells = self.bridge.read("/city/zoning/cells")
+        readback = self._zone_cells_in(expect["rect"], remember=True)
+        if readback is None:
+            return None
+        names, cells = readback
         wanted = expect["zone"].casefold()  # 桥按不分大小写找区划，回来的是游戏里的写法
-        inside = [(x, z, (data["zones"][zone] or "").casefold() if zone >= 0 else None, occupied)
-                  for x, z, zone, occupied in data["cells"] if _inside(x, z, expect["rect"], 4)]
+        inside = [(x, z, (names[zone] or "").casefold() if zone >= 0 else None, occupied)
+                  for x, z, zone, occupied in cells]
         if self.dezoned is None:
             self.dezoned = [s["expect"]["rect"] for s in self.later_changes(("dezone",))]
         kept = [cell for cell in inside if not any(_inside(cell[0], cell[1], rect) for rect in self.dezoned)]
+        right = [name == wanted for _, _, name, occupied in kept if name == wanted or not occupied]
+        if self.zone_sample is not None:
+            later_dezoned = len(inside) - len(kept)
+            # 原放地验收按格心免核，退区自身按整格判定。把两种口径的差额单列。
+            fully_inside_later_dezone = sum(any(_inside(x, z, rect, 4) for rect in self.dezoned)
+                                           for x, z, _, _ in inside) if later_dezoned else 0
+            self.zone_sample["steps"][step["op_id"]] = {
+                "cells": len(inside), "target": sum(name == wanted for _, _, name, _ in inside),
+                "later_dezoned": later_dezoned,
+                "later_dezone_center_only": later_dezoned - fully_inside_later_dezone,
+                "occupied_other": len(kept) - len(right), "mismatched_unoccupied": right.count(False),
+            }
         if inside and not kept:
             return "built"  # 更晚分期整个退掉了，不再核对
-        right = [name == wanted for _, _, name, occupied in kept if name == wanted or not occupied]
         return "built" if right and all(right) else "deviated" if any(right) else "missing"
 
     def _dezone_demolish(self, _: dict[str, Any], expect: dict[str, Any]) -> str:
         return "missing" if self.buildings_at(expect["at"], expect["prefab"], DEMOLISH_MATCH_M) else "built"
 
-    def _dezone(self, step: dict[str, Any], expect: dict[str, Any]) -> str:
+    def _dezone(self, step: dict[str, Any], expect: dict[str, Any]) -> str | None:
         """整格落在框内的格子都没区划才算退完。本期及以后在框里新划的区不算没退掉。"""
         plan = city_plan.load_plan(self.order["plan"])
         since = next((d["phase"] for d in plan.get("dezones", []) if d["id"] == step["source"]), math.inf)
         again = [(city_plan._rect(z["rect"]), z["zone"].casefold()) for z in plan.get("zones", []) if z["phase"] >= since]
-        data = self.bridge.read("/city/zoning/cells")
-        left = [zone >= 0 and not any(_inside(x, z, rect) and str(data["zones"][zone]).casefold() == name for rect, name in again)
-                for x, z, zone, _ in data["cells"] if _inside(x, z, expect["rect"], 4)]
+        readback = self._zone_cells_in(expect["rect"])
+        if readback is None:
+            return None
+        names, cells = readback
+        left = [zone >= 0 and not any(_inside(x, z, rect) and str(names[zone]).casefold() == name for rect, name in again)
+                for x, z, zone, _ in cells]
         if not any(left):
             return "built"
         return "missing" if all(left) else "partial"
@@ -4627,7 +4725,7 @@ def status(order: dict[str, Any]) -> dict[str, Any]:
 
 
 def verify(order: dict[str, Any], *, role: str, lock_token: str | None = None, baseline: dict[str, Any] | None = None,
-           transport: Callable[..., Any] | None = None) -> dict[str, Any]:
+           transport: Callable[..., Any] | None = None, include_zone_sample_time: bool = False) -> dict[str, Any]:
     """逐项比对现场与工单，只读，不改工单。给了施工前快照才判断多出来的路。
 
     unjoined 是建成了却没有接上的路端，unmet 是方案里两条路该相接、现场却没有共用路口的地方，crossed 是方案里上下分层、现场
@@ -4637,13 +4735,17 @@ def verify(order: dict[str, Any], *, role: str, lock_token: str | None = None, b
     not_working 是建成了却挂接不上路、水、电、污，或应出力而出力为 0 的设施，不空也不算完成。function_unjudged 是还判断不了的
     （建成后模拟没走满 1 游戏小时，或读不到）；function 为 unjudged 时 complete 只说明建到了，不说明能用。
     """
-    site = _Site(_Bridge(role, lock_token, transport), order)
+    site = _Site(_Bridge(role, lock_token, transport), order, verify_zones=True)
     found: dict[str, list[str]] = {"built": [], "missing": [], "deviated": [], "unverifiable": []}
+    partial = []
     lost = []
     for step in order["steps"]:
         if step["route"] in (None, "/sim/run"):
             continue
         verdict = site.find(step) or "unverifiable"
+        if verdict == "partial":
+            partial.append(step["op_id"])
+            verdict = "deviated"
         found[verdict].append(step["op_id"])
         if verdict == "missing" and step["state"] == "ok":
             lost.append(step["op_id"])
@@ -4655,6 +4757,12 @@ def verify(order: dict[str, Any], *, role: str, lock_token: str | None = None, b
            "complete": not (found["missing"] or found["deviated"] or found["unverifiable"] or unjoined or any(joints.values()) or left
                             or working["not_working"]),
            **found, "unjoined": unjoined, **joints, "orphaned": left, "recorded_ok_but_missing": lost, "extra": None, **working}
+    if partial:
+        out["partial"] = partial
+    if site.zone_sample is not None:
+        out["zone_readback"] = (site.zone_sample if include_zone_sample_time else {
+            key: value for key, value in site.zone_sample.items() if key not in ("started_at", "received_at")
+        })
     if receipts := [s["op_id"] for s in order["steps"] if s["result"].get("verified") == "receipt_only"]:
         out["receipt_only"] = receipts  # 桥读不回升级标志，只认回执，验收时到游戏里看
     if baseline is not None:
@@ -4910,7 +5018,7 @@ def main(argv: list[str] | None = None) -> int:
                              max_seconds=args.max_seconds, population_add_max=args.population_add_max, brief=args.brief)
         elif args.command == "verify":
             result = verify(load_json(args.wo), role=args.role, lock_token=args.lock_token,
-                            baseline=load_json(args.snapshot) if args.snapshot else None)
+                            baseline=load_json(args.snapshot) if args.snapshot else None, include_zone_sample_time=True)
         else:
             result = status(load_json(args.wo))
     except (Halt, bridge_guard.BridgeGuardError) as exc:

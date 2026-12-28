@@ -1,0 +1,340 @@
+[
+  {
+    "priority": "P0",
+    "domain": "道路",
+    "name": "Road Builder",
+    "mode": "模板",
+    "version": "0.8.2 · 1.7.*",
+    "use": "做 6 套道路断面，记录槽位、宽度、方向、附带管线和依赖。",
+    "risk": "编辑共享路型可能波及全城。保留原配置，改型另存版本。1.7 地铁中分带有单独故障报告，先选地面路。",
+    "url": "https://mods.paradoxplaza.com/mods/87190/Windows",
+    "more": "https://github.com/JadHajjar/RoadBuilder-CSII/issues/117"
+  },
+  {
+    "priority": "P0",
+    "domain": "道路",
+    "name": "Traffic",
+    "mode": "隔离",
+    "version": "0.2.14.2 · 1.7.*",
+    "use": "按进口车道设计转向和优先权，把可驶连接作为路口成果。",
+    "risk": "接管原生 LaneSystem，原生禁转升级不受支持。换路或翻向后可能丢连接，未发现稳定外部写接口。",
+    "url": "https://mods.paradoxplaza.com/mods/80095/Windows",
+    "more": "https://github.com/krzychu124/Traffic/blob/541052af35b3d60ed1004e1fd65a2560a894fe59/Code/Mod.cs#L86-L106"
+  },
+  {
+    "priority": "P0",
+    "domain": "道路",
+    "name": "Traffic Lights Enhancement",
+    "mode": "隔离",
+    "version": "1.3.1.0 · 1.7.0* · BruceyBoy 续作 · UIL",
+    "use": "给繁忙路口设计保护左转、行人相位和走廊协调。",
+    "risk": "原版 78960、续作 128911、Beta 131571 要区分。自定义信号由自己的系统运行。UI 回调不是桥接口，发行与源码有版本差。",
+    "url": "https://mods.paradoxplaza.com/mods/128911/Windows",
+    "more": "https://github.com/bruceyboy24804/Cities2-TrafficLightsEnhancement/blob/7e584bc9bb1381d9c8036185e383879362e12a09/TrafficLightsEnhancement/Mod.cs#L61-L77"
+  },
+  {
+    "priority": "P0",
+    "domain": "道路",
+    "name": "Zoning Toolkit",
+    "mode": "现有",
+    "version": "旧包 0.9.3 · 1.2.5",
+    "use": "用现有 .8 的 zonesOff 控制既有路左、右或两侧，支路留格、主路收边。",
+    "risk": "替代旧包的是现有能力。相对道路起终方向，不能当成批量改划或新路创建参数。",
+    "url": "https://store.steampowered.com/news/app/949230/view/516363883793874993",
+    "more": "https://mods.paradoxplaza.com/mods/75750/Windows"
+  },
+  {
+    "priority": "P1",
+    "domain": "道路",
+    "name": "Anarchy",
+    "mode": "隔离",
+    "version": "1.8.1 · 1.7.* · UIL",
+    "use": "研究复杂匝道、挡墙、栈桥为什么被拒，优先修正几何。",
+    "risk": "会改变错误处理。拒绝后不自动开、不假设能恢复全局开关，不能替代项目保护。",
+    "url": "https://mods.paradoxplaza.com/mods/74604/Windows",
+    "more": "https://github.com/yenyang/Anarchy/blob/22880bcb05f8a4e735bb7eb3cefaa4e4b47711f9/Anarchy/Systems/ErrorChecks/DisableToolErrorsSystem.cs"
+  },
+  {
+    "priority": "P1",
+    "domain": "数据",
+    "name": "Carto",
+    "mode": "文件",
+    "version": "1.0.19 · 1.7.*",
+    "use": "按片导出道路、水体、建筑和地形，给可建面、视廊、服务路径和街区出图共用。",
+    "risk": "核坐标、图层定义和导出时刻。轮廓不能证明门口接通，GIS 不覆盖实时路网。",
+    "url": "https://mods.paradoxplaza.com/mods/87428/Windows",
+    "more": "https://github.com/taipei-native/Carto"
+  },
+  {
+    "priority": "P1",
+    "domain": "数据",
+    "name": "InfoLoom / InfoLoomTwo",
+    "mode": "文件",
+    "version": "1.28.0 · 1.7.0* · UIL",
+    "use": "已有 CSV 提供人口结构、劳动力、工作场所，先定位技能错配。",
+    "risk": "同一产品。三个导出表不含逐厂货源和运输成本，不提供原生同帧保证。",
+    "url": "https://mods.paradoxplaza.com/mods/91433/Windows",
+    "more": "https://github.com/bruceyboy24804/InfoLoom/blob/59ea6db39a504f006f5141c237e3bf14e2b22cc7/InfoLoom/Exporter/DataExporter.cs"
+  },
+  {
+    "priority": "P2",
+    "domain": "造景",
+    "name": "Placemaker",
+    "mode": "模板",
+    "version": "2.0.5 · 1.7.*",
+    "use": "把异形空地按出入口、步道、树组、铺面和家具拆层，优先做站前广场。",
+    "risk": "只取设计方法。禁用自动外扩思路，未证可脚本调用。自定义铺面、贴花移除后可能消失。",
+    "url": "https://mods.paradoxplaza.com/mods/163638/Windows",
+    "more": "https://github.com/jackwrichards/placemaker"
+  },
+  {
+    "priority": "P2",
+    "domain": "建筑",
+    "name": "Zoning By-Law Builder",
+    "mode": "隔离",
+    "version": "0.7.0 · 1.6.* · UIL",
+    "use": "分区组合高度、地块大小、用途与停车，形成沿街轮廓。",
+    "risk": "自定义分区形成存档依赖。没有逐栋保证精确退界、容积率的证据。",
+    "url": "https://mods.paradoxplaza.com/mods/101251/Windows",
+    "more": "https://github.com/FutureProg/ZoningByLawMod"
+  },
+  {
+    "priority": "P2",
+    "domain": "建筑",
+    "name": "Plop the Growables",
+    "mode": "隔离",
+    "version": "指定自长建筑",
+    "use": "给少量重要转角选固定立面，研究历史建筑选项。",
+    "risk": "会改变建筑与区划的关系，要区分手摆、保留与自然生长，不能据楼型认作可拆。",
+    "url": "https://github.com/algernon-A/PlopTheGrowables/blob/master/README.md"
+  },
+  {
+    "priority": "P2",
+    "domain": "建筑",
+    "name": "CtrlC",
+    "mode": "模板",
+    "version": "AssetStamp",
+    "use": "把标准街角、场站、立交拆成相对锚点和局部模块。",
+    "risk": "借鉴模板表达。不能跨档复制实体 ID，整组粘贴缺逐项回执，不交给它发建。",
+    "url": "https://github.com/jk1422/ctrlC"
+  },
+  {
+    "priority": "扩展",
+    "domain": "运维",
+    "name": "Skyve",
+    "mode": "文件",
+    "version": "组合管理",
+    "use": "区分生产、数据、美术、交通四套配置，留出逐版恢复清单。",
+    "risk": "兼容报告只作线索。配置文件不能替代二进制和附属资产的可恢复副本。",
+    "url": "https://github.com/JadHajjar/Skyve"
+  },
+  {
+    "priority": "扩展",
+    "domain": "数据",
+    "name": "Building Use",
+    "mode": "观察",
+    "version": "2.1.3 · 1.7.0*",
+    "use": "对比学位、车辆、企业和住宅使用率，定位既有设施闲置。",
+    "risk": "图层只作定位，派车和实际可达用原生对象读数。",
+    "url": "https://mods.paradoxplaza.com/mods/94762/Windows",
+    "more": "https://github.com/rcav8tr/CS2Mod-BuildingUse"
+  },
+  {
+    "priority": "扩展",
+    "domain": "数据",
+    "name": "Resource Locator",
+    "mode": "观察",
+    "version": "2.3.4 · 1.7.0*",
+    "use": "查看需求、生产、销售、库存与载货车，把工业缺货追到货种。",
+    "risk": "只考虑读功能。删除库存会改变经济，不纳入工具链。",
+    "url": "https://mods.paradoxplaza.com/mods/99048/Windows",
+    "more": "https://github.com/rcav8tr/CS2Mod-ResourceLocator"
+  },
+  {
+    "priority": "扩展",
+    "domain": "数据",
+    "name": "City Watchdog",
+    "mode": "观察",
+    "version": "通知管理",
+    "use": "借鉴按问题订阅和聚合，减少同一街区的重复提醒。",
+    "risk": "隐藏通知不等于问题消失，不能把面板当事件接口。",
+    "url": "https://mods.paradoxplaza.com/mods/144908/Windows"
+  },
+  {
+    "priority": "扩展",
+    "domain": "数据",
+    "name": "Employers Info View",
+    "mode": "观察",
+    "version": "1.0.1 · 1.7.*",
+    "use": "用空间分布区分就业承载、岗位空缺及通勤问题。",
+    "risk": "无可核自动导出时仅供对照，不把就业人数差直接算空岗。",
+    "url": "https://mods.paradoxplaza.com/mods/164599/Windows"
+  },
+  {
+    "priority": "扩展",
+    "domain": "数据",
+    "name": "Extended Tooltip",
+    "mode": "观察",
+    "version": "1.7.0 · 1.7.0*",
+    "use": "为设施卡借鉴对象级摘要与关联字段。",
+    "risk": "提示框是展示，不接鼠标自动化。",
+    "url": "https://mods.paradoxplaza.com/mods/78188/Windows"
+  },
+  {
+    "priority": "扩展",
+    "domain": "数据",
+    "name": "SKYLENS Atlas",
+    "mode": "文件",
+    "version": "0.3.0 · 1.7.*",
+    "use": "作为可选地图导出对照，比较图层覆盖和制图耗时。",
+    "risk": "不与 Carto 同时做大图导出。新版本与旧版依赖不同。",
+    "url": "https://mods.paradoxplaza.com/mods/170099/Windows",
+    "more": "https://github.com/jdxws/citys_skyline2_MapViewer_app/tree/main/skylens-atlas-mod/Export"
+  },
+  {
+    "priority": "扩展",
+    "domain": "造景",
+    "name": "Find It",
+    "mode": "观察",
+    "version": "2.0.3 · 1.7.* · UIL + Asset Icon Library",
+    "use": "给预制件库补风格、功能、材质与缩略图索引。",
+    "risk": "搜索和人工选择与自动放置分开，搜索结果不能充作准确资产 ID。",
+    "url": "https://mods.paradoxplaza.com/mods/77240/Windows"
+  },
+  {
+    "priority": "扩展",
+    "domain": "造景",
+    "name": "Advanced Line Tool",
+    "mode": "模板",
+    "version": "1.2.4 · 1.7.* · UIL",
+    "use": "借鉴沿曲线等距、圆弧阵列和交叉口断开，生成林荫道。",
+    "risk": "存弧长和偏移，优先复用路型自带树位，缺通用摆件能力时仅出点位图。",
+    "url": "https://mods.paradoxplaza.com/mods/75816/Windows",
+    "more": "https://github.com/algernon-A/LineTool-CS2"
+  },
+  {
+    "priority": "扩展",
+    "domain": "造景",
+    "name": "Tree Controller",
+    "mode": "模板",
+    "version": "1.7.6 · 1.7.* · UIL",
+    "use": "为同一地区设主树、辅树、自然群落和季节变化。",
+    "risk": "道路树可能随道路更新恢复默认，避免路型和装饰重复种植。",
+    "url": "https://mods.paradoxplaza.com/mods/75993/Windows",
+    "more": "https://github.com/yenyang/Tree_Controller"
+  },
+  {
+    "priority": "扩展",
+    "domain": "造景",
+    "name": "Extra Detailing Tools",
+    "mode": "模板",
+    "version": "精细摆放",
+    "use": "用于设计栏杆收头、转角围栏、地表边界与贴花层。",
+    "risk": "未确认 .8 通用落地通道。保留颜色、方向、高差为图纸数据。",
+    "url": "https://mods.paradoxplaza.com/mods/80528/Windows",
+    "more": "https://github.com/AlphaGaming7780/ExtraDetailingTools"
+  },
+  {
+    "priority": "扩展",
+    "domain": "造景",
+    "name": "Move It",
+    "mode": "隔离",
+    "version": "0.5.16 · 1.7.* · UIL",
+    "use": "研究成组移动与局部对齐的人机体验。",
+    "risk": "跨工具移动或撤销可能让工单锚点失效，不作为后台纠偏器。",
+    "url": "https://mods.paradoxplaza.com/mods/74324/Windows"
+  },
+  {
+    "priority": "扩展",
+    "domain": "造景",
+    "name": "RealVision Decals",
+    "mode": "模板",
+    "version": "贴花资源",
+    "use": "为工业装卸区、停车区做低密度磨损与材质分区。",
+    "risk": "受资产依赖、显存与远景闪烁影响。主题可缺省，禁止打包转发未授权素材。",
+    "url": "https://mods.paradoxplaza.com/mods/118183/Windows"
+  },
+  {
+    "priority": "扩展",
+    "domain": "造景",
+    "name": "Parking Lot Tool",
+    "mode": "模板",
+    "version": "停车场设计",
+    "use": "对照不规则边界、停车排布及进出流线。",
+    "risk": "画出来的车位不计实际容量，必须分开展示功能和装饰。",
+    "url": "https://mods.paradoxplaza.com/mods/161156/Windows"
+  },
+  {
+    "priority": "扩展",
+    "domain": "道路",
+    "name": "Easy Zoning",
+    "mode": "隔离",
+    "version": "1.3.4 · 目录 1.7.*",
+    "use": "参考新铺路时按左右侧控制供地的交互。",
+    "risk": ".8 已有路侧升级，避免两者同时写同一路段。",
+    "url": "https://github.com/River-Mochi/EasyZoning"
+  },
+  {
+    "priority": "扩展",
+    "domain": "道路",
+    "name": "Traffic Tool Essentials",
+    "mode": "隔离",
+    "version": "4.2.0 · 1.7.*",
+    "use": "作为独立信号路线对比，研究相位与大城市性能。",
+    "risk": "与 TLE 及其分支互斥，额外模拟改动和存档依赖须独立看待。",
+    "url": "https://mods.paradoxplaza.com/mods/125342/Windows",
+    "more": "https://github.com/ZessonsDE/TrafficToolEssentials/blob/e41bc65efaad7d789ca187970125b0a835a829f2/TrafficToolEssentials/Mod.cs#L395-L451"
+  },
+  {
+    "priority": "扩展",
+    "domain": "造景",
+    "name": "Extra Landscaping Tools",
+    "mode": "隔离",
+    "version": "地形与景观",
+    "use": "研究河岸和公园用地的编辑颗粒度。",
+    "risk": "地形、水域和绿地的实际改造仍按原授权，不随美术模板附带。",
+    "url": "https://mods.paradoxplaza.com/mods/75728/Windows"
+  },
+  {
+    "priority": "扩展",
+    "domain": "造景",
+    "name": "Extra Assets Importer",
+    "mode": "隔离",
+    "version": "1.8.1 · 1.7.* · ExtraLib",
+    "use": "给铺装、线性贴花和地区风格资产建立目录。",
+    "risk": "新旧标识迁移需保留旧映射；不能把贴花式网络当可通行车道。",
+    "url": "https://mods.paradoxplaza.com/mods/80529/Windows",
+    "more": "https://github.com/AlphaGaming7780/ExtraAssetsImporter/wiki/Upgrade-from-the-old-importers"
+  },
+  {
+    "priority": "扩展",
+    "domain": "道路",
+    "name": "Extra Networks and Areas",
+    "mode": "隔离",
+    "version": "1.4.2 · 1.7.0* · ExtraLib + I18n Everywhere",
+    "use": "研究内置隐形通道和场站标记。",
+    "risk": "历史风险涉及不可见路网和存档，不靠它绕过货港接续。",
+    "url": "https://mods.paradoxplaza.com/mods/77175/Windows",
+    "more": "https://github.com/Mimonsi/CS2-ExtraNetworksAndAreas"
+  },
+  {
+    "priority": "扩展",
+    "domain": "数据",
+    "name": "Xtended Transport Manager",
+    "mode": "观察",
+    "version": "1.1.0.5 · 1.7.* · UIL",
+    "use": "研究站点换乘、车辆和线路使用，补公交反馈。",
+    "risk": "线路命名和调色属于存档写入，只取展示思路，不能代证船舶靠泊。",
+    "url": "https://mods.paradoxplaza.com/mods/74238/Windows"
+  },
+  {
+    "priority": "扩展",
+    "domain": "数据",
+    "name": "Vehicle Controller",
+    "mode": "隔离",
+    "version": "0.4.0 · 1.7.0* · UIL",
+    "use": "在独立试验研究车辆参数对服务周转的影响。",
+    "risk": "速度和车辆替换改变模拟基线，生产不启用。",
+    "url": "https://mods.paradoxplaza.com/mods/104781/Windows"
+  }
+]

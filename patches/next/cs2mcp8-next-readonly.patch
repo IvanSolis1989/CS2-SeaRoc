@@ -1,0 +1,626 @@
+diff --git a/CS2MCP.Bridge/Mod.cs b/CS2MCP.Bridge/Mod.cs
+index ca9bafd..4183783 100644
+--- a/CS2MCP.Bridge/Mod.cs
++++ b/CS2MCP.Bridge/Mod.cs
+@@ -34,6 +34,8 @@ namespace CS2MCP
+             "waterSamples",             // /city/water-samples：任意点流速与地表水污染
+             "telecom",                  // /city/telecom
+             "workAreas",                // /buildings/work-areas；/build/specialized-area 可重画填埋区
++            "nextWatchedEntitiesV1",
++            "nextDesignAssetReadsV1",
+             "companies",                // /city/companies：逐公司库存、缺料成本、产量、资金与告警
+         };
+ 
+diff --git a/CS2MCP.Bridge/NextChangeFeed.cs b/CS2MCP.Bridge/NextChangeFeed.cs
+new file mode 100644
+index 0000000..04adb8d
+--- /dev/null
++++ b/CS2MCP.Bridge/NextChangeFeed.cs
+@@ -0,0 +1,95 @@
++using System;
++using System.Collections.Generic;
++
++namespace CS2MCP
++{
++    internal sealed class NextChangeFeed<TKey, TState>
++    {
++        internal sealed class Observation
++        {
++            public long sequence { get; }
++            public uint frame { get; }
++            public IReadOnlyList<TState> rows { get; }
++
++            internal Observation(long sequence, uint frame, IReadOnlyList<TState> rows)
++            {
++                this.sequence = sequence;
++                this.frame = frame;
++                this.rows = rows;
++            }
++        }
++
++        internal enum Cursor
++        {
++            Available,
++            Overflow,
++            Future,
++        }
++
++        private readonly TKey[] m_Keys;
++        private readonly int m_Capacity;
++        private readonly Queue<Observation> m_History = new Queue<Observation>();
++        private TState[] m_Current;
++
++        internal uint SampleFrame { get; private set; }
++        internal long Head { get; private set; }
++        internal long EarliestCursor => m_History.Count == 0 ? Head : m_History.Peek().sequence - 1;
++        internal IReadOnlyList<TState> Current => m_Current;
++
++        internal NextChangeFeed(TKey[] keys, int capacity, uint frame, Func<TKey, TState> read)
++        {
++            if (keys.Length == 0 || capacity < 1) throw new ArgumentOutOfRangeException();
++            m_Keys = (TKey[])keys.Clone();
++            m_Capacity = capacity;
++            m_Current = ReadRows(read);
++            SampleFrame = frame;
++        }
++
++        private TState[] ReadRows(Func<TKey, TState> read)
++        {
++            var rows = new TState[m_Keys.Length];
++            for (int index = 0; index < m_Keys.Length; index++)
++                rows[index] = read(m_Keys[index]);
++            return rows;
++        }
++
++        internal bool Observe(uint frame, Func<TKey, TState> read, Func<bool> abandoned = null)
++        {
++            // Finish all reads before recording any change or advancing the observed frame.
++            TState[] next = ReadRows(read);
++            var changes = new List<TState>();
++            for (int index = 0; index < next.Length; index++)
++            {
++                if (!EqualityComparer<TState>.Default.Equals(m_Current[index], next[index]))
++                    changes.Add(next[index]);
++            }
++            if (abandoned?.Invoke() == true) return false;
++            if (changes.Count > 0)
++            {
++                m_History.Enqueue(new Observation(++Head, frame, changes));
++                if (m_History.Count > m_Capacity) m_History.Dequeue();
++            }
++            m_Current = next;
++            SampleFrame = frame;
++            return true;
++        }
++
++        internal Cursor Status(long after)
++        {
++            if (after < EarliestCursor) return Cursor.Overflow;
++            return after <= Head ? Cursor.Available : Cursor.Future;
++        }
++
++        internal IReadOnlyList<Observation> Page(long after, int limit)
++        {
++            var page = new List<Observation>(limit);
++            foreach (Observation observation in m_History)
++            {
++                if (observation.sequence <= after) continue;
++                page.Add(observation);
++                if (page.Count == limit) break;
++            }
++            return page;
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/NextReadBudget.cs b/CS2MCP.Bridge/NextReadBudget.cs
+new file mode 100644
+index 0000000..a5fa33b
+--- /dev/null
++++ b/CS2MCP.Bridge/NextReadBudget.cs
+@@ -0,0 +1,40 @@
++namespace CS2MCP
++{
++    internal sealed class NextReadBudget
++    {
++        internal const int CatalogChunkLimit = 1024;
++        internal const int CatalogEntityLimit = 256;
++        internal const int CatalogTimeMilliseconds = 4;
++        internal const int CatalogIntervalMilliseconds = 1000;
++        private readonly long m_Start;
++
++        internal int Examined { get; private set; }
++        internal string IncompleteReason { get; private set; }
++
++        internal NextReadBudget(long start) => m_Start = start;
++
++        internal static bool LeaseIsLive(long now, long deadline, bool clientAbandoned)
++            => !clientAbandoned && now < deadline;
++
++        internal bool AllowsChunkList(int nativeCount, long now)
++        {
++            if (nativeCount > CatalogChunkLimit) IncompleteReason = "NATIVE_CHUNK_LIMIT";
++            return IncompleteReason == null && TimeRemaining(now);
++        }
++
++        private bool TimeRemaining(long now)
++        {
++            if (now - m_Start < CatalogTimeMilliseconds) return true;
++            IncompleteReason = "ELAPSED_TIME_BUDGET";
++            return false;
++        }
++
++        internal bool TryExamine(long now)
++        {
++            if (Examined >= CatalogEntityLimit) IncompleteReason = "ENTITY_SCAN_LIMIT";
++            if (IncompleteReason != null || !TimeRemaining(now)) return false;
++            Examined++;
++            return true;
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/RequestHandlers.Next.cs b/CS2MCP.Bridge/RequestHandlers.Next.cs
+new file mode 100644
+index 0000000..e56545f
+--- /dev/null
++++ b/CS2MCP.Bridge/RequestHandlers.Next.cs
+@@ -0,0 +1,252 @@
++using System;
++using System.Collections.Generic;
++using System.Diagnostics;
++using System.Globalization;
++using Game.Common;
++using Game.Net;
++using Game.Prefabs;
++using Game.Simulation;
++using Unity.Entities;
++using Unity.Mathematics;
++
++namespace CS2MCP
++{
++    public sealed partial class RequestHandlers
++    {
++        private const int NextEntityLimit = 64;
++        private const int NextFeedLimit = 8;
++        private const int NextHistoryLimit = 32;
++        private const int NextPageLimit = 4;
++        private const int NextLeaseSeconds = 120;
++        private readonly string m_NextBridgeInstance = Guid.NewGuid().ToString("N");
++        private readonly Stopwatch m_NextClock = Stopwatch.StartNew();
++        private readonly Dictionary<string, NextWatch> m_NextWatches = new Dictionary<string, NextWatch>();
++        private long m_NextSceneGeneration = -1;
++
++        private sealed class NextWatch
++        {
++            public NextChangeFeed<Entity, object> Feed;
++            public BridgeRequest BaselineRequest;
++            public long UntilMilliseconds;
++
++            public bool IsLive(long now) => NextReadBudget.LeaseIsLive(now, UntilMilliseconds, BaselineRequest.Abandoned);
++        }
++
++        private string NextScene()
++        {
++            long generation = m_System.TerrainCityGeneration;
++            if (m_NextSceneGeneration != generation)
++            {
++                m_NextWatches.Clear();
++                m_NextSceneGeneration = generation;
++            }
++            return string.Concat(m_NextBridgeInstance, ".", generation.ToString(CultureInfo.InvariantCulture));
++        }
++
++        private uint NextFrame() => World.GetExistingSystemManaged<SimulationSystem>().frameIndex;
++
++        private static bool TryNextEntities(BridgeRequest request, out Entity[] entities)
++        {
++            entities = null;
++            if (!request.Query.TryGetValue("ids", out string raw) || raw.Length == 0 || raw.Length > NextEntityLimit * 22)
++                return false;
++            string[] parts = raw.Split(',');
++            if (parts.Length > NextEntityLimit) return false;
++            var unique = new HashSet<Entity>();
++            var parsed = new Entity[parts.Length];
++            for (int index = 0; index < parts.Length; index++)
++            {
++                if (!TryParseEntityRef(parts[index], out Entity entity) || entity.Index <= 0 || entity.Version <= 0
++                    || !unique.Add(entity))
++                    return false;
++                parsed[index] = entity;
++            }
++            entities = parsed;
++            return true;
++        }
++
++        private static object NextEntityRef(Entity entity) => entity == Entity.Null ? null : EntityRefOf(entity);
++        private static object NextPosition(float3 p) => new { x = p.x, y = p.y, z = p.z };
++
++        private object ReadNextEntity(Entity entity)
++        {
++            string status = !EntityManager.Exists(entity) ? "missing"
++                : EntityManager.HasComponent<Deleted>(entity) ? "deleted"
++                : EntityManager.HasComponent<Game.Tools.Temp>(entity) ? "temporary"
++                : EntityManager.HasComponent<Destroyed>(entity) ? "destroyed"
++                : "present";
++
++            if (status != "present") return new { entity = EntityRefOf(entity), status };
++
++            var em = EntityManager;
++            Entity prefab = em.HasComponent<PrefabRef>(entity)
++                ? em.GetComponentData<PrefabRef>(entity).m_Prefab : Entity.Null;
++            Entity owner = em.HasComponent<Owner>(entity)
++                ? em.GetComponentData<Owner>(entity).m_Owner : Entity.Null;
++            string kind = "other";
++            object position = null;
++            object rotation = null;
++            object network = null;
++            object road = null;
++            NextSurfaceRead surface = null;
++            if (em.HasComponent<Game.Objects.Transform>(entity))
++            {
++                var transform = em.GetComponentData<Game.Objects.Transform>(entity);
++                var q = transform.m_Rotation.value;
++                kind = "object";
++                position = NextPosition(transform.m_Position);
++                rotation = new { x = q.x, y = q.y, z = q.z, w = q.w };
++            }
++            if (em.HasComponent<Game.Objects.Tree>(entity)) kind = "tree";
++            if (em.HasComponent<Game.Buildings.Building>(entity))
++            {
++                kind = "building";
++                road = NextEntityRef(em.GetComponentData<Game.Buildings.Building>(entity).m_RoadEdge);
++            }
++            if (em.HasComponent<Game.Areas.Surface>(entity))
++            {
++                kind = "surface";
++                surface = ReadNextSurface(entity);
++            }
++            if (em.HasComponent<Node>(entity))
++            {
++                kind = "networkNode";
++                position = NextPosition(em.GetComponentData<Node>(entity).m_Position);
++            }
++            if (em.HasComponent<Edge>(entity))
++            {
++                kind = em.HasComponent<Road>(entity) ? "roadSegment" : "networkEdge";
++                Edge edge = em.GetComponentData<Edge>(entity);
++                object geometry = null;
++                if (em.HasComponent<Curve>(entity))
++                {
++                    Curve curve = em.GetComponentData<Curve>(entity);
++                    var bezier = curve.m_Bezier;
++                    geometry = new
++                    {
++                        a = NextPosition(bezier.a), b = NextPosition(bezier.b),
++                        c = NextPosition(bezier.c), d = NextPosition(bezier.d),
++                        length = curve.m_Length,
++                    };
++                }
++                network = new { start = NextEntityRef(edge.m_Start), end = NextEntityRef(edge.m_End), geometry };
++            }
++
++            return new
++            {
++                entity = EntityRefOf(entity), status, kind, position, rotation, network, road, surface,
++                prefab = NextEntityRef(prefab), owner = NextEntityRef(owner),
++                abandoned = em.HasComponent<Game.Buildings.Abandoned>(entity),
++                condemned = em.HasComponent<Game.Buildings.Condemned>(entity),
++            };
++        }
++
++        private static BridgeResponse NextReadAbandoned() => BridgeResponse.Error(503, "Next read was abandoned");
++
++        private static BridgeResponse NextConflict(string status, string scene)
++        {
++            return BridgeResponse.Json(new { schema = 1, status, scene, resyncRequired = true }, 409);
++        }
++
++        private BridgeResponse GetNextEntityBatch(BridgeRequest request)
++        {
++            if (request.Method != "GET") return BridgeResponse.Error(405, "this endpoint requires GET");
++            if (!TryNextEntities(request, out Entity[] entities))
++                return BridgeResponse.Error(400, "ids must contain 1 to 64 distinct index:version pairs");
++            if (!TryGetCity(out _, out BridgeResponse error)) return error;
++            string scene = NextScene();
++            if (request.Query.TryGetValue("scene", out string expected) && expected != scene)
++                return NextConflict("SCENE_CHANGED", scene);
++
++            uint frame = NextFrame();
++            var rows = new List<object>(entities.Length);
++            foreach (Entity entity in entities)
++            {
++                if (request.Abandoned) return NextReadAbandoned();
++                rows.Add(ReadNextEntity(entity));
++            }
++            return BridgeResponse.Json(new
++            {
++                schema = 1, status = "SNAPSHOT", scene, frame,
++                loadGeneration = m_System.LoadGeneration, rows,
++            });
++        }
++
++        private BridgeResponse GetNextChanges(BridgeRequest request)
++        {
++            if (request.Method != "GET") return BridgeResponse.Error(405, "this endpoint requires GET");
++            if (!TryGetCity(out _, out BridgeResponse error)) return error;
++            string scene = NextScene();
++            if (request.Query.TryGetValue("scene", out string expected) && expected != scene)
++                return NextConflict("SCENE_CHANGED", scene);
++            long now = m_NextClock.ElapsedMilliseconds;
++
++            if (!request.Query.TryGetValue("feed", out string feedId))
++            {
++                if (!TryNextEntities(request, out Entity[] keys) || request.Query.ContainsKey("after")
++                    || request.Query.ContainsKey("limit"))
++                    return BridgeResponse.Error(400, "baseline requires ids and optionally scene");
++                var expired = new List<string>();
++                foreach (var item in m_NextWatches)
++                    if (!item.Value.IsLive(now)) expired.Add(item.Key);
++                foreach (string key in expired) m_NextWatches.Remove(key);
++                if (m_NextWatches.Count >= NextFeedLimit)
++                    return BridgeResponse.Error(429, "all watch slots in use; wait for the inactive watches to expire");
++                feedId = Guid.NewGuid().ToString("N");
++                var baseline = new NextChangeFeed<Entity, object>(keys, NextHistoryLimit, NextFrame(), ReadNextEntity);
++                var response = BridgeResponse.Json(new
++                {
++                    schema = 1, status = "BASELINE", scene, feed = feedId, after = 0,
++                    sampleFrame = baseline.SampleFrame, loadGeneration = m_System.LoadGeneration,
++                    leaseSeconds = NextLeaseSeconds, rows = baseline.Current,
++                });
++                if (request.Abandoned) return NextReadAbandoned();
++                m_NextWatches.Add(feedId, new NextWatch
++                {
++                    Feed = baseline, BaselineRequest = request,
++                    UntilMilliseconds = m_NextClock.ElapsedMilliseconds + NextLeaseSeconds * 1000,
++                });
++                return response;
++            }
++
++            if (expected == null || request.Query.ContainsKey("ids") ||
++                !request.Query.TryGetValue("after", out string raw)
++                || !long.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out long after))
++                return BridgeResponse.Error(400, "poll requires scene, feed and a non-negative after cursor");
++            int limit = NextPageLimit;
++            if (request.Query.ContainsKey("limit") && (!request.TryGetInt("limit", out limit)
++                || limit < 1 || limit > NextPageLimit))
++                return BridgeResponse.Error(400, "limit must be between 1 and 4");
++            if (!m_NextWatches.TryGetValue(feedId, out NextWatch watch) || !watch.IsLive(now))
++                return NextConflict("FEED_EXPIRED", scene);
++
++            var feed = watch.Feed;
++            switch (feed.Status(after))
++            {
++                case NextChangeFeed<Entity, object>.Cursor.Future:
++                    return BridgeResponse.Error(400, "after cursor exceeds current feed head");
++                case NextChangeFeed<Entity, object>.Cursor.Overflow:
++                    return BridgeResponse.Json(new
++                    {
++                        schema = 1, status = "OVERFLOW", scene, feed = feedId, resyncRequired = true,
++                        earliestAfter = feed.EarliestCursor, head = feed.Head,
++                    }, 409);
++            }
++
++            // A client draining retained events performs no ECS reads. Only polling at the head samples.
++            if (request.Abandoned || (after == feed.Head
++                && !feed.Observe(NextFrame(), ReadNextEntity, () => request.Abandoned)))
++                return NextReadAbandoned();
++            var batches = feed.Page(after, limit);
++            long nextAfter = batches.Count == 0 ? after : batches[batches.Count - 1].sequence;
++            if (!request.Abandoned)
++                watch.UntilMilliseconds = m_NextClock.ElapsedMilliseconds + NextLeaseSeconds * 1000;
++            return BridgeResponse.Json(new
++            {
++                schema = 1, status = "DELTA", scene, feed = feedId, after = nextAfter, head = feed.Head,
++                more = nextAfter < feed.Head, sampleFrame = feed.SampleFrame,
++                loadGeneration = m_System.LoadGeneration, batches,
++            });
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/RequestHandlers.NextDesign.cs b/CS2MCP.Bridge/RequestHandlers.NextDesign.cs
+new file mode 100644
+index 0000000..ae7b90e
+--- /dev/null
++++ b/CS2MCP.Bridge/RequestHandlers.NextDesign.cs
+@@ -0,0 +1,164 @@
++using System;
++using System.Collections.Generic;
++using Game.Prefabs;
++using Unity.Collections;
++using Unity.Entities;
++
++namespace CS2MCP
++{
++    public sealed partial class RequestHandlers
++    {
++        private EntityQuery m_NextTreePrefabs;
++        private EntityQuery m_NextSurfacePrefabs;
++        private EntityQuery m_NextStaticPrefabs;
++        private long m_NextDesignReadAfter;
++        private bool m_NextDesignPrefabsCreated;
++
++        private BridgeResponse GetNextDesignPrefabs(BridgeRequest request)
++        {
++            if (request.Method != "GET") return BridgeResponse.Error(405, "this endpoint requires GET");
++            if (!TryGetCity(out _, out BridgeResponse error)) return error;
++            if (!request.Query.TryGetValue("kind", out string kind) ||
++                (kind != "tree" && kind != "staticObject" && kind != "surface"))
++                return BridgeResponse.Error(400, "kind must be tree, staticObject or surface");
++            if (!request.Query.TryGetValue("query", out string rawSearch))
++                return BridgeResponse.Error(400, "query must be a prefab name or a substring");
++            string search = rawSearch.Trim();
++            if (search.Length < 2 || search.Length > 80)
++                return BridgeResponse.Error(400, "query must contain 2 to 80 characters");
++            int limit = 25;
++            if (request.Query.ContainsKey("limit") && (!request.TryGetInt("limit", out limit) || limit < 1 || limit > 50))
++                return BridgeResponse.Error(400, "limit must be between 1 and 50");
++
++            string scene = NextScene();
++            if (request.Query.TryGetValue("scene", out string expected) && expected != scene)
++                return NextConflict("SCENE_CHANGED", scene);
++
++            if (request.Abandoned) return NextReadAbandoned();
++            long now = m_NextClock.ElapsedMilliseconds;
++            if (now < m_NextDesignReadAfter)
++            {
++                return BridgeResponse.Json(new
++                {
++                    schema = 1, status = "CATALOG_RATE_LIMITED", scene,
++                    retryAfterMilliseconds = m_NextDesignReadAfter - now,
++                }, 429);
++            }
++            m_NextDesignReadAfter = now + NextReadBudget.CatalogIntervalMilliseconds;
++            var budget = new NextReadBudget(now);
++
++            if (!m_NextDesignPrefabsCreated)
++            {
++                m_NextTreePrefabs = EntityManager.CreateEntityQuery(ComponentType.ReadOnly<PrefabData>(), ComponentType.ReadOnly<TreeData>());
++                m_NextSurfacePrefabs = EntityManager.CreateEntityQuery(ComponentType.ReadOnly<PrefabData>(), ComponentType.ReadOnly<SurfaceData>());
++                m_NextStaticPrefabs = EntityManager.CreateEntityQuery(new EntityQueryDesc
++                {
++                    All = new[] { ComponentType.ReadOnly<PrefabData>(), ComponentType.ReadOnly<ObjectGeometryData>() },
++                    None = new[] { ComponentType.ReadOnly<BuildingData>(), ComponentType.ReadOnly<AssetStampData>(),
++                        ComponentType.ReadOnly<TreeData>(), ComponentType.ReadOnly<SurfaceData>() },
++                });
++                m_NextDesignPrefabsCreated = true;
++            }
++            EntityQuery query = kind == "tree" ? m_NextTreePrefabs : kind == "surface" ? m_NextSurfacePrefabs : m_NextStaticPrefabs;
++            uint frame = NextFrame();
++            var rows = new List<object>();
++            int matches = 0;
++            // Count/hold chunk metadata, not one materialized array of every matching entity.
++            if (budget.AllowsChunkList(query.CalculateChunkCount(), m_NextClock.ElapsedMilliseconds))
++            {
++                var prefabs = World.GetExistingSystemManaged<PrefabSystem>();
++                EntityTypeHandle handles = m_System.GetEntityTypeHandle();
++                using (NativeArray<ArchetypeChunk> chunks = query.ToArchetypeChunkArray(Allocator.Temp))
++                {
++                    foreach (ArchetypeChunk chunk in chunks)
++                    {
++                        if (budget.IncompleteReason != null) break;
++                        // All the catalogue filters are archetype components, none is an enableable filter.
++                        foreach (Entity entity in chunk.GetNativeArray(handles))
++                        {
++                            if (request.Abandoned) return NextReadAbandoned();
++                            if (!budget.TryExamine(m_NextClock.ElapsedMilliseconds)) break;
++                            PrefabBase prefab = prefabs.PrefabOrNull<PrefabBase>(entity);
++                            if (prefab == null || prefab.name.IndexOf(search, StringComparison.OrdinalIgnoreCase) < 0) continue;
++                            string nativeKind = NextDesignKind(entity, prefab);
++                            if (nativeKind != kind) continue;
++                            matches++;
++                            if (rows.Count >= limit) continue;
++
++                            bool hasGeometry = EntityManager.HasComponent<ObjectGeometryData>(entity);
++                            rows.Add(new
++                            {
++                                entity = EntityRefOf(entity), kind = nativeKind, name = prefab.name,
++                                type = prefab.GetType().Name, locked = IsLocked(entity),
++                                geometrySize = hasGeometry ? NextPosition(EntityManager.GetComponentData<ObjectGeometryData>(entity).m_Size) : null,
++                                existingPlacementRoute = nativeKind == "tree" ? "/build/place" : null,
++                            });
++                        }
++                    }
++                }
++            }
++
++            bool complete = budget.IncompleteReason == null;
++            return BridgeResponse.Json(new
++            {
++                schema = 1, status = "CATALOG", scene, frame, loadGeneration = m_System.LoadGeneration,
++                kind, matches, truncated = !complete || matches > rows.Count, rows, stalenessWarning = LockStalenessWarning,
++                complete, examined = budget.Examined, incompleteReason = budget.IncompleteReason,
++            });
++        }
++
++        private string NextDesignKind(Entity entity, PrefabBase prefab)
++        {
++            if (EntityManager.HasComponent<TreeData>(entity)) return "tree";
++            if (EntityManager.HasComponent<SurfaceData>(entity)) return "surface";
++            if (prefab is StaticObjectPrefab && EntityManager.HasComponent<ObjectGeometryData>(entity)
++                && !EntityManager.HasComponent<BuildingData>(entity) && !EntityManager.HasComponent<AssetStampData>(entity))
++                return "staticObject";
++            return null;
++        }
++
++        private sealed class NextSurfaceRead : IEquatable<NextSurfaceRead>
++        {
++            public int? nativeNodeCount { get; }
++            public IReadOnlyList<object> nodes { get; }
++            public bool complete => nodes != null;
++
++            internal NextSurfaceRead(int? count, IReadOnlyList<object> points)
++            {
++                nativeNodeCount = count;
++                nodes = points;
++            }
++
++            public bool Equals(NextSurfaceRead other)
++            {
++                if (other == null || nativeNodeCount != other.nativeNodeCount || complete != other.complete) return false;
++                if (!complete) return true;
++                for (int index = 0; index < nodes.Count; index++)
++                {
++                    if (!Equals(nodes[index], other.nodes[index])) return false;
++                }
++                return true;
++            }
++
++            public override bool Equals(object other) => Equals(other as NextSurfaceRead);
++            public override int GetHashCode() => nativeNodeCount.GetHashCode();
++        }
++
++        private NextSurfaceRead ReadNextSurface(Entity entity)
++        {
++            const int nodeLimit = 64;
++            if (!EntityManager.HasBuffer<Game.Areas.Node>(entity)) return new NextSurfaceRead(null, null);
++            DynamicBuffer<Game.Areas.Node> nodes = EntityManager.GetBuffer<Game.Areas.Node>(entity, isReadOnly: true);
++            if (nodes.Length < 3 || nodes.Length > nodeLimit) return new NextSurfaceRead(nodes.Length, null);
++            var points = new List<object>(nodes.Length);
++            for (int i = 0; i < nodes.Length; i++)
++            {
++                var point = nodes[i].m_Position;
++                if (!Unity.Mathematics.math.all(Unity.Mathematics.math.isfinite(point)))
++                    return new NextSurfaceRead(nodes.Length, null);
++                points.Add(NextPosition(point));
++            }
++            return new NextSurfaceRead(nodes.Length, points);
++        }
++    }
++}
+diff --git a/CS2MCP.Bridge/RequestHandlers.cs b/CS2MCP.Bridge/RequestHandlers.cs
+index 0614617..ad1bc9b 100644
+--- a/CS2MCP.Bridge/RequestHandlers.cs
++++ b/CS2MCP.Bridge/RequestHandlers.cs
+@@ -59,6 +59,10 @@ namespace CS2MCP
+ 
+         private BridgeResponse Route(BridgeRequest request)
+         {
++            bool nextRead = request.Path is "/next/entities" or "/next/changes" or "/next/design-prefabs";
++            if (nextRead && request.Abandoned) return NextReadAbandoned();
++            if (nextRead && !string.IsNullOrEmpty(request.Body))
++                return BridgeResponse.Error(400, "Next read requests do not accept a body");
+             bool mutating = HttpBridgeServer.IsMutatingPath(request.Path);
+             if (TerraformActive && mutating)
+                 return BridgeResponse.Error(409, "a terrain operation owns the bridge write slot");
+@@ -66,6 +70,9 @@ namespace CS2MCP
+             string refusal = SessionRules.RefuseRequest(request.Path, request.Path == HttpBridgeServer.TerraformPath, mutating,
+                 m_System.IsLoading, request.TerrainCityGeneration, m_System.TerrainCityGeneration);
+             if (refusal != null) return BridgeResponse.Error(409, refusal);
++            if (nextRead
++                && request.TerrainCityGeneration != m_System.TerrainCityGeneration)
++                return NextConflict("SCENE_CHANGED", NextScene());
+ 
+             if (mutating
+                 && !PreviewVerdict.ValidDryRun(request.Query.TryGetValue("dryRun", out string rawDryRun), rawDryRun))
+@@ -169,6 +176,12 @@ namespace CS2MCP
+                     return GetNotifications(request);
+                 case "/entity/inspect":
+                     return InspectEntity(request);
++                case "/next/entities":
++                    return GetNextEntityBatch(request);
++                case "/next/changes":
++                    return GetNextChanges(request);
++                case "/next/design-prefabs":
++                    return GetNextDesignPrefabs(request);
+                 case "/sim/control":
+                     return SimControl(request);
+                 case "/sim/run":

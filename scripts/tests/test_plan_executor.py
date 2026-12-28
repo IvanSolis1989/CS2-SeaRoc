@@ -235,7 +235,7 @@ class FakeCity:
         if path in ("/districts/detail", "/district/policies"):
             return next(d for d in self.districts if str(d["entity"]["index"]) == q["index"])
         if path == "/city/zoning/cells":
-            return {"zones": self.zone_names, "cells": self.cells}
+            return {"zones": self.zone_names, "cells": self.cells, "count": len(self.cells), "cellSize": 8}
         if path == "/build/specialized-area/list":
             return {"placeholders": self.placeholders, "existingAreas": self.areas}
         raise AssertionError(path)

@@ -28,6 +28,7 @@ OUT = "要开发仓库或用通用助手，请另开一个不碰游戏的会话"
 # Codex 的派单工具带命名空间前缀（桌面版是 collaboration），只认结尾。
 CODEX_RESUME = ("followup_task", "send_message", "send_input", "resume_agent")
 Z3_ENTRY = "release-tools/z3/run.py"
+NEXT_FEED_ENTRY = "next_feed.py"
 # 会连到游戏的脚本，和其中真正联机的子命令或选项；None 表示怎么跑都联机。看帮助、查进度、离线编工单不算。
 LIVE = {
     "capture_snapshot.py": None,
@@ -45,6 +46,7 @@ LIVE = {
     "junction_review.py": {"sample"},
     "find_buildable_zone.py": {"--review-live"},
     "city_query.py": {"--live"},
+    NEXT_FEED_ENTRY: {"--live"},
     Z3_ENTRY: None,
 }
 # 脚本名前面只有这些词，才算真的在运行它；grep、ruff、python -m unittest 后面跟着脚本名的不算。
@@ -190,6 +192,8 @@ def _code_ours(code: str, script: str, cwd: str | None) -> bool:
 def _script_key(word: str) -> str:
     """按脚本名选规则，通用名 run.py 后续必须核对仓内完整路径。"""
     name = re.split(r"[/\\]", word)[-1]
+    if name.casefold() == NEXT_FEED_ENTRY:
+        return NEXT_FEED_ENTRY
     return Z3_ENTRY if name.casefold() == "run.py" else name
 
 
@@ -199,6 +203,11 @@ def _live(words: list[str]) -> tuple[int, str] | None:
     if at is None or {"-h", "--help"} & set(words):
         return None
     key = _script_key(words[at])
+    if key == NEXT_FEED_ENTRY:
+        args = words[at + 1:]
+        if args and args[0] in ("entities", "baseline", "poll", "design") and "--live" in args:
+            return at, key
+        return None
     needs = LIVE[key]
     if needs is None or any(word in needs or word.startswith("--") and len(word) > 2 and any(need.startswith(word) for need in needs)
                             for word in (word.split("=", 1)[0] for word in words[at + 1:])):  # 参数名可以缩写
@@ -302,7 +311,9 @@ def _live_scripts(command: str, cwd: str | None) -> Iterator[str]:
             elif re.search(r"\s", word) and i and words[i - 1].lower() in ("-c", "-lc", "-command", "/c") and \
                     any(map(SHELL_HOST.fullmatch, words)):
                 flat.append("")  # 整句命令上面按命令看过了，不是脚本路径
-            elif word == "-m" and i + 1 < len(words) and f"{words[i + 1].removeprefix('scripts.')}.py" in LIVE:
+            elif word == "-m" and i + 1 < len(words) and (
+                    f"{words[i + 1].removeprefix('scripts.')}.py" in LIVE
+                    or f"{words[i + 1].casefold().removeprefix('scripts.')}.py" == NEXT_FEED_ENTRY):
                 flat.append(f"{words[i + 1].replace('.', '/')}.py")  # python -m scripts.x 等于跑脚本
                 skip = True
             else:

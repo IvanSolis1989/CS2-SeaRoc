@@ -167,13 +167,17 @@ Z3_DENY_RULES = [
         *(f"*cd *{Z3_SHELL_DIRECTORY}*{joiner}*py* run.py*" for joiner in ("&&", ";")),
     )
 ]
+NEXT_FEED_DENY_RULES = [
+    {"action": "shell", "resource": f"*{entry}* --live*", "effect": "deny"}
+    for entry in (play_session.NEXT_FEED_ENTRY, "-m scripts.next_feed", "-m next_feed")
+]
 LIVE_DENY_RULES = [
     {"action": "shell", "resource": f"*python*{sep}{script}*{f' {need}*' if need else ''}", "effect": "deny"}
     for script, needs in play_session.LIVE.items()
-    if script != play_session.Z3_ENTRY
+    if script not in (play_session.Z3_ENTRY, play_session.NEXT_FEED_ENTRY)
     for need in (sorted(needs) if needs else [""])
     for sep in ("/", "\\", " ")
-] + Z3_DENY_RULES
+] + Z3_DENY_RULES + NEXT_FEED_DENY_RULES
 CS2_TOP_DENY_RULES = ([{"action": "cs2_*", "resource": "*", "effect": "deny"}] + SHELL_DENY_RULES + WEB_DENY_RULES
                       + PLAY_ONLY_DENY_RULES + LIVE_DENY_RULES)
 # Known runtime/global agents (outside the project seats) whose global config
@@ -372,6 +376,8 @@ def _opencode_rules_for(name: str, a: dict[str, Any]) -> list[dict[str, str]]:
         rules.extend(dict(r) for r in SHELL_DENY_RULES)
         if name != GAME_WRITER:
             rules.extend(dict(r) for r in Z3_DENY_RULES)
+        if name != "snapshot-analyst":
+            rules.extend(dict(r) for r in NEXT_FEED_DENY_RULES)
     # CS2 MCP: only builder-ops has the wildcard allow exception; all
     # other CS2 readers get exact per-tool allow entries after the deny base.
     if "mcp__cs2__*" in tools:
@@ -443,6 +449,9 @@ def _render_codex_agent(name: str, a: dict[str, Any]) -> str:
     return "\n".join(lines) + f"\ndeveloper_instructions = '''\n{prompt}\n'''\n"
 
 
+CODEX_EXEC_COMMAND = r"(?:.*[._])?exec_command"
+
+
 def _codex_hook_config() -> dict[str, Any]:
     # Codex 用会话的工作目录启动钩子，可能在子目录里，所以往上找到仓库根。只登记一个钩子，市长只需信任一次。
     find = ("import pathlib,runpy,sys;d=pathlib.Path.cwd();"
@@ -451,7 +460,7 @@ def _codex_hook_config() -> dict[str, Any]:
             "runpy.run_path(str(r/'scripts/sync_agents.py'),run_name='__main__')")
     calls = "|".join(["spawn_agent", *play_session.CODEX_RESUME])
     return {"hooks": {"PreToolUse": [{
-        "matcher": f"^(mcp__cs2__.*|Bash|apply_patch|.*({calls}))$",
+        "matcher": f"^(mcp__cs2__.*|Bash|{CODEX_EXEC_COMMAND}|apply_patch|.*({calls}))$",
         "hooks": [{"type": "command", "command": f'python -S -c "{find}"', "timeout": 20, "statusMessage": "CS2-SeaRoc 派单与权限核对"}],
     }]}}
 
@@ -851,10 +860,24 @@ def evaluate_claude_hook(
             return _hook_decision("deny", f"{agent_type} has no file-write permission here")
         return None
 
+    # Some Codex hosts provide command/cwd as Bash; others surface the tool's name and cmd.
+    # Keep the second shape scoped to the Next reader so other tools retain their former rules.
+    shell_hook = tool in ("Bash", "PowerShell", "Shell", "Monitor") or bool(
+        re.search(r"__ctx_(execute|batch)|__run_in_terminal$", tool))
+    if shell_hook or (codex and re.fullmatch(CODEX_EXEC_COMMAND, tool)):
+        next_input = tool_input
+        if not tool_input.get("command") and isinstance(tool_input.get("cmd"), str):
+            next_input = {**tool_input, "command": tool_input["cmd"]}
+        if play_session.NEXT_FEED_ENTRY in play_session.live_scripts(next_input, str(payload.get("cwd") or "")):
+            if agent_type != "snapshot-analyst":
+                return _hook_decision("deny", "只有 snapshot-analyst 可以联机读取 Next 观测")
+            if session:
+                play_session.lock(session, "运行联机 Next 观察", play_state)
+
     # 3) Shell/HTTP bridge guard. Shell is allowed for local scripts, but any
     #    direct access to the CS2 bridge endpoints is denied for every role;
     #    builder-ops must use whitelisted CS2 MCP tools under its work order.
-    if tool in ("Bash", "PowerShell", "Shell", "Monitor") or re.search(r"__ctx_(execute|batch)|__run_in_terminal$", tool):
+    if shell_hook:
         cmd = tool_input.get("command") or tool_input.get("script") or tool_input.get("code") or json.dumps(tool_input, ensure_ascii=False)
         if _command_touches_bridge(str(cmd)):
             return _hook_decision(
@@ -862,7 +885,7 @@ def evaluate_claude_hook(
                 f"[CS2-BRIDGE-GUARD] direct shell/HTTP access to 127.0.0.1:8642 / localhost:8642 / "
                 f"CS2_BRIDGE_URL is forbidden; use whitelisted CS2 MCP tools via builder-ops work order",
             )
-        live = set(play_session.live_scripts(tool_input))
+        live = set(play_session.live_scripts(tool_input)) - {play_session.NEXT_FEED_ENTRY}
         if play_session.Z3_ENTRY in live and agent_type != GAME_WRITER:
             return _hook_decision("deny", "只有 builder-ops 可以执行 z3 点名施工入口")
         if session and live:

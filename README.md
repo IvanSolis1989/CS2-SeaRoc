@@ -4,6 +4,8 @@
 
 **换电脑或恢复施工**　查看[施工工具迁移指南](docs/construction-portability.md)。[点名入口](scripts/release-tools/z3/run.py)、[锁与读回辅助](scripts/release-tools/z2/drv.py)和[桥源码还原工具](scripts/prepare_bridge.py)随仓库提供。
 
+**[SeaRoc Next 城市工作台](docs/next/README.md)**　用同一批格网复核多个划区框，在本机汇总运营变化、导入地图与就业数据、比较路谱和九组街景草案。运行 `python scripts/searoc_next.py --demo --out demo-next` 可查看离线示例，无需启动游戏。
+
 ## 能做什么
 
 | 你想做的事 | 你会拿到什么 |

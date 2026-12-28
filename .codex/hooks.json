@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^(mcp__cs2__.*|Bash|apply_patch|.*(spawn_agent|followup_task|send_message|send_input|resume_agent))$",
+        "matcher": "^(mcp__cs2__.*|Bash|(?:.*[._])?exec_command|apply_patch|.*(spawn_agent|followup_task|send_message|send_input|resume_agent))$",
         "hooks": [
           {
             "type": "command",

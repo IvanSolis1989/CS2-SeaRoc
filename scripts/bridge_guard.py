@@ -56,8 +56,10 @@ MAX_BODY_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 TERRAFORM_CANDIDATE_PATH = "/build/terraform"
 
+NEXT_READ_ONLY_GET_PATHS = frozenset({"/next/entities", "/next/changes", "/next/design-prefabs"})
+
 # Read-only GET routes from the CS2MCP bridge route table (RequestHandlers.cs).
-READ_ONLY_GET_PATHS = frozenset({
+READ_ONLY_GET_PATHS = NEXT_READ_ONLY_GET_PATHS | frozenset({
     "/ping",
     "/state",
     "/game/maps",
@@ -687,6 +689,8 @@ def authorize_request(
         )
     lock_summary: dict[str, Any] | None = None
     if method == "GET":
+        if route in NEXT_READ_ONLY_GET_PATHS and role != "snapshot-analyst":
+            raise BridgeAuthError("BRIDGE_ROLE_DENIED", "Next observation routes are only for snapshot-analyst")
         if role not in READ_ONLY_ROLES:
             if lock_token is None:
                 raise BridgeAuthError(
@@ -906,6 +910,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise BridgeRequestError("BRIDGE_BODY_INVALID", "terraform candidate accepts lock_token and body only on stdin")
             lock_token, body = _terraform_stdin()
         if args.execute:
+            if args.path.partition("?")[0] in NEXT_READ_ONLY_GET_PATHS:
+                raise BridgeAuthError("BRIDGE_ROLE_DENIED", "Run Next observations through scripts/next_feed.py")
             result = guarded_request(
                 args.method,
                 args.path,
