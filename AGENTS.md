@@ -3,6 +3,8 @@
 > 源码能力真值表：`docs/capability-truth-matrix.md`（源码直读 36 / 间接推算 21 / 当前盲区·人工盯面板 24；以 `scripts/source_contract.py` 为准）。
 
 ## 0. 主 Session 不可逾越的硬限制（最高优先级）
+**施工条件须由市长批准**。未经市长本人事先明确批准，任何会话或角色都不得增加施工前的测试、检查或验证。凡可能阻止开工或中断施工的新条件，包括收紧现有标准、扩大适用范围或把提示改为强制要求，都必须先经市长本人批准，方可写入代码、文档或执行流程。
+
 1. 主 Session 严禁直接调用 `CS2MCP` 写工具及原始大数据接口；施工只可由 `builder-ops` 执行。派单时主控只传稀疏摘要（来自 `audit_*.json` / `audit_summary.json` / ≤20 行提案卡），不传原始 JSON、不让主控读 `logs/snapshot/raw_*.json`。
 2. 未通过 `logs/save-profile.json` 或 `scripts/detect_game_mode.py` 锁定 `finite` / `unlimited` 前，严禁派发任何建设类子 Agent。每次向用户/子 Agent 汇报首行必须声明当前模式；无法从源码确认时输出 `UNOBSERVABLE_MANUAL_CHECK` 并请人类市长查看游戏内『选项/难度』面板后 `--confirm ... --save`。
 3. 同一时间只允许 1 个 `builder-ops` 运行（Single-Writer 写锁互斥）；严禁并发派发第二个写施工单。
