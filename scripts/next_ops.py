@@ -615,7 +615,8 @@ class Feed:
             notice = card("OPS_UNBOUND_DETAILS", "专科详情待核时间绑定", "info",
                           f"{len(unbound)} 份文件列出 {count} 条待核发现。", unbound[0]["source"],
                           obj="专科详情资料", action="在专科详情待绑定清单查看来源、条数与原因。")
-            changes.append({**notice, "status": "diagnostic", "change": "updated" if watch else "current",
+            changes.append({**notice, "scope": ("diagnostic", "unbound_details"),
+                            "status": "diagnostic", "change": "updated" if watch else "current",
                             "sources": [item["source"] for item in unbound]})
         self.previous_unbound = unbound
         payload = {"schema_version": 1, "events": sorted([*changes, *order_events],

@@ -124,12 +124,12 @@ class SeaRocNextTests(unittest.TestCase):
         self.assertEqual(html.attrs("figure", "data-variant"), ["natural"])
         self.assertEqual(before, [path.read_bytes() for path in (roads, ops, imported, catalogue, mods)])
 
-    def local_fixture(self, frame=100, deadlocks=1):
+    def local_fixture(self, frame=100, deadlocks=1, **fields):
         self.write_json("logs/snapshot/audit_summary.json", {
             "save_id": "observed-local", "run_id": "local-run", "synthetic": False, "revision": 3,
             "identity_ok": True, "pipeline_ok": True, "coverage_complete": True,
             "sample_or_full": "full", "clock": {"load": ["local-load", 1], "frame": frame},
-            "traffic_readings": {"deadlocks": deadlocks},
+            "traffic_readings": {"deadlocks": deadlocks}, **fields,
         })
 
     def local_sources(self):
@@ -191,6 +191,47 @@ class SeaRocNextTests(unittest.TestCase):
             self.assertFalse(portal.update(searoc_next.MOD_REFRESH_SECONDS * 2))
             self.assertEqual(load_mods.call_count, 2)
             self.assertEqual(output.read_text(encoding="utf-8"), updated)
+
+    def test_local_unbound_diagnostic_survives_watch_without_claiming_a_frame(self):
+        self.local_sources()
+        identity = {"save_id": "observed-local", "run_id": "local-run", "synthetic": False, "revision": 3}
+        detail = {**identity, "issues": [{"code": "LOCAL_DIAGNOSTIC_FIXTURE", "severity": "warning"}]}
+        source = self.write_json("logs/snapshot/audit_city_systems.json", detail)
+        steps = {"city_systems": {"output": str(source)}}
+        self.local_fixture(frame=100, deadlocks=0, steps=steps)
+        page = self.page("--local", "--logs-dir", self.root / "logs", "--user-dir", self.root / "game")
+        for label in ("专科详情待核时间绑定", "待核证据", "专科详情待绑定清单",
+                      "audit_city_systems.json", "详情欠缺采样帧", "1 条待核发现"):
+            self.assertIn(label, page)
+        self.assertNotIn("LOCAL_DIAGNOSTIC_FIXTURE", page)
+
+        opts = Namespace(out=self.out, user_dir=self.root / "game", road_builder=None,
+                         logs_dir=self.root / "logs", mod_catalog=CATALOG, scenes=None, import_result=None, gallery=None)
+        portal = searoc_next.LocalWorkbench(opts)
+        portal.update(0)
+        initial = portal.cache["ops"][1]
+        notice, = initial["events"]
+        self.assertEqual(notice["scope"], ("diagnostic", "unbound_details"))
+        self.assertEqual(notice["status"], "diagnostic")
+        self.assertNotIn("frame", notice)
+        self.assertNotIn("latest", notice)
+        self.assertNotIn("frame", initial["unbound_details"][0])
+
+        self.local_fixture(frame=110, deadlocks=1, steps=steps)
+        self.assertTrue(portal.update(1))
+        ongoing = (self.out / "index.html").read_text(encoding="utf-8")
+        self.assertIn("车辆死锁", ongoing)
+        self.assertEqual(ongoing.count("专科详情待核时间绑定"), 1)
+
+        self.write_json("logs/snapshot/audit_city_systems.json", {**detail, "frame": 120, "load": ["local-load", 1]})
+        self.local_fixture(frame=120, deadlocks=1, steps=steps)
+        self.assertTrue(portal.update(2))
+        self.assertEqual(portal.cache["ops"][1]["unbound_details"], [])
+        bound = (self.out / "index.html").read_text(encoding="utf-8")
+        self.assertIn("LOCAL_DIAGNOSTIC_FIXTURE", bound)
+        self.assertNotIn("专科详情待核时间绑定", bound)
+        self.assertNotIn("专科详情待绑定清单", bound)
+
 
     def gallery_fixture(self):
         png = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z1S0AAAAASUVORK5CYII=")

@@ -420,6 +420,23 @@ def is_recovered(event):
             or str(event.get("change", "")).casefold() == "recovered")
 
 
+def unbound_evidence(data):
+    rows = data.get("unbound_details")
+    if not isinstance(rows, list) or not rows:
+        return ""
+    labels = {"DETAIL_FRAME_MISSING": "详情欠缺采样帧", "DETAIL_NEWER_THAN_SUMMARY": "详情晚于摘要",
+              "REVISION_OR_RUN_MISMATCH": "修订或运行不符", "LOAD_MISMATCH": "载入不符",
+              "FRAME_MISMATCH": "采样帧不符"}
+    items = []
+    for row in rows:
+        if isinstance(row, dict):
+            source = Path(str(row.get("source") or "未注明来源")).name
+            status = str(row.get("binding_status") or "未注明原因")
+            count = display(row.get("listed_count"))
+            items.append(f'<div><dt>{h(source)}</dt><dd>{h(labels.get(status, status))} · {h(count)} 条</dd></div>')
+    return f'<details><summary>专科详情待绑定清单</summary><dl>{"".join(items)}</dl></details>' if items else ""
+
+
 def ops_cards(data):
     if data is None:
         return empty("未载入运营结果。使用 --ops 指定结果文件。")
@@ -436,6 +453,8 @@ def ops_cards(data):
         }.get(severity.lower(), ("neutral", severity))
         if recovered:
             tone, label = "green", "已恢复"
+        elif event.get("status") == "diagnostic":
+            tone, label = "neutral", "待核证据"
         title = event.get("title") or event.get("kind") or "未命名事件"
         if title == "DEATHCARE_BACKLOG":
             title = "殡葬任务积压"
@@ -444,8 +463,9 @@ def ops_cards(data):
         follow_up = f'<div class="event-action"><b>建议行动</b><p>{h(display(action))}</p></div>' if action else ""
         meta = {key: event[key] for key in ("object", "owner", "completeness", "code") if key in event}
         supporting = f'<details><summary>事件依据</summary><dl>{key_values(meta)}</dl></details>' if meta else ""
+        evidence = unbound_evidence(data) if event.get("status") == "diagnostic" else ""
         cards.append(f'<article class="card event {tone}"><span class="signal">{h(label)}</span>'
-                     f'<h3>{h(title)}</h3><p>{h(display(detail))}</p>{follow_up}{supporting}</article>')
+                     f'<h3>{h(title)}</h3><p>{h(display(detail))}</p>{follow_up}{supporting}{evidence}</article>')
     errors = data.get("input_errors")
     diagnostics = ""
     if isinstance(errors, dict) and errors:
@@ -653,6 +673,7 @@ class LocalWorkbench:
         self.feed = Feed(argparse.Namespace(audit_dir=root / "snapshot", approval_dir=root / "plans",
                                             orders_dir=root / "work-orders", decisions=root / "pending-decisions.json"))
         self.order_events = {}
+        self.unbound_notice = None
         self.recovered = {}
         self.cache = {}
         self.dirty = False
@@ -672,6 +693,9 @@ class LocalWorkbench:
         payload = self.feed.poll(watch=True)
         active_orders = self.feed.order_signals
         for event in payload["events"]:
+            if event.get("status") == "diagnostic" and tuple(event["scope"]) == ("diagnostic", "unbound_details"):
+                self.unbound_notice = event
+                continue
             key = tuple(event["scope"]), event["code"], event["object"]
             if key in active_orders:
                 self.order_events[key] = event
@@ -685,6 +709,10 @@ class LocalWorkbench:
         payload["events"] = sorted([*self.feed.active.values(), *self.order_events.values()],
                                    key=lambda event: (-SEVERITIES[event["severity"]], event["object"], event["code"]))
         payload["events"].extend(reversed(self.recovered.values()))
+        if not payload.get("unbound_details"):
+            self.unbound_notice = None
+        if self.unbound_notice is not None:
+            payload["events"].append(self.unbound_notice)
         return payload
 
     def mod_stamps(self):

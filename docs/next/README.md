@@ -10,6 +10,13 @@
 python scripts/searoc_next.py --demo --out "$env:TEMP/SeaRoc-demo"
 ~~~
 
+本地有 Placemaker 2.0.5 时，可以把三张真实生成的概念效果图放进演示页。下例的包路径指向含 Generator 子目录的位置。如果使用了不同的发布目录，在命令中换成真实位置。
+
+~~~powershell
+python scripts/next_placemaker.py --package-root "D:/Mods/Placemaker/v2.0.5" --demo --out "$env:TEMP/SeaRoc-models"
+python scripts/searoc_next.py --demo --gallery "$env:TEMP/SeaRoc-models" --out "$env:TEMP/SeaRoc-gallery"
+~~~
+
 使用 `python scripts/searoc_next.py --local --out 本机工作台` 可直接汇总本仓已存运营记录、本机组合与 Road Builder 文件。需要持续更新时附加 `--watch`，输入文件有变化才有新事实。浏览器中已经打开的静态页面需要刷新才能显示新文件。不要把生成的页面或组合信息提交到 Git。也可用 PowerShell 7 显式传入结果文件。
 
 ~~~powershell
