@@ -154,7 +154,7 @@
 - **负载筛查**：`audit_multimodal_transit.py` 对 `utilization` 使用 `>90%` 高负载、`<30%` 低利用率筛查。对实际开行的客运线，原生 `LINE_HIGH_LOAD` 或 `LINE_LOW_UTILIZATION` 先复核采样时段、候车积压和实际车辆运行。纯货运线路与站点、已停运线路与站点的原始观测保留供复核，排除在本册客运运营告警、换乘和接驳判断之外。货运异常交 04。
 - **候车和出租车**：`STOP_QUEUE`（medium）是单站候车超过一辆车的载客量（单次读数；门槛初值，待市长确认），同一时段复采确认后加车或分线。`TAXI_DEPOT_IDLE` 是有出租车场而本月客量为 0，查车场运行和道路接通。`CITY_READINGS_UNCHECKED` 点名站点候车时是没有查全。[工具: city_facts.py]
 - **加车与单车**：估算加车量（目标负载 85%）须同时有同线路、同统计日、同服务窗口及方向范围的 `daily_riders`、现有日运能和新增单车日运能。单车日运能须独立核得，可由已核实的 `capacity_per_vehicle × trips_per_day` 计算，`trips_per_day` 是每辆车当日实际班次。不得补默认班次、用现有总日运能除以配车数倒算，或用计划配车与瞬时载荷代替实绩。`COLD_TRANSIT_SINGLE_VEHICLE_CANDIDATE` 只提示另证日客流能由同口径的单车日运能承接的候选，仍须核高峰、覆盖与实际服务。1.7.0f1 的单车可作为人工复核后可回滚的试点；缺日量时保留盲区，不给量化加车或减至单车的结论。
-- **公交车库容量**：一座公交车库约带 25 辆车（推断）。全城公交配车合计接近 25，或新线挂 No Vehicles 图标时，先加第二座车库，不要只给线路加车。车库扩建件现用桥装不了，要扩建就标 `[人工接管]` 请市长在界面加装。[实测: 特拉普，2026-12，桥 0.9.0-searoc.5，单城样本：唯一车库时 7 条线合计 25 辆；加第二座后 8 条线 33 辆，图标消失]
+- **公交车库容量**：一座公交车库约带 25 辆车（推断）。全城公交配车合计接近 25，或新线挂 No Vehicles 图标时，先加第二座车库，不要只给线路加车。车库扩建件写 `building_upgrades[]`（写法见 08 册“扩容写进总规”，未实机验证）。[实测: 特拉普，2026-12，桥 0.9.0-searoc.5，单城样本：唯一车库时 7 条线合计 25 辆；加第二座后 8 条线 33 辆，图标消失]
 - **开着却没车**：体检的 `LINE_NO_VEHICLES`（medium，不拦施工）按类型列出开着、两站以上、没有车的客运线，摘要在 `audit_summary.json` 的 `lines_without_vehicles`；这些线不再重复报没客。车位按基础容量估（公交 25、电车 10、地铁 10 辆一座，扩建件认不出），满了就加车库，或把车多客少的线减几辆。一直没车且首次读到不满 3 游戏小时的线当作刚开（初值，待市长确认）。电车和地铁的车位未实机验证。[工具: audit_multimodal_transit.py；车位数: cities2-kb Service buildings 表]
 - **运营观察**：`cs2_list_transit_lines(includeStops=true)` 的 `stopList[].waitingPassengers` 是当次候车人数。用相同时段多次观测积压、停靠受阻与服务波动；发车间隔和逐车时刻表缺证仍为盲区。
 - **开线后没客**：线路名和建议列在 `audit_summary.json` 的 `lines_without_passengers`。`LINE_NO_PASSENGERS`（medium，不拦施工）是一条客运线读了至少 3 次、隔满 12 游戏小时，在车人数一直是 0。站边 400 m 内有 5 栋以上住宅或岗位建筑的站不到 2 个，按没客源处理，先在站边放地；否则疑似故障，查车在不在动、乘客能不能走进站、轨道断没断。站点位置拿不到时只报现象。逐线读数由 `record_metrics.py` 记在时序行的 `line_load` 里，没登记时序就没有这一项。各数是初值，待市长确认。[工具: audit_multimodal_transit.py]
@@ -169,8 +169,8 @@
 总规里要定车型、车辆、时段或票价时，在 `transit[]` 条目上另写：`vehicle`（已解锁的车型预制件名）、`carriage`（车厢，须同时写 `vehicle`）、`vehicle_adjustment`、`schedule`（`day`、`night`、`day_night`）、`fare`（整数，0 为免费）。
 
 - 现装桥不能按辆数设车辆，只能写车辆数滑块的原始值 `vehicle_adjustment`；写 `vehicles` 会报错。滑块值对应几辆、昼夜时段能否认出，未实机验证。
-- 改已有线路只改设置、不重画线（未实机验证）：`{"id": "T9", "phase": 2, "type": "bus", "existing": "公交 3 路", "stops": [], "fare": 5, "schedule": "day", "vehicle_adjustment": 20, "vehicle": "Bus01", "suspended": false}`。`existing` 是现场线名，`stops` 必须写 `[]`，不写 `name`、`depot`；货运线另写 `cargo: true`；`suspended: true` 是停运（`Route Out of Service` 政策，预制件名未实机核对）。要改的项至少写一个，没写的不动。现场同名同类型不是恰好一条就停（`LINE_NOT_FOUND`、`LINE_AMBIGUOUS`，先在游戏里改名）；发出后逐项回读线路政策和车型，改票价、车辆照常查冷却期。
-- 本方案自己建的线：设置写在建线条目上；后期再改就另写 `existing` 条目。
+- 改已有线路只改设置、不重画线（**脚本还没接上**：现在写了会报“须有 2–100 个站”，要改请市长在面板办，或删旧线建新线；以下是预定写法）：`{"id": "T9", "phase": 2, "type": "bus", "existing": "公交 3 路", "stops": [], "fare": 5, "schedule": "day", "vehicle_adjustment": 20, "vehicle": "Bus01", "suspended": false}`。`existing` 是现场线名，`stops` 必须写 `[]`，不写 `name`、`depot`；货运线另写 `cargo: true`；`suspended: true` 是停运（`Route Out of Service` 政策，预制件名未实机核对）。要改的项至少写一个，没写的不动。现场同名同类型不是恰好一条就停（`LINE_NOT_FOUND`、`LINE_AMBIGUOUS`，先在游戏里改名）；发出后逐项回读线路政策和车型，改票价、车辆照常查冷却期。
+- 本方案自己建的线：设置写在建线条目上；后期再改要等 `existing` 条目接上。
 - 改线或撤线写 `removals[]`：`kind: line`、`type`、`name`；改线是删旧线加同期建新线。删有轨、地铁、火车线按轨道大规模变更走会诊。拆站场、车辆段写 `kind: building`，搬迁写 `relocations[]`，先删停靠它的线，见 08 册 §3.5。
 
 ### 4.2 票价、预算与双轨财政纪律（与 06 联动）

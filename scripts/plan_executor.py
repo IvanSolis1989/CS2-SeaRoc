@@ -44,6 +44,10 @@ DEZONE_MISMATCH；占用格靠预演拦（NEEDS_APPROVAL），没有真预演不
 读不回只认回执（result.verified=receipt_only，验收时到游戏里看）。桥说升级做不出效果的（预演或回执 effective=false，读回里
 该项不在路型掩码内）停在 UPGRADE_NOT_EFFECTIVE，不记为建成。电车轨（tram）另看读回的 lanes.hasTram，标志在、轨没长出来也不算。
 
+加建件（building_upgrades）：按预制件名和坐标认主体，走真预演后装；回读看桥的已装清单，装着就记完成，不重装。桥说这座装不了
+（UPGRADE_REFUSED，原话在 reason）或现场没有主体（BUILDING_NOT_FOUND）时什么都没发，只停这一步。装前装后的主体容量从 /city/facts
+读，记在 result.capacity；读不到写 null，不影响完成。发过而结果没记成的由 confirm_sent 只回读，不重发。
+
 预演带接不上路、轨道、港口或取不到水的警告时停在 PREVIEW_WARNING；核实过可以接受的，在该步骤里加 "accept_warnings": ["警告码"]。
 推进模拟每段不超过 1 游戏小时，每段之后按步骤的 stop_lines 读停手线，触线停在 STOP_LINE。批与批、步之间帧号或暂停状态变了停在
 SIM_ADVANCED。人口上限在续跑时从“现在的人口减去本期已带来的人”算起，见 settle_growth；回执 population_quota 写明用了多少。
@@ -105,6 +109,7 @@ import consultation  # noqa: E402
 import forecast_trends  # noqa: E402
 import jam_tolerance  # noqa: E402
 import operation_faults  # noqa: E402
+import plan_buildings  # noqa: E402
 import plan_clearance  # noqa: E402
 import plan_review  # noqa: E402
 import record_metrics  # noqa: E402
@@ -148,6 +153,7 @@ RELEASE_CODES = frozenset({
     # 拆除清单不许拆或看不清
     "DEMOLISH_PROTECTED", "DEMOLISH_UNREPLAYABLE", "DEMOLISH_TRUNCATED", "DEMOLISH_UNREADABLE",
     "GROWABLE_NOT_DEMOLISHED",  # 回读确认楼还在、路没有发出
+    "BUILDING_NOT_FOUND", "UPGRADE_REFUSED",  # 加建件：发送前认主体、读可装清单时挡下
 })
 MAYOR_HOLD = "MAYOR_HOLD"  # 会诊记录扣着、市长还没放行的步骤：不发，其余照做
 # 开工核对停在这些代码时，现场没有异常，恢复成停下前的样子。
@@ -164,6 +170,7 @@ SKIP_CODES = frozenset({
     "BRIDGE_UNSUPPORTED", "UPGRADE_WOULD_ERASE", "UPGRADE_NOT_EFFECTIVE", "UPGRADE_TARGET_NOT_FOUND", "ROADWORK_TARGET_NOT_FOUND",
     "ROUTE_STOP_NOT_FOUND", "DEZONE_MISMATCH", "DEZONE_TARGET_NOT_FOUND",
     "GROWABLE_NOT_DEMOLISHED",  # 回读确认楼还在、这一步没发出
+    "BUILDING_NOT_FOUND", "UPGRADE_REFUSED",
 })
 UNSUPPORTED_CODES = ("JUNCTION_UNSUPPORTED", "BRIDGE_UNSUPPORTED")  # 当前桥做不了：记下绕过，不算失败
 PERMANENT_KINDS = city_plan.ROADWORK_KINDS  # 永久改动：连带拆到的自长建筑和一般设施只记账，不用还回去
@@ -215,7 +222,8 @@ FAULT_ICONS = re.compile(r"Not Connected$|^No (Road|Car|Pedestrian|Train|Track) 
 BASELINE_SLOT = re.compile(r"pre_wo_slot_[1-5]")
 LIFELINE_WORK = {"road", "path", "power", "pipe", *city_plan.UTILITY_SERVICES}
 PLACE_ROUTES = ("/build/place", "/build/place/shoreline", "/transit/stops/place")
-HINTS = ("ends", "placed_at", "sent_frame", "sent_revision", "zone_anyway", "before", "removed", "done", "zoned_over")  # 桥吸附后的实际位置、发出时的帧号和 revision、破例依据、改前值、删掉对象和改划时框里建筑的信息，重编时要带过来
+HINTS = ("ends", "placed_at", "sent_frame", "sent_revision", "zone_anyway", "before", "removed", "done", "zoned_over",
+         "installed_before", "capacity")  # 桥吸附后的实际位置、发出时的帧号和 revision、破例依据、改前值、删掉对象和改划时框里建筑的信息，重编时要带过来
 # 买地、删除、改现有行政区和建成后设置：不修东西，发送前读现值，回读相等才算完成。
 CHANGE_KINDS = ("tiles", "line_removed", "district_removed", "district_shape", "district_renamed", "line_setting", "setting")
 TICKET_POLICY, COUNT_POLICY = "Route Ticket Price", "Route Vehicle Count"  # 线路面板的票价和车辆数滑块
@@ -704,6 +712,8 @@ def _still_planned(step: dict[str, Any], steps: list[dict[str, Any]]) -> bool:
     same = [s for s in steps if s["expect"]["kind"] == expect["kind"]
             and all(s["expect"].get(key) == expect.get(key)
                     for key in ("prefab", "type", "name", "zone", "polygon", "bearing", "mode", "approaches"))]
+    if expect["kind"] == "building_upgrade":
+        return any(plan_buildings.same_upgrade(expect, s["expect"]) for s in same)
     if expect["kind"] == "net":
         return _Lines(city_plan._polyline(_path(s)) for s in same).cover(_path(step), city_plan.SNAP_M, MID_TOLERANCE_M)
     if "at" in expect:
@@ -1599,6 +1609,14 @@ def _road_curve(road: dict[str, Any]) -> city_plan.Path3:
     return a, ((c[0], c[2]), (c[3], c[5])) if isinstance(c, list) and len(c) == 6 else None, d
 
 
+def _named_upgrades(rows: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
+    return [row for row in rows if str(row.get("prefab")).casefold() == name.casefold()]
+
+
+def _upgrade_spot(host: dict[str, Any], expect: dict[str, Any]) -> city_plan.Point:
+    return plan_buildings.world(_xz(host["position"]), float(host.get("facingDegrees") or 0), expect["offset"])
+
+
 def _closest_t(path: city_plan.Path3, p: city_plan.Point) -> float:
     """曲线上离 p 最近处的贝塞尔参数（不是弧长比例），桥按参数放占位建筑。"""
     low, high = 0.0, 1.0
@@ -2066,6 +2084,61 @@ class _Site:
             step["result"]["placed_at"] = list(spot)
             return "built"
         return "deviated" if gap < BUILDING_NEAR_M else "missing"
+
+    def upgrade_host(self, expect: dict[str, Any]) -> dict[str, Any] | None:
+        """加建件的主体：方案坐标附近最近的那座同名建筑。"""
+        at = tuple(expect["host"]["at"])
+        near = [(gap, i, b) for i, b in enumerate(self.buildings_at(at, expect["host"]["prefab"], BUILDING_NEAR_M))
+                if (gap := dist(_xz(b["position"]), at)) <= BUILDING_NEAR_M]
+        return min(near)[2] if near else None
+
+    def host_upgrades(self, host: dict[str, Any]) -> dict[str, Any]:
+        """主体已装和可装的加建件（RequestHandlers.BuildingActions.cs 的 GetBuildingUpgrades）。"""
+        body = self.bridge.read("/buildings/upgrades", **host["entity"])
+        if not isinstance(body.get("installed"), list) or not isinstance(body.get("available"), list):
+            raise Halt("BRIDGE_READ_FAILED", {"path": "/buildings/upgrades", "body": body})
+        return body
+
+    def _building_upgrade(self, step: dict[str, Any], expect: dict[str, Any]) -> str:
+        """位置固定的每座只能装一件，认名字就够；另外占地的按落点认。发出后才多出来、又不在落点上的算装偏。"""
+        host = self.upgrade_host(expect)
+        if host is None:
+            return "missing"
+        mine = _named_upgrades(self.host_upgrades(host)["installed"], expect["upgrade"])
+        if "offset" not in expect:
+            return "built" if mine else "missing"
+        spots, spot = [_xz(u["position"]) for u in mine if u.get("position")], _upgrade_spot(host, expect)
+        if any(dist(at, spot) <= plan_buildings.PLACED_MATCH_M for at in spots):
+            return "built"
+        before = step["result"].get("installed_before") or []
+        fresh = [at for at in spots if "sent_frame" in step["result"] and all(dist(at, tuple(old)) > 1.0 for old in before)]
+        return "deviated" if any(dist(at, spot) < BUILDING_NEAR_M for at in fresh) else "missing"
+
+    def host_capacity(self, expect: dict[str, Any]) -> int | None:
+        """主体面板上的容量，含已启用的加建件（UpgradeUtils 合并后的值，不是统计数，刚读档时也准）。读不到返回 None。"""
+        host = self.upgrade_host(expect)
+        if host is None:
+            return None
+        for names in ("education", "healthcare,safety,garbage,electricity,water"):
+            try:
+                status, body = self.bridge.call("GET", "/city/facts", {"sections": names, "lists": True, "limit": 5000})
+            except bridge_guard.BridgeTransportError:
+                return None
+            if status != 200 or not isinstance(body, dict):
+                return None
+            for section, data in city_facts.sections({city_facts.BLOCK: {**body, "stalenessWarning": None}}).items():
+                for _, row in _facility_readings(data, section):
+                    if row["entity"] == host["entity"] and type(row.get("capacity")) in (int, float):
+                        return row["capacity"]
+        return None
+
+    def note_capacity(self, step: dict[str, Any]) -> None:
+        """记完成时读一次装好后的容量；装前的在发送前记下，现场本来就装着的没有装前值。"""
+        try:
+            after = self.host_capacity(step["expect"])
+        except Halt:
+            after = None
+        step["result"]["capacity"] = {"before": (step["result"].get("capacity") or {}).get("before"), "after": after}
 
     def nets_near(self, at: list[float]) -> int:
         return self.graph([tuple(at)])["roadsMatched"]
@@ -2836,6 +2909,8 @@ class _Run:
         if step["expect"].get("toward") or kind == "approach" or (
                 kind == "roadwork_replace" and step["expect"]["prefab"] in city_plan.ASYM):
             self.check_lanes(step)
+        if kind == "building_upgrade":
+            self.site.note_capacity(step)
         step["state"] = "ok"
         step["result"].pop("blocked", None)
         self.save()
@@ -2923,6 +2998,9 @@ class _Run:
                       for ref in item.get("with") or []}
             ahead = self.order["steps"][:self.order["steps"].index(step)]
             return next((other["op_id"] for other in ahead if other["source"] in paired and other["state"] != "ok"), None)
+        if expect["kind"] == "building_upgrade":  # 主体是本期才放的设施
+            return next((other["op_id"] for other in self.order["steps"] if other["state"] != "ok" and other["expect"]["kind"] == "building"
+                         and plan_buildings.same_place(other["expect"], expect["host"])), None)
         if expect["kind"] not in ("transit_line", "line_setting"):
             return None
         for other in self.order["steps"]:
@@ -3057,7 +3135,7 @@ class _Run:
     def build(self, step: dict[str, Any]) -> None:
         if self.settled_elsewhere(step):
             return
-        solid = step["expect"]["kind"] in ("net", "building", "extractor", "upgrade", *city_plan.ROADWORK_KINDS)
+        solid = step["expect"]["kind"] in ("net", "building", "extractor", "upgrade", "building_upgrade", *city_plan.ROADWORK_KINDS)
         if step["state"] in ("sent", "unknown"):
             if self.settle(step, confirmed=False):
                 return self.note_zoned(step)
@@ -3071,7 +3149,7 @@ class _Run:
                 raise Halt("STEP_FAILED", {"attempts": step["attempts"], **step["result"]})
             if found == "deviated" and solid:
                 raise Halt("DEVIATED", f"{step['op_id']} 的位置已有相近但不一致的道路或同名建筑，继续会重复建造；须先处理或改方案复批"
-                           if step["expect"]["kind"] in ("net", "building", "extractor") else
+                           if step["expect"]["kind"] in ("net", "building", "extractor", "building_upgrade") else
                            f"{step['op_id']} 的现状线上是别的路、没有路，或原路段已并进更长的一段；重新采集核对后改方案复批")
         while True:
             if step["attempts"] >= MAX_ATTEMPTS and step["source"] not in self.held:  # 扣着的记扣留，不记超次
@@ -3223,6 +3301,32 @@ class _Run:
         self.targets = {(entity["index"], entity["version"])}
         return dict(entity)
 
+    def resolved_host(self, step: dict[str, Any]) -> dict[str, Any]:
+        """加建件的主体编号和落点。桥的可装清单说这座装不了，就把它的原话带出来停在这一步。"""
+        expect, name = step["expect"], step["expect"]["upgrade"]
+        host = self.site.upgrade_host(expect)
+        if host is None:
+            raise Halt("BUILDING_NOT_FOUND", f"现场 {expect['host']['at']} 附近 {BUILDING_NEAR_M:.0f} m 内没有 "
+                                             f"{expect['host']['prefab']}，{step['op_id']} 没有发")
+        body = self.site.host_upgrades(host)
+        option = next(iter(_named_upgrades(body["available"], name)), None)
+        if option is None or option.get("installable") is not True:
+            why = option.get("reason") if option else f"可装清单里没有它，有：{'、'.join(str(o.get('prefab')) for o in body['available'])}"
+        elif (option.get("placement") == "free") != ("offset" in expect):
+            why = "要另外占地，方案没写 offset" if "offset" not in expect else "位置固定，方案里的 offset 要去掉"
+        else:
+            why = None
+        if why:
+            raise Halt("UPGRADE_REFUSED", {"op": step["op_id"], "upgrade": name, "host": host["entity"], "refused": why, "option": option})
+        if "sent_frame" not in step["result"]:  # 发出过的保留首次值
+            step["result"]["installed_before"] = [list(_xz(u["position"])) for u in _named_upgrades(body["installed"], name) if u.get("position")]
+            step["result"]["capacity"] = {"before": self.site.host_capacity(expect)}
+        if "offset" not in expect:
+            return dict(host["entity"])
+        x, z = _upgrade_spot(host, expect)
+        return {**host["entity"], "x": round(x, 2), "z": round(z, 2),
+                "rotation": round((float(host.get("facingDegrees") or 0) + expect.get("rotation", 0)) % 360, 2)}
+
     def resolved_dezone(self, step: dict[str, Any]) -> dict[str, Any]:
         """退区是整框清：框里有清单外的区划就不发。"""
         expect = step["expect"]
@@ -3246,6 +3350,8 @@ class _Run:
             return self.resolved_route(step)
         if kind == "building":
             return self.resolved_building(step)
+        if kind == "building_host":
+            return self.resolved_host(step)
         if kind == "dezone":
             return self.resolved_dezone(step)
         if kind == "cover":
@@ -4087,7 +4193,7 @@ class _Run:
             step["result"].pop("removed", None)  # 现场确认没生效，之后不能当作删过、改过或建过
             if not step.get("was_sent"):
                 step["result"].pop("sent_frame", None)
-        if confirmed or (found == "deviated" and step["expect"]["kind"] in ("net", "building", "extractor", "upgrade",
+        if confirmed or (found == "deviated" and step["expect"]["kind"] in ("net", "building", "extractor", "upgrade", "building_upgrade",
                                                                             *city_plan.ROADWORK_KINDS)):
             step["state"] = "failed"
             self.save()
@@ -4623,6 +4729,31 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
             **({"zoned_over": {step["op_id"]: _zoned_note(step["result"]["zoned_over"]) for step in job.zoned}}
                if job and job.zoned else {}),
             "orphaned": [step["op_id"] for step in order["orphaned"]]}
+
+
+def confirm_sent(wo_path: str | Path, lock_token: str, op_id: str, *, transport: Callable[..., Any] | None = None) -> dict[str, Any]:
+    """已经发过、没记成完成的加建件只回读一次：现场装着就记完成；没有、读不出都不重发，步骤原样留着。"""
+    path = Path(wo_path)
+    order = load_json(str(path))
+    site = _Site(_Bridge(bridge_guard.WRITER_ROLE, lock_token, transport), order)
+    step = next(s for s in order["steps"] if s["op_id"] == op_id)
+    out = {"wo_id": order["wo_id"], "op_id": op_id, "sent": 0}
+    try:
+        _check_lock(order, site.bridge)
+        _game_state(site.bridge, order)  # 游戏里开着别的城或正在载入，读到的不是本单的现场
+        found = site.find(step)
+    except Halt as halt:
+        return {**out, "code": halt.code, "reason": halt.reason}
+    except bridge_guard.BridgeGuardError as exc:
+        return {**out, "code": exc.code, "reason": str(exc)}
+    if found != "built":
+        return {**out, "code": "NOT_INSTALLED", "found": found, "response": step["result"].get("response"),
+                "reason": "以前发过，现场读不到这件加建件；没有重发。确要再装，换一个编号写进方案复批"}
+    site.note_capacity(step)
+    step["state"] = "ok"
+    step["result"].pop("blocked", None)
+    _save(path, order)
+    return {**out, "code": "ALREADY_INSTALLED"}
 
 
 # ------------------------------------------------------------------ 只观察

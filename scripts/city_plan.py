@@ -64,6 +64,8 @@
   - dezones[]（可选）退区：id、phase、rect [x0, z0, x1, z1]、from（框内允许清掉的区划名），可另写 demolish
     [{prefab, at: [x, z]}]（照抄快照 buildings）。默认只清空地：框内长出的建筑须全部列进 demolish 先拆；自长建筑不用另外报批。
     换类型 = dezones 加同期或以后的 zones。一次不超过 15 ha。
+  - building_upgrades[]（可选）给现有或方案要建的设施装加建件（附属楼）：id、phase、host {prefab, at: [x, z]}、upgrade（加建件
+    预制件名），要另外占地的另写 offset、rotation。字段和离线核对见 plan_buildings.py。只管加装，不拆。
   - removals[]：id、phase、kind（line、district）、name，删线另写 type。同期先删后建；改线写删旧线加同期建新线。
   - districts[] 写了 existing（现名）即改现有行政区：rename 改名，polygon 改界。
   - roadworks[]（可选）改现状道路：id、phase、action（replace、demolish）、segments [{prefab, from, to, controls?, y?, native?}]（照抄
@@ -122,7 +124,8 @@ phase_steps 返回的步骤：{seq, op_id, source, route, params, expect}
   - 检查点步骤的 route 为 null：revision 加一、重采，full 体检为 NORMAL 才往下走。
   - expect.kind：net（from、to、mid）、building（at、rotation；岸边设施另有 tolerance_m）、interchange、
     transit_stop、transit_line、district、district_policy、zone、extractor、extractor_area、sim、checkpoint、approach、junction、
-    tiles、line_removed、district_removed、district_shape、district_renamed、line_setting、setting、dezone_demolish、dezone。
+    tiles、line_removed、district_removed、district_shape、district_renamed、line_setting、setting、dezone_demolish、dezone、
+    building_upgrade（host、upgrade；resolve.kind=building_host 按现场补主体编号和落点）。
   - 航线步骤 resolve.kind=route_stops：按现场认出各站的实体号补进 stops。
   - 改建步骤一段现状路一步（<id>、<id>#2…，kind=roadwork_replace 或 roadwork_demolish），resolve.kind=cover 按现场
     补路段编号，一步可能分几次发。次序：新路 → 换型 → 拆除 → 升级 → 路口控制；同期新路叠在待拆段上的，该段最先拆。
@@ -165,6 +168,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_city_systems  # noqa: E402
 import audit_road_hierarchy  # noqa: E402
 import city_facts  # noqa: E402
+import plan_buildings  # noqa: E402
 import plan_clearance  # noqa: E402
 import plan_completeness  # noqa: E402
 import plan_footpath  # noqa: E402
@@ -907,6 +911,7 @@ _REQUIRED = {
     "upgrades": {"upgrades": lambda v: _is_texts(v) and len(set(v)) == len(v)
                  and set(v) <= {*UPGRADE_NAMES, *UPGRADE_NAMES_NEW}},
     "dezones": {"rect": _is_rect, "from": _is_texts},
+    **plan_buildings.REQUIRED,
 }
 PHASED = frozenset(_REQUIRED) - set(UNPHASED)  # 条目都写 phase 的部分
 _OPTIONAL = {
@@ -937,6 +942,7 @@ _OPTIONAL = {
     "roadworks": {"prefab": _is_text, "with": _is_texts, "net": _one_of("road", "track")},
     "upgrades": {"side": _one_of("left", "right", "both"), "links": _is_texts, "segments": _is_segments},
     "dezones": {"demolish": _is_demolish},
+    **plan_buildings.OPTIONAL,
 }
 
 
@@ -1082,6 +1088,7 @@ def _format_errors(plan: dict[str, Any]) -> list[dict[str, Any]]:
     _check_change_fields(plan, bad)
     _check_roadwork_fields(plan, bad)
     _check_dezone_fields(plan, bad)
+    plan_buildings.check_fields(plan, bad)
     return errors
 
 
@@ -1991,6 +1998,8 @@ def phase_steps(plan: dict[str, Any], phase: int, laid: tuple[Any, ...] | None =
         ranked += _dezone_steps(plan, item)
     for facility in mine("facilities"):
         ranked.append((_facility_rank(plan, facility), _facility_step(plan, facility, sites[facility["id"]])))
+    for item in mine("building_upgrades"):  # 主体可能是本期才放的
+        ranked.append((R_DEPOT + 0.5, plan_buildings.upgrade_step(item)))
     for line in mine("transit"):
         spots = [outside_point(ref) or sites[ref].at for ref in _line_stops(line)]
         stops = [[_r(x), _r(z)] for x, z in spots]
@@ -6768,6 +6777,7 @@ def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None =
     view = {**plan, "facilities": [*plan.get("facilities", []), *lots]} if lots else plan
     placed = _check_prefab_data(view, pieces, roads, report)
     sites = {key: site for key, site in placed.items() if key not in {lot["id"] for lot in lots}}
+    plan_buildings.check(plan, today, sites, lambda no: _judge(report, phase, no), report.warn)
     standing = _built_extractions(plan, placed, snapshot)
     if lots:
         view = {**plan, "facilities": [*plan.get("facilities", []), *(f for f in lots if f["id"] not in standing)],
@@ -7417,7 +7427,7 @@ def frozen_differences(base: dict[str, Any], plan: dict[str, Any], phases: list[
         raise ValueError(f"UNKNOWN_PHASE: 已批准方案的分期是 {sorted(p['no'] for p in base['phases'])}")
     tables = {}
     for name in ("phases", "links", "grids", "facilities", "zones", "districts", "transit", "extractions", "widens", "junctions",
-                 "settings", "removals", "tiles", "roadworks", "upgrades", "dezones"):
+                 "settings", "removals", "tiles", "roadworks", "upgrades", "dezones", "building_upgrades"):
         key, at = ("no", "no") if name == "phases" else ("id", "phase")
         old, new = ({item[key]: item for item in side.get(name, [])} for side in (base, plan))
         ids = [i for i in dict.fromkeys([*old, *new]) if {old.get(i, {}).get(at), new.get(i, {}).get(at)} & wanted]

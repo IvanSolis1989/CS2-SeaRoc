@@ -12,9 +12,10 @@
           本局的车站、码头、机场、货运站、大学、大医院要不要做 TIA（见 docs/tia-admission.md）。只交认定、不改方案也行
    "notes": 给审核员看的说明}
 集合是 nodes、links、grids、facilities、transit、zones、districts、reserves、extractions、resource_use、junctions、widens、roadworks、upgrades、dezones、
-settings、removals、tiles、category_use（必查清单里不做的类别及理由，归属见 plan_completeness.py）。哪个条目归
+building_upgrades、settings、removals、tiles、category_use（必查清单里不做的类别及理由，归属见 plan_completeness.py）。哪个条目归
 哪个局见下面的归属表。junctions 是路口控制（红绿灯、停车让行、禁转、斑马线），widens 是进口道加宽；逐车道手工连线做不到。
-roadworks 是现状道路的改建、翻向和拆除，upgrades 是隔音屏、行道树这类道路升级件，dezones 是退区。
+roadworks 是现状道路的改建、翻向和拆除，upgrades 是隔音屏、行道树这类道路升级件，dezones 是退区，building_upgrades 是给
+现有设施加装附属楼，按主体预制件名归局。
 已开工分期里的条目，以及工单里发出过步骤的条目，分块不能改、删；批过的分期里、快照已经对得上现状路或建筑的条目同样不能改、删。
 
 zone_fill 把 rect 里能长房子的地划成 8 m 网格对齐的分区框，编号 <id>-1、<id>-2……
@@ -84,6 +85,8 @@ AGENTS = {
     SAFETY: "消防、警务、避难和应急设施",
     AVIATION: "机场、港口、轮渡，以及 transit 里的航空和水运线（airplane、ship、ferry）",
 }
+for _agent in (TRAFFIC, TRANSIT, PARKING, FREIGHT, UTILITY, PUBLIC, INDUSTRY, SAFETY, AVIATION):
+    AGENTS[_agent] += "；本局管的现有设施的加建件（building_upgrades，按主体归局）"
 NET_OWNERS = {"road": ROAD, "track": TRANSIT, "path": PARKING, "power": UTILITY, "pipe": UTILITY}
 TYPE_NETS = {"RoadPrefab": "road", "TrackPrefab": "track"}  # /prefabs/info 的 type 定得了 net，归属认 net，两者须一致
 WHOLE_OWNERS = {"grids": ROAD, "transit": TRANSIT, "districts": URBAN, "extractions": INDUSTRY, "resource_use": INDUSTRY,
@@ -103,9 +106,17 @@ SERVICE_OWNERS = (
     (r"tourism|attraction|landmark", TOURISM),
 )
 
+# 加建件按主体预制件名归局：先认 NAMED_OWNERS，再认这里；都认不出的归公共服务（学校、医院、公园、殡葬）。
+HOST_OWNERS = tuple((re.compile(pattern, re.I), agent) for pattern, agent in (
+    (r"park ?maintenance", PUBLIC), (r"battery", UTILITY), (r"placeholder", INDUSTRY),
+    (r"police|prison|fire|shelter|disaster|emergency|warning", SAFETY),
+    (r"power|wind|solar|water|sewage|garbage|landfill|incinerat|recycl|transformer|telecom|radio|server|post", UTILITY),
+    (r"road ?maintenance", TRAFFIC), (r"depot|station|tram|subway|bus|train|taxi|transport", TRANSIT),
+    (r"industr|farm|forest|oil|mine|quarry", INDUSTRY)))
+
 COLLECTIONS = ("nodes", "links", "grids", "facilities", "transit", "zones", "districts", "reserves", "extractions",
                "resource_use", "category_use", "junctions", "widens", "settings", "removals", "tiles", "roadworks", "upgrades",
-               "dezones")
+               "dezones", "building_upgrades")
 PART_KEYS = {"agent", "base_sha256", "set", "remove", "zone_fill", "mayor", "tia", "notes"}
 MASTER_KEYS = {"schema_version", "proposal_id", "save_id", "run_id", "synthetic", "revision", "title", "note",
                "base_snapshot_sha256", "phases", "prefabs", "target"}
@@ -135,6 +146,10 @@ def owner(kind: str, item: dict[str, Any]) -> str | None:
     if kind == "zones":
         name = str(item.get("zone")).lower()
         return next((agent for pattern, agent in ZONE_OWNERS if re.search(pattern, name)), None)
+    if kind == "building_upgrades":
+        host = item.get("host")
+        prefab = str(host.get("prefab")) if isinstance(host, dict) else ""
+        return next((agent for pattern, agent in (*NAMED_OWNERS, *HOST_OWNERS) if pattern.search(prefab)), PUBLIC)
     if item.get("place") == "interchange":
         return ROAD
     service, prefab = str(item.get("service")), str(item.get("prefab"))

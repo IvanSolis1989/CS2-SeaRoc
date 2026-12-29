@@ -236,7 +236,7 @@
 |---|---|---|
 | 路口禁转、斑马线及预演、读回（`junction*`，`.7`） | `/build/junction` 的 `bans`、`crosswalks`、`dryRun`；`/city/road-graph` 路口的 `control`、`approaches` | 总规的 `junctions[].approaches` 用它 |
 | 开采区和仓储场地预演（`specializedAreaPreview`、`workAreas`） | `/build/preview/specialized-area`、`/buildings/work-areas` | 填埋区等可编辑场地可重画 |
-| 扩建件、重建（`buildingUpgrades`、`buildingRebuild`） | `/buildings/upgrades`、`/build/building-upgrade(/remove)`、`/build/rebuild` | 总规没有对应字段 |
+| 扩建件、重建（`buildingUpgrades`、`buildingRebuild`） | `/buildings/upgrades`、`/build/building-upgrade(/remove)`、`/build/rebuild` | 总规的 `building_upgrades[]` 用它加装（未实机）；拆加建件和重建没有总规字段 |
 | 停用、停车费、历史锁定、服务分区（`buildingPolicies`、`buildingHistorical`、`serviceDistricts`） | `/buildings/policies`、`/buildings/service-districts` 及各自 `/set`、`/buildings/historical/set` | 总规没有对应字段 |
 | 收费、分项税率、发展树（`feeSliderLimits`、`taxDetail`、`devTree`） | `/city/fees`、`/city/taxes/detail`、`/city/dev-tree` | `sliderRange` 改为滑块上下限，可能为 `null`；发展树节点买了不能退。`/city/taxes/set` 仍是越界静默夹取 |
 | 客运船线和渡轮、工作路线（`transitShipFerry`、`workRoutes`） | `/transit/lines/create` 认 `ship`、`ferry`；`/transit/work-routes` | 总规的客运 ship、ferry 线用它；工作路线没有总规字段 |

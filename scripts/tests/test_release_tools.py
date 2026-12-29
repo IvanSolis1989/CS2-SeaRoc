@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+from test_plan_buildings import ROUTE, WING, SchoolCity, wing
 from test_plan_executor import ExecutorCase, SLOT, bridge_guard, now, pe, timeout, work_order_lock
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -72,10 +73,11 @@ class PortableReleaseToolsTests(ExecutorCase):
         return {key: order[key] for key in ("save_id", "run_id", "wo_id", "synthetic", "revision")}
 
     def invoke(self, *, save=None, args=None):
-        executor = pe.run
+        executor, confirm = pe.run, pe.confirm_sent
         output = io.StringIO()
         with (patch.object(self.runner.subprocess, "run", side_effect=save or self.rollback_response) as rollback,
               patch.object(pe, "run", side_effect=lambda *a, **kw: executor(*a, transport=self.city, **kw)) as execute,
+              patch.object(pe, "confirm_sent", side_effect=lambda *a: confirm(*a, transport=self.city)),
               contextlib.redirect_stdout(output), contextlib.redirect_stderr(output)):
             result = self.runner.main(["1", TARGET] if args is None else args)
         return result, rollback.call_count, execute.call_count, output.getvalue()
@@ -278,6 +280,153 @@ class PortableReleaseToolsTests(ExecutorCase):
         receipt_path, = (self.dir / "release-tools" / "z3").glob("r1_*.json")
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         self.assertEqual((receipt["refused"], receipt["steps"][1]["code"]), ([second], "PREVIEW_WARNING"))
+
+    def receipt(self, **_) -> dict:
+        """最近一份 z3 回执。"""
+        folder = self.dir / "release-tools" / "z3"
+        return json.loads(max(folder.glob("r1_*.json"), key=lambda p: p.stat().st_mtime_ns).read_text(encoding="utf-8"))
+
+    def wings(self, count=3) -> list[str]:
+        """现成的几所小学各加一栋附属楼。"""
+        self.city = SchoolCity([100 + 180 * n for n in range(count)])
+        self.order_path.unlink()
+        ids = [f"W{n}" for n in range(count)]
+        self.start(self.small_plan(building_upgrades=[wing(key, 100 + 180 * n) for n, key in enumerate(ids)]))
+        return ids
+
+    def wing_run(self, ids):
+        with patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"}):
+            return self.invoke(args=["1", *ids])
+
+    def installs(self) -> list[int]:
+        return [int(query["index"]) for path, query in self.city.formal() if path == ROUTE]
+
+    def test_refused_wing_keeps_the_bridge_words_and_the_other_schools_go_on(self):
+        ids = self.wings()
+        self.city.refusals[41] = "the building is destroyed; rebuild it first"
+        code, saves, _, output = self.wing_run(ids)
+        receipt = self.receipt()
+        self.assertEqual((code, saves, receipt["code"], receipt["refused"], self.installs()), (1, 1, "BATCH_PARTIAL", ["W1"], [40, 42]), output)
+        self.assertEqual(receipt["steps"][1]["reason"]["refused"], "the building is destroyed; rebuild it first")
+        self.assertEqual([row.get("capacity") for row in receipt["steps"]],
+                         [{"before": 1000, "after": 1500}, None, {"before": 1000, "after": 1500}])
+        self.assertEqual(receipt["capacity_added"], 1000)
+        self.assertEqual([self.steps()[key]["state"] for key in ids], ["ok", "pending", "ok"])
+
+    def test_wing_blocked_by_the_native_preview_does_not_stop_the_other_schools(self):
+        ids, post = self.wings(), self.city.post
+
+        def bridge_post(path, query):
+            if path == "/build/preview/building-upgrade" and query["index"] == "41":
+                return {**self.refusal(), "errors": [{"type": "OverlapExisting"}], "errorCount": 1}
+            return post(path, query)
+
+        with patch.object(self.city, "post", side_effect=bridge_post):
+            _, _, _, output = self.wing_run(ids)
+        receipt = self.receipt()
+        self.assertEqual((receipt["refused"], self.installs()), (["W1"], [40, 42]), output)
+        self.assertEqual(receipt["steps"][1]["reason"]["body"]["errors"], [{"type": "OverlapExisting"}])
+
+    def test_wing_with_a_lost_answer_is_never_sent_twice_but_is_recognised(self):
+        for built in (True, False):
+            with self.subTest(built=built):
+                ids = self.wings()
+                self.city.next = [timeout(built)]
+                self.city.busy = True  # 桥一直忙：当场读不出做没做成
+                self.assertEqual((self.wing_run(ids)[0], self.receipt()["code"], self.installs()), (1, "BATCH_STOPPED", [40]))
+                self.assertEqual(self.steps()["W0"]["state"], "unknown")
+                self.city.busy = False
+                code, _, _, output = self.wing_run(ids)
+                self.assertEqual(self.installs(), [40, 41, 42], output)  # 其余照常，这一所不重发
+                self.assertEqual((code, self.steps()["W0"]["state"]), (0, "ok") if built else (1, "unknown"), output)
+                self.assertEqual(self.receipt()["refused"], [] if built else ["W0"])
+
+    def test_a_lost_wing_is_not_recognised_in_another_city_or_while_loading(self):
+        ids, read = self.wings(), self.city.get
+        self.city.next = [timeout(True)]
+        self.city.busy = True
+        self.wing_run(ids[:1])
+        self.city.busy = False
+        for wrong, stop in (({"cityName": "别的城"}, "CITY_MISMATCH"), ({"isLoading": True}, "CITY_NOT_READY")):
+            with (self.subTest(stop=stop),
+                  patch.object(self.city, "get", side_effect=lambda path, query: {**read(path, query), **(wrong if path == "/state" else {})})):
+                code, _, _, output = self.wing_run(ids[:1])
+                self.assertEqual((code, self.receipt()["steps"][0]["code"], self.steps()["W0"]["state"]), (1, stop, "unknown"), output)
+
+    def test_wings_done_before_a_recompile_are_recognised_by_name(self):
+        ids = self.wings()
+        self.wing_run(ids[:2])
+        self.next_revision()
+        self.assertEqual(self.steps()["W0"]["state"], "pending")
+        code, _, _, output = self.wing_run(ids)
+        self.assertEqual((code, self.receipt()["code"], self.installs()), (0, "BATCH_COMPLETE", [40, 41, 42]), output)
+
+    def test_pending_step_already_on_site_is_recorded_without_sending(self):
+        self.city.build("/build/place", {"x": "280", "z": "60", "prefab": "ElementarySchool01"})
+        road = next(op for op, step in self.steps().items() if step["expect"]["kind"] == "net")
+        self.city.build("/build/road/connect", {key: str(value) for key, value in self.steps()[road]["params"].items()})
+        for op in (TARGET, road):
+            code, _, _, output = self.invoke(args=["1", op])
+            self.assertEqual((code, self.steps()[op]["state"], self.steps()[op]["attempts"]), (0, "ok", 0), output)
+        self.assertEqual(self.city.formal(), [])
+
+    def elsewhere(self, ids):
+        """把主工单恢复成施工前的样子，另留一份做成的副本和回执，同在别的检出目录里跑过以后。"""
+        before = self.order_path.read_bytes()
+        self.wing_run(ids)
+        copy_path, receipt_path = self.dir.parent / "copy-p1.json", self.dir.parent / "copy-receipt.json"
+        copy_path.write_bytes(self.order_path.read_bytes())
+        receipt_path.write_text(json.dumps({**self.receipt(), "work_order": str(copy_path)}), encoding="utf-8")
+        self.order_path.write_bytes(before)
+        return copy_path, receipt_path
+
+    def write_back(self, ids, copy_path, receipt_path):
+        return self.invoke(args=["1", *ids, "--wo", str(self.order_path), "--record-from", str(copy_path), "--receipt", str(receipt_path)])
+
+    def test_steps_done_in_another_copy_are_written_back_without_touching_the_game(self):
+        ids = self.wings()
+        paths = self.elsewhere(ids[:2])
+        before, self.city.posts = self.steps(), []
+        code, saves, calls, output = self.write_back(ids[:2], *paths)
+        self.assertEqual((code, saves, calls, self.city.posts), (0, 0, 0, []), output)
+        done = self.steps()
+        self.assertEqual([(done[key]["state"], done[key]["attempts"]) for key in ids], [("ok", 1), ("ok", 1), ("pending", 0)])
+        self.assertEqual(done["W0"]["result"]["capacity"], {"before": 1000, "after": 1500})
+        self.assertEqual({key: step for key, step in done.items() if key not in ids[:2]},
+                         {key: step for key, step in before.items() if key not in ids[:2]})
+        self.assertFalse(self.lock_path.exists())
+
+    def test_write_back_refuses_another_order_or_a_step_that_was_not_read_back(self):
+        ids = self.wings()
+        copy_path, receipt_path = self.elsewhere(ids[:2])
+        before, good = self.order_path.read_bytes(), json.loads(copy_path.read_text(encoding="utf-8"))
+        self.assertNotEqual(self.write_back(ids, copy_path, receipt_path)[0], 0)  # W2 没做过，整批不写
+        self.assertEqual(self.order_path.read_bytes(), before)
+        for change in ({"save_id": "another-save"}, {"plan_sha256": "0" * 64}, {"revision": good["revision"] - 1}):
+            with self.subTest(change=change):
+                copy_path.write_text(json.dumps({**good, **change}), encoding="utf-8")
+                code, _, _, output = self.write_back(ids[:2], copy_path, receipt_path)
+                self.assertNotEqual(code, 0, output)
+                self.assertEqual(self.order_path.read_bytes(), before)
+
+    def test_write_back_refuses_a_receipt_from_another_run_of_the_same_order(self):
+        """演练副本的身份和真的一样，回执对不上那份副本就不写。旧回执没记工单路径，按发送那一帧和存档认。"""
+        ids = self.wings()
+        copy_path, receipt_path = self.elsewhere(ids[:2])
+        before, receipt = self.order_path.read_bytes(), json.loads(receipt_path.read_text(encoding="utf-8"))
+        steps = json.loads(copy_path.read_text(encoding="utf-8"))["steps"]
+        sent = next(step["result"] for step in steps if step["op_id"] == "W0")
+        archive = {"ok": True, "frame": sent["sent_frame"], "saved_at": "2099-01-01T00:00:00.1234567+09:00"}
+        old = {key: value for key, value in receipt.items() if key != "work_order"}
+        for good, body in ((False, {**receipt, "work_order": str(self.dir.parent / "rehearsal-p1.json")}),
+                           (False, {**old, "archives": [{**archive, "frame": sent["sent_frame"] + 1}]}),
+                           (False, {**old, "archives": [{**archive, "saved_at": "2020-01-01T00:00:00.1234567+09:00"}]}),
+                           (False, {**old, "archives": [{"ok": True}]}),
+                           (True, {**old, "archives": [archive]})):
+            with self.subTest(body=body.get("work_order") or body["archives"]):
+                receipt_path.write_text(json.dumps(body), encoding="utf-8")
+                code, _, _, output = self.write_back(ids[:2], copy_path, receipt_path)
+                self.assertEqual((code == 0, self.order_path.read_bytes() != before), (good, good), output)
 
     def named_zones(self, zone, **audit):
         self.audit()

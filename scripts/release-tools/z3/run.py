@@ -49,10 +49,15 @@ def _unsent(step):
     return step["state"] == "pending" and step["attempts"] == 0 and not recorded_send
 
 
+def _read_back_only(step):
+    """已经发过、没记成完成的加建件：只回读认账，不重发。"""
+    return step["expect"]["kind"] == "building_upgrade" and step["state"] != "ok" and not _unsent(step)
+
+
 def _pending_target(step):
     if step["state"] == "ok":
         return False
-    if not _unsent(step):
+    if not _unsent(step) and not _read_back_only(step):
         raise ValueError(f"{step['op_id']} 的工单记录不是未发送的待办；请回读上次结果，勿重发")
     return True
 
@@ -89,6 +94,66 @@ def _receipt(phase, result):
         return Path(stream.name)
 
 
+# 主工单和隔离副本里必须一致的身份。run_id 和 revision 每次采集都变，另按先后核。
+SAME_ORDER = ("wo_id", "proposal_id", "phase", "save_id", "synthetic", "city_name", "plan_sha256")
+
+
+def _same_run(receipt, source_path, result):
+    """这份回执是不是这份副本跑出来的：回执记着工单路径就比路径；旧回执没记，比发送那一帧和随后的存档。"""
+    if ran := receipt.get("work_order"):
+        return Path(ran).resolve() == source_path
+    if not result.get("sent_at") or type(result.get("sent_frame")) is not int:
+        return False
+    when = rollback_slots._when
+    return any(archive.get("frame") == result["sent_frame"] and when(result["sent_at"]) <= when(archive.get("saved_at"))
+               for archive in receipt.get("archives") or [])
+
+
+def _record_elsewhere(path, phase, op_ids, source_path, receipt_path, proposal=None):
+    """把别处那份工单做成的步骤写回主工单，只改账、不碰游戏。有一步对不上就整批不写。"""
+    source, receipt = load_json(str(source_path)), load_json(str(receipt_path))
+    rows = {row.get("requested_op_id"): row for row in receipt.get("steps") or [receipt]}
+    order = load_json(str(path))
+    _check_proposal(order, proposal)
+    token = drv.take(source)  # 免得写账时另有人在用这张工单；做成以后读回过旧档的，取锁时就会被台账拦下
+    try:
+        order = load_json(str(path))
+        if wrong := [key for key in SAME_ORDER if order.get(key) != source.get(key)]:
+            raise ValueError(f"两份工单的 {'、'.join(wrong)} 不一致，不是同一张工单")
+        if source["revision"] < order["revision"]:
+            raise ValueError(f"做成的那份是 revision {source['revision']}，主工单已按 {order['revision']} 重编；直接点名运行，执行器会按现场认账")
+        recorded = []
+        for op_id in op_ids:
+            ours, theirs, row = _target(order, phase, op_id), _target(source, phase, op_id), rows.get(op_id)
+            if ours["state"] == "ok":
+                continue
+            if not _unsent(ours):
+                raise ValueError(f"{op_id} 在主工单里已有发送记录，须先回读那一次")
+            if any(ours.get(key) != theirs.get(key) for key in ("source", "route", "params", "expect")):
+                raise ValueError(f"{op_id} 在两份工单里的内容不同")
+            if row is None or row.get("wo_id") != order["wo_id"] or row.get("step_state") != "ok" or theirs["state"] != "ok":
+                raise ValueError(f"{op_id} 没有已读回完成的回执")
+            if not _same_run(receipt, source_path, theirs["result"]):
+                raise ValueError(f"{op_id}：这份回执不是这份副本跑出来的（工单路径或发送帧、存档时间对不上），请核对是不是拿了演练的文件")
+            ours.update(state="ok", attempts=theirs["attempts"], result={**theirs["result"], "recorded_from": {
+                "work_order": str(source_path), "receipt": str(receipt_path), "run_id": source["run_id"], "revision": source["revision"]}})
+            recorded.append(op_id)
+        for key in ("removed", "restore"):  # 这几步拆过的东西跟着过来，还没还的照样欠着
+            have = {pe._record_key(record) for record in order.get(key, [])}
+            if moved := [r for r in source.get(key, []) if r["op"] in recorded and pe._record_key(r) not in have]:
+                order[key] = [*order.get(key, []), *moved]
+                order.update({k: source[k] for k in ("outside_before", "lines_before") if k in source and k not in order})
+        if recorded:
+            pe._save(path, order)
+        already = [op_id for op_id in op_ids if op_id not in recorded]
+        done = _receipt(phase, {"code": "RECORDED", "sent": 0, "work_order": str(path), "recorded": recorded, "already_complete": already,
+                                "from_work_order": str(source_path), "from_receipt": str(receipt_path)})
+        print(f"{phase} RECORDED sent=0 写回={'、'.join(recorded) or '无'} 原已完成={'、'.join(already) or '无'} 回执={done}")
+        return 0
+    finally:
+        drv.drop(token)
+
+
 def _run(path, phase, op_id, proposal=None):
     order = load_json(str(path))
     _check_proposal(order, proposal)
@@ -108,7 +173,7 @@ def _run(path, phase, op_id, proposal=None):
             return 1
         result = _run_step(path, token, baseline["slot"], op_id)
         step = _target(load_json(str(path)), phase, op_id)
-        final = {**result, "baseline_slot": baseline["slot"], "requested_op_id": op_id, "step_state": step["state"]}
+        final = {"work_order": str(path), "baseline_slot": baseline["slot"], **_step_record(path, phase, op_id, result)}
         receipt = _receipt(phase, final)
         print(f"{phase} {result['code']} sent={result['sent']} op={op_id} state={step['state']} 回执={receipt}")
         return 0 if result["code"] in ("PHASE_DONE", "PHASE_PARTIAL") and step["state"] == "ok" else 1
@@ -122,8 +187,12 @@ def _check_proposal(order, proposal):
 
 
 def _batch_receipt(phase, result):
+    grown = [c for row in result["steps"] if (c := row.get("capacity")) and None not in (c["before"], c["after"])]
+    if grown:
+        result = {**result, "capacity_added": sum(c["after"] - c["before"] for c in grown)}
     receipt = _receipt(phase, result)
-    print(f"{phase} {result['code']} sent={result['sent']} 回执={receipt}")
+    note = f" 新增容量={result['capacity_added']}（{len(grown)} 座读到装前装后）" if grown else ""
+    print(f"{phase} {result['code']} sent={result['sent']}{note} 回执={receipt}")
     return 0 if result["code"] == "BATCH_COMPLETE" else 1
 
 
@@ -145,6 +214,8 @@ def _can_continue(result, step):
     if result["code"] == "DEPENDENCY_PENDING" or (
             result["code"] == "PHASE_PARTIAL" and result.get("blocked", {}).get(step["op_id"]) == "DEPENDENCY_PENDING"):
         return True  # 原执行器在预演前就根据工单依赖拒绝本步。
+    if result["code"] in ("BUILDING_NOT_FOUND", "UPGRADE_REFUSED"):
+        return True  # 加建件在预演前认主体、读可装清单时就停下了，桥的原话在回执的 reason 里。
     reason = result.get("reason") or {}
     if not isinstance(reason, dict):
         return False
@@ -162,6 +233,13 @@ def _can_continue(result, step):
     return _preview_cleared(preview)
 
 
+def _step_record(path, phase, op_id, result):
+    """一步的回执。加建件另带主体装前装后的容量。"""
+    step = _target(load_json(str(path)), phase, op_id)
+    capacity = step["result"].get("capacity") if step["state"] == "ok" else None
+    return {**result, "requested_op_id": op_id, "step_state": step["state"], **({"capacity": capacity} if capacity else {})}
+
+
 def _archive(saver, progress):
     archive = saver.archive()
     progress["archives"].append(archive)
@@ -174,7 +252,8 @@ def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
     order = load_json(str(path))
     _check_proposal(order, proposal)
     pending = [op_id for op_id in op_ids if _pending_target(_target(order, phase, op_id))]
-    progress = {"requested_op_ids": op_ids, "already_complete": [op_id for op_id in op_ids if op_id not in pending],
+    sent_before = [op_id for op_id in pending if _read_back_only(_target(order, phase, op_id))]
+    progress = {"work_order": str(path), "requested_op_ids": op_ids, "already_complete": [op_id for op_id in op_ids if op_id not in pending],
                 "steps": [], "refused": [], "archives": [], "sent": 0}
     if not pending:
         return _batch_receipt(phase, {**progress, "code": "BATCH_COMPLETE"})
@@ -183,6 +262,14 @@ def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
     try:
         if load_json(str(path)) != order:
             raise ValueError("取得工单锁时工单已经变化；请重新核对目标及身份")
+        for op_id in sent_before:
+            result = pe.confirm_sent(path, token, op_id)
+            progress["steps"].append(_step_record(path, phase, op_id, result))
+            if result["code"] != "ALREADY_INSTALLED":
+                progress["refused"].append(op_id)
+        pending = [op_id for op_id in pending if op_id not in sent_before]
+        if not pending or progress["refused"] and stop_on_refusal:
+            return _batch_receipt(phase, {**progress, "code": "BATCH_PARTIAL" if progress["refused"] else "BATCH_COMPLETE"})
         baseline = _save_baseline(token)
         if baseline.get("code") != "SAVED":
             return _batch_receipt(phase, {**progress, **baseline})
@@ -193,7 +280,7 @@ def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
         for op_id in pending:
             result = _run_step(path, token, slot, op_id)
             step = _target(load_json(str(path)), phase, op_id)
-            progress["steps"].append({**result, "requested_op_id": op_id, "step_state": step["state"]})
+            progress["steps"].append(_step_record(path, phase, op_id, result))
             progress["sent"] += result["sent"]
             if result["code"] not in ("PHASE_DONE", "PHASE_PARTIAL") or step["state"] != "ok":
                 if _can_continue(result, step):
@@ -206,7 +293,7 @@ def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
                                                "stop_code": result["code"]})
             if result["sent"]:
                 unsaved = True
-                if step["route"] in ("/build/place", "/build/place/shoreline") and step["expect"]["kind"] == "building":
+                if step["expect"]["kind"] in ("building", "building_upgrade"):
                     facilities += 1
             if facilities == 5:
                 if not _archive(saver, progress):
@@ -229,10 +316,17 @@ def main(argv=None):
     source.add_argument("--proposal", help="方案编号；默认查找相同期次、包含全部点名步骤的唯一工单")
     source.add_argument("--wo", type=Path, help="指定已编制的工单 JSON 路径")
     parser.add_argument("--stop-on-refusal", action="store_true", help="批次步骤未成功时停止后续步骤")
+    parser.add_argument("--record-from", type=Path, metavar="工单",
+                        help="只改账不施工：把这份工单（同一张工单的隔离副本）里已读回完成的点名步骤写回 --wo 或 --proposal 指定的主工单")
+    parser.add_argument("--receipt", type=Path, help="配合 --record-from：那次执行的 z3 回执")
     args = parser.parse_args(argv)
+    if (args.record_from is None) != (args.receipt is None) or args.record_from and not (args.wo or args.proposal):
+        parser.error("--record-from 和 --receipt 要一起给，并用 --wo 或 --proposal 指定主工单")
     try:
         path = _order_path(args.phase, args.op_id, args.proposal, args.wo)
-        if len(args.op_id) == 1:
+        if args.record_from:
+            return _record_elsewhere(path, args.phase, args.op_id, args.record_from.resolve(), args.receipt.resolve(), args.proposal)
+        if len(args.op_id) == 1 and not _read_back_only(_target(load_json(str(path)), args.phase, args.op_id[0])):
             return _run(path, args.phase, args.op_id[0], args.proposal)
         return _run_batch(path, args.phase, args.op_id, args.proposal, stop_on_refusal=args.stop_on_refusal)
     except (OSError, ValueError, KeyError, work_order_lock.LockError) as exc:
