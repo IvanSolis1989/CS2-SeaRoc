@@ -3380,6 +3380,8 @@ class _Run:
         objects, temps = _demolished(preview, pieces)
         if temps:
             steps[0]["result"].setdefault("preview", {})["deleted_temp"] = temps
+        if steps[0]["expect"]["kind"] == "building_upgrade":
+            objects = self.without_host_parts(steps[0], preview, objects)
         records = []
         for item in objects:
             prefab = item.get("prefab")
@@ -3409,6 +3411,31 @@ class _Run:
                 record["removed"] = True
             records.append(record)
         return records
+
+    def without_host_parts(self, step: dict[str, Any], preview: dict[str, Any],
+                           objects: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """去掉主体自带的附属面和内部小路：加装时游戏把它们连同主体重铺，不是拆除。
+
+        这类对象桥只给名字，不给位置。预演的 deleted 是工具自己要删的，加装时只会来自主体；为让位拆掉的别人的东西在
+        willDemolish 里，一律照旧查。对象现场有归属（hasOwner）才算附属，建筑和独立的路段没有归属。
+        """
+        forced = {(item.get("index"), item.get("version")) for item in (preview.get("willDemolish") or {}).get("items") or []}
+        kept, parts = [], []
+        for item in objects:
+            if item.get("building") or "index" not in item or (item["index"], item.get("version")) in forced:
+                kept.append(item)
+                continue
+            query = {"index": item["index"], "version": item.get("version")}
+            try:
+                status, body = self.bridge.call("GET", "/entity/inspect", query)
+            except bridge_guard.BridgeTransportError as exc:
+                raise Halt("BRIDGE_READ_FAILED", {"path": "/entity/inspect", "error": str(exc)}) from exc
+            flags = body.get("flags") if status == 200 and isinstance(body, dict) and body.get("prefab") == item.get("prefab") else None
+            owned = isinstance(flags, list) and "hasOwner" in flags and "building" not in flags
+            (parts if owned else kept).append(item)
+        if parts:
+            step["result"]["preview"]["host_parts"] = [{key: item.get(key) for key in ("index", "version", "prefab")} for item in parts]
+        return kept
 
     @staticmethod
     def nearest(steps: list[dict[str, Any]], at: city_plan.Point) -> str:

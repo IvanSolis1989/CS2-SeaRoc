@@ -29,6 +29,7 @@ class SchoolCity(FakeCity):
         self.wings: dict[int, list[dict]] = {}
         self.refusals: dict[int, str] = {}
         self.preview = {"verdict": "pass", **CLEAN}
+        self.owned: set[int] = set()  # 现场有归属的附属对象
 
     def snapshot(self, revision: int) -> dict:
         return {**super().snapshot(revision), "buildings": {"buildings": copy.deepcopy(self.buildings)}}
@@ -47,6 +48,8 @@ class SchoolCity(FakeCity):
                     "available": [
                         {"prefab": WING, "placement": "fixed", "installable": reason is None, "reason": reason, "onlyOne": True},
                         {"prefab": PLAYGROUND, "placement": "free", "installable": True, "reason": None, "onlyOne": False}]}
+        if path == "/entity/inspect":
+            return {"entity": q, "prefab": "Walking Area", "flags": ["hasOwner"] if int(q["index"]) in self.owned else []}
         if path == "/city/facts" and "education" in q.get("sections", ""):
             rows = [{"entity": b["entity"], "prefab": SCHOOL, "level": "elementary", "students": 0,
                      "capacity": 1000 + 500 * sum(u["prefab"] == WING for u in self.wings.get(b["entity"]["index"], []))}
@@ -124,6 +127,24 @@ class RunTests(ExecutorCase):
         self.upgrade()
         self.assertEqual((self.states()["A"], len(self.sent())), ("ok", 1))
         self.assertEqual(self.result("A")["capacity"], {"before": 1000, "after": 1500})
+
+    def test_the_hosts_own_paving_is_not_a_demolition_but_anything_else_unreadable_still_stops(self):
+        """实机 r126：加盖预演把学校自带的步行面列进 deleted，只有名字，没有位置。"""
+        paving = {"index": 1409966, "version": 1, "prefab": "Walking Area", "position": None, "building": False}
+        none = {"count": 0, "buildings": 0, "items": [], "truncated": False}
+        self.start(self.small_plan(building_upgrades=[wing("A", 100)]))
+        for owned, forced, building in ((False, False, False), (True, True, False), (True, False, True), (True, False, False)):
+            with self.subTest(owned=owned, forced=forced, building=building):
+                self.city.owned = {1409966} if owned else set()
+                item = {**paving, "building": building}
+                self.city.preview = {"verdict": "pass", **CLEAN, "result": {"deleted": [item], "deletedCount": 1},
+                                     "willDemolish": {**none, "count": 1, "items": [item]} if forced else none}
+                stop = self.upgrade()["code"]
+                if not owned or forced or building:
+                    self.assertEqual((stop, self.states()["A"], self.sent()), ("DEMOLISH_UNREADABLE", "pending", []))
+        self.assertEqual((self.states()["A"], self.result("A")["capacity"]), ("ok", {"before": 1000, "after": 1500}))
+        self.assertEqual([part["prefab"] for part in self.result("A")["preview"]["host_parts"]], ["Walking Area"])
+        self.assertEqual(self.result("A").get("removed", []), [])
 
     def test_wing_already_on_site_is_recorded_without_sending(self):
         self.city.install(40, WING, xz(100, 60))
