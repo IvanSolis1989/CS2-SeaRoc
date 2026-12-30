@@ -679,7 +679,8 @@ class Campaign:
             findings.update({spot["op"]: f"上下分层处接成了路口：{spot['at']}" for spot in seen["crossed"]})
             findings.update({op: "记为建成，现场却没有" for op in seen["recorded_ok_but_missing"]})
         self.state.update(findings=findings, islands=islands,
-                          unchecked={op: "周边路段太多，接合没核对成" for order in seen_all for op in order["unchecked"]})
+                          unchecked={op: "读不出航道端头接没接上" if op in order.get("seaway_ends", {}) else "周边路段太多，接合没核对成"
+                                     for order in seen_all for op in order["unchecked"]})
         self.save_state()
 
     def check_facilities(self, orders: list[dict[str, Any]]) -> None:

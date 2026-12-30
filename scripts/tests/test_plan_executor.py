@@ -4718,6 +4718,212 @@ class RouteRunTests(ExecutorCase):
         self.assertEqual([q["type"] for q in self.sent("/transit/lines/create")], ["ship"])
 
 
+SEAWAY, HARBOR = "Medium Seaway", "CargoHarbor01"
+SEA_LANE = [(2987.5, -5989.2), (3050, -5300), (3050, -4600), (3040, -4150), (3004, -3865)]
+WATER_PORTS = [(3003.892, -3864.664), (2803.962, -3640.994)]  # 港口按 (3050, -3620)、48.2° 放时的两个水上接口
+
+
+class SeawayCity(RouteCity):
+    """南面是海，现有航道在起点处有一个中间节点；货运港建好才带出水上接口。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ports, self.counts = WATER_PORTS, True  # counts 为假：回读不给节点接了几段
+        self.beside = 0  # 接现有航道的起点偏开几米、没有并上去
+        self.stops.append({**self.stops[2], "entity": {"index": 510, "version": 1}, "position": xz(5979, -7128)})
+        low, cell, n = -7168.0, 112.0, 128
+        centers = [low + (i + 0.5) * cell for i in range(n)]
+        self.extra["outside_connections"]["items"].append({"types": ["Ship"], "position": xz(5979, -7128), "node": None})
+        self.extra.update(
+            terrain={"resolution": n, "worldMin": low, "worldMax": -low, "cellSize": cell, "heights": [100.0] * n * n,
+                     "waterDepths": [20.0 if z < -3640 else 0.0 for z in centers for _ in centers]},
+            map_tiles={"totalMatches": 1, "returned": 1, "tiles": [
+                {"entity": {"index": 900, "version": 1}, "owned": True, "bounds": {"minX": low, "minZ": low, "maxX": -low, "maxZ": -low}}]})
+        for a, b in (((2400, -6500), SEA_LANE[0]), (SEA_LANE[0], (3600, -5500))):
+            self.seaway([a, b])
+
+    def seaway(self, points: list, **extra) -> None:
+        self.add_net(SEAWAY, points, flowPercent=None, **extra)
+        self.nets[-1]["start"]["y"] = self.nets[-1]["end"]["y"] = 263.0  # 航道的高度是水面 + 8 m，和方案的 0 不比
+
+    def snapshot(self, revision: int) -> dict:
+        data = super().snapshot(revision)
+        # road_graph 只有道路，航道在 roads 清单里
+        lanes = [r for r in data["road_graph"]["roads"] if "Seaway" in r["prefab"]]
+        data["road_graph"]["roads"] = [r for r in data["road_graph"]["roads"] if r not in lanes]
+        data["roads"] = {"roads": [{"entity": r["road"], **{k: r[k] for k in ("prefab", "start", "end", "length")}} for r in lanes]}
+        return data
+
+    def get(self, path: str, q: dict):
+        found = super().get(path, q)
+        if path == "/city/road-graph" and not self.counts:
+            for junction in found["junctions"]:
+                del junction["segmentsConnected"]
+        return found
+
+    def build(self, path: str, q: dict):
+        found = super().build(path, q)
+        if q.get("prefab") == HARBOR:
+            self.seaway(self.ports, partOfBuilding=True)
+        elif q.get("prefab") == SEAWAY:
+            net = self.nets.pop()
+            a, b = ((net[end]["x"], net[end]["z"]) for end in ("start", "end"))
+            self.seaway([(a[0], a[1] + self.beside) if a == SEA_LANE[0] else a, b])
+        return found
+
+
+class SeawayRunTests(ExecutorCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.city = SeawayCity()
+        exempt = patch.object(pe.consultation, "tia_due", return_value=[])
+        exempt.start()
+        self.addCleanup(exempt.stop)
+
+    build_all = RouteRunTests.build_all
+
+    def start(self, edit=lambda plan: None) -> None:
+        plan = self.small_plan()
+        plan["prefabs"].update({
+            SEAWAY: {"name": SEAWAY, "type": "WaterwayPrefab", "network": {"layers": "Waterway", "width": 210.0, "maxSlope": 0.5}},
+            HARBOR: {"name": HARBOR, "building": {"lotMeters": {"width": 448, "depth": 264}, "flags": "RequireRoad"},
+                     "service": {"maxWorkers": 75}}})
+        plan["nodes"] += [{"id": f"S{i}", "x": x, "z": z} for i, (x, z) in enumerate(SEA_LANE)] + [{"id": "Q", "x": 3050, "z": -3400}]
+        plan["links"] += [{"id": f"SEA{i}", "phase": 1, "net": "seaway", "prefab": SEAWAY, "from": f"S{i - 1}", "to": f"S{i}"}
+                          for i in range(1, 5)] + [{**plan["links"][1], "id": "PORT", "from": "N3", "to": "Q"}]
+        plan["facilities"] = [{"id": "CARGO", "phase": 1, "service": "harbor", "prefab": HARBOR, "place": "shoreline",
+                               "x": 3050, "z": -3620, "rotation": 48.2}]
+        plan["transit"] = [RouteRunTests.line("SHIP", "ship", "CARGO", "@5979,-7128", cargo=True)]
+        edit(plan)
+        super().start(plan)
+
+    @staticmethod
+    def branch(plan: dict, at: tuple, end: str, phase: int = 1) -> None:
+        """另一条航道，从 at 修到方案里的节点 end。"""
+        plan["nodes"].append({"id": "B", "x": at[0], "z": at[1]})
+        plan["links"].append({"id": "BR", "phase": phase, "net": "seaway", "prefab": SEAWAY, "from": "B", "to": end})
+
+    def lane(self) -> list[dict]:
+        return [q for path, q in self.city.formal() if q.get("prefab") == SEAWAY]
+
+    def ends(self, report: dict) -> list[tuple]:
+        return [(op, row["to"], row["status"]) for op, rows in sorted(report["seaway_ends"].items()) for row in rows]
+
+    def test_harbor_lane_and_cargo_line_are_built_in_order_and_joined(self) -> None:
+        self.start()
+        tail = [(s["op_id"], s["route"]) for s in self.order()["steps"]][-6:]
+        self.assertEqual(tail, [("CARGO", "/build/place/shoreline"), *((f"SEA{i}#1", "/build/road/connect") for i in range(1, 5)),
+                                ("SHIP", "/transit/routes/create")])
+        out = self.build_all()
+        self.assertEqual(out["code"], "PHASE_DONE", out)
+        self.assertEqual([tuple(float(q[k]) for k in ("x1", "z1", "x2", "z2")) for q in self.lane()],
+                         [(*a, *b) for a, b in zip(SEA_LANE, SEA_LANE[1:])])
+        joined = [("SEA1#1", "existing", "joined"), ("SEA2#1", "seaway", "joined"), ("SEA3#1", "seaway", "joined"),
+                  ("SEA4#1", "seaway", "joined"), ("SEA4#1", "CARGO", "joined")]
+        self.assertEqual(self.ends(out), joined)
+        report = self.verify()
+        self.assertEqual((self.ends(report), report["missing"], report["deviated"], report["unjoined"], report["unchecked"]),
+                         (joined, [], [], {}, []), report)
+        # 续办只回读，不再发
+        self.next_revision()
+        self.assertEqual(self.build_all()["code"], "PHASE_DONE")
+        self.assertEqual(len(self.lane()), 4)
+
+    def test_an_end_that_missed_is_reported_and_not_sent_again(self) -> None:
+        for name, change, at in (("港口接口不在那里", {"ports": [(3120, -3950), (2920, -3726)]}, ("SEA4#1", "CARGO")),
+                                 ("挨着现有航道却没并上", {"beside": 3}, ("SEA1#1", "existing"))):
+            with self.subTest(name):
+                self.setUp()
+                vars(self.city).update(change)
+                self.start()
+                out = self.build_all()
+                self.assertEqual((out["code"], out["op_id"]), ("NOT_JOINED", at[0]), out)
+                self.assertIn((*at, "open"), self.ends(out))
+                self.assertIn(at[0], self.verify()["unjoined"])
+                sent = len(self.lane())
+                self.assertEqual((self.run_order()["code"], len(self.lane())), ("NOT_JOINED", sent))
+
+    def test_only_the_last_leg_waits_for_a_harbor_that_was_not_built(self) -> None:
+        self.start()
+        self.run_order()  # 停在检查点
+        self.next_revision()
+        out = self.run_order(keep_going=True, wanted=lambda step: step["op_id"] != "CARGO")
+        self.assertEqual(out["blocked"]["SEA4#1"], "DEPENDENCY_PENDING", out)
+        self.assertEqual(len(self.lane()), 3)
+
+    def test_another_planned_lane_does_not_stand_in_for_the_harbor_or_the_existing_lane(self) -> None:
+        for name, change, edit, at in (
+                ("两条航道同接港口", {"ports": [(3120, -3950), (2920, -3726)]}, lambda p: self.branch(p, (3600, -5500), "S4"), ("SEA4#1", "CARGO")),
+                ("后一期还有航道从同一点出发", {"beside": 3}, lambda p: self.branch(p, (3700, -5200), "S0", 2), ("SEA1#1", "existing"))):
+            with self.subTest(name):
+                self.setUp()
+                vars(self.city).update(change)
+                self.start(edit)
+                out = self.build_all()
+                self.assertEqual((out["code"], out["op_id"]), ("NOT_JOINED", at[0]), out)
+                self.assertIn((*at, "open"), self.ends(out))
+
+    def test_lanes_joined_only_to_each_other_are_still_open(self) -> None:
+        self.city.ports = [(3120, -3950), (2920, -3726)]
+        self.start(lambda p: self.branch(p, (3600, -5500), "S4"))
+        self.build_all()  # 停在 SEA4，BR 还没修；补上它的后半段，两条就只在彼此之间接上
+        self.city.seaway([(3302, -4682.5), SEA_LANE[-1]])
+        self.assertLessEqual({("SEA4#1", "CARGO", "open"), ("BR#2", "CARGO", "open")}, set(self.ends(self.verify())))
+
+    def test_every_lane_to_the_harbor_waits_even_if_the_harbor_is_planned_off_its_shore(self) -> None:
+        def moved(plan: dict) -> None:
+            plan["facilities"][0].update(x=3110, z=-3560)
+
+        for name, edit, waiting in (("两条航道同接港口", lambda p: self.branch(p, (3600, -5500), "S4"), {"SEA4#1", "BR#2"}),
+                                    ("方案点离岸线远", moved, {"SEA4#1"})):
+            with self.subTest(name):
+                self.setUp()
+                self.start(edit)
+                self.run_order()
+                self.next_revision()
+                out = self.run_order(keep_going=True, wanted=lambda step: step["op_id"] != "CARGO")
+                self.assertEqual({op for op, code in out["blocked"].items() if code == "DEPENDENCY_PENDING"} - {"SHIP"}, waiting, out)
+
+    def test_legs_of_different_seaway_prefabs_are_checked_against_each_other(self) -> None:
+        def narrow(plan: dict) -> None:
+            plan["prefabs"]["Narrow Seaway"] = {**plan["prefabs"][SEAWAY], "name": "Narrow Seaway"}
+            next(link for link in plan["links"] if link["id"] == "SEA3")["prefab"] = "Narrow Seaway"
+
+        self.start(narrow)
+        build = self.city.build
+
+        def off(path: str, q: dict) -> dict:  # 起点偏开 3 m，没并上前一段
+            found = build(path, q)
+            if q.get("prefab") == "Narrow Seaway":
+                self.city.nets[-1]["start"]["x"] += 3
+            return found
+        self.city.build = off
+        out = self.build_all()
+        self.assertEqual((out["code"], out["op_id"]), ("NOT_JOINED", "SEA3#1"), out)
+        self.assertIn(("SEA3#1", "seaway", "open"), self.ends(out))
+
+    def test_a_harbor_in_a_later_phase_leaves_the_end_unverified_without_stopping(self) -> None:
+        def later(plan: dict) -> None:
+            plan["facilities"][0]["phase"] = plan["transit"][0]["phase"] = 2
+
+        self.start(later)
+        out = self.build_all()
+        self.assertEqual(out["code"], "PHASE_DONE", out)
+        self.assertIn(("SEA4#1", "CARGO", "unverified"), self.ends(out))
+        report = self.verify()
+        self.assertEqual((report["complete"], report["unchecked"], report["seaway_ends"]["SEA4#1"][1]["phase"]), (False, ["SEA4#1"], 2), report)
+
+    def test_unreadable_joints_are_left_unverified_without_stopping(self) -> None:
+        self.city.counts = False
+        self.start()
+        out = self.build_all()
+        self.assertEqual(out["code"], "PHASE_DONE", out)
+        self.assertEqual({status for *_, status in self.ends(out)}, {"unverified"})
+        report = self.verify()
+        self.assertEqual((report["complete"], [op for op in report["unchecked"] if op.startswith("SEA")]),
+                         (False, [f"SEA{i}#1" for i in range(1, 5)]), report)
+
+
 HOME_PREFAB = "EU_ResidentialLow01_L1_2x2"
 
 

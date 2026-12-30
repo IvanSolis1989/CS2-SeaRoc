@@ -254,6 +254,9 @@ class PlanPartsTests(unittest.TestCase):
         self.assertIn("net 只能是 track", self.refused(road_network=add("road", "Twoway Subway Track")))
         self.assertEqual(self.refused(road_network=add("road", "Large Road")), "")
         self.assertEqual(self.refused(transit_rail=add("track", "Twoway Subway Track")), "")
+        self.plan["prefabs"]["Medium Seaway"] = {"type": "WaterwayPrefab", "network": {"width": 210.0, "maxSlope": 0.5}}
+        self.assertIn("net 只能是 seaway", self.refused(road_network=add("road", "Medium Seaway")))
+        self.assertEqual(self.refused(aviation_maritime=add("seaway", "Medium Seaway")), "")
 
     def test_safety_services_with_suffix(self):
         for service in ("fire", "fire_rescue", "disaster_response", "emergency_shelter"):

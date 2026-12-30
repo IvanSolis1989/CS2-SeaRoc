@@ -12,6 +12,9 @@
     与原曲线相差不超过 0.5 m 的二次小段，每段一个编号，检查和统计用的都是拆后的线。
   - links[].splits 只配合 controls 使用：拆段接头沿 link 长度的比例，从小到大，不写就自动定。接头离别的路不到 8 m 会被桥
     吸过去，这时 validate 报 JOINT_WOULD_SNAP 并给出算好的 splits，原样填进这条 link 即可；改了线形就删掉它重算。
+  - links[].net 取 road、track、power、pipe、path、seaway（航道，如 Medium Seaway）。航道节点不写 elev，高度由游戏按水面定；
+    超过 1000 m 自动拆段。同期排在设施之后修，接港口的那一端写港口水上接口的坐标，港口不能排在更晚分期；接现有航道的那一端
+    写在它的节点或线上，相差不到 8 m。
   - links[].ramp 标明这条单行路是匝道，可以与快速路平接。Highway Oneway - 1 lane 和名字里带 ramp、匝道的预制件
     不用标。
   - 环岛：游戏挂在节点上的环岛物件桥建不了。要几何环岛就用 8 条 45° 单行弧拼（links 用 Small Road Oneway，control 放在
@@ -192,6 +195,7 @@ Path3 = tuple[Point, Any, Point]
 SNAP_M = 8.0            # 默认吸附距离，只看平面距离
 MIN_SEGMENT_M = 4.0
 MAX_SEGMENT_M = 1500.0 - 2 * SNAP_M  # 桥按吸附后的长度判 1500 m，两端各留一个吸附距离
+SEAWAY_SEGMENT_M = 1000.0 - 2 * SNAP_M  # 航道预制件 segmentLength.max 是 1000 m，同样留吸附距离
 ELEVATION_RANGE_M = (-30.0, 60.0)
 # RequestHandlers.Grid.cs 的过水规则。
 WATER_DEPTH_M = 0.05
@@ -334,7 +338,7 @@ CLASS_KMH = {"expressway": 80.0, "arterial": 50.0, "collector": 40.0}  # 读不�
 OD_REACH_M = 400.0  # 住宅和就业地点离路口超过它，当作还没通路，不算起讫点
 ROUTE_SLACK = 0.05  # 走这条路比最快路线多花不到 5%，也算有车走
 
-NETS = ("road", "track", "power", "pipe", "path")
+NETS = ("road", "track", "power", "pipe", "path", "seaway")
 UNPHASED = ("phases", "nodes", "reserves", "resource_use", "category_use")  # 不按分期建的部分
 PLACES = ("roadside", "shoreline", "free", "interchange", "stop")
 LINE_TYPES = ("bus", "tram", "metro", "train", "airplane", "ship", "ferry")
@@ -390,7 +394,7 @@ EXTRACTOR_ROUTE = "/build/specialized-area"
 EXTRACTOR_TOLERANCE_M = 8.0  # 占位建筑落点与方案的偏差，执行器回读和预演用同一个
 EXTRACTOR_REACH_M = 500.0    # 清单读不到最大半径时，角点超过它就不放行；项目初值，待市长定
 
-# 施工顺序。车站先于轨道：connect 靠吸附到车站自带的轨道端头接通。
+# 施工顺序。车站先于轨道、港口先于航道：connect 靠吸附到设施自带的轨道端头、水上接口接通。
 # 先加宽后控制：换路会丢掉进口上的禁转。
 R_TILES, R_REMOVE, R_SETTINGS = -2, -1, 100  # 买地最先，删除和退区其次，设置放在每期最后
 R_DEMOLISH_FIRST = -0.5  # 同期新路叠在待拆段上：买地、删除之后，铺路之前
@@ -1504,9 +1508,9 @@ def _all_pieces(plan: dict[str, Any]) -> list[Piece]:
     def cut(base: str, source: str, phase: int, net: str, prefab: str, road_class: str, rank: int,
             path: Path3, stations: list[tuple[float, float]], splits: list[float] | None = None) -> None:
         """stations 是 (沿长度比例, 抬升) 的分界点；相邻两点之间再按长度上限等分。方案写了 splits 就只在那些地方拆。"""
-        number, total = 0, _length(path)
+        number, total, longest = 0, _length(path), SEAWAY_SEGMENT_M if net == "seaway" else MAX_SEGMENT_M
         for (f0, e0), (f1, e1) in zip(stations, stations[1:]):
-            n = 1 if splits is not None else max(1, math.ceil((f1 - f0) * total / MAX_SEGMENT_M - 1e-9))
+            n = 1 if splits is not None else max(1, math.ceil((f1 - f0) * total / longest - 1e-9))
             for k in range(n):
                 g0, g1 = f0 + (f1 - f0) * k / n, f0 + (f1 - f0) * (k + 1) / n
                 # 桥能直接收三次控制点以后，去掉这里的 _quadratics 就能原样传下去。
@@ -1525,7 +1529,7 @@ def _all_pieces(plan: dict[str, Any]) -> list[Piece]:
         path, e1, e2 = _link_path(plan, link)
         road_class = link.get("class") or norm_class(link["prefab"])
         # 步道排在同期道路后面修：端头要接的人行道得先有。
-        rank = {"track": R_TRACK, "power": R_UTILITY_NET, "pipe": R_UTILITY_NET, "path": R_UTILITY_NET}.get(link["net"], R_STREET)
+        rank = {"track": R_TRACK, "seaway": R_TRACK, "power": R_UTILITY_NET, "pipe": R_UTILITY_NET, "path": R_UTILITY_NET}.get(link["net"], R_STREET)
         if link["net"] == "road" and gateways & {link["from"], link["to"]}:
             rank = R_GATEWAY
         elif link["net"] == "road" and road_class in ("expressway", "arterial"):
@@ -3976,6 +3980,8 @@ def _check_reserves(plan: dict[str, Any], pieces: list[Piece], sites: dict[str, 
                 half = _prefab_number(plan, piece.prefab, "network", "width") / 2
             except DataMissing:
                 half = 0.0  # 道路缺宽度已单独报错；管线、步道没有宽度时按中心线判断
+            if piece.net == "seaway":
+                half = 0.0  # 航道宽 210 m，只在水面上，不占两岸
             if any(abs(piece.elevation(f) - level) < LEVEL_GAP_M and touches(p, half)
                    for p, f in _samples(piece.points, CELL_M)):
                 hits[piece.phase].append(piece.source)

@@ -581,9 +581,9 @@ def _add_joins(plan: dict[str, Any], phase: int, earlier: list[dict[str, Any]], 
             # 知道真实路端就按桥的吸附距离判断；读不出路端的立交才按占地估计。
             ends = city_plan._hub_ends(plan, f, city_plan.Site(at, float(f["rotation"]), (0.0, 0.0)))
             hubs.append((f["id"], ends or [at], city_plan.SNAP_M if ends else math.hypot(size["x"], size["z"]) / 2))
-    # 各种道路都能互接；管线、电力线、轨道分水污、高低压和制式，同名才算接得上。
+    # 各种道路都能互接，各种航道也是；管线、电力线、轨道分水污、高低压和制式，同名才算接得上。
     def layer(step: dict[str, Any]) -> tuple[str, str]:
-        return step["work"], "" if step["work"] == "road" else step["expect"]["prefab"]
+        return step["work"], "" if step["work"] in ("road", "seaway") else step["expect"]["prefab"]
 
     # 键是两端抬升；现有道路为 None，它与方案是否同层由 validate 按实际高度查过。
     laid: dict[tuple[str, str], Any] = defaultdict(city_plan._Nearby)
@@ -628,6 +628,7 @@ def _add_joins(plan: dict[str, Any], phase: int, earlier: list[dict[str, Any]], 
             if near or i in at_sites or meets(step, end, step["params"].get(f"e{i + 1}", 0)):
                 step["joins"].append(i)
         lay(step)
+    _mark_seaway_ends(plan, phase, steps, snapshot)
     for step in steps:
         if step["expect"]["kind"] == "interchange":
             step["approaches"] = approaches[step["op_id"]]
@@ -636,6 +637,44 @@ def _add_joins(plan: dict[str, Any], phase: int, earlier: list[dict[str, Any]], 
             lines = [city_plan._road_points(road) for road in city_plan._existing_roads(snapshot) or []]
             step["under"] = [[list(p) for p in line] for line in lines
                              if city_plan._nearest(line, at)[0] <= math.hypot(size["x"], size["z"]) / 2 + city_plan.SNAP_M]
+
+
+def _mark_seaway_ends(plan: dict[str, Any], phase: int, steps: list[dict[str, Any]], snapshot: dict[str, Any]) -> None:
+    """记下航道两头该接的港口编号或 existing（现有航道），只供建完回读核对，施工前不查。
+
+    旁边有方案里别的航道也照记：几条航道汇到同一个接口时，彼此接上不等于接上了港口。港口排在更晚分期的，期号另记在 later。
+    """
+    mine = [step for step in steps if step["work"] == "seaway"]
+    if not mine:
+        return
+    pieces, _, _, sites = _layout(plan)
+    lanes = [p for p in pieces if p.net == "seaway"]
+    ports = [(f, sites[f["id"]].at, city_plan._shore_reach(plan, f["prefab"], sites[f["id"]]))
+             for f in plan.get("facilities", []) if f["place"] in ("shoreline", "free") and f["service"] not in city_plan.UTILITY_SERVICES]
+    ours, existing = _Lines(p.points for p in lanes), _Lines()
+    for road in (snapshot.get("roads") or {}).get("roads") or []:  # 航道不在 road_graph 里
+        ends = [_xz(road["start"]), _xz(road["end"])] if "seaway" in str(road.get("prefab")).casefold() else []
+        # 续办时本方案已建的航道、港口自带的航道也在快照里，都不算现有航道
+        if ends and any(ours.gap(p) == math.inf for p in ends) and not any(all(dist(at, p) <= 2 * reach for p in ends) for _, at, reach in ports):
+            existing.add(ends)
+    for step in mine:
+        step["outer"], step["later"] = {}, {}
+        for i, end in enumerate(_path(step)[::2]):
+            if existing.gap(end) < city_plan.SNAP_M:
+                step["outer"][str(i)] = "existing"
+                continue
+            near = [p for p in lanes if city_plan._nearest(p.points, end)[0] < city_plan.SNAP_M]
+            far = [p for lane in near for p in (lane.points[0], lane.points[-1]) if dist(p, end) >= city_plan.SNAP_M]
+            through = any((a[0] - end[0]) * (b[0] - end[0]) + (a[1] - end[1]) * (b[1] - end[1]) < 0 for a in far for b in far)
+            # 落点可偏开一个 reach，接口离中心最多又一个；航道从这里穿过去的只认一个，免得把路过的算进来。还能走得离港口更近的不是接口
+            found = min(((gap, f["phase"], f["id"]) for f, at, reach in ports if (gap := dist(at, end)) <= (reach if through else 2 * reach)
+                         and all(dist(at, p) > gap for p in far)), default=None)
+            if found:
+                step["outer"][str(i)] = found[2]
+                if found[1] > phase:
+                    step["later"][str(i)] = found[1]
+            elif all(p.op_id == step["op_id"] for p in near):
+                step["outer"][str(i)] = "existing"
 
 
 def _compile_warnings(plan: dict[str, Any], phase: int, order: dict[str, Any],
@@ -2009,6 +2048,7 @@ class _Site:
         self.seen: dict[int, dict[str, Any]] = {}  # 回读时见过的道路，verify 用来找多出来的路和孤立的路
         self.nodes: dict[int, dict[str, Any]] = {}  # 回读时见过的路口
         self.blind: list[str] = []  # 周边路段超过桥单次返回上限、接合没法核对的步骤
+        self.seaways: dict[str, list[dict[str, Any]]] = {}  # 已建成的航道段各端接上了没有，见 seaway_ends
         self.torn: list[list[city_plan.Point]] | None = None  # 更晚分期改建、拆掉的现状线形，用到时才读
         self.capabilities: set[str] | None = None  # /ping 的能力名，用到时才读
         self.upgrade_readback: bool | None = None  # 能不能读回路段升级
@@ -2251,6 +2291,10 @@ class _Site:
             path, line = planned, city_plan._polyline(planned)
             step["result"]["ends"] = [list(planned[0]), list(planned[2])]
         if laid.cover(path, snap, min(MID_TOLERANCE_M, quarter)):
+            if step["work"] == "seaway":  # 高度由游戏按水面定，不比
+                rows = self.seaways[step["op_id"]] = self.seaway_ends(step, path, line, same, graph)
+                self.loose[step["op_id"]] = [row["at"] for row in rows if row["status"] == "open"]
+                return "built"
             # 轨道只认轨道自己的节点：正上方的路口、水管接头也有两条以上，不能当成接上了。
             mine = {r[end] for r in same for end in ("startNode", "endNode")} if step["work"] == "track" else None
             if toward := expect.get("toward"):  # 不对称进口段：画反了多出的车道在出口侧
@@ -2282,6 +2326,39 @@ class _Site:
         # 轨道、管线没有 joins_to；道路要接的是以前修的或原有的路时，工单里没有它的线形。都只看路确实往外延伸。
         known = bool(targets) and len(others) == len(targets)
         return any(_beyond(road, end, line) for road in same) if not known else any(_leads_to(road, end, line, o) for road in same for o in others)
+
+    def seaway_ends(self, step: dict[str, Any], path: city_plan.Path3, line: list[city_plan.Point], same: list[dict[str, Any]],
+                    graph: dict[str, Any]) -> list[dict[str, Any]]:
+        """航道段该接的各端：joined 接上了，open 没接上，unverified 读不出来。to 是该接的对象，港口写它的编号。
+
+        只看本段自己的端头节点：现有航道的节点本来就连着两段，离得近不等于接上了。节点上全是本方案的航道，也不算接上了
+        现有航道或港口。接港口的还要读到那个节点归建筑所有；港口排在更晚分期的，没接上只记未核实，phase 写它的期号。
+        """
+        here, snap = _Lines([line]), step["params"].get("snap", city_plan.SNAP_M)
+        own = {r[end] for r in same if here.runs_along(city_plan._road_points(r)) for end in ("startNode", "endNode")}
+        built_in = {r[end] for r in graph["roads"] if r.get("partOfBuilding") for end in ("startNode", "endNode")}
+        shared = [other for s in self.steps if s["work"] == "seaway" and s is not step for other in [_polyline_of(s)]
+                  if any(city_plan._nearest(other, path[2 * int(i)])[0] <= snap for i in step.get("outer", {}))]
+        # 桥按路段中点筛选，汇到同一端的航道中点可能在本段范围外，要一起读
+        roads = self.graph([p for one in (line, *shared) for p in one], query="Seaway")["roads"] if shared else graph["roads"]
+        lanes = _Lines([line, *shared])
+        ours = Counter(r[end] for r in roads for end in ("startNode", "endNode") if lanes.runs_along(city_plan._road_points(r)))
+        rows = []
+        for i, to in sorted({**{str(i): "seaway" for i in step.get("joins", [])}, **step.get("outer", {})}.items()):
+            end = path[2 * int(i)]
+            nodes = [j for j in graph["junctions"] if (j.get("node") or {}).get("index") in own and dist(_xz(j["position"]), end) <= snap]
+            known = [j for j in nodes if type(j.get("segmentsConnected")) is int]
+            met = [j for j in known if (j["segmentsConnected"] >= 2 or j.get("outsideConnection"))
+                   and (to == "seaway" or ours[j["node"]["index"]] < j["segmentsConnected"])]
+            if met and to not in ("seaway", "existing"):
+                status = "joined" if any(j.get("partOfBuilding") or j["node"]["index"] in built_in for j in met) else "unverified"
+            elif met or not nodes and to in ("seaway", "existing") and self.carries_on(step, int(i), line, end, same, graph["junctions"]):
+                status = "joined"
+            else:
+                status = "open" if known and len(known) == len(nodes) and i not in step.get("later", {}) else "unverified"
+            rows.append({"at": list(end), "to": to, "status": status, **({"phase": step["later"][i]} if i in step.get("later", {}) else {}),
+                         **({"node": known[0]["node"], "segments": known[0]["segmentsConnected"]} if known else {})})
+        return rows
 
     def _owns(self, step: dict[str, Any], spot: tuple[float, float]) -> bool:
         """同名设施挨得近时，这座建筑归离它最近的那一步，一座不能顶两座。还没发出过的步骤不参与认领。"""
@@ -3162,11 +3239,14 @@ class _Run:
 
     def done(self, step: dict[str, Any]) -> None:
         loose = self.site.loose.get(step["op_id"])
+        if step["op_id"] in self.site.seaways:
+            step["result"]["seaway_ends"] = self.site.seaways[step["op_id"]]
         if loose:
             step["state"] = "failed"
             self.save()
-            raise Halt("NOT_JOINED", {"ends": loose, "response": step["result"].get("response"),
-                                      "message": "路已建成，但这些端点没有和相邻的路或立交接上；人工接通后再续办"})
+            raise Halt("NOT_JOINED", {"ends": loose, "response": step["result"].get("response"), "message": (
+                "航道已建成，但这些端点没有接上现有航道、相邻的航道段或港口的水上接口；人工接通后再续办" if step["work"] == "seaway" else
+                "路已建成，但这些端点没有和相邻的路或立交接上；人工接通后再续办")})
         kind = step["expect"]["kind"]
         if step["expect"].get("toward") or kind == "approach" or (
                 kind == "roadwork_replace" and step["expect"]["prefab"] in city_plan.ASYM):
@@ -3253,8 +3333,11 @@ class _Run:
         self.done(step)
 
     def waiting_on(self, step: dict[str, Any]) -> str | None:
-        """改线要先删掉旧线，线路设置要先建好线，改建、拆路要等排在前面的配套新路。返回还没做成的那一步。"""
+        """改线要先删掉旧线，线路设置要先建好线，改建、拆路要等排在前面的配套新路，航道接港口的那一段要等港口。返回还没做成的那一步。"""
         expect = step["expect"]
+        if step.get("outer"):  # 水上接口随港口建成才有，先修这一段以后就接不上了
+            ports = set(step["outer"].values())
+            return next((other["op_id"] for other in self.order["steps"] if other["source"] in ports and other["state"] != "ok"), None)
         if expect["kind"] in city_plan.ROADWORK_KINDS:  # 为新路让位而排在新路前面的拆除不等
             paired = {ref for item in self.plan.get("roadworks") or [] if item["id"] == step["source"]
                       for ref in item.get("with") or []}
@@ -5366,6 +5449,8 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
             "demolished": _demolished_brief(job.demolished, job.zoned) if job else [],
             **({"zoned_over": {step["op_id"]: _zoned_note(step["result"]["zoned_over"]) for step in job.zoned}}
                if job and job.zoned else {}),
+            **({"seaway_ends": ends} if (ends := {step["op_id"]: step["result"]["seaway_ends"] for step in order["steps"]
+                                                  if step["result"].get("seaway_ends")}) else {}),
             "orphaned": [step["op_id"] for step in order["orphaned"]]}
 
 
@@ -5535,6 +5620,8 @@ def verify(order: dict[str, Any], *, role: str, lock_token: str | None = None, b
     not_working 是建成了却挂接不上路、水、电、污，或应出力而出力为 0 的设施，不空也不算完成。function_unjudged 是还判断不了的
     （建成后模拟没走满 1 游戏小时，或读不到）；function 为 unjudged 时 complete 只说明建到了，不说明能用。
 
+    seaway_ends 是航道各端接上了没有（joined、open、unverified），读不出来的、港口在更晚分期还没接上的同时列进 unchecked。
+
     traffic_reloaded 是主城换过载入以前写的交通设置和各自的说明。它们列在 unverifiable，不算没建成。
     """
     site = _Site(_Bridge(role, lock_token, transport), order, verify_zones=True)
@@ -5553,6 +5640,7 @@ def verify(order: dict[str, Any], *, role: str, lock_token: str | None = None, b
             lost.append(step["op_id"])
     unjoined = {op: ends for op, ends in site.loose.items() if ends}
     joints = _wrong_joints(site, order, set(found["built"]))
+    joints["unchecked"] += [op for op, rows in site.seaways.items() if any(row["status"] == "unverified" for row in rows)]
     left = [step["op_id"] for step in order["orphaned"] if site.find(step) in ("built", None)]
     working = _functions(site, order, set(found["built"]))
     out = {"wo_id": order["wo_id"],
@@ -5561,6 +5649,8 @@ def verify(order: dict[str, Any], *, role: str, lock_token: str | None = None, b
            **found, "unjoined": unjoined, **joints, "orphaned": left, "recorded_ok_but_missing": lost, "extra": None, **working}
     if partial:
         out["partial"] = partial
+    if site.seaways:
+        out["seaway_ends"] = site.seaways
     if site.zone_sample is not None:
         out["zone_readback"] = (site.zone_sample if include_zone_sample_time else {
             key: value for key, value in site.zone_sample.items() if key not in ("started_at", "received_at")

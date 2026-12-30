@@ -83,12 +83,12 @@ AGENTS = {
     INDUSTRY: "工业分区（zones、zone_fill）、资源开采区（extractions）、五类资源怎么用（resource_use）和资源开采设施",
     TOURISM: "酒店、景点、地标",
     SAFETY: "消防、警务、避难和应急设施",
-    AVIATION: "机场、港口、轮渡，以及 transit 里的航空和水运线（airplane、ship、ferry）",
+    AVIATION: "机场、港口、轮渡、net=seaway 的 links（航道），以及 transit 里的航空和水运线（airplane、ship、ferry）",
 }
 for _agent in (TRAFFIC, TRANSIT, PARKING, FREIGHT, UTILITY, PUBLIC, INDUSTRY, SAFETY, AVIATION):
     AGENTS[_agent] += "；本局管的现有设施的加建件（building_upgrades，按主体归局）"
-NET_OWNERS = {"road": ROAD, "track": TRANSIT, "path": PARKING, "power": UTILITY, "pipe": UTILITY}
-TYPE_NETS = {"RoadPrefab": "road", "TrackPrefab": "track"}  # /prefabs/info 的 type 定得了 net，归属认 net，两者须一致
+NET_OWNERS = {"road": ROAD, "track": TRANSIT, "path": PARKING, "power": UTILITY, "pipe": UTILITY, "seaway": AVIATION}
+TYPE_NETS = {"RoadPrefab": "road", "TrackPrefab": "track", "WaterwayPrefab": "seaway"}  # /prefabs/info 的 type 定得了 net，归属认 net，两者须一致
 WHOLE_OWNERS = {"grids": ROAD, "transit": TRANSIT, "districts": URBAN, "extractions": INDUSTRY, "resource_use": INDUSTRY,
                 "junctions": TRAFFIC, "traffic_controls": TRAFFIC, "widens": ROAD, "tiles": LANDUSE, "roadworks": ROAD, "upgrades": ROAD, "dezones": LANDUSE}
 RESERVE_OWNERS = {"corridor": ROAD, "waterfront": ECO, "green": ECO}  # 其余归 URBAN

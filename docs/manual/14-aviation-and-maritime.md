@@ -153,6 +153,8 @@
 
 - `transit[]` 的 `type` 取 `airplane`、`ship`、`ferry`，货运加 `cargo: true`（限 `airplane`、`ship`）。`stops` 写设施编号；接城外写 `@x,z`，即该处 50 m 内的同类外部连接（快照 `outside_connections`），`ferry` 也可这样写。机场、港口本体照常写 `facilities`。
 - 客运 `ship`、`ferry` 写进总规 `transit[]`，由施工程序直接向桥建线，不经 MCP 建线工具（它的线路类型里没有这两种）；桥要带 `transitShipFerry` 能力，没有时跳过并记不支持。航空线和货运线照常。渔业、油轮航线和航道桥做不了。随总规批准，均未实机验证。
+- **航道**写进 `links`，`net` 写 `seaway`，`prefab` 写航道预制件名（如 `Medium Seaway`，其 `/prefabs/info` 一并放进 `prefabs`），归本局编。节点不写 `elev`，高度由游戏按水面定；一段超过 1000 m 由程序拆开。港口与航道写在同一期或更早，程序先建港口再修航道：港口的水上接口建好后才有，接港口的那一端写它的坐标，相差不到 8 m 才接得上。接现有航道的那一端写在它的节点或线上。[工具: city_plan.py]
+- 每段航道建完后回读两端：回执和 `verify` 的 `seaway_ends` 写明接现有航道、段间相接、接港口各是 `joined`（接上了）、`open`（没接上，停下处理）还是 `unverified`（读不出，未核实，不停工）。接上了只说明节点相连，船走不走得通看通航后的船只。[工具: plan_executor.py]
 
 ## 5. 噪声/污染/安全/集疏运接口
 

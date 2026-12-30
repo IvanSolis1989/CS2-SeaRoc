@@ -118,6 +118,22 @@ class ValidateTests(unittest.TestCase):
             node["elev"] = 0  # 标着 -20m，实际会修在地面
         self.assertLessEqual({"RESERVE_CONFLICT", "Z_LAYER_MISMATCH"}, codes(self.check(plan)))
 
+    def test_seaway_along_the_shore_is_not_judged_as_a_road(self):
+        """航道贴着岸走，校验结论和没有它时一样；超过 1000 m 拆段，首尾相接。道路仍按原来的上限拆。"""
+        plan = sample()
+        before = self.check(plan)
+        plan["prefabs"]["Medium Seaway"] = {"type": "WaterwayPrefab", "network": {"width": 210.0, "maxSlope": 0.5}}
+        plan["nodes"] += [{"id": f"S{i}", "x": x, "z": -520} for i, x in enumerate((-600, 1600))]
+        plan["links"].append({"id": "SEA", "phase": 1, "net": "seaway", "prefab": "Medium Seaway", "from": "S0", "to": "S1"})
+        after = self.check(plan)
+        self.assertEqual((after["errors"], after["warnings"]), (before["errors"], before["warnings"]))
+        self.assertEqual([p["road_km"] for p in after["stats"]["phases"]], [p["road_km"] for p in before["stats"]["phases"]])
+        lane = [s["expect"] for s in city_plan.phase_steps(plan, 1) if s["source"] == "SEA"]
+        self.assertEqual(len(lane), 3)
+        self.assertEqual([s["to"] for s in lane[:-1]], [s["from"] for s in lane[1:]])
+        plan["links"][-1].update(net="power", prefab="High-voltage Ground Cable")
+        self.assertEqual(sum(s["source"] == "SEA" for s in city_plan.phase_steps(plan, 1)), 2)
+
     def test_unowned_tile_is_listed_and_later_phase_can_wait(self):
         plan = sample()
         plan["zones"].append({"id": "Z9", "phase": 2, "zone": "Residential Low", "density": "low",
