@@ -68,6 +68,9 @@ result.removed），已是目标记完成不发，回读相等才算完成。它
 
 --without-preview 写市长批准免预演的依据。桥没有某类预演时才会用到：旧桥，以及分区政策。
 
+--tia-known-jam 附市长“知道路口堵着、仍要照建”的点名文件，格式见 docs/tia-admission.md。只放行点到名的车站、港口这类设施，
+回执照实写路口未通畅；高密住宅和商业加密不适用。
+
 短暂停（--brief）：游戏尽量一直跑。run 离线核对都过了才自己停下；每次停下后先按停手线读数；停得久了在两个施工单元
 之间放开一会儿再停；结束时放开（放开见 sim_hold.py，到时自动停）。有没了结的步骤、拆了没还回去、快速路匝道立交或改建这一组
 只做了一部分、城里没居民时保持暂停。专项未完、结果未定、回读不符或触本项停手线时保留现场。回执和 last_stop 的 simulation 写明原因。
@@ -76,7 +79,7 @@ observe --brief 按原模拟观察规则收尾。
 用法
   plan_executor.py compile --plan P --phase N --snapshot S [--approval A]
   plan_executor.py run --wo W --lock-token T --baseline pre_wo_slot_1 [--max-ops 40] [--max-seconds 90]
-                       [--without-preview "依据"] [--tia-receipt R] [--gap-fill-approval G] [--no-batch]
+                       [--without-preview "依据"] [--tia-receipt R | --tia-known-jam J] [--gap-fill-approval G] [--no-batch]
                        [--skip 步骤编号 … --skip-reason 原因] [--zone-anyway "依据"] [--brief]
   plan_executor.py observe --wo W --lock-token T --hours H --out F [--interval 1.0] [--max-seconds 90] [--population-add-max N]
                            [--brief]
@@ -230,7 +233,7 @@ TRAFFIC_BASELINE_SLOT = re.compile(r"pre_traffic_slot_[1-5]")
 LIFELINE_WORK = {"road", "path", "power", "pipe", *city_plan.UTILITY_SERVICES}
 PLACE_ROUTES = ("/build/place", "/build/place/shoreline", "/transit/stops/place")
 HINTS = ("ends", "placed_at", "sent_frame", "sent_revision", "zone_anyway", "before", "removed", "done", "zoned_over",
-         "installed_before", "capacity", "traffic_attempts", "traffic_refreshes")  # 桥吸附后的实际位置、发出时的帧号和 revision、破例依据、改前值、删掉对象和改划时框里建筑的信息，重编时要带过来
+         "installed_before", "capacity", "traffic_attempts", "traffic_refreshes", "tia")  # 桥吸附后的实际位置、发出时的帧号和 revision、破例依据、改前值、删掉对象和改划时框里建筑的信息，重编时要带过来
 # 买地、删除、改现有行政区和建成后设置：不修东西，发送前读现值，回读相等才算完成。
 CHANGE_KINDS = ("tiles", "line_removed", "district_removed", "district_shape", "district_renamed", "line_setting", "setting")
 TICKET_POLICY, COUNT_POLICY = "Route Ticket Price", "Route Vehicle Count"  # 线路面板的票价和车辆数滑块
@@ -1125,6 +1128,20 @@ def _tia_block(order: dict[str, Any], receipt: Any, kind: str, population: Any, 
     if outside:
         return "TIA_SITE_MISMATCH", f"路口取样的地块没有盖住 {'、'.join(outside)}；用 junction_review.py sample 重做：高密分区的地块用 --plan 取，车站、机场这类设施用 --site x,z,半径 或 --site-polygon 盖住整座占地"
     return None
+
+
+def _known_jam(named: Any, order: dict[str, Any], step: dict[str, Any]) -> dict[str, Any]:
+    """市长知道路口堵着、仍点名照建的记录，照实写未通畅，不当成 TIA 通过。只认本存档、本方案、点到名的设施。"""
+    if not (isinstance(named, dict) and (named.get("save_id"), named.get("proposal_id")) == (order["save_id"], order["proposal_id"])
+            and {step["op_id"], step["source"]} & _approved_tokens(named.get("steps"))):
+        raise Halt("TIA_REQUIRED", f"--tia-known-jam 没有点名本存档、本方案的 {step['source']}；steps 和 jammed_intersection_ids 都写成字符串列表")
+    missing = [key for key in ("approved_by", "evidence", "date") if not _text(named.get(key))]
+    if not _approved_tokens(named.get("jammed_intersection_ids")):
+        missing.append("jammed_intersection_ids")
+    if missing:
+        raise Halt("TIA_REQUIRED", f"--tia-known-jam 缺 {'、'.join(missing)}：写明市长原话、时间和已知堵着的路口")
+    return {"status": "路口未通畅，市长知情照建", **{key: named[key] for key in
+                                            ("jammed_intersection_ids", "approved_by", "evidence", "date")}}
 
 
 def _demolition_approved(step: dict[str, Any], preview: dict[str, Any]) -> bool:
@@ -2906,8 +2923,9 @@ class _Run:
                  wanted: Callable[[dict[str, Any]], bool] | None = None, sim_params: dict[str, Any] | None = None,
                  settle: bool = True, single_facility: bool = False,
                  after_confirmed: Callable[[dict[str, Any]], None] | None = None,
-                 on_authorized_stop: Callable[[dict[str, Any]], None] | None = None) -> None:
+                 on_authorized_stop: Callable[[dict[str, Any]], None] | None = None, known_jam: Any = None) -> None:
         self.path, self.order, self.bridge, self.settling = path, order, bridge, settle
+        self.known_jam = known_jam
         self.keep_going, self.wanted, self.sim_params = keep_going, wanted, sim_params
         self.single_facility = single_facility
         self.hold, self.held_sent = hold, 0  # 短暂停；held_sent 是这次停下时已发出的请求数
@@ -3299,7 +3317,10 @@ class _Run:
             phase = next(p for p in self.plan["phases"] if p["no"] == self.order["phase"])
             blocked = _tia_block(self.order, self.receipt, step["tia"], self.summary.get("population"), blocks,
                                  phase.get("population_add_max"), city_plan.tia_zones(self.plan, self.order["phase"]))
-        if not blocked and (why := self.tia_waiting.get(step["source"])):
+        jam = None
+        if not blocked and self.known_jam is not None and step["source"] in self.tia_waiting:
+            jam = _known_jam(self.known_jam, self.order, step)
+        elif not blocked and (why := self.tia_waiting.get(step["source"])):
             types = self.receipt.get("proposal_types") or [] if isinstance(self.receipt, dict) else []
             facility = next(f for f in self.plan["facilities"] if f["id"] == step["source"])
             cells = city_plan._site(self.plan, facility, consultation.tia_roads(self.plan)).cells
@@ -3317,6 +3338,9 @@ class _Run:
                 blocked = "STOP_LINE", {"op": step["op_id"], "reasons": findings, "last": seen}
         if blocked:
             raise Halt(*blocked)
+        step["result"].pop("tia", None)  # 这次凭别的依据放行，就不留上次的点名记录
+        if jam:
+            step["result"]["tia"] = jam
 
     @functools.cached_property
     def tia_waiting(self) -> dict[str, str]:
@@ -5356,7 +5380,7 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
         sim_params: dict[str, Any] | None = None, settle: bool = True,
         transport: Callable[..., Any] | None = None,
         after_confirmed: Callable[[dict[str, Any]], None] | None = None,
-        on_authorized_stop: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+        on_authorized_stop: Callable[[dict[str, Any]], None] | None = None, tia_known_jam: Any = None) -> dict[str, Any]:
     """keep_going、wanted、sim_params、bottlenecks_max 供 build_campaign.py 连续施工：没建成且现场没变的步骤记 result.blocked
     后继续；wanted 返回假的步骤这次不做；sim_params 并进推进模拟的请求；原批准中的堵点和放量条件仍适用；
     settle 为假时人口上限的起点由连续施工自己定（settle_growth）。
@@ -5391,7 +5415,7 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
                    zone_anyway=zone_anyway if _text(zone_anyway) else None, bottlenecks_max=bottlenecks_max,
                    keep_going=keep_going, wanted=wanted,
                    sim_params=sim_params, settle=settle, single_facility=local, after_confirmed=after_confirmed,
-                   on_authorized_stop=on_authorized_stop)
+                   on_authorized_stop=on_authorized_stop, known_jam=tia_known_jam)
         job.go()
         stop = {"code": "PHASE_DONE",
                 "reason": "除点名跳过的步骤外，本期步骤全部完成" if job.skipped else "本期步骤全部完成"}
@@ -5451,6 +5475,8 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
                if job and job.zoned else {}),
             **({"seaway_ends": ends} if (ends := {step["op_id"]: step["result"]["seaway_ends"] for step in order["steps"]
                                                   if step["result"].get("seaway_ends")}) else {}),
+            **({"tia_known_jam": jams} if (jams := {step["op_id"]: step["result"]["tia"] for step in order["steps"]
+                                                    if step["state"] == "ok" and step["result"].get("tia")}) else {}),
             "orphaned": [step["op_id"] for step in order["orphaned"]]}
 
 
@@ -5877,7 +5903,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--max-ops", type=int, default=40, help="最多发出几次正式请求")
     r.add_argument("--max-seconds", type=float, default=90.0)
     r.add_argument("--without-preview", default=None, metavar="依据", help="市长批准免预演的依据")
-    r.add_argument("--tia-receipt", default=None, help="高密分区的 TIA 准入回执")
+    tia = r.add_mutually_exclusive_group()
+    tia.add_argument("--tia-receipt", default=None, help="高密分区的 TIA 准入回执")
+    tia.add_argument("--tia-known-jam", default=None, help="市长知道路口堵着、仍点名照建的记录（JSON），只用于车站、港口这类设施")
     r.add_argument("--gap-fill-approval", default=None, help="体检有严重问题时，市长对本轮补缺口或治堵的批准（JSON）")
     r.add_argument("--no-batch", action="store_true", help="道路逐段修，不成片修")
     r.add_argument("--skip", action="append", default=[], metavar="步骤编号", help="本次点名跳过的划区或设施步骤，可重复")
@@ -5912,6 +5940,7 @@ def main(argv: list[str] | None = None) -> int:
             result = run(args.wo, args.lock_token, args.baseline, max_ops=args.max_ops, max_seconds=args.max_seconds,
                          without_preview=args.without_preview,
                          tia_receipt=load_json(args.tia_receipt) if args.tia_receipt else None,
+                         tia_known_jam=load_json(args.tia_known_jam) if args.tia_known_jam else None,
                          gap_fill_approval=load_json(args.gap_fill_approval) if args.gap_fill_approval else None,
                          no_batch=args.no_batch, skip=args.skip, skip_reason=args.skip_reason, brief=args.brief, zone_anyway=args.zone_anyway)
         elif args.command == "observe":

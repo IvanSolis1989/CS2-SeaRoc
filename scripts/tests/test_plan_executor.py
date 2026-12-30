@@ -1128,6 +1128,40 @@ class LabelTests(ExecutorCase):
         self.assertEqual(self.run_order(tia_receipt=self.receipt(**site(100)))["code"], "PHASE_DONE")
         self.assertEqual(len(self.city.buildings), 1)
 
+    def test_the_mayor_can_build_one_named_hub_knowing_the_junctions_are_jammed(self):
+        plan = self.small_plan()
+        plan["prefabs"]["SubwayStation01"] = {"building": {"lotMeters": {"width": 48, "depth": 40}}, "service": {}}
+        plan["facilities"] = [{"id": name, "phase": 1, "service": "subway_station", "prefab": "SubwayStation01", "place": "free", "x": x, "z": 60,
+                               "rotation": 0} for name, x in (("S1", 100), ("S2", 200))]
+        self.write_plan(plan)
+        self.audit()
+        self.start(plan)
+        self.assertEqual(self.run_order()["code"], "CHECKPOINT")
+        self.next_revision()
+        named = {"save_id": self.order()["save_id"], "proposal_id": "plan-a", "steps": ["S1"], "approved_by": "市长", "evidence": "直接建设！",
+                 "date": "2026-01-02T20:15:00+09:00", "jammed_intersection_ids": ["J0_0_0"]}
+        for name, change in (("换方案", {"proposal_id": "plan-b"}), ("换存档", {"save_id": "other"}), ("没点名", {"steps": []}),
+                             ("没有原话", {"evidence": " "}), ("没写堵着的路口", {"jammed_intersection_ids": []})):
+            with self.subTest(name):
+                self.assertEqual((self.run_order(tia_known_jam={**named, **change})["code"], self.city.buildings), ("TIA_REQUIRED", []))
+        out = self.run_order(tia_known_jam=named)
+        self.assertEqual((out["code"], len(self.city.buildings)), ("TIA_REQUIRED", 1))  # S2 没点名，照旧拦
+        self.assertEqual(out["tia_known_jam"]["S1"]["status"], "路口未通畅，市长知情照建")
+        [built] = [step for step in self.order()["steps"] if step["op_id"] == "S1"]
+        self.assertEqual((built["state"], built["result"]["tia"]["evidence"]), ("ok", "直接建设！"))
+        self.next_revision()  # 重编后工单里仍查得到
+        self.assertEqual(self.run_order()["tia_known_jam"]["S1"]["evidence"], "直接建设！")
+
+    def test_a_known_jam_never_opens_high_density_housing(self):
+        self.start(self.small_plan(zones=[{"id": "Z1", "phase": 1, "zone": "Residential High", "density": "high", "rect": [0, 0, 160, 80]}]))
+        self.run_order()
+        self.next_revision()
+        [zone] = [step for step in self.order()["steps"] if step["tia"]]
+        named = {"save_id": self.order()["save_id"], "proposal_id": "plan-a", "steps": [zone["op_id"], "Z1"], "approved_by": "市长", "evidence": "直接建设！",
+                 "date": "2026-01-02T20:15:00+09:00", "jammed_intersection_ids": ["J0_0_0"]}
+        self.assertEqual(self.run_order(tia_known_jam=named)["code"], "TIA_REQUIRED")
+        self.assertNotIn("/build/zone", [path for path, _ in self.city.formal()])
+
     def test_a_registered_not_applicable_ruling_leaves_the_warning(self):
         plan = self.small_plan()
         plan["prefabs"]["University01"] = {"building": {"lotMeters": {"width": 48, "depth": 40}}, "service": {"educationLevel": 4}}
