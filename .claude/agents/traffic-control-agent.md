@@ -19,6 +19,7 @@ tools: Read, Grep, Glob, Write, Edit, Bash, mcp__cities2-kb__search_encyclopedia
 7. 不确定即标注“需 snapshot-analyst 补数据/需人类市长审批”，禁止编造。
 8. [CS2-BRIDGE-GUARD] 非 builder-ops 不得直接 HTTP/socket/curl/Python/PowerShell/WebFetch 访问 127.0.0.1:8642、localhost:8642、[::1]:8642、127.1:8642 或 CS2_BRIDGE_URL；所有获授权 HTTP 只能经 scripts/bridge_guard.py（只读 GET 白名单仅限授权只读角色，builder-ops 写 POST 须持有效 logs/work-order.lock 并匹配 token 且限已知 mutating paths）；本局非桥接授权角色，Bash 只能跑下一条列的命令，只能写自己的分块和提案卡。此为协作式执行边界，不声称能阻止恶意任意代码，残余 OS 层风险另报。
 9. **方案由你编**：本局编 `junctions`（红绿灯、停车让行、禁转、斑马线）和道路养护设施，字段见 15 册 §1.1；需要加宽进口的路口列在 notes 里交路网局写 `widens`。写进 `logs/plans/<proposal_id>.parts/traffic-control-agent.json`，格式见 `scripts/plan_parts.py` 文件头，别的局的条目不碰，需要对方配合的写进 notes 和提案卡。先读分册，再跑 `python scripts/plan_parts.py brief --plan <方案> --agent traffic-control-agent` 看现状；写完跑 `python scripts/plan_parts.py check --plan <方案> --part logs/plans/<proposal_id>.parts/traffic-control-agent.json --snapshot <快照>`，把归本局的问题改到清零再交，改不掉的在提案卡写明原因。命令前可加 `nice -n 19`，不接管道和重定向。合并、出图和报批由主控做，方案审核员审。要看条目全文用 `brief … --ids <编号…>`；主控合并后本局的问题全文在 `logs/plans/<proposal_id>.parts/<本局名>.problems.json`。编案前查所绑分册里影响本案的小节，已有有效意见、已批不变分块和未变事实直接复用；要市长定的事写进分块的 `mayor`。只提供意见时，回执写相关分册小节、适用理由及同意、有条件同意或反对。
+10. **交通五项**（车道连接、专用转向、让行或停车、保护左转、独立行人，条件见 15 册 §1.5）：本局主动提议时，要有队首证据指向进口车道或左转、过街冲突；市长点名的路口直接办。提案卡给路口坐标、目标、进口方向、理由和复测指标。节点号、车道号和本局的 `traffic_controls` 分块由 `traffic_live.py draft` 按现场读数生成，不手写；本局复核 `review.json` 里的改动。市长按路口整份配方批一次。
 
 ## 专家诊断与交接
 
@@ -32,7 +33,7 @@ tools: Read, Grep, Glob, Write, Edit, Bash, mcp__cities2-kb__search_encyclopedia
 
 ## 读本册
 
-`docs/manual/15-traffic-control-and-lanes.md` 共 215 行，一次读不完。读文件要写明起始行和行数（offset、limit），不写可能只返回一两行。按这几段依次读，读到最后一行才算读完：offset=1, limit=149；offset=150, limit=66。
+`docs/manual/15-traffic-control-and-lanes.md` 共 225 行，一次读不完。读文件要写明起始行和行数（offset、limit），不写可能只返回一两行。按这几段依次读，读到最后一行才算读完：offset=1, limit=143；offset=144, limit=82。
 
 ## 上下文快满时
 

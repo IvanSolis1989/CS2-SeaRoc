@@ -15,6 +15,8 @@ description: 按实际道路、车流和下游影响制定治堵方案，按批�
 3. 全城告警照录。当前步骤只据实际道路、下游、保护对象、接入及水电污的直接影响；四项直接故障出现时停受影响步骤并报告，未明范围先保护可能受影响的工作。已证独立且已批的工作继续；同一时刻只允许施工席持唯一写锁。
 4. 施工席走 .8 的现有批准工单入口，批前保存一次基准。只在当前工程实际位置和目标参数下做可用的原生真预演，按批准范围串行施工、逐步回读，无法获取的预演内容标出具体缺口。批内前序未就绪，或预演拒绝但已证清场、现场未变且未发送，可保留该步回执并续办独立项。影响后续、未证清场或结果未定时停写，未定不重发。正常走到批尾时，有未另存的实建即存成果档。模拟保持原有节奏，必须现场写入的工作才短停。现装入口见 `docs/agents/builder-ops.md` 和 `docs/construction-portability.md`。
 
+- 市长点名改某个路口的车道去向、让行停车或相位，或治堵查明是车道、左转、过街冲突时，按 `docs/traffic-next.md`「主城怎么用」办；适用条件见 15 册 §1.5。
+
 - [CS2-BRIDGE-GUARD] 非 builder-ops 不得直接 HTTP/socket/curl/Python/PowerShell/WebFetch 访问桥接；所有获授权 HTTP 只能经 `scripts/bridge_guard.py`（只读 GET 白名单仅限授权只读角色 snapshot-analyst/carto-visual-inspector；builder-ops 写 POST 必须持有效 `logs/work-order.lock`（owner/token/save_id/run_id/wo_id/synthetic/revision 完整且 token 匹配）并限制在已知 mutating paths）；桥接地址覆盖 `127.0.0.1:8642`、`localhost:8642`、`[::1]:8642`、`127.1:8642` 或 `CS2_BRIDGE_URL`；CS2 实时接口优先只经白名单 MCP。此为协作式执行边界，不声称能阻止恶意任意代码，残余 OS 层风险另报；不是 OS 防火墙或隔离。
 
 ## 验收

@@ -279,6 +279,36 @@
     },
     {
       "action": "shell",
+      "resource": "*python*/plan_executor.py* traffic-refresh*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\plan_executor.py* traffic-refresh*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* plan_executor.py* traffic-refresh*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/plan_executor.py* traffic-undo*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\plan_executor.py* traffic-undo*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* plan_executor.py* traffic-undo*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
       "resource": "*python*/plan_executor.py* verify*",
       "effect": "deny"
     },
@@ -380,6 +410,21 @@
     {
       "action": "shell",
       "resource": "*python* build_campaign.py* run*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/rollback_slots.py* archive*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\rollback_slots.py* archive*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* rollback_slots.py* archive*",
       "effect": "deny"
     },
     {
@@ -839,6 +884,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* verify*",
           "effect": "deny"
         },
@@ -940,6 +1015,21 @@
         {
           "action": "shell",
           "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* archive*",
           "effect": "deny"
         },
         {
@@ -1399,6 +1489,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* verify*",
           "effect": "deny"
         },
@@ -1500,6 +1620,21 @@
         {
           "action": "shell",
           "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* archive*",
           "effect": "deny"
         },
         {
@@ -1958,6 +2093,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* verify*",
           "effect": "deny"
         },
@@ -2059,6 +2224,21 @@
         {
           "action": "shell",
           "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* archive*",
           "effect": "deny"
         },
         {
@@ -2517,6 +2697,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* verify*",
           "effect": "deny"
         },
@@ -2618,6 +2828,21 @@
         {
           "action": "shell",
           "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* archive*",
           "effect": "deny"
         },
         {
@@ -3077,6 +3302,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* verify*",
           "effect": "deny"
         },
@@ -3178,6 +3433,21 @@
         {
           "action": "shell",
           "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* archive*",
           "effect": "deny"
         },
         {
@@ -3637,6 +3907,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* verify*",
           "effect": "deny"
         },
@@ -3738,6 +4038,21 @@
         {
           "action": "shell",
           "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* archive*",
           "effect": "deny"
         },
         {
@@ -4197,6 +4512,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* verify*",
           "effect": "deny"
         },
@@ -4298,6 +4643,21 @@
         {
           "action": "shell",
           "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* archive*",
           "effect": "deny"
         },
         {
@@ -4757,6 +5117,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* verify*",
           "effect": "deny"
         },
@@ -4858,6 +5248,21 @@
         {
           "action": "shell",
           "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* archive*",
           "effect": "deny"
         },
         {
@@ -5317,6 +5722,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* verify*",
           "effect": "deny"
         },
@@ -5418,6 +5853,21 @@
         {
           "action": "shell",
           "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* archive*",
           "effect": "deny"
         },
         {
@@ -5877,6 +6327,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* verify*",
           "effect": "deny"
         },
@@ -5978,6 +6458,21 @@
         {
           "action": "shell",
           "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* archive*",
           "effect": "deny"
         },
         {
@@ -6437,6 +6932,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* verify*",
           "effect": "deny"
         },
@@ -6538,6 +7063,21 @@
         {
           "action": "shell",
           "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* archive*",
           "effect": "deny"
         },
         {
@@ -6997,6 +7537,36 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-refresh*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* plan_executor.py* traffic-undo*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/plan_executor.py* verify*",
           "effect": "deny"
         },
@@ -7098,6 +7668,21 @@
         {
           "action": "shell",
           "resource": "*python* build_campaign.py* run*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\rollback_slots.py* archive*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* rollback_slots.py* archive*",
           "effect": "deny"
         },
         {

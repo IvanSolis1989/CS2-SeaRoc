@@ -10,9 +10,11 @@ from tempfile import NamedTemporaryFile
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "scripts"), str(Path(__file__).resolve().parent.parent / "z2")]
 
+import bridge_guard  # noqa: E402
 import drv  # noqa: E402
 import plan_executor as pe  # noqa: E402
 import rollback_slots  # noqa: E402
+import traffic_execute  # noqa: E402
 import work_order_lock  # noqa: E402
 from _common import load_json  # noqa: E402
 
@@ -62,10 +64,20 @@ def _pending_target(step):
     return True
 
 
-def _save_baseline(token):
+def _traffic_baseline_order(path, steps):
+    """测试档的交通步骤要用测试档自己的锁和基准；主城的（live_city）照普通步骤办，返回 None。"""
+    selected = [step for step in steps if traffic_execute.isolated_save_required(step)]
+    if any(traffic_execute.write_profile(step.get("expect") or {}) != traffic_execute.ISOLATED_PROFILE for step in selected):
+        raise ValueError("TRAFFIC_BASELINE_ORDER_MISMATCH: the isolated test marker is missing")
+    return path if selected else None
+
+
+def _save_baseline(token, traffic_order=None):
+    command = [sys.executable, "-X", "utf8", str(ROOT / "scripts" / "rollback_slots.py"), "save", "--lock-token", token]
+    if traffic_order is not None:
+        command += ["--isolated-traffic-order", str(traffic_order)]
     completed = subprocess.run(
-        [sys.executable, "-X", "utf8", str(ROOT / "scripts" / "rollback_slots.py"),
-         "save", "--lock-token", token],
+        command,
         cwd=ROOT, capture_output=True, encoding="utf-8", check=False,
     )
     try:
@@ -84,8 +96,9 @@ def _run_step(path, token, slot, op_id):
                   wanted=lambda item: item["op_id"] == op_id and item["state"] != "ok", brief=False)
 
 
-def _receipt(phase, result):
-    folder = ROOT / "logs" / "release-tools" / "z3"
+def _receipt(phase, result, *, traffic_test=False):
+    base = work_order_lock.traffic_root(bridge_guard.DEFAULT_LOCK_PATH) if traffic_test else ROOT / "logs"
+    folder = base / "release-tools" / "z3"
     folder.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode="w", prefix=f"r{phase}_", suffix=".json", dir=folder,
                             encoding="utf-8", delete=False) as stream:
@@ -157,25 +170,30 @@ def _record_elsewhere(path, phase, op_ids, source_path, receipt_path, proposal=N
 def _run(path, phase, op_id, proposal=None):
     order = load_json(str(path))
     _check_proposal(order, proposal)
-    if not _pending_target(_target(order, phase, op_id)):
+    selected = _target(order, phase, op_id)
+    if not _pending_target(selected):
         print(f"ALREADY_COMPLETE {op_id} sent=0（工单已记完成）")
         return 0
 
-    token = drv.take(order)
+    isolated_order = _traffic_baseline_order(path, [selected])
+    mode = (order.get("construction_snapshot") or {}).get("traffic_isolation_mode")
+    scoped = isolated_order is not None and mode == traffic_execute.SAME_ROOT_ISOLATION
+    receipt_scope = {"traffic_test": True} if scoped else {}
+    token = drv.take(order, traffic_test=True) if scoped else drv.take(order)
     try:
         if load_json(str(path)) != order:
             raise ValueError("取得工单锁时工单已经变化；请重新核对目标及身份")
-        baseline = _save_baseline(token)
+        baseline = _save_baseline(token, traffic_order=isolated_order) if isolated_order is not None else _save_baseline(token)
         if baseline.get("code") != "SAVED":
             final = {**baseline, "sent": 0, "requested_op_id": op_id}
-            receipt = _receipt(phase, final)
+            receipt = _receipt(phase, final, **receipt_scope)
             print(f"{phase} {final.get('code')} sent=0 op={op_id} 回执={receipt}")
             return 1
         result = _run_step(path, token, baseline["slot"], op_id)
         step = _target(load_json(str(path)), phase, op_id)
         final = {"work_order": str(path), "baseline_slot": baseline["slot"], **_step_record(path, phase, op_id, result)}
-        receipt = _receipt(phase, final)
-        print(f"{phase} {result['code']} sent={result['sent']} op={op_id} state={step['state']} 回执={receipt}")
+        receipt = _receipt(phase, final, **receipt_scope)
+        print(f"{phase} {result['code']} sent={result['sent']} op={op_id} state={step['state']} 回执={receipt}{_traffic_note(step, result)}")
         return 0 if result["code"] in ("PHASE_DONE", "PHASE_PARTIAL") and step["state"] == "ok" else 1
     finally:
         drv.drop(token)
@@ -186,11 +204,11 @@ def _check_proposal(order, proposal):
         raise ValueError(f"命令指定方案 {proposal}，工单内登记方案为 {order.get('proposal_id')!r}，请核对工单")
 
 
-def _batch_receipt(phase, result):
+def _batch_receipt(phase, result, **scope):
     grown = [c for row in result["steps"] if (c := row.get("capacity")) and None not in (c["before"], c["after"])]
     if grown:
         result = {**result, "capacity_added": sum(c["after"] - c["before"] for c in grown)}
-    receipt = _receipt(phase, result)
+    receipt = _receipt(phase, result, **scope)
     note = f" 新增容量={result['capacity_added']}（{len(grown)} 座读到装前装后）" if grown else ""
     print(f"{phase} {result['code']} sent={result['sent']}{note} 回执={receipt}")
     return 0 if result["code"] == "BATCH_COMPLETE" else 1
@@ -209,11 +227,13 @@ def _preview_cleared(preview):
 
 
 def _can_continue(result, step):
+    if pe.traffic_not_written(step, result["code"]):
+        return True  # 主城交通步骤没写进去，或已读回原样。结果说不清的是 STEP_UNKNOWN，不在内。
     if result["sent"] or not _unsent(step):
         return False
     if result["code"] == "DEPENDENCY_PENDING" or (
-            result["code"] == "PHASE_PARTIAL" and result.get("blocked", {}).get(step["op_id"]) == "DEPENDENCY_PENDING"):
-        return True  # 原执行器在预演前就根据工单依赖拒绝本步。
+            result["code"] == "PHASE_PARTIAL" and result.get("blocked", {}).get(step["op_id"]) in ("DEPENDENCY_PENDING", pe.TRAFFIC_STALE, pe.TRAFFIC_WRONG_BRIDGE)):
+        return True  # 原执行器在预演前就根据工单依赖拒绝本步，或主城交通步骤的读数作废了、桥不对。
     if result["code"] in ("BUILDING_NOT_FOUND", "UPGRADE_REFUSED"):
         return True  # 加建件在预演前认主体、读可装清单时就停下了，桥的原话在回执的 reason 里。
     reason = result.get("reason") or {}
@@ -233,6 +253,15 @@ def _can_continue(result, step):
     return _preview_cleared(preview)
 
 
+def _traffic_note(step, result):
+    """主城交通步骤没做成时，停止码和说明直接印出来，不用去翻回执。"""
+    if step["expect"].get("live_city") is not True or step["state"] == "ok":
+        return ""
+    code, reason = (result.get("blocked") or {}).get(step["op_id"], result["code"]), result.get("reason")
+    note = (result.get("traffic_notes") or {}).get(step["op_id"]) or pe.traffic_note(code, reason)
+    return f" {step['op_id']} {code}{f'：{note}' if note else ''}"
+
+
 def _step_record(path, phase, op_id, result):
     """一步的回执。加建件另带主体装前装后的容量。"""
     step = _target(load_json(str(path)), phase, op_id)
@@ -240,8 +269,8 @@ def _step_record(path, phase, op_id, result):
     return {**result, "requested_op_id": op_id, "step_state": step["state"], **({"capacity": capacity} if capacity else {})}
 
 
-def _archive(saver, progress):
-    archive = saver.archive()
+def _archive(saver, progress, traffic_order=None):
+    archive = saver.archive(traffic_order=traffic_order) if traffic_order is not None else saver.archive()
     progress["archives"].append(archive)
     return archive["ok"]
 
@@ -251,14 +280,21 @@ def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
         raise ValueError("同一批点名步骤不可重复")
     order = load_json(str(path))
     _check_proposal(order, proposal)
-    pending = [op_id for op_id in op_ids if _pending_target(_target(order, phase, op_id))]
-    sent_before = [op_id for op_id in pending if _read_back_only(_target(order, phase, op_id))]
+    selected = [_target(order, phase, op_id) for op_id in op_ids]
+    pending = [step["op_id"] for step in selected if _pending_target(step)]
+    sent_before = [step["op_id"] for step in selected if step["op_id"] in pending and _read_back_only(step)]
     progress = {"work_order": str(path), "requested_op_ids": op_ids, "already_complete": [op_id for op_id in op_ids if op_id not in pending],
                 "steps": [], "refused": [], "archives": [], "sent": 0}
+    isolated_order = _traffic_baseline_order(path, selected)
+    if isolated_order is not None and any(not traffic_execute.isolated_save_required(step) for step in selected):
+        raise ValueError("TRAFFIC_SCOPE_MIXED: the isolated batch can contain only traffic test operations")
+    mode = (order.get("construction_snapshot") or {}).get("traffic_isolation_mode")
+    scoped = isolated_order is not None and mode == traffic_execute.SAME_ROOT_ISOLATION
+    receipt_scope = {"traffic_test": True} if scoped else {}
     if not pending:
-        return _batch_receipt(phase, {**progress, "code": "BATCH_COMPLETE"})
+        return _batch_receipt(phase, {**progress, "code": "BATCH_COMPLETE"}, **receipt_scope)
 
-    token = drv.take(order)
+    token = drv.take(order, traffic_test=True) if scoped else drv.take(order)
     try:
         if load_json(str(path)) != order:
             raise ValueError("取得工单锁时工单已经变化；请重新核对目标及身份")
@@ -269,12 +305,13 @@ def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
                 progress["refused"].append(op_id)
         pending = [op_id for op_id in pending if op_id not in sent_before]
         if not pending or progress["refused"] and stop_on_refusal:
-            return _batch_receipt(phase, {**progress, "code": "BATCH_PARTIAL" if progress["refused"] else "BATCH_COMPLETE"})
-        baseline = _save_baseline(token)
+            return _batch_receipt(phase, {**progress, "code": "BATCH_PARTIAL" if progress["refused"] else "BATCH_COMPLETE"}, **receipt_scope)
+        save_scope = {"traffic_order": isolated_order} if isolated_order is not None else {}
+        baseline = _save_baseline(token, **save_scope)
         if baseline.get("code") != "SAVED":
-            return _batch_receipt(phase, {**progress, **baseline})
+            return _batch_receipt(phase, {**progress, **baseline}, **receipt_scope)
         slot = progress["baseline_slot"] = baseline["slot"]
-        saver = rollback_slots.Rollback(token)
+        saver = rollback_slots.Rollback(token, traffic_test=True) if scoped else rollback_slots.Rollback(token)
         facilities = 0
         unsaved = False
         for op_id in pending:
@@ -282,6 +319,8 @@ def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
             step = _target(load_json(str(path)), phase, op_id)
             progress["steps"].append(_step_record(path, phase, op_id, result))
             progress["sent"] += result["sent"]
+            if note := _traffic_note(step, result):
+                print(f"{phase}{note}")
             if result["code"] not in ("PHASE_DONE", "PHASE_PARTIAL") or step["state"] != "ok":
                 if _can_continue(result, step):
                     progress["refused"].append(op_id)
@@ -290,20 +329,20 @@ def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
                         break
                     continue
                 return _batch_receipt(phase, {**progress, "code": "BATCH_STOPPED", "stopped_at": op_id,
-                                               "stop_code": result["code"]})
+                                               "stop_code": result["code"]}, **receipt_scope)
             if result["sent"]:
                 unsaved = True
                 if step["expect"]["kind"] in ("building", "building_upgrade"):
                     facilities += 1
             if facilities == 5:
-                if not _archive(saver, progress):
-                    return _batch_receipt(phase, {**progress, "code": "BATCH_ARCHIVE_INCOMPLETE"})
+                if not _archive(saver, progress, **save_scope):
+                    return _batch_receipt(phase, {**progress, "code": "BATCH_ARCHIVE_INCOMPLETE"}, **receipt_scope)
                 facilities, unsaved = 0, False
-        if unsaved and not _archive(saver, progress):
-            return _batch_receipt(phase, {**progress, "code": "BATCH_ARCHIVE_INCOMPLETE"})
+        if unsaved and not _archive(saver, progress, **save_scope):
+            return _batch_receipt(phase, {**progress, "code": "BATCH_ARCHIVE_INCOMPLETE"}, **receipt_scope)
         if progress["refused"]:
-            return _batch_receipt(phase, {**progress, "code": "BATCH_PARTIAL"})
-        return _batch_receipt(phase, {**progress, "code": "BATCH_COMPLETE"})
+            return _batch_receipt(phase, {**progress, "code": "BATCH_PARTIAL"}, **receipt_scope)
+        return _batch_receipt(phase, {**progress, "code": "BATCH_COMPLETE"}, **receipt_scope)
     finally:
         drv.drop(token)
 

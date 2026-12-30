@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(BridgeSourceDir)/NextTrafficRequest.cs" Link="NextTrafficRequest.cs" />
+    <Compile Include="$(BridgeSourceDir)/NextTrafficDirectWrite.cs" Link="NextTrafficDirectWrite.cs" />
+    <Compile Include="$(BridgeSourceDir)/NextTrafficPreviewStore.cs" Link="NextTrafficPreviewStore.cs" />
+    <Compile Include="$(BridgeSourceDir)/NextTrafficTestProfile.cs" Link="NextTrafficTestProfile.cs" />
+    <Compile Include="$(BridgeSourceDir)/NextTrafficSameRootScope.cs" Link="NextTrafficSameRootScope.cs" />
+    <Compile Include="$(BridgeSourceDir)/NextTrafficSaveFile.cs" Link="NextTrafficSaveFile.cs" />
+    <Compile Include="$(BridgeSourceDir)/NextTrafficWriteGate.cs" Link="NextTrafficWriteGate.cs" />
+    <Compile Include="$(BridgeSourceDir)/NextTrafficOperations.cs" Link="NextTrafficOperations.cs" />
+    <Compile Include="$(BridgeSourceDir)/BridgeRequest.cs" Link="BridgeRequest.cs" />
+    <Compile Include="$(BridgeSourceDir)/TerraformRequestLifetime.cs" Link="TerraformRequestLifetime.cs" />
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>$(GamePath)/Cities2_Data/Managed/Newtonsoft.Json.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+  <Target Name="RequireTestInputs" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(BridgeSourceDir)/NextTrafficRequest.cs')" Text="Set BridgeSourceDir to the patched CS2MCP.Bridge source directory." />
+    <Error Condition="!Exists('$(GamePath)/Cities2_Data/Managed/Newtonsoft.Json.dll')" Text="Set GamePath to the game directory for the same JSON assembly used by the bridge." />
+  </Target>
+</Project>

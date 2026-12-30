@@ -56,7 +56,16 @@ MAX_BODY_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 TERRAFORM_CANDIDATE_PATH = "/build/terraform"
 
-NEXT_READ_ONLY_GET_PATHS = frozenset({"/next/entities", "/next/changes", "/next/design-prefabs"})
+TRAFFIC_CONTROLS = ("lanes", "signals")
+TRAFFIC_GET_PATHS = frozenset(f"/next/traffic/{control}" for control in TRAFFIC_CONTROLS)
+TRAFFIC_PREVIEW_PATHS = frozenset(f"/build/preview/traffic/{control}" for control in TRAFFIC_CONTROLS)
+TRAFFIC_APPLY_PATHS = frozenset(f"/build/traffic/{control}" for control in TRAFFIC_CONTROLS)
+TRAFFIC_UNDO_PATHS = frozenset(f"{path}/undo" for path in TRAFFIC_APPLY_PATHS)
+TRAFFIC_REFRESH_PATHS = frozenset({"/build/traffic/lanes/refresh"})
+# 都会改动路口或重算车道：只放行本次选中的已批步骤。
+TRAFFIC_STEP_PATHS = TRAFFIC_APPLY_PATHS | TRAFFIC_UNDO_PATHS | TRAFFIC_REFRESH_PATHS
+NEXT_FEED_GET_PATHS = frozenset({"/next/entities", "/next/changes", "/next/design-prefabs"})
+NEXT_READ_ONLY_GET_PATHS = NEXT_FEED_GET_PATHS | TRAFFIC_GET_PATHS
 
 # Read-only GET routes from the CS2MCP bridge route table (RequestHandlers.cs).
 READ_ONLY_GET_PATHS = NEXT_READ_ONLY_GET_PATHS | frozenset({
@@ -139,7 +148,7 @@ READ_ONLY_GET_PATHS = NEXT_READ_ONLY_GET_PATHS | frozenset({
 # preview (/build/grid, /build/district/reshape ...) would build for real behind such a prefix.
 # Zoning previews are not zoning, so _zones() only looks at the build routes themselves.
 # Transit previews keep the /build/preview/ prefix: an older bridge answers 404 instead of building.
-PREVIEW_POST_PATHS = frozenset({
+PREVIEW_POST_PATHS = TRAFFIC_PREVIEW_PATHS | frozenset({
     "/build/preview/building-upgrade",
     "/build/preview/demolish",
     "/build/preview/district",
@@ -163,7 +172,7 @@ PREVIEW_POST_PATHS = frozenset({
 })
 
 # Known mutating POST routes (must match IsMutatingPath / RequestHandlers.cs).
-MUTATING_POST_PATHS = PREVIEW_POST_PATHS | frozenset({
+MUTATING_POST_PATHS = PREVIEW_POST_PATHS | TRAFFIC_STEP_PATHS | frozenset({
     "/build/building-upgrade",
     "/build/building-upgrade/remove",
     "/build/rebuild",
@@ -500,6 +509,7 @@ def validate_work_order_lock(
         "pid": record["pid"],
         "timestamp": record["timestamp"],
         "lock_path": str(path),
+        **({"traffic_test": True} if record.get("traffic_test") is True else {}),
     }
 
 
@@ -608,6 +618,60 @@ def _matches_plan_zone(request: _PlanZoneRequest | None, route: str, target: str
         key == "zone" and _job_zone(value) for key, value in actual))
 
 
+class _PlanTrafficStep(NamedTuple):
+    op_id: str
+    route: str
+    params: str
+
+
+class _PlanTrafficScope(NamedTuple):
+    lock: tuple[tuple[str, Any], ...]
+    token_fingerprint: bytes
+    steps: tuple[_PlanTrafficStep, ...]
+
+
+class _PlanTrafficRequest(NamedTuple):
+    scope: _PlanTrafficScope
+    op_id: str
+
+
+def _traffic_params(params: dict[str, Any]) -> str:
+    return json.dumps(params, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _plan_traffic_scope(lock: dict[str, Any], fixed: list[dict[str, Any]], op_ids: frozenset[str],
+                        lock_token: str | None) -> _PlanTrafficScope:
+    """Bind only selected, canonical steps after the plan executor verifies the real approval."""
+    return _PlanTrafficScope(tuple(sorted(lock.items())), _token_fingerprint(lock_token), tuple(
+        _PlanTrafficStep(step["op_id"], step["route"], _traffic_params(step["params"]))
+        for step in fixed if step["op_id"] in op_ids and step["route"] in TRAFFIC_APPLY_PATHS
+        and step["expect"].get("kind") == "traffic_control"))
+
+
+def _matches_plan_traffic(request: _PlanTrafficRequest | None, route: str, target: str, body: Any,
+                          lock: dict[str, Any], lock_token: str | None) -> bool:
+    if (type(request) is not _PlanTrafficRequest or type(request.scope) is not _PlanTrafficScope
+            or target != route or not isinstance(body, dict)
+            or request.scope.lock != tuple(sorted(lock.items()))
+            or not hmac.compare_digest(request.scope.token_fingerprint, _token_fingerprint(lock_token))):
+        return False
+    action = ("undo" if route in TRAFFIC_UNDO_PATHS else "refresh" if route in TRAFFIC_REFRESH_PATHS else None)
+    base = route.removesuffix(f"/{action}") if action else route
+    matched = [step for step in request.scope.steps if step.op_id == request.op_id and step.route == base]
+    if len(matched) != 1:
+        return False
+    texts = {"undo": ("scene", "undoId"), "refresh": ("scene",)}.get(action, ("scene", "previewToken"))
+    if body.keys() != {"node", *texts, *(() if action else ("changes",))} or any(
+            not isinstance(body[key], str) or not body[key] for key in texts):
+        return False
+    if action:
+        return body["node"] == json.loads(matched[0].params)["node"]
+    try:
+        return matched[0].params == _traffic_params({"node": body["node"], "changes": body["changes"]})
+    except (TypeError, ValueError, RecursionError):
+        return False
+
+
 def _is_slot_save(target: str) -> bool:
     """存档名是否为回滚脚本管理的槽位。桥不分查询键大小写；重复的键只要有一个命中就算。"""
     query = urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query)
@@ -615,27 +679,58 @@ def _is_slot_save(target: str) -> bool:
 
 
 ARCHIVE_SAVE_NAME = re.compile(r"post-wo-r[1-9][0-9]*-f[0-9]+-[0-9]{20}")
+TRAFFIC_ARCHIVE_SAVE_NAME = re.compile(r"post-traffic-r[1-9][0-9]{0,9}-f[0-9]{1,10}-[0-9]{20}")
+TRAFFIC_SAVE_FIELDS = frozenset({"expectTrafficScene", "expectSession", "expectLoadGeneration"})
+TRAFFIC_SLOT_CHECKPOINT_FIELD = "expectCheckpointGuid"
+TRAFFIC_SAVE_CONDITIONS = TRAFFIC_SAVE_FIELDS | {TRAFFIC_SLOT_CHECKPOINT_FIELD}
+TRAFFIC_LOAD_FIELDS = frozenset({"slot", "expectSavedAt", "expectSession", "expectFrame", "expectEdits",
+                                 "expectTrafficScene", "expectLoadGeneration", "expectCheckpointGuid"})
+
+
+def _pending_save(lock: dict[str, Any]) -> dict[str, Any]:
+    try:
+        ledger = work_order_lock.read_ledger(work_order_lock.ledger_path(lock["lock_path"], traffic_test=lock.get("traffic_test") is True))
+    except work_order_lock.LockError as exc:
+        raise BridgeLockError("BRIDGE_ROLLBACK_BLOCKED", str(exc)) from exc
+    return (ledger or {}).get("pending") or {}
+
+
+def _save_matches_lock(pending: dict[str, Any], name: str, lock: dict[str, Any]) -> bool:
+    record = pending.get("record")
+    return (pending.get("kind") == "save" and pending.get("slot") == name and isinstance(record, dict)
+            and all(type(record.get(key)) is type(lock[key]) and record[key] == lock[key]
+                    for key in ("save_id", "run_id", "wo_id", "synthetic", "revision")))
+
+
+def _isolated_traffic_save_query(query: list[tuple[str, str]], pending: dict[str, Any], lock: dict[str, Any]) -> bool:
+    params = dict(query)
+    expected = pending.get("traffic_save")
+    if not isinstance(expected, dict) or expected.keys() not in (TRAFFIC_SAVE_FIELDS, TRAFFIC_SAVE_CONDITIONS):
+        return False
+    if TRAFFIC_SLOT_CHECKPOINT_FIELD in expected and not (
+            lock.get("traffic_test") is True and work_order_lock.is_traffic_rollback_slot(params.get("name"))):
+        return False
+    return (len(query) == len(params) and params.keys() == expected.keys() | {"name"}
+            and {key: params[key] for key in expected} == expected and _save_matches_lock(pending, params["name"], lock))
 
 
 def _archive_save_check(target: str, lock: dict[str, Any], rollback: bool) -> bool:
     """批尾存档名专用，只有当前工单已经登记待定保存时才发送。"""
     query = urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query, keep_blank_values=True)
-    if not any(key.lower() == "name"
-               and ARCHIVE_SAVE_NAME.fullmatch(re.split(r"[\\/]", value)[-1].strip(" .").casefold())
-               for key, value in query):
+    aliases = [work_order_lock.canonical_save_name(value) for key, value in query if key.lower() == "name"]
+    if not any(ARCHIVE_SAVE_NAME.fullmatch(value) or TRAFFIC_ARCHIVE_SAVE_NAME.fullmatch(value) for value in aliases):
         return False
-    if not rollback or len(query) != 1 or query[0][0] != "name" or not ARCHIVE_SAVE_NAME.fullmatch(query[0][1]):
+    traffic_test = lock.get("traffic_test") is True
+    archive_format = TRAFFIC_ARCHIVE_SAVE_NAME if traffic_test else ARCHIVE_SAVE_NAME
+    names = [value for key, value in query if key == "name"]
+    if not rollback or len(names) != 1 or not archive_format.fullmatch(names[0]):
         raise BridgePathError("BRIDGE_ROLLBACK_ONLY", "batch archives require one canonical name through scripts/rollback_slots.py")
-    name = query[0][1]
-    try:
-        ledger = work_order_lock.read_ledger(work_order_lock.ledger_path(lock["lock_path"]))
-    except work_order_lock.LockError as exc:
-        raise BridgeLockError("BRIDGE_ROLLBACK_BLOCKED", str(exc)) from exc
-    pending = (ledger or {}).get("pending") or {}
-    record = pending.get("record")
-    if not (pending.get("kind") == "save" and pending.get("archive") is True and pending.get("slot") == name
-            and isinstance(record, dict) and all(type(record.get(key)) is type(lock[key]) and record[key] == lock[key]
-                                                for key in ("save_id", "run_id", "wo_id", "synthetic", "revision"))):
+    scoped = any(key in TRAFFIC_SAVE_CONDITIONS for key, _ in query)
+    if not scoped and len(query) != 1 or traffic_test and not scoped:
+        raise BridgePathError("BRIDGE_ROLLBACK_ONLY", "batch archives require one canonical name through scripts/rollback_slots.py")
+    pending = _pending_save(lock)
+    if (pending.get("archive") is not True or not _save_matches_lock(pending, names[0], lock)
+            or (scoped or pending.get("traffic_save") is not None) and not _isolated_traffic_save_query(query, pending, lock)):
         raise BridgeLockError("BRIDGE_ROLLBACK_BLOCKED", "batch archive must match the active lock and pending archive save")
     return True
 
@@ -651,7 +746,32 @@ def _rollback_check(route: str, target: str, lock: dict[str, Any], rollback: boo
         raise BridgePathError("BRIDGE_ROLLBACK_ONLY", (
             "loading a save and writing pre_wo_slot_1..5 or pre_restore_hold go through scripts/rollback_slots.py"
             if managed else f"path {route!r} is not a rollback request"))
-    blocked = None if rollback else work_order_lock.rollback_block(lock, work_order_lock.ledger_path(lock["lock_path"]))
+    traffic_test = lock.get("traffic_test") is True
+    if route in ("/game/save", "/game/load"):
+        query = urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query, keep_blank_values=True)
+        params = dict(query)
+        key = "name" if route == "/game/save" else "slot"
+        names = [work_order_lock.canonical_save_name(value) for field, value in query if field.casefold() == key]
+        if route == "/game/save" and any(name in work_order_lock.PROTECTED_TRAFFIC_SAVES for name in names):
+            raise BridgePathError("BRIDGE_ROLLBACK_ONLY", "the three selected checkpoints must not be overwritten")
+        if (not traffic_test and any(work_order_lock.is_traffic_rollback_slot(name) for name in names)
+                or traffic_test and (len(names) != 1 or params.get(key) != names[0]
+                                     or not work_order_lock.is_traffic_rollback_slot(names[0]))):
+            raise BridgePathError("BRIDGE_ROLLBACK_ONLY", "traffic test and production use separate physical rollback slots")
+        if route == "/game/save" and (traffic_test or any(field in TRAFFIC_SAVE_CONDITIONS for field, _ in query)):
+            if not rollback or not _isolated_traffic_save_query(query, _pending_save(lock), lock):
+                raise BridgeLockError("BRIDGE_ROLLBACK_BLOCKED", "isolated save must match the pending guarded save")
+        if route == "/game/load" and traffic_test:
+            pending = _pending_save(lock)
+            record = pending.get("lock") or {}
+            expected = pending.get("traffic_load")
+            if not (rollback and pending.get("kind") == "restore" and pending.get("slot") == names[0]
+                    and all(type(record.get(k)) is type(lock[k]) and record[k] == lock[k]
+                            for k in ("save_id", "run_id", "wo_id", "synthetic", "revision"))
+                    and len(query) == len(params) and params.keys() == TRAFFIC_LOAD_FIELDS and params == expected):
+                raise BridgeLockError("BRIDGE_ROLLBACK_BLOCKED", "isolated load must match the pending guarded restore")
+    blocked = None if rollback else work_order_lock.rollback_block(
+        lock, work_order_lock.ledger_path(lock["lock_path"], traffic_test=traffic_test))
     if blocked:
         raise BridgeLockError("BRIDGE_ROLLBACK_BLOCKED", blocked)
 
@@ -670,6 +790,7 @@ def authorize_request(
     body: Any = None,
     rollback: bool = False,
     plan_zone: _PlanZoneRequest | None = None,
+    plan_traffic: _PlanTrafficRequest | None = None,
 ) -> dict[str, Any]:
     """Validate and authorize a bridge request without performing network I/O.
 
@@ -689,8 +810,10 @@ def authorize_request(
         )
     lock_summary: dict[str, Any] | None = None
     if method == "GET":
-        if route in NEXT_READ_ONLY_GET_PATHS and role != "snapshot-analyst":
+        if route in NEXT_FEED_GET_PATHS and role != "snapshot-analyst":
             raise BridgeAuthError("BRIDGE_ROLE_DENIED", "Next observation routes are only for snapshot-analyst")
+        if route in TRAFFIC_GET_PATHS and role not in ("snapshot-analyst", WRITER_ROLE):
+            raise BridgeAuthError("BRIDGE_ROLE_DENIED", "Traffic observations require snapshot-analyst or locked builder-ops")
         if role not in READ_ONLY_ROLES:
             if lock_token is None:
                 raise BridgeAuthError(
@@ -699,6 +822,8 @@ def authorize_request(
                     + f"; {WRITER_ROLE} must present its work-order lock token",
                 )
             lock_summary = validate_work_order_lock(lock_token, lock_path=lock_path)
+        if route in TRAFFIC_GET_PATHS and lock_summary and lock_summary["synthetic"]:
+            raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "Traffic work-order readback requires a formal lock")
         if route not in READ_ONLY_GET_PATHS:
             if route in MUTATING_POST_PATHS:
                 raise BridgeMethodError(
@@ -716,7 +841,15 @@ def authorize_request(
         if route not in MUTATING_POST_PATHS and not terraform_candidate:
             raise BridgePathError("BRIDGE_PATH_DENIED", f"path {route!r} is not in the known mutating POST whitelist")
         lock_summary = validate_work_order_lock(lock_token, lock_path=lock_path)
+        if (lock_summary.get("traffic_test") is True and route not in TRAFFIC_STEP_PATHS | TRAFFIC_PREVIEW_PATHS
+                | {"/game/save", "/game/load", "/sim/control", "/sim/run"}):
+            raise BridgeLockError("BRIDGE_BUILD_SCOPE", "isolated traffic lock cannot authorize unrelated writes")
         _rollback_check(route, path, lock_summary, rollback)
+        if route in TRAFFIC_STEP_PATHS:
+            if lock_summary["synthetic"]:
+                raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "Traffic control requires a formal work-order lock")
+            if not _matches_plan_traffic(plan_traffic, route, path, body, lock_summary, lock_token):
+                raise BridgeLockError("BRIDGE_BUILD_SCOPE", "Traffic control requires the selected approved plan step")
         blocked = (work_order_lock.zoning_block(lock_summary, audit_summary)
                    if _zones(route, path, body) and not _matches_plan_zone(plan_zone, route, path, body, lock_summary, lock_token)
                    else None)
@@ -814,6 +947,7 @@ def guarded_request(
     return_http_error: bool = False,
     rollback: bool = False,
     plan_zone: _PlanZoneRequest | None = None,
+    plan_traffic: _PlanTrafficRequest | None = None,
 ) -> dict[str, Any]:
     """Authorize and optionally execute a bridge request via the given transport.
 
@@ -837,6 +971,7 @@ def guarded_request(
         body=body,
         rollback=rollback,
         plan_zone=plan_zone,
+        plan_traffic=plan_traffic,
     )
     if transport is None and auth["route"] in ("/game/save", "/game/load") and auth["lock"]["synthetic"]:
         raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "a synthetic work order must not save or load the real game")

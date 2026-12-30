@@ -81,7 +81,7 @@ HANDLING = ("已列", "已告知", "已上报", "已请示", "已报", "已答�
             "未答", "未回", "未定", "还没", "还未", "暂未", "尚未", "尚无", "没有回", "等答复", "等回复", "默认")
 PLACEHOLDERS = ("todo", "tbd", "无", "略", "暂无", "none", "null")
 HOLD_KINDS = {"links": "道路", "grids": "路网", "facilities": "设施", "transit": "线路", "zones": "分区", "districts": "行政区",
-              "extractions": "开采区", "widens": "进口加宽", "junctions": "路口", "settings": "设置", "removals": "删除项",
+              "extractions": "开采区", "widens": "进口加宽", "junctions": "路口", "traffic_controls": "交通控制", "settings": "设置", "removals": "删除项",
               "tiles": "买地", "roadworks": "道路改建", "upgrades": "道路升级", "dezones": "退区",
               "building_upgrades": "设施加建件"}
 BUREAUS = {f"{key}-agent": name for key, name in (
@@ -95,8 +95,8 @@ def _items(plan: dict[str, Any], phases: set[int]) -> dict[str, list[dict[str, A
     items = {key: [item for item in plan.get(key) or [] if item.get("phase") in phases]
              for key in ("links", "grids", "facilities", "transit", "zones", "districts")}
     # 下面几类只在有的时候才进：phase_digest 取这份内容，多一个空键会让批过的老分期被当成新的。
-    for key in ("extractions", "widens", "junctions", "settings", "removals", "tiles", "roadworks", "upgrades", "dezones",
-                "building_upgrades"):
+    for key in ("extractions", "widens", "junctions", "traffic_controls", "settings", "removals", "tiles", "roadworks", "upgrades",
+                "dezones", "building_upgrades"):
         if found := [item for item in plan.get(key) or [] if item.get("phase") in phases]:
             items[key] = found
     return items

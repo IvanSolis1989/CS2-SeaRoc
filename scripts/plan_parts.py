@@ -90,7 +90,7 @@ for _agent in (TRAFFIC, TRANSIT, PARKING, FREIGHT, UTILITY, PUBLIC, INDUSTRY, SA
 NET_OWNERS = {"road": ROAD, "track": TRANSIT, "path": PARKING, "power": UTILITY, "pipe": UTILITY}
 TYPE_NETS = {"RoadPrefab": "road", "TrackPrefab": "track"}  # /prefabs/info 的 type 定得了 net，归属认 net，两者须一致
 WHOLE_OWNERS = {"grids": ROAD, "transit": TRANSIT, "districts": URBAN, "extractions": INDUSTRY, "resource_use": INDUSTRY,
-                "junctions": TRAFFIC, "widens": ROAD, "tiles": LANDUSE, "roadworks": ROAD, "upgrades": ROAD, "dezones": LANDUSE}
+                "junctions": TRAFFIC, "traffic_controls": TRAFFIC, "widens": ROAD, "tiles": LANDUSE, "roadworks": ROAD, "upgrades": ROAD, "dezones": LANDUSE}
 RESERVE_OWNERS = {"corridor": ROAD, "waterfront": ECO, "green": ECO}  # 其余归 URBAN
 ZONE_OWNERS = ((r"industr", INDUSTRY), (r"residential|housing|mixed|commercial|office", LANDUSE))
 # 设施：先按 service 或预制件名里的字样认（同一个 service 下的机场、货运、停车另有归属），认不出再按 service 全词认。
@@ -115,8 +115,8 @@ HOST_OWNERS = tuple((re.compile(pattern, re.I), agent) for pattern, agent in (
     (r"industr|farm|forest|oil|mine|quarry", INDUSTRY)))
 
 COLLECTIONS = ("nodes", "links", "grids", "facilities", "transit", "zones", "districts", "reserves", "extractions",
-               "resource_use", "category_use", "junctions", "widens", "settings", "removals", "tiles", "roadworks", "upgrades",
-               "dezones", "building_upgrades")
+               "resource_use", "category_use", "junctions", "traffic_controls", "widens", "settings", "removals", "tiles",
+               "roadworks", "upgrades", "dezones", "building_upgrades")
 PART_KEYS = {"agent", "base_sha256", "set", "remove", "zone_fill", "mayor", "tia", "notes"}
 MASTER_KEYS = {"schema_version", "proposal_id", "save_id", "run_id", "synthetic", "revision", "title", "note",
                "base_snapshot_sha256", "phases", "prefabs", "target"}

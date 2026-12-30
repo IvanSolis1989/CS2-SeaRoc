@@ -49,8 +49,9 @@ from urllib.parse import urlencode
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bridge_guard  # noqa: E402
 import sim_hold  # noqa: E402
+import traffic_execute  # noqa: E402
 import work_order_lock  # noqa: E402
-from _common import bind_identity, dump_json, identity_of  # noqa: E402
+from _common import bind_identity, dump_json, identity_of, load_json  # noqa: E402
 
 SLOTS, HOLD = work_order_lock.BASELINE_SLOTS, work_order_lock.HOLD_SLOT
 REGISTRY, TIMESERIES = "spatial-registry.json", "timeseries.jsonl"
@@ -144,15 +145,21 @@ def _approval(approved_by: Any, evidence: Any) -> dict[str, str] | None:
     return {"approved_by": given[0], "evidence": given[1]} if all(given) else None
 
 
-def _faults(ledger: dict[str, Any]) -> list[str]:
+def _faults(ledger: dict[str, Any], *, traffic_test: bool = False) -> list[str]:
     """手工改坏的台账：后面要用的字段缺了，或备份路径会指到别处。"""
     cities, slots, pending = ledger["cities"], ledger["slots"], ledger["pending"]
+    names = work_order_lock.TRAFFIC_BASELINE_SLOTS if traffic_test else SLOTS
+    hold = work_order_lock.TRAFFIC_HOLD_SLOT if traffic_test else HOLD
+    archive_format = bridge_guard.TRAFFIC_ARCHIVE_SAVE_NAME if traffic_test else bridge_guard.ARCHIVE_SAVE_NAME
+    if traffic_test and set(slots) - {*names, hold}:
+        return ["rollback slots belong to a different physical save namespace"]
     wanted = [(f"cities.{key}", city, ("session_guid", "city_name", "revision_floor")) for key, city in cities.items()]
-    records = [(f"slots.{name}", slot, (*RECORD, "saved_at", "save_options")) for name, slot in slots.items()]
+    extra = ("checkpoint_guid",) if traffic_test else ()
+    records = [(f"slots.{name}", slot, (*RECORD, "saved_at", "save_options", *extra)) for name, slot in slots.items()]
     if pending:
         restore = pending["kind"] == "restore"
         if pending["kind"] == "save" and pending.get("archive") is True:
-            if bridge_guard.ARCHIVE_SAVE_NAME.fullmatch(pending["slot"]) is None:
+            if archive_format.fullmatch(pending["slot"]) is None:
                 return ["pending.slot 不是批后独立存档名"]
             wanted.append(("pending", pending, ("started_at", "last_save_before")))
             wanted.append(("pending.record", pending.get("record"), ARCHIVE_RECORD))
@@ -161,7 +168,7 @@ def _faults(ledger: dict[str, Any]) -> list[str]:
             wanted.append(("pending.lock", pending.get("lock"), IDENTITY))
             if pending.get("stage") != "loading":
                 wanted.append(("pending", pending, ("new_revision", "abandoned")))
-            wanted.append(("slots", slots, (pending["slot"], *((HOLD,) if pending.get("hold") else ()))))
+            wanted.append(("slots", slots, (pending["slot"], *((hold,) if pending.get("hold") else ()))))
         else:
             wanted.append(("pending", pending, PENDING["save"]))
             records.append(("pending.record", pending.get("record"), RECORD))
@@ -171,17 +178,22 @@ def _faults(ledger: dict[str, Any]) -> list[str]:
         return found
     # 备份目录会被整个删除，路径不对就不能往下走。
     found = [f"{where}.backup 不是备份目录" for where, item, _ in records
-             if not re.fullmatch(r"(pre_wo_slot_[1-5]|pre_restore_hold)/\d+", str(item["backup"]))]
+             if (parts := str(item["backup"]).split("/"))[0] not in (*names, hold)
+             or len(parts) != 2 or not re.fullmatch(r"[0-9]+", parts[1])]
     return found + [f"cities 缺 {name} 所属的城市" for name, slot in slots.items()
                     if work_order_lock.city_key(*_city(slot)) not in cities]
 
 
 class Rollback:
     def __init__(self, lock_token: str | None = None, *, lock_path: str | Path | None = None,
-                 transport: Callable[..., Any] | None = None, timeout: float = TIMEOUT_S) -> None:
+                 transport: Callable[..., Any] | None = None, timeout: float = TIMEOUT_S,
+                 traffic_test: bool = False) -> None:
         self.token, self.transport, self.timeout = lock_token, transport, timeout
         self.lock_path = Path(lock_path or bridge_guard.DEFAULT_LOCK_PATH)
-        self.file = work_order_lock.ledger_path(self.lock_path)
+        self.traffic_test = traffic_test
+        self.slots = work_order_lock.TRAFFIC_BASELINE_SLOTS if traffic_test else SLOTS
+        self.hold = work_order_lock.TRAFFIC_HOLD_SLOT if traffic_test else HOLD
+        self.file = work_order_lock.ledger_path(self.lock_path, traffic_test=traffic_test)
         self.home = self.file.parent
         self.ledger: dict[str, Any] = {}
         self.unconfirmed = False  # 旧桥存档已发出、还没看到新档；旧桥不留 pending
@@ -190,16 +202,18 @@ class Rollback:
 
     # -------------------------------------------------------------- 命令
 
-    def save(self, approved_by: str | None = None, evidence: str | None = None, *, brief: bool = False) -> dict[str, Any]:
+    def save(self, approved_by: str | None = None, evidence: str | None = None, *, brief: bool = False,
+             traffic_order: Path | None = None) -> dict[str, Any]:
         def work() -> dict[str, Any]:
             approval = _approval(approved_by, evidence)
-            return self._briefly(lambda: self._save(approval)) if brief else self._save(approval)
+            return (self._briefly(lambda: self._save(approval, traffic_order), traffic_order=traffic_order)
+                    if brief else self._save(approval, traffic_order))
 
         return self._run(work)
 
-    def archive(self) -> dict[str, Any]:
+    def archive(self, *, traffic_order: Path | None = None) -> dict[str, Any]:
         """同一工单做完一批后另存；不登记、覆盖或轮换五个回滚基准槽。"""
-        return self._run(self._archive)
+        return self._run(lambda: self._archive(traffic_order))
 
     def restore(self, slot: str, *, execute: bool = False, approved_by: str | None = None, evidence: str | None = None,
                 skip_hold: bool = False) -> dict[str, Any]:
@@ -255,10 +269,14 @@ class Rollback:
                           next="写操作已全部拦住。用 wait 接着核对，不要重发；确实卡死时由市长看过游戏现场，批准后 resolve")
         return result
 
-    def _briefly(self, work: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    def _briefly(self, work: Callable[[], dict[str, Any]], *, traffic_order: Path | None = None) -> dict[str, Any]:
         """短暂停：停下、做完、恢复。存档结果未定时不恢复。"""
-        self._writer()  # 锁和台账不通过时一个写请求也不发
-        if self._state(old_bridge=True).get("cityLoaded") is not True:
+        lock = self._writer()  # 锁和台账不通过时一个写请求也不发
+        state = self._state(old_bridge=True)
+        self._check_traffic_save(traffic_order, lock, state)
+        if not self.traffic_test and (state.get("session") or {}).get("trafficIsolationMode") == traffic_execute.SAME_ROOT_ISOLATION:
+            raise Stop("TRAFFIC_TEST_SCOPE_ACTIVE", "ordinary rollback cannot change the same-root test instance")
+        if state.get("cityLoaded") is not True:
             raise Stop("CITY_NOT_READY", "游戏里没有打开城市")
         hold, started = sim_hold.Hold(self._call), time.monotonic()
         try:
@@ -301,7 +319,7 @@ class Rollback:
             raise Stop("LEDGER_CORRUPT", str(exc)) from exc
         if ledger is None:
             return {"schema_version": 1, "cities": {}, "slots": {}, "pending": None, "history": []}
-        faults = _faults(ledger)
+        faults = _faults(ledger, traffic_test=self.traffic_test)
         if faults:
             raise Stop("LEDGER_CORRUPT", f"{self.file}：{'；'.join(faults[:5])}。先由人核对修好，再继续")
         return ledger
@@ -311,6 +329,8 @@ class Rollback:
 
     def _lock(self) -> dict[str, Any]:
         lock = bridge_guard.validate_work_order_lock(self.token, lock_path=self.lock_path)
+        if self.traffic_test != (lock.get("traffic_test") is True):
+            raise Stop("TRAFFIC_LOCK_SCOPE_MISMATCH", "rollback and its shared writer lock disagree on the test scope")
         if lock["synthetic"] and self.transport is None:
             raise Stop("SYNTHETIC_LOCK", "演练工单不能对着真实游戏存档、读档")
         return lock
@@ -344,7 +364,7 @@ class Rollback:
         if not pending:
             return  # 旧桥上的存档不留记录
         if pending["kind"] == "restore" and pending["hold"]:
-            self.ledger["slots"][HOLD]["pinned_by"] = None
+            self.ledger["slots"][self.hold]["pinned_by"] = None
         self._commit()
         if pending["kind"] == "save" and pending.get("archive") is not True:
             shutil.rmtree(self.home / pending["record"]["backup"], ignore_errors=True)
@@ -357,7 +377,8 @@ class Rollback:
             method, f"{path}?{urlencode(params)}" if params else path, role=bridge_guard.WRITER_ROLE, lock_token=self.token,
             lock_path=self.lock_path, timeout=timeout, transport=self.transport, return_http_error=True,
             rollback=path == "/game/load" or path == "/game/save" and (
-                work_order_lock.is_rollback_slot(name) or bridge_guard.ARCHIVE_SAVE_NAME.fullmatch(name) is not None))
+                work_order_lock.is_rollback_slot(name) or bridge_guard.ARCHIVE_SAVE_NAME.fullmatch(name) is not None
+                or bridge_guard.TRAFFIC_ARCHIVE_SAVE_NAME.fullmatch(name) is not None))
         body = reply.get("body")
         try:
             body = json.loads(body)
@@ -385,6 +406,9 @@ class Rollback:
             raise
         if 400 <= status < 500:
             self._drop()
+            if (path == "/game/save" and params.get("expectTrafficScene") and status == 409
+                    and isinstance(body, dict) and body.get("error") == "TRAFFIC_SAVE_SCENE_MISMATCH"):
+                raise Stop("TRAFFIC_SAVE_SCENE_MISMATCH", {"status": status, "body": body})
             raise Stop("BRIDGE_REFUSED", {"path": path, "status": status, "body": body})
 
     def _state(self, *, old_bridge: bool = False) -> dict[str, Any]:
@@ -403,10 +427,16 @@ class Rollback:
             raise Stop("SESSION_UNKNOWN", "桥没有给出城市血统号或城市选项，无法核对是不是这座城市")
         return session["sessionGuid"]
 
+    def _same_guid(self, left: Any, right: Any) -> bool:
+        return traffic_execute.same_native_guid(left, right) if self.traffic_test else left == right
+
     def _own_city(self, lock: dict[str, Any], state: dict[str, Any]) -> None:
         self._paused_city(state)
+        if (not self.traffic_test and (state.get("session") or {}).get("trafficIsolationMode")
+                == traffic_execute.SAME_ROOT_ISOLATION):
+            raise Stop("TRAFFIC_TEST_SCOPE_ACTIVE", "ordinary rollback cannot write in the same-root test instance")
         guid, bound = self._guid(state), self._bound(lock)
-        if bound and bound["session_guid"] != guid:
+        if bound and not self._same_guid(bound["session_guid"], guid):
             raise Stop("CITY_MISMATCH", f"save_id {lock['save_id']} 登记的是「{bound['city_name']}」（{bound['session_guid']}），游戏里打开的是"
                                         f"「{state.get('cityName')}」（{guid}）。开错了城市就请市长换回；当初登记错了，凭批准用 rebind 改")
 
@@ -426,7 +456,9 @@ class Rollback:
     def _stranger(self, slot: str, entry: dict[str, Any] | None) -> list[str]:
         """槽里的文件不是台账登记的那一份，覆盖它就要批准。"""
         slots = self.ledger["slots"]
-        if not entry or slot in slots and entry.get("lastModified") == slots[slot]["saved_at"]:
+        if not entry or slot in slots and entry.get("lastModified") == slots[slot]["saved_at"] and (
+                not self.traffic_test or slots[slot].get("checkpoint_guid")
+                and self._same_guid(entry.get("checkpointGuid"), slots[slot]["checkpoint_guid"])):
             return []
         return [f"{slot} 里是「{entry.get('cityName')}」{str(entry.get('lastModified'))[:19]} 的存档，与台账登记的不是同一份"
                 "（可能是玩家的快速存档、旧档，或上次没登记成的存档），会被覆盖；请市长先另存"]
@@ -446,36 +478,81 @@ class Rollback:
 
     # -------------------------------------------------------------- 存档
 
-    def _save(self, approval: dict[str, str] | None) -> dict[str, Any]:
+    def _traffic_binding(self, state: dict[str, Any]) -> dict[str, str]:
+        session = state.get("session") or {}
+        mode = traffic_execute.SAME_ROOT_ISOLATION if self.traffic_test else None
+        if (state.get("cityLoaded") is not True or session.get("trafficRuntimeProfile") != traffic_execute.ISOLATED_PROFILE
+                or session.get("trafficIsolationMode") != mode
+                or not session.get("nextTrafficScene") or not session.get("sessionGuid")
+                or type(session.get("loadGeneration")) is not int):
+            raise Stop("TRAFFIC_BASELINE_SCENE_MISMATCH", "native scene is not the approved traffic test lineage")
+        if self.traffic_test:
+            current = session.get("trafficSaveCheckpoint") or {}
+            if (current.get("role") != "test" or current.get("name") != work_order_lock.TRAFFIC_CANARY_SAVE
+                    or not self._same_guid(current.get("checkpointGuid"), session.get("instigatorGuid"))
+                    or not self._same_guid(current.get("sessionGuid"), session["sessionGuid"])):
+                raise Stop("TRAFFIC_CANARY_MISMATCH", "the active asset is not the configured original traffic test save")
+        return {"expectTrafficScene": session["nextTrafficScene"], "expectSession": session["sessionGuid"],
+                "expectLoadGeneration": str(session["loadGeneration"])}
+
+    def _check_traffic_save(self, traffic_order: Path | None, lock: dict[str, Any], state: dict[str, Any]) -> dict[str, str]:
+        if traffic_order is None and not self.traffic_test:
+            return {}
+        if traffic_order is None:
+            raise Stop("TRAFFIC_BASELINE_ORDER_MISMATCH", "isolated baseline needs the compiled isolated traffic order")
+        order = load_json(str(traffic_order))
+        if (not isinstance(order, dict) or any(order.get(key) != lock[key] for key in IDENTITY)
+                or not any(traffic_execute.isolated_save_required(step) and step.get("expect", {}).get("isolated_test") is True
+                           for step in order.get("steps") or [])):
+            raise Stop("TRAFFIC_BASELINE_ORDER_MISMATCH", "The isolated test order does not match the active lock")
+        compiled = order.get("construction_snapshot") or {}
+        session = state.get("session") or {}
+        current = [session.get(key) for key in ("sessionGuid", "instigatorGuid", "loadGeneration", "loadedFrameIndex")]
+        binding = self._traffic_binding(state)
+        recorded = (compiled.get("scene") or [])[:-1]
+        same_load = (len(recorded) == len(current) and all(self._same_guid(a, b) for a, b in zip(current[:2], recorded[:2]))
+                     and current[2:] == recorded[2:])
+        if (compiled.get("traffic_runtime_profile") != traffic_execute.ISOLATED_PROFILE
+                or compiled.get("traffic_isolation_mode") != session.get("trafficIsolationMode")
+                or binding["expectTrafficScene"] != compiled.get("traffic_scene")
+                or not same_load):
+            raise Stop("TRAFFIC_BASELINE_SCENE_MISMATCH", "The native scene is outside this isolated test order")
+        return binding
+
+    def _save(self, approval: dict[str, str] | None, traffic_order: Path | None = None) -> dict[str, Any]:
         lock = self._writer()
         state = self._state(old_bridge=True)
         if state.get("cityLoaded") is not True:
             raise Stop("CITY_NOT_READY", "游戏里没有打开城市")
+        traffic_save = self._check_traffic_save(traffic_order, lock, state)
         if state.get("session") is None:
             return self._save_unregistered(state)
         self._own_city(lock, state)
-        slot, needs = self._pick(lock)
+        slot, needs, slot_entry = self._pick(lock)
         needs = [*self._doubts(lock, state), *needs]
         self._need(needs, approval)
-        return self._store(slot, lock, state, approval, needs)
+        return self._store(slot, lock, state, approval, needs, traffic_save=traffic_save, slot_entry=slot_entry)
 
-    def _archive(self) -> dict[str, Any]:
+    def _archive(self, traffic_order: Path | None = None) -> dict[str, Any]:
         lock = self._writer()
         state = self._state()
         if state.get("cityLoaded") is not True:
             raise Stop("CITY_NOT_READY", "游戏里没有打开城市")
+        traffic_save = self._check_traffic_save(traffic_order, lock, state)
         self._own_city(lock, state)
         session, frame, started = state["session"], state["simulation"]["frameIndex"], _now()
         stamp = datetime.fromisoformat(started).strftime("%Y%m%d%H%M%S%f")
-        name = f"post-wo-r{lock['revision']}-f{frame}-{stamp}"
+        prefix = "post-traffic" if self.traffic_test else "post-wo"
+        name = f"{prefix}-r{lock['revision']}-f{frame}-{stamp}"
         if self._entry(name) is not None:
             raise Stop("ARCHIVE_ALREADY_EXISTS", name)
         record = {**{key: lock[key] for key in IDENTITY}, "session_guid": session["sessionGuid"],
                   "city_name": state["cityName"], "frame": frame}
         self.ledger["pending"] = {"kind": "save", "archive": True, "slot": name, "started_at": started, "record": record,
-                                  "last_save_before": session.get("lastSave")}
+                                  "last_save_before": session.get("lastSave"),
+                                  **({"traffic_save": traffic_save} if traffic_save else {})}
         self._commit()
-        self._post("/game/save", name=name)
+        self._post("/game/save", name=name, **traffic_save)
         return self._finish_archive()
 
     def _finish_archive(self) -> dict[str, Any]:
@@ -483,13 +560,14 @@ class Rollback:
         name, record = pending["slot"], pending["record"]
         try:
             entry = self._completed_save(name, pending["started_at"], pending["last_save_before"], record["frame"],
-                                         record["session_guid"])
+                                         record["session_guid"], traffic_save=pending.get("traffic_save"))
         except Stop as stop:
             if stop.exit_code == 4:
                 self._drop()
             raise Stop(stop.code, {"archive": name, "detail": stop.reason}, stop.exit_code) from stop
         result = {"code": "ARCHIVED", "name": name, "city": record["city_name"], "frame": record["frame"],
-                  "saved_at": entry["lastModified"]}
+                  "saved_at": entry["lastModified"],
+                  **({"checkpoint_guid": entry["checkpointGuid"]} if self.traffic_test else {})}
         self._note("archive", name=name, frame=record["frame"], saved_at=entry["lastModified"],
                    lock={key: record[key] for key in IDENTITY})
         self.ledger["pending"] = None
@@ -505,7 +583,7 @@ class Rollback:
             return {s.get("name"): s for s in sorted(saves, key=lambda s: _when(s.get("lastModified")))}
 
         before = listed()
-        free = [name for name in SLOTS if not self.ledger["slots"].get(name, {}).get("pinned_by")]
+        free = [name for name in self.slots if not self.ledger["slots"].get(name, {}).get("pinned_by")]
         if not free:
             raise Stop("NO_FREE_SLOT", f"五个槽都被固定；先 unpin 不再对照的槽。{self._pins()}")
         slot = min(free, key=lambda n: (n in before, _when(before.get(n, {}).get("lastModified"))))
@@ -537,7 +615,7 @@ class Rollback:
         mine = [who for who in self._known(lock["synthetic"]) if _city(who) == _city(lock)]
         known = sorted({str(who["city"]) for who in mine if who["city"]})
         found = self._claimed(lock, guid)
-        if any(who["guid"] not in (None, guid) for who in mine):
+        if any(who["guid"] is not None and not self._same_guid(who["guid"], guid) for who in mine):
             found.append(f"{lock['save_id']} 的采集来自另一座城市（血统号不同），与游戏里打开的「{name}」只是同名或无关")
         if known != [name]:
             found.append(f"{lock['save_id']} 第一次存基准，游戏里打开的是「{name}」，"
@@ -547,9 +625,9 @@ class Rollback:
     def _claimed(self, lock: dict[str, Any], guid: str) -> list[str]:
         """同一座城市挂在两个 save_id 下，各记各的 revision 下限，回滚后旧号仍能在另一边使用。"""
         return [f"游戏里打开的这座城市已经登记给 {key.rpartition('|')[0]}" for key, city in self.ledger["cities"].items()
-                if city["session_guid"] == guid and key.rpartition("|")[2] == str(lock["synthetic"]).lower()]
+                if self._same_guid(city["session_guid"], guid) and key.rpartition("|")[2] == str(lock["synthetic"]).lower()]
 
-    def _pick(self, lock: dict[str, Any]) -> tuple[str, list[str]]:
+    def _pick(self, lock: dict[str, Any]) -> tuple[str, list[str], dict[str, Any] | None]:
         """先用空槽，再用已放弃的时间线，再用最旧的。固定的槽和本城当前最近一份基准不选；别的城市最近一份放到最后。
 
         文件与登记不符的槽，只有别无可用时才选，并返回要批准的理由。
@@ -557,30 +635,39 @@ class Rollback:
         slots = self.ledger["slots"]
         files: dict[str, list[dict[str, Any]]] = {}
         for save in self._read("/game/saves").get("saves") or []:
-            if save.get("local") is True and save.get("name") in SLOTS:
+            if save.get("local") is True and save.get("name") in self.slots:
                 files.setdefault(save["name"], []).append(save)
-        for name in SLOTS:
+        for name in self.slots:
             if name not in slots and name not in files:
-                return name, []
-        clean = [n for n in SLOTS if n not in files or not self._stranger(n, files[n][0])]
+                return name, [], None
+        clean = [n for n in self.slots if n not in files or not self._stranger(n, files[n][0])]
         newest: dict[Any, str] = {}
         for name in sorted((n for n in clean if n in files and not slots[n]["abandoned"]), key=lambda n: _when(slots[n]["saved_at"])):
             newest[_city(slots[name])] = name
         # 重名时说不清会覆盖哪一份，批准了也不用。
-        rest = [n for n in SLOTS if n != newest.get(_city(lock)) and not slots.get(n, {}).get("pinned_by") and len(files.get(n, [])) < 2]
+        rest = [n for n in self.slots if n != newest.get(_city(lock)) and not slots.get(n, {}).get("pinned_by") and len(files.get(n, [])) < 2]
         if not rest:
             raise Stop("NO_FREE_SLOT", f"五个槽里除了本城最近一份基准，其余都被固定或有重名；先 unpin 不再对照的槽。{self._pins()}")
         good = [n for n in rest if n in clean]
         if good:
-            return min(good, key=lambda n: (n in newest.values(), n in files and not slots[n]["abandoned"],
-                                            _when(slots[n]["saved_at"]) if n in files else NEVER)), []
+            slot = min(good, key=lambda n: (n in newest.values(), n in files and not slots[n]["abandoned"],
+                                           _when(slots[n]["saved_at"]) if n in files else NEVER))
+            return slot, [], files[slot][0] if slot in files else None
+        if self.traffic_test:
+            raise Stop("NO_FREE_SLOT", "no empty or registered traffic test slot is safe to overwrite")
         slot = min(rest, key=lambda n: _when(files[n][0].get("lastModified")))
-        return slot, self._stranger(slot, files[slot][0])
+        return slot, self._stranger(slot, files[slot][0]), files[slot][0]
 
     def _store(self, slot: str, lock: dict[str, Any], state: dict[str, Any], approval: dict[str, str] | None,
-               needs: list[str]) -> dict[str, Any]:
+               needs: list[str], *, traffic_save: dict[str, str] | None = None,
+               slot_entry: dict[str, Any] | None = None) -> dict[str, Any]:
         """存进 slot。调用方已核对城市、暂停和要覆盖的文件；needs 是凭 approval 放行的事项。"""
         session, slots = state["session"], self.ledger["slots"]
+        if traffic_save and self.traffic_test and slot_entry is not None:
+            expected = (slots.get(slot) or {}).get("checkpoint_guid")
+            if not self._same_guid(slot_entry.get("checkpointGuid"), expected):
+                raise Stop("TRAFFIC_SLOT_ASSET_MISMATCH", "the existing test slot is not the registered checkpoint")
+            traffic_save = {**traffic_save, "expectCheckpointGuid": expected}
         overview = self._read("/city/overview")
         started = _now()
         record = {**{key: lock[key] for key in IDENTITY},
@@ -588,7 +675,7 @@ class Rollback:
                   "population": overview.get("population"), "money": overview.get("money"),
                   "options": session.get("options"), "pinned_by": None,
                   # 存档这一刻，本城哪些槽已属于放弃的时间线；读回这份存档时照此恢复。
-                  "abandoned": False, "discarded": [s["saved_at"] for n, s in slots.items() if n in SLOTS and n != slot
+                  "abandoned": False, "discarded": [s["saved_at"] for n, s in slots.items() if n in self.slots and n != slot
                                                     and _city(s) == _city(lock) and s["abandoned"]],
                   # 每次用新目录，写坏或中断都不影响这个槽原来的备份。
                   "backup": f"{slot}/{re.sub(r'[^0-9]', '', started[:26])}", "files": []}
@@ -599,16 +686,23 @@ class Rollback:
                 self._backup(record, name)  # 登记表已经损坏的话，趁还没存档就停
         self.ledger["pending"] = {"kind": "save", "slot": slot, "started_at": started, "record": record,
                                   "last_save_before": session.get("lastSave"), "approval": approval if needs else None, "needs": needs,
-                                  **({"resume_speed": self.resume_speed} if self.resume_speed else {})}
+                                  **({"resume_speed": self.resume_speed} if self.resume_speed else {}),
+                                  **({"traffic_save": traffic_save} if traffic_save else {})}
         self._commit()
-        self._post("/game/save", name=slot)
+        self._post("/game/save", name=slot, **(traffic_save or {}))
         return self._finish_save()
 
     def _completed_save(self, name: str, started: str, before: dict[str, Any] | None, frame: int,
-                        guid: str) -> dict[str, Any]:
+                        guid: str, *, traffic_save: dict[str, str] | None = None) -> dict[str, Any]:
         """等同一次原生写盘完成，并从本地存档列表确认实际档。"""
         def saved() -> dict[str, Any] | None:
-            last = (self._read("/state").get("session") or {}).get("lastSave") or {}
+            session = self._read("/state").get("session") or {}
+            last = session.get("lastSave") or {}
+            if self.traffic_test and traffic_save and (session.get("nextTrafficScene") != traffic_save["expectTrafficScene"]
+                    or not self._same_guid(session.get("sessionGuid"), traffic_save["expectSession"])
+                    or str(session.get("loadGeneration")) != traffic_save["expectLoadGeneration"]
+                    or _when(last.get("startedAt")) < _when(started)):
+                return None
             if last.get("name") != name or last.get("startedAt") == (before or {}).get("startedAt"):
                 return None
             if last.get("status") == "failed":
@@ -618,10 +712,13 @@ class Rollback:
             if last.get("frameIndex") != frame:
                 raise Stop("SAVE_MISMATCH", f"存档帧 {last.get('frameIndex')} 与开始时的 {frame} 不同，存档期间游戏没有保持暂停", 4)
             entry = self._entry(name)  # 列表可能晚一点才刷新
+            if self.traffic_test and traffic_save and (not entry
+                    or not self._same_guid(entry.get("checkpointGuid"), last.get("checkpointGuid"))):
+                return None
             return entry if entry and _when(entry.get("lastModified")) >= _when(started) else None
 
         entry = self._until(saved, "SAVE_PENDING", f"{name} 还没有确认写完")
-        if entry.get("valid") is not True or entry.get("sessionGuid") != guid:
+        if entry.get("valid") is not True or not self._same_guid(entry.get("sessionGuid"), guid):
             raise Stop("SAVE_MISMATCH", {"message": f"{name} 读回来不是本城的有效存档", "found": entry}, 4)
         return entry
 
@@ -630,7 +727,7 @@ class Rollback:
         slot, record = pending["slot"], pending["record"]
         try:
             entry = self._completed_save(slot, pending["started_at"], pending["last_save_before"], record["frame"],
-                                         record["session_guid"])
+                                         record["session_guid"], traffic_save=pending.get("traffic_save"))
         except Stop as stop:
             if stop.exit_code == 4:
                 self._drop()
@@ -638,7 +735,8 @@ class Rollback:
                     stop.reason["message"] = "没有存成，台账仍是上一份记录；游戏会先删旧档再写新档，原来那份可能已经不在"
             raise
         old = self.ledger["slots"].get(slot)
-        self.ledger["slots"][slot] = {**record, "saved_at": entry["lastModified"], "save_options": entry.get("options")}
+        self.ledger["slots"][slot] = {**record, "saved_at": entry["lastModified"], "save_options": entry.get("options"),
+                                      **({"checkpoint_guid": entry["checkpointGuid"]} if self.traffic_test else {})}
         city = self.ledger["cities"].setdefault(work_order_lock.city_key(*_city(record)), {"revision_floor": 0})
         city.update(session_guid=record["session_guid"], city_name=record["city_name"])
         if pending["needs"]:
@@ -649,7 +747,8 @@ class Rollback:
         if old:
             shutil.rmtree(self.home / old["backup"], ignore_errors=True)
         return {"code": "SAVED", "slot": slot, "city": record["city_name"], "frame": record["frame"], "saved_at": entry["lastModified"],
-                "replaced": old and f"{old['save_id']} {old['wo_id']} r{old['revision']}"}
+                "replaced": old and f"{old['save_id']} {old['wo_id']} r{old['revision']}",
+                **({"checkpoint_guid": entry["checkpointGuid"]} if self.traffic_test else {})}
 
     # -------------------------------------------------------------- 读档
 
@@ -659,11 +758,11 @@ class Rollback:
         if _city(record) != _city(lock):
             raise Stop("SLOT_OTHER_CITY", f"{slot} 属于 {record['save_id']}，不是当前工单的城市")
         # 已放弃的时间线和回滚时留下的保留档，不是这次才丢掉的施工。
-        later = sorted({s["wo_id"] for n, s in self.ledger["slots"].items() if n in SLOTS and not s["abandoned"]
+        later = sorted({s["wo_id"] for n, s in self.ledger["slots"].items() if n in self.slots and not s["abandoned"]
                         and _city(s) == _city(lock) and s["wo_id"] != lock["wo_id"] and _when(s["saved_at"]) > _when(record["saved_at"])})
         needs = [why for why, true in (
             (f"{slot} 是工单 {record['wo_id']} 的，不是本工单的基准", record["wo_id"] != lock["wo_id"]),
-            ("恢复保留档会放弃当前进度，且不再另存", slot == HOLD),
+            ("恢复保留档会放弃当前进度，且不再另存", slot == self.hold),
             (f"会丢掉其他工单在它之后的施工：{'、'.join(later)}", bool(later)),
             ("不存保留档，读档后无法撤销", skip_hold)) if true]
 
@@ -672,13 +771,17 @@ class Rollback:
                 raise Stop("BACKUP_MISSING", f"{slot} 的 {name} 备份不在了，读档后无法换回")
         state = self._state()
         entry = self._entry(slot) or {}
-        changed = {key: {"expected": want, "found": entry.get(key)} for key, want in (
-            ("lastModified", record["saved_at"]), ("sessionGuid", record["session_guid"]),
-            ("options", record["save_options"]), ("valid", True)) if entry.get(key) != want}
+        identity = [("lastModified", record["saved_at"]), ("sessionGuid", record["session_guid"]),
+                    ("options", record["save_options"]), ("valid", True)]
+        if self.traffic_test:
+            identity.append(("checkpointGuid", record["checkpoint_guid"]))
+        changed = {key: {"expected": want, "found": entry.get(key)} for key, want in identity
+                   if not (self._same_guid(entry.get(key), want) if key in ("sessionGuid", "checkpointGuid") else entry.get(key) == want)}
         if changed:
             raise Stop("SLOT_CHANGED", {"message": f"{slot} 已经不是登记的那份存档（可能被快速存档覆盖或删除）", "changed": changed})
 
         loaded = state.get("cityLoaded") is True
+        traffic_save = self._traffic_binding(state) if self.traffic_test else None
         if loaded:
             self._own_city(lock, state)
         frame = state["simulation"]["frameIndex"] if loaded else None
@@ -686,15 +789,16 @@ class Rollback:
         if type(edits) is not int:
             raise Stop("EDITS_UNKNOWN", "当前桥没有 session.editsSinceCheckpoint（中间版本），说不清有没有未保存的施工，不能读档；"
                                         "请换用完整的新桥，或由市长在游戏界面里恢复")
-        hold = loaded and slot != HOLD and not skip_hold
-        kept, over = self.ledger["slots"].get(HOLD), []
+        hold = loaded and slot != self.hold and not skip_hold
+        kept, over, hold_entry = self.ledger["slots"].get(self.hold), [], None
         if hold:
             if kept and kept["pinned_by"]:
-                raise Stop("HOLD_PINNED", f"{HOLD} 里是「{kept['city_name']}」（{kept['save_id']}）上次没有成功的回滚之前的进度，不能覆盖。"
+                raise Stop("HOLD_PINNED", f"{self.hold} 里是「{kept['city_name']}」（{kept['save_id']}）上次没有成功的回滚之前的进度，不能覆盖。"
                                           "市长确认当前城市不用保留时加 --skip-hold；确认那份进度不要了，凭批准 unpin")
-            over = self._stranger(HOLD, self._entry(HOLD))
+            hold_entry = self._entry(self.hold)
+            over = self._stranger(self.hold, hold_entry)
             if kept and not over and _city(kept) != _city(lock):
-                over = [f"{HOLD} 里是「{kept['city_name']}」（{kept['save_id']} {kept['wo_id']}，{kept['saved_at'][:19]}）回滚之前的进度，"
+                over = [f"{self.hold} 里是「{kept['city_name']}」（{kept['save_id']} {kept['wo_id']}，{kept['saved_at'][:19]}）回滚之前的进度，"
                         "会被覆盖，那座城市之后不能再撤销那次回滚"]
             needs += over
         elif edits:
@@ -710,20 +814,32 @@ class Rollback:
             # 帧号不变，/sim/ 请求也不计入 editsSinceCheckpoint，下面的核对照旧。
             self._post("/sim/run", cancel="true")
         if hold:
-            self._store(HOLD, lock, state, approval, over)
+            self._store(self.hold, lock, state, approval, over, traffic_save=traffic_save, slot_entry=hold_entry)
             state = self._state()
+            if self.traffic_test:
+                current_binding = self._traffic_binding(state)
+                unchanged = (current_binding["expectTrafficScene"] == traffic_save["expectTrafficScene"]
+                             and current_binding["expectLoadGeneration"] == traffic_save["expectLoadGeneration"]
+                             and self._same_guid(current_binding["expectSession"], traffic_save["expectSession"]))
+                if not unchanged:
+                    raise Stop("TRAFFIC_BASELINE_SCENE_MISMATCH", "traffic test scene changed while saving the hold")
             now = (state.get("simulation") or {}).get("frameIndex"), state["session"].get("editsSinceCheckpoint")
             if now != (frame, 0):
                 raise Stop("GAME_MOVED", f"存保留档之后城市又有变化（帧 {frame} → {now[0]}，桥又受理 {now[1]} 次写操作），暂停后重新执行")
-            self.ledger["slots"][HOLD]["pinned_by"] = UNFINISHED  # 读档没有成功之前，这份进度不能被再次覆盖
+            self.ledger["slots"][self.hold]["pinned_by"] = UNFINISHED  # 读档没有成功之前，这份进度不能被再次覆盖
 
+        load = {"slot": slot, "expectSavedAt": record["saved_at"], "expectSession": record["session_guid"],
+                **({"expectFrame": frame, "expectEdits": 0 if hold else edits} if loaded else {})}
+        if traffic_save:
+            load.update(expectTrafficScene=traffic_save["expectTrafficScene"],
+                        expectLoadGeneration=traffic_save["expectLoadGeneration"], expectCheckpointGuid=record["checkpoint_guid"])
         self.ledger["pending"] = {
             "kind": "restore", "stage": "loading", "slot": slot, "started_at": _now(), "from_frame": frame, "edits": edits, "hold": hold,
             "started_generation": state["session"].get("loadGeneration"), "approval": approval,
-            "lock": {key: lock[key] for key in IDENTITY}}
+            "lock": {key: lock[key] for key in IDENTITY},
+            **({"traffic_load": {key: str(value) for key, value in load.items()}} if traffic_save else {})}
         self._commit()
-        self._post("/game/load", slot=slot, expectSavedAt=record["saved_at"], expectSession=record["session_guid"],
-                   **({"expectFrame": frame, "expectEdits": 0 if hold else edits} if loaded else {}))
+        self._post("/game/load", **load)
         return self._finish_restore()
 
     def _finish_restore(self) -> dict[str, Any]:
@@ -749,9 +865,9 @@ class Rollback:
         self._swap(record, pending)
         self._bound(record)["revision_floor"] = pending["new_revision"]
         slots = self.ledger["slots"]
-        if slots.get(HOLD, {}).get("pinned_by") == UNFINISHED and _city(slots[HOLD]) == _city(record):
-            slots[HOLD]["pinned_by"] = None  # 别的城市没做完的回滚，它的进度继续留着
-        for name in SLOTS:
+        if slots.get(self.hold, {}).get("pinned_by") == UNFINISHED and _city(slots[self.hold]) == _city(record):
+            slots[self.hold]["pinned_by"] = None  # 别的城市没做完的回滚，它的进度继续留着
+        for name in self.slots:
             if name in slots and _city(slots[name]) == _city(record):
                 slots[name]["abandoned"] = (_when(slots[name]["saved_at"]) > _when(record["saved_at"])
                                             or slots[name]["saved_at"] in record["discarded"])
@@ -762,7 +878,7 @@ class Rollback:
         return {"code": "RESTORED", "slot": slot, "city": record["city_name"], "frame": record["frame"], "new_revision": pending["new_revision"],
                 "discarded_frames": pending["from_frame"] and pending["from_frame"] - record["frame"],
                 "discarded_edits": pending["edits"], "since_load": pending.get("since_load"),
-                "abandoned": str(self.home / pending["abandoned"]), "undo": HOLD if pending["hold"] else None,
+                "abandoned": str(self.home / pending["abandoned"]), "undo": self.hold if pending["hold"] else None,
                 "next": [f"释放旧锁，以 revision {pending['new_revision']} 重新取锁；实体编号全部重新回读",
                          "推进 0.25 游戏小时后暂停，重新采集、登记时序、跑 full 体检，再重新编制工单",
                          f"提醒市长：快速存档会写进 {slot}，手动存档请另起名。桥只数得出它自己受理的施工，玩家手工改动没有计入"]}
@@ -790,8 +906,12 @@ class Rollback:
             "options": (session.get("options"), record["options"]),
             "cityLoaded": (state.get("cityLoaded"), True),
             "paused": (simulation.get("paused"), True),
-            **({} if moved else {"population": (population, record["population"])})}
-        return ({name: {"expected": want, "found": got} for name, (got, want) in facts.items() if got != want},
+            **({} if moved else {"population": (population, record["population"])}),
+            **({"lastLoad.guid": (last.get("guid"), record["checkpoint_guid"]),
+                "trafficIsolationMode": (session.get("trafficIsolationMode"), traffic_execute.SAME_ROOT_ISOLATION)}
+               if self.traffic_test else {})}
+        return ({name: {"expected": want, "found": got} for name, (got, want) in facts.items()
+                 if not (self._same_guid(got, want) if name in ("instigatorGuid", "sessionGuid", "lastLoad.guid") else got == want)},
                 {"frames": moved, "population": [record["population"], population]} if moved else None)
 
     # -------------------------------------------------------------- 本地文件
@@ -801,6 +921,8 @@ class Rollback:
         return {REGISTRY: base / REGISTRY, TIMESERIES: base / "metrics" / TIMESERIES}
 
     def _logs(self, synthetic: bool) -> Path:
+        if self.traffic_test:
+            return work_order_lock.traffic_root(self.lock_path)
         return self.lock_path.parent / "demo" if synthetic else self.lock_path.parent
 
     def _backup(self, record: dict[str, Any], name: str, revision: int | None = None) -> bytes | None:
@@ -889,14 +1011,14 @@ class Rollback:
             self.simulation = {"note": f"save --brief 停下的游戏没有自动恢复（停下前 {pending['resume_speed']} 倍速），"
                                        "wait 也不代为放开；仍停着就请在游戏里放开"}
         result = self._finish_save()
-        if pending["slot"] == HOLD:
+        if pending["slot"] == self.hold:
             result["next"] = "保留档已存好，读档还没有发出；重新执行 restore"
         return result
 
     def _pins(self) -> str:
         """每个固定着的槽是谁固定的、存于哪一帧：看得出哪些工单已经验收、可以 unpin。"""
         held = [f"{name} 由 {s['pinned_by']} 固定（{s['city_name']}，r{s['revision']}，帧 {s['frame']}）"
-                for name, s in sorted(self.ledger["slots"].items()) if name in SLOTS and s.get("pinned_by")]
+                for name, s in sorted(self.ledger["slots"].items()) if name in self.slots and s.get("pinned_by")]
         return "现在固定着：" + "；".join(held) + "。对应工单已验收的用 unpin --slot <槽名> --wo-id <工单号> 解开" if held else ""
 
     def _pin(self, slot: str, wo_id: str, before: str | None, after: str | None,
@@ -956,7 +1078,7 @@ class Rollback:
             city = self._bound(record)
             city["revision_floor"] = self._next_revision(record, pending)
             result.update(new_revision=city["revision_floor"], next=[
-                "以新 revision 重新取锁、采集和体检；读档前的进度仍在 " + HOLD if pending["hold"] else "以新 revision 重新取锁、采集和体检",
+                "以新 revision 重新取锁、采集和体检；读档前的进度仍在 " + self.hold if pending["hold"] else "以新 revision 重新取锁、采集和体检",
                 f"登记表和时序没有自动换回：槽位备份在 {self.home / record['backup']}，"
                 f"已移走的原件在 {self.home / (pending.get('abandoned') or 'abandoned')}；按游戏现场决定用哪一份"])
         self._note("resolve", approval=approval, pending=pending)
@@ -969,28 +1091,37 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="基准档与读档回滚")
     sub = parser.add_subparsers(dest="command", required=True)
     s = sub.add_parser("save", help="存一份本工单的基准档")
+    k = sub.add_parser("archive", help="另存一份成果档，不占用也不轮换基准槽")
+    for command in (s, k):
+        command.add_argument("--isolated-traffic-order", type=Path,
+                             help=argparse.SUPPRESS if command is s else "交通测试工单；普通工单不给")
     s.add_argument("--brief", action="store_true", help="短暂停：自己停下游戏，存完恢复原样；结果未定时保持暂停")
     r = sub.add_parser("restore", help="读回一个槽；默认只预检")
-    r.add_argument("--slot", required=True, choices=(*SLOTS, HOLD))
+    all_slots = (*SLOTS, HOLD, *work_order_lock.TRAFFIC_BASELINE_SLOTS, work_order_lock.TRAFFIC_HOLD_SLOT)
+    r.add_argument("--slot", required=True, choices=all_slots)
     r.add_argument("--execute", action="store_true", help="真正读档")
     r.add_argument("--skip-hold", action="store_true", help="城市已坏到存不了时，凭批准不存保留档")
     w = sub.add_parser("wait", help="接着核对上次没有结果的存档或读档，不重发")
     b = sub.add_parser("rebind", help="市长批准后，把 save_id 改绑到游戏里打开的城市")
-    for command in (s, r, w, b):
+    for command in (s, k, r, w, b):
         command.add_argument("--lock-token", required=True)
         command.add_argument("--timeout", type=float, default=TIMEOUT_S, help="最多等多少秒")
     pins = {}
     for name in ("pin", "unpin"):
         p = pins[name] = sub.add_parser(name, help="对照期间不让这个槽被轮换" if name == "pin" else "解除固定")
-        p.add_argument("--slot", required=True, choices=(*SLOTS, HOLD))
+        p.add_argument("--slot", required=True, choices=all_slots)
         p.add_argument("--wo-id", required=True)
-    sub.add_parser("status", help="查看台账，不访问游戏")
+    status = sub.add_parser("status", help="查看台账，不访问游戏")
     v = sub.add_parser("resolve", help="市长批准后关闭没有结果的操作")
     for command, required in ((s, False), (r, False), (pins["unpin"], False), (b, True), (v, True)):
         command.add_argument("--approved-by", required=required)
         command.add_argument("--evidence", required=required)
+    for command in (status, w, b, v):
+        command.add_argument("--traffic-test", action="store_true", help="use the separated traffic rollback ledger")
     args = parser.parse_args(argv)
-    job = Rollback(getattr(args, "lock_token", None), timeout=getattr(args, "timeout", TIMEOUT_S))
+    traffic_test = (getattr(args, "isolated_traffic_order", None) is not None or getattr(args, "traffic_test", False)
+                    or work_order_lock.is_traffic_rollback_slot(getattr(args, "slot", "")))
+    job = Rollback(getattr(args, "lock_token", None), timeout=getattr(args, "timeout", TIMEOUT_S), traffic_test=traffic_test)
     if args.command == "restore":
         result = job.restore(args.slot, execute=args.execute, approved_by=args.approved_by, evidence=args.evidence,
                              skip_hold=args.skip_hold)
@@ -999,7 +1130,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "unpin":
         result = job.unpin(args.slot, args.wo_id, args.approved_by, args.evidence)
     elif args.command == "save":
-        result = job.save(args.approved_by, args.evidence, brief=args.brief)
+        result = job.save(args.approved_by, args.evidence, brief=args.brief, traffic_order=args.isolated_traffic_order)
+    elif args.command == "archive":
+        result = job.archive(traffic_order=args.isolated_traffic_order)
     elif args.command in ("rebind", "resolve"):
         result = getattr(job, args.command)(args.approved_by, args.evidence)
     else:

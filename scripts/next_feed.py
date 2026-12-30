@@ -165,6 +165,8 @@ def _request(route: str, args: dict) -> tuple[dict, int]:
             and isinstance(payload.get("status"), str) and payload["status"] in RESYNC_STATES
             and payload.get("resyncRequired") is True and _matches(SCENE, payload.get("scene"))):
         return payload, 3
+    if route in bridge_guard.TRAFFIC_GET_PATHS and isinstance(payload, dict) and "schema" in payload:
+        return {**payload, "httpStatus": http}, 1
     error = payload.get("error") if isinstance(payload, dict) else None
     if http == 404 and isinstance(error, str) and error.startswith(f"unknown endpoint: {route};"):
         return {"status": "EXTENSION_UNAVAILABLE", "httpStatus": http, "route": route}, 2
@@ -183,6 +185,24 @@ def _live(args: argparse.Namespace) -> tuple[dict, int]:
         return payload, code
 
     _require(args.scene is None or _matches(SCENE, args.scene), "invalid scene identity")
+    if args.command in bridge_guard.TRAFFIC_CONTROLS:
+        nodes = _ids(args.node)
+        _require(len(nodes) == 1, "traffic observation requires a single versioned node")
+        [node] = nodes
+        payload, code = _request(f"/next/traffic/{args.command}", {"node": node, "scene": args.scene})
+        if not code or (code == 1 and isinstance(payload, dict) and "schema" in payload):
+            status = payload.get("status") if isinstance(payload, dict) else None
+            _require(isinstance(status, str) and bool(status), "missing traffic observation status")
+            _header(payload, status, "frame", args.scene)
+            _require(payload.get("node") == node and payload.get("kind") == args.command,
+                     "traffic observation does not match the requested node or control")
+            data = payload.get("data")
+            _require("data" in payload and (data is None or isinstance(data, dict)),
+                     "traffic observation lacks diagnostic data")
+            _require(status != "OK" or (not code and isinstance(data, dict)),
+                     "traffic observation result and status disagree")
+            code = 0 if status == "OK" else 1
+        return payload, code
     if args.command == "design":
         query = args.query.strip()
         # Native .NET string length counts UTF-16 code units.
@@ -229,7 +249,7 @@ def _cursor(raw: str) -> int:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("entities", "baseline", "poll", "design", "replay"):
+    for name in ("entities", "baseline", "poll", "design", *bridge_guard.TRAFFIC_CONTROLS, "replay"):
         sub = commands.add_parser(name, allow_abbrev=False)
         if name == "replay":
             sub.add_argument("baseline", type=Path)
@@ -246,6 +266,8 @@ def _parser() -> argparse.ArgumentParser:
                 sub.add_argument("--kind", required=True, choices=DESIGN_KINDS)
                 sub.add_argument("--query", required=True)
                 sub.add_argument("--limit", type=int, choices=range(1, 51), default=25)
+            elif name in bridge_guard.TRAFFIC_CONTROLS:
+                sub.add_argument("--node", required=True)
             else:
                 sub.add_argument("--ids", required=True)
     return parser

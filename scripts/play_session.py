@@ -29,19 +29,20 @@ OUT = "要开发仓库或用通用助手，请另开一个不碰游戏的会话"
 CODEX_RESUME = ("followup_task", "send_message", "send_input", "resume_agent")
 Z3_ENTRY = "release-tools/z3/run.py"
 NEXT_FEED_ENTRY = "next_feed.py"
+NEXT_FEED_LIVE_COMMANDS = frozenset({"entities", "baseline", "poll", "design", "lanes", "signals"})
 # 会连到游戏的脚本，和其中真正联机的子命令或选项；None 表示怎么跑都联机。看帮助、查进度、离线编工单不算。
 LIVE = {
     "capture_snapshot.py": None,
     "construction_precheck.py": None,
     "running_observation.py": None,
     "prefab_info.py": {"--plan", "--names", "--catalog"},  # --find、--catalog-from-logs 不联机
-    "plan_executor.py": {"run", "observe", "verify", "preview"},
+    "plan_executor.py": {"run", "observe", "verify", "preview", "traffic-refresh", "traffic-undo"},
     "local_traffic_finalize.py": None,
     "local_traffic_observe.py": None,
     "local_traffic_run.py": None,
     "hub_joint_preview.py": {"probe", "joint"},
     "build_campaign.py": {"run"},
-    "rollback_slots.py": {"save", "restore", "wait", "rebind", "resolve"},
+    "rollback_slots.py": {"save", "archive", "restore", "wait", "rebind", "resolve"},
     "bridge_guard.py": {"--execute"},
     "junction_review.py": {"sample"},
     "find_buildable_zone.py": {"--review-live"},
@@ -205,7 +206,7 @@ def _live(words: list[str]) -> tuple[int, str] | None:
     key = _script_key(words[at])
     if key == NEXT_FEED_ENTRY:
         args = words[at + 1:]
-        if args and args[0] in ("entities", "baseline", "poll", "design") and "--live" in args:
+        if args and args[0] in NEXT_FEED_LIVE_COMMANDS and "--live" in args:
             return at, key
         return None
     needs = LIVE[key]

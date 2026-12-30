@@ -53,6 +53,7 @@ class WorkOrderGuardTests(unittest.TestCase):
 
     def test_only_the_listed_previews_exist_and_need_the_lock(self):
         previews = {"/build/preview/" + route.removeprefix("/build/").removeprefix("/") for route in PREVIEWED}
+        previews |= {"/build/preview/traffic/lanes", "/build/preview/traffic/signals"}
         self.assertEqual({p for p in bg.MUTATING_POST_PATHS if p.startswith("/build/preview")}, previews)
         with self.lock() as lock:
             for path in previews:

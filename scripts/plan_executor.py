@@ -115,6 +115,7 @@ import plan_review  # noqa: E402
 import record_metrics  # noqa: E402
 import sim_hold  # noqa: E402
 import source_contract as sc  # noqa: E402
+import traffic_execute  # noqa: E402
 import work_order_lock  # noqa: E402
 from _common import dist, dump_json, identity_of, load_json, now_iso  # noqa: E402
 from gap_fill import LIFELINES, TRAFFIC  # noqa: E402
@@ -173,6 +174,11 @@ SKIP_CODES = frozenset({
     "BUILDING_NOT_FOUND", "UPGRADE_REFUSED",
 })
 UNSUPPORTED_CODES = ("JUNCTION_UNSUPPORTED", "BRIDGE_UNSUPPORTED")  # 当前桥做不了：记下绕过，不算失败
+TRAFFIC_STALE = "TRAFFIC_CONFIGURATION_SCENE_MISMATCH"  # 交通步骤的读数不是这次载入的，或读数以后路口改过
+TRAFFIC_WRONG_BRIDGE = "TRAFFIC_CITY_PROFILE_REQUIRED"  # 装的不是主城交通桥
+# 主城交通步骤停在这些代码时设置没有写进去，或已读回原样。步骤仍是待办，不拖住后面的步骤。
+TRAFFIC_NOT_WRITTEN = frozenset({"PREVIEW_UNAVAILABLE", "PREVIEW_FAILED", "REQUEST_REFUSED", "TRAFFIC_NOT_EFFECTIVE",
+                                 TRAFFIC_STALE, TRAFFIC_WRONG_BRIDGE})
 PERMANENT_KINDS = city_plan.ROADWORK_KINDS  # 永久改动：连带拆到的自长建筑和一般设施只记账，不用还回去
 REPLACE_MAX = 50  # RequestHandlers.Roads.cs：一次换路的段数上限
 NET_REPLACE_MAX = 30  # RequestHandlers.NetReplace.cs：一次换轨道的段数上限
@@ -220,10 +226,11 @@ OUTAGE_ICONS = operation_faults.OUTAGE_ICONS
 FAULT_ICONS = re.compile(r"Not Connected$|^No (Road|Car|Pedestrian|Train|Track) Access$|^(Electricity|Water|Sewage) Notification$")
 
 BASELINE_SLOT = re.compile(r"pre_wo_slot_[1-5]")
+TRAFFIC_BASELINE_SLOT = re.compile(r"pre_traffic_slot_[1-5]")
 LIFELINE_WORK = {"road", "path", "power", "pipe", *city_plan.UTILITY_SERVICES}
 PLACE_ROUTES = ("/build/place", "/build/place/shoreline", "/transit/stops/place")
 HINTS = ("ends", "placed_at", "sent_frame", "sent_revision", "zone_anyway", "before", "removed", "done", "zoned_over",
-         "installed_before", "capacity")  # 桥吸附后的实际位置、发出时的帧号和 revision、破例依据、改前值、删掉对象和改划时框里建筑的信息，重编时要带过来
+         "installed_before", "capacity", "traffic_attempts", "traffic_refreshes")  # 桥吸附后的实际位置、发出时的帧号和 revision、破例依据、改前值、删掉对象和改划时框里建筑的信息，重编时要带过来
 # 买地、删除、改现有行政区和建成后设置：不修东西，发送前读现值，回读相等才算完成。
 CHANGE_KINDS = ("tiles", "line_removed", "district_removed", "district_shape", "district_renamed", "line_setting", "setting")
 TICKET_POLICY, COUNT_POLICY = "Route Ticket Price", "Route Vehicle Count"  # 线路面板的票价和车辆数滑块
@@ -309,7 +316,7 @@ def _expand(plan: dict[str, Any], phase: int, laid: tuple[Any, ...]) -> list[dic
     work = {link["id"]: link["net"] for link in plan.get("links", [])}
     work.update({grid["id"]: "road" for grid in plan.get("grids", [])})
     work.update({item["id"]: "extraction" for item in plan.get("extractions", [])})
-    work.update({item["id"]: "road" for name in ("widens", "junctions", "upgrades") for item in plan.get(name, [])})
+    work.update({item["id"]: "road" for name in ("widens", "junctions", "upgrades", "traffic_controls") for item in plan.get(name, [])})
     work.update({item["id"]: item.get("net", "road") for item in plan.get("roadworks", [])})
     work.update({item["id"]: "dezone" for item in plan.get("dezones", [])})
     hosts, roads = defaultdict(list), laid[2]
@@ -384,6 +391,32 @@ def compile_order(plan_path: str | Path, approval_path: str | Path | None, phase
     earlier = [step for no in range(1, phase) for step in by_phase[no]]
     first = phase if campaign_from is None else min(campaign_from, phase)
     steps = by_phase[phase]
+    target = plan_file.parent.parent / "work-orders" / f"{plan['proposal_id']}-p{phase}.json"
+    if any("configuration_source" in step["expect"] for step in steps):
+        state = snapshot.get("state") or {}
+        session = state.get("session") or {}
+        native, scene, stale, unfit = _native_scene(state), session.get("nextTrafficScene"), [], []
+        for step in steps:
+            source, city = step["expect"].get("configuration_source"), step["expect"].get("live_city") is True
+            profile = session.get("trafficRuntimeProfile"), session.get("trafficIsolationMode")
+            if city and not traffic_execute.profile_matches(step["expect"], *profile):
+                if traffic_execute.foreign_profile(step["expect"], profile[0]):
+                    raise Halt(TRAFFIC_WRONG_BRIDGE, {"op": step["op_id"], "runtime_profile": profile[0],
+                                                      "message": traffic_execute.WRONG_BRIDGE})
+                unfit.append(step)  # 普通桥：这一步做不了，同期别的步骤照常编
+                continue
+            if _traffic_stale(step, scene):
+                stale.append(step)  # 主城常重开、回档：旧读数的步骤单独作废，同期别的步骤照常编
+                continue
+            if source is not None and not traffic_execute.same_source(source, native, scene, frames=not city):
+                raise Halt(TRAFFIC_STALE, {"op": step["op_id"], "source": source})
+            if not traffic_execute.profile_matches(step["expect"], *profile):
+                raise Halt("TRAFFIC_ISOLATED_PROFILE_REQUIRED", {"op": step["op_id"], "runtime_profile": profile[0]})
+        if (stale or unfit) and all(step["expect"]["kind"] == traffic_execute.KIND for step in steps):
+            known = {step["op_id"]: step for step in load_json(str(target))["steps"] if _was_sent(step)} if target.is_file() else {}
+            for found, code, message in ((unfit, TRAFFIC_WRONG_BRIDGE, traffic_execute.WRONG_BRIDGE), (stale, TRAFFIC_STALE, TRAFFIC_REDRAFT)):
+                if unsent := [step["op_id"] for step in found if not _same_step(known.get(step["op_id"]), step)]:
+                    raise Halt(code, {"ops": unsent, "scene": scene, "message": message})
     road_dependencies = check_earlier(plan, snapshot, first, phase)
     _add_joins(plan, phase, earlier, steps, snapshot)
 
@@ -392,7 +425,6 @@ def compile_order(plan_path: str | Path, approval_path: str | Path | None, phase
     files = {no: folder / f"{plan['proposal_id']}-p{no}.json" for no in range(1, phase)}
     orders = {no: load_json(str(file)) for no, file in files.items() if file.is_file()}
     before = {no: old["steps"] for no, old in orders.items()}
-    target = folder / f"{wo_id}.json"
     order = {
         "schema_version": 1, "wo_id": wo_id, "proposal_id": plan["proposal_id"], "phase": phase,
         "plan": str(plan_file), "approval": str(approval_file), "plan_sha256": city_plan.plan_sha256(plan),
@@ -407,7 +439,15 @@ def compile_order(plan_path: str | Path, approval_path: str | Path | None, phase
         "construction_snapshot": _construction_snapshot(snapshot, steps, plan),
         "growth_rate": _growth_rate(snapshot),
     }
+    older_traffic = [prior for old in orders.values()
+                     if (old.get("save_id"), old.get("synthetic")) == (order["save_id"], order["synthetic"])
+                     for prior in (*old["steps"], *old.get("orphaned", []))
+                     if prior["expect"]["kind"] == traffic_execute.KIND and prior["state"] in ("sent", "unknown")]
     for step in order["steps"]:
+        if step["expect"]["kind"] == traffic_execute.KIND:
+            if unresolved := [prior["op_id"] for prior in older_traffic
+                              if _same_traffic_attempt(prior, step)]:
+                order.setdefault("traffic_waiting_on", {})[step["op_id"]] = unresolved
         if step["expect"]["kind"] == "sim":
             # 不写人口上限：它由 _stop_lines 现读方案，写进工单会在重编时沿用旧值，盖掉市长复批的新上限。
             step["stop_lines"] = dict(GROWTH_STOP_LINES)
@@ -425,6 +465,7 @@ def compile_order(plan_path: str | Path, approval_path: str | Path | None, phase
         if all(previous.get(key) == order[key] for key in batch_fields):
             order["baseline_not_before"] = previous.get("baseline_not_before", previous["compiled_at"])
         _carry_over(previous, order, everything)
+    _void_reworked_traffic(order["steps"], snapshot)
     _save(target, order)
     return {"ok": True, "file": str(target), "phase": phase,
             **({"later_errors": result["errors"]} if result["errors"] else {}),  # 不拦这一期，轮到那一期前要改好方案
@@ -614,7 +655,21 @@ def _compile_warnings(plan: dict[str, Any], phase: int, order: dict[str, Any],
          "现装桥的道路升级是覆盖写：现状路段上人工设过的禁转、斑马线和已有升级会丢；带 roadUpgradeEdit 能力的桥按增量写")
     warn("ORPHANED", [s["op_id"] for s in order["orphaned"]],
          "已建成但现行方案不再包含，施工不会拆它们；须市长决定去留")
+    scene, loaded = _compiled_load(order)
+    waiting_traffic = [s for s in order["steps"] if s["expect"].get("live_city") is True and not _was_sent(s)]
+    if waiting_traffic and (order["construction_snapshot"] or {}).get("traffic_runtime_profile") != traffic_execute.CITY_PROFILE:
+        warn(TRAFFIC_WRONG_BRIDGE, [s["op_id"] for s in waiting_traffic], f"{traffic_execute.WRONG_BRIDGE}。这几步没有发送，同期其他步骤照常")
+    else:
+        warn(TRAFFIC_STALE, [s["op_id"] for s in waiting_traffic if _traffic_stale(s, scene)], TRAFFIC_REDRAFT)
+        for step in waiting_traffic:
+            warn(TRAFFIC_STALE, [step["op_id"]] if "traffic_void" in step else [], step.get("traffic_void", ""))
+    for op, note in _traffic_reloaded(order["steps"], scene, loaded).items():
+        warn("TRAFFIC_RELOADED", [op], note)
     return out
+
+
+def _same_step(prior: dict[str, Any] | None, step: dict[str, Any]) -> bool:
+    return prior is not None and all(prior.get(key) == step.get(key) for key in ("route", "params", "expect"))
 
 
 def _carry_over(old: dict[str, Any], new: dict[str, Any], everything: list[dict[str, Any]]) -> None:
@@ -630,7 +685,7 @@ def _carry_over(old: dict[str, Any], new: dict[str, Any], everything: list[dict[
     sent, same = set(), {step["op_id"] for step in everything} - set(left)  # same：没变的路段，含前面分期的
     for step in new["steps"]:
         prior = left.get(step["op_id"])
-        if prior is None or any(prior.get(key) != step.get(key) for key in ("route", "params", "expect")):
+        if not _same_step(prior, step):
             continue
         del left[step["op_id"]]
         for key in ("demolish_approval", "accept_warnings", "stop_lines"):  # 人在工单里写的和停手线跟着步骤走
@@ -640,6 +695,9 @@ def _carry_over(old: dict[str, Any], new: dict[str, Any], everything: list[dict[
         same.add(step["op_id"])
         if step["was_sent"]:
             sent.add(step["op_id"])
+            if step["expect"]["kind"] == traffic_execute.KIND:
+                step.update({key: prior[key] for key in ("state", "attempts", "result")})
+                continue
         if prior["state"] in ("sent", "unknown") or (prior["state"] == "failed" and (
                 _acknowledged(prior) or not _definite_refusal(prior["result"].get("response")))) or (
                 prior["state"] == "ok" and step["expect"]["kind"] in ("interchange", "sim", "junction")):  # 旧桥靠回执认路口控制
@@ -670,6 +728,157 @@ def _carry_over(old: dict[str, Any], new: dict[str, Any], everything: list[dict[
     new["orphaned"] = [step for step in [*old.get("orphaned", []), *gone]
                        if step["expect"]["kind"] not in ("sim", "checkpoint", "dezone", "dezone_demolish", *CHANGE_KINDS)
                        and not _still_planned(step, everything)]
+
+
+def _same_traffic_attempt(previous: dict[str, Any], current: dict[str, Any]) -> bool:
+    old, new = previous["expect"], current["expect"]
+    if old["kind"] != traffic_execute.KIND or new["kind"] != traffic_execute.KIND:
+        return False
+    # Revision recompilation can detach an already sent step as OP@rN.
+    # A different native entity version does not resolve that logical operation.
+    logical = re.sub(r"@r[1-9][0-9]*$", "", previous["op_id"])
+    if logical == current["op_id"]:
+        return True
+    # 主城重新载入后按新读数另批的步骤：上次没定的那一次已由新读数看清，不再拖住它。
+    earlier = (old.get("configuration_source") or {}).get("scene")
+    if new.get("live_city") is True and earlier and earlier != new["configuration_source"]["scene"]:
+        return False
+    return traffic_execute.same_control(old, new)
+
+
+TRAFFIC_AGAIN = "重新读数、出草稿，换新编号放进未开工的分期重新登记；改法和已批配方相同就引原话，不用再问市长，超出才问"
+TRAFFIC_REDRAFT = f"换过载入（重开游戏、读档或回档），这几步的读数作废，没有发送。要做就{TRAFFIC_AGAIN}。同期其他步骤照常"
+TRAFFIC_REWORKED = f"这个路口的路改过（换路型、加宽、道路升级，或新接、拆了路），起草时的车道编号不作数了，没有发送。{TRAFFIC_AGAIN}。其他步骤照常"
+TRAFFIC_ROADS_FIRST = ("这一步先不发送，其他步骤照常。先做完这些路，再重采快照、重新编单：路口的接线和车道没变就按原批准写，变了会在发送前停下，"
+                       "那时再重新读数、起草")
+
+
+def _void_reworked_traffic(steps: list[dict[str, Any]], snapshot: dict[str, Any]) -> None:
+    """同期要改、要拆或要新接的路就在交通步骤的路口上：编单时先说明，这一步等路做完重编再写。漏掉的由发送前的车道比对拦下。"""
+    lanes = [step for step in steps if step["expect"].get("live_city") is True and step["expect"]["control"] == "lanes" and not _was_sent(step)]
+    works = [step for step in steps if step["expect"]["kind"] in ("approach", "upgrade", *city_plan.ROADWORK_KINDS) or _is_road(step)]
+    if not lanes or not works:
+        return
+    roads = city_plan._existing_roads(snapshot) or []
+    for step in lanes:
+        node = int(step["expect"]["node"].split(":")[0])
+        legs = [road for road in roads if node in (road.get("startNode"), road.get("endNode"))]
+        if found := [work["op_id"] for work in works if _reworks_a_leg(work, node, legs)]:
+            step["traffic_void"] = f"同期的 {'、'.join(found)} 要动接在这个路口上的路。{TRAFFIC_ROADS_FIRST}"
+
+
+def _reworks_a_leg(work: dict[str, Any], node: int, legs: list[dict[str, Any]]) -> bool:
+    """这一步还没做，而且要改、要拆的是 legs 里的路，或新路有一头落在这个路口。"""
+    expect = work["expect"]
+    ends = [city_plan._road_points(road)[0 if road.get("startNode") == node else -1] for road in legs]
+    if expect["kind"] == "net":  # 发过的，或路口上已经有一段沿着它的，按做完算
+        line = city_plan._polyline(_path(work))
+        return (not _was_sent(work) and any(dist(a, b) <= city_plan.SNAP_M for a in (line[0], line[-1]) for b in ends)
+                and not any(city_plan.road_along(line, city_plan._road_points(road)) for road in legs))
+    if expect["kind"] in city_plan.ROADWORK_KINDS:
+        return bool(city_plan.roadwork_state(expect, legs)[2])
+    if expect["kind"] == "upgrade":  # 快照里读不到升级，发过的按做完算
+        line, names = city_plan._polyline(city_plan.points_path(expect["path"])), {name.casefold() for name in expect["prefabs"]}
+        return not _was_sent(work) and any(
+            str(road.get("prefab")).casefold() in names
+            and city_plan.road_along(line, city_plan._road_points(road), city_plan.level_with(expect.get("y"), road)) for road in legs)
+    around = []
+    for road in legs:
+        line = city_plan._road_points(road)
+        a, b = line[:2] if road.get("startNode") == node else (line[-1], line[-2])
+        if dist(a, tuple(expect["at"])) <= city_plan.SNAP_M:
+            size = dist(a, b) or 1.0
+            around.append((city_plan._bearing(((b[0] - a[0]) / size, (b[1] - a[1]) / size)), road))
+    road = _by_bearing(around, expect["bearing"])
+    return road is not None and str(road.get("prefab")).casefold() != expect["prefab"].casefold()
+
+
+def _traffic_stale(step: dict[str, Any], scene: Any) -> bool:
+    """主城的交通步骤是按另一次载入的读数编的。实体编号可能已换，桥里也没有那次写入的记录。"""
+    expect = step["expect"]
+    return expect.get("live_city") is True and expect["configuration_source"]["scene"] != scene
+
+
+def _compiled_load(order: dict[str, Any]) -> tuple[Any, Any]:
+    """编工单时那次载入的场景号和起始帧。"""
+    compiled = order.get("construction_snapshot") or {}
+    return compiled.get("traffic_scene"), (compiled.get("scene") or [None, None])[-2]
+
+
+def _traffic_reloaded(steps: list[dict[str, Any]], scene: Any, loaded: Any) -> dict[str, str]:
+    """换过载入以前发过或做成的主城交通步骤 → 说明。不重发、不记成没建成，也不当作仍然有效。"""
+    out = {}
+    for step in steps:
+        if _was_sent(step) and _traffic_stale(step, scene):
+            result = step["result"]
+            frame = result.get("sent_frame", (result.get("traffic_readback") or {}).get("frame"))
+            out[step["op_id"]] = (
+                "读回的存档比这次写入还早，这项设置已经不在了" if type(frame) is int and type(loaded) is int and loaded < frame
+                else "换过载入，未核对：设置跟着存档走，若读回的是写入之前的存档就已经没了。用 traffic_reload.py 比对，或到路口看")
+            out[step["op_id"]] += f"。不会自动重做，要再做就{TRAFFIC_AGAIN}"
+    return out
+
+
+TRAFFIC_UNLOCK = ("停下交通写入，修路、建筑、划区和存档照常。要解开交通写入口：先用 rollback_slots.py save --lock-token T 存下当前进度，再用 rollback_slots.py restore "
+                  "--slot 它给的槽名 --lock-token T --execute 载入刚存的这份，施工不会丢；载入后重新读数，核对这个路口。只有决定放弃本批成果，才 restore 开工前的基准档，"
+                  "那会丢掉它之后的全部施工")
+TRAFFIC_LOCKED = f"这次载入里有一次交通写入结果未定，桥已锁交通写入口，等多久都不会放开，不要反复重试。{TRAFFIC_UNLOCK}"
+
+
+def _traffic_dispatch_recorded(step: dict[str, Any]) -> bool:
+    result = step["result"]
+    return (step["attempts"] == 1 and type(result.get("sent_revision")) is int
+            and type(result.get("sent_frame")) is int and bool(result.get("sent_at"))
+            and isinstance(result.get("traffic_scene"), dict))
+
+
+TRAFFIC_ATTEMPT_KEYS = ("traffic_preview", "traffic_scene", "sent_revision", "sent_at", "sent_frame", "response",
+                        "traffic_verdict", "traffic_readback", "traffic_readback_error", "traffic_undo")
+
+
+def _traffic_brief(reply: Any) -> dict[str, Any]:
+    """回执原件很大（两份全路口读数），停工原因里只放结论，原件留在工单步骤里。"""
+    reply = reply if isinstance(reply, dict) else {}
+    body = reply.get("body") if isinstance(reply.get("body"), dict) else {}
+    data = body.get("data") if isinstance(body.get("data"), dict) else {}
+    return {"http": reply.get("status"), "status": body.get("status"), "reason": data.get("reason"),
+            "error": reply.get("error") or body.get("error") or data.get("error")}
+
+
+def traffic_note(code: str, reason: Any) -> str:
+    """主城交通步骤没做成的原因，说成一句话。桥的回执原件留在工单步骤里。"""
+    if not isinstance(reason, dict):
+        return str(reason or "")
+    if reason.get("message"):
+        return str(reason["message"])
+    if code == "STOP_LINE":
+        return "这个路口或受影响的路上正有故障，没有发送。先按故障处理，解除后再写"
+    if code not in TRAFFIC_NOT_WRITTEN:
+        return f"停在 {code}，原件在工单这一步的 result 里"
+    if traffic_execute.write_in_progress(reason.get("body")):
+        return "没有发送：桥正在写另一次交通设置。等几秒再跑同一条命令"
+    bridge = reason.get("bridge") or (_traffic_brief(reason) if "body" in reason else reason)
+    if traffic_execute.writes_locked(bridge):
+        return f"没有写进去，现在和写入前一样。{TRAFFIC_LOCKED}"
+    said = [str(value) for value in (bridge.get("reason"), bridge.get("error"), bridge.get("status")) if type(value) in (str, int)]
+    if reason.get("restored"):
+        text = f"{'写进去以后核对没有通过' if reason.get('failures') else '没有写成'}，已读回确认现在和写入前一样"
+        said = reason.get("failures") or said
+    elif code == "REQUEST_REFUSED":
+        text = "桥没有写入，设置没有变"
+    else:
+        text = {"NATIVE_PREVIEW_UNSUPPORTED": "桥只给了诊断，这一项写不了，没有发送",
+                "TRAFFIC_NO_CHANGE": "桥说已经是要的设置，另读的一次却不是，没有发送",
+                "TRAFFIC_BEFORE_OR_IMPACT_UNVERIFIED": "写入前的设置或受影响的路读不清，没有发送",
+                "TRAFFIC_READBACK_SCENE_UNVERIFIED": "这个路口没有读成，或读数不是这次载入的，没有发送",
+                }.get(str(reason.get("reason")), "预览没有通过，没有发送")
+    return f"{text}。原因：{'；'.join(said[:4])}" if said else text
+
+
+def traffic_not_written(step: dict[str, Any], code: str) -> bool:
+    """主城的交通步骤确知没写进去，或已读回原样：仍是待办，后面的步骤可以继续。说不清写没写的不在内。"""
+    return (step["expect"].get("live_city") is True and code in TRAFFIC_NOT_WRITTEN and not _was_sent(step) and step["attempts"] == 0
+            and not any(key in step["result"] for key in ("sent_at", "sent_frame", "sent_revision")))
 
 
 def _was_sent(step: dict[str, Any]) -> bool:
@@ -709,6 +918,8 @@ def reopen(order: dict[str, Any], bridge: _Bridge) -> bool:
 def _still_planned(step: dict[str, Any], steps: list[dict[str, Any]]) -> bool:
     """现行方案的某一步会在原地留下同样的东西，就不算遗留。"""
     expect = step["expect"]
+    if expect["kind"] == traffic_execute.KIND:
+        return False  # A removed or rewritten control retains its dispatch history.
     same = [s for s in steps if s["expect"]["kind"] == expect["kind"]
             and all(s["expect"].get(key) == expect.get(key)
                     for key in ("prefab", "type", "name", "zone", "polygon", "bearing", "mode", "approaches"))]
@@ -743,9 +954,9 @@ def _save(path: Path, order: dict[str, Any]) -> None:
 
 # ------------------------------------------------------------------ 放行判断
 
-def _audit_summary(order: dict[str, Any]) -> dict[str, Any]:
+def _audit_summary(order: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
     try:
-        summary = json.loads(work_order_lock.DEFAULT_AUDIT_SUMMARY.read_text(encoding="utf-8"))
+        summary = json.loads((path or work_order_lock.DEFAULT_AUDIT_SUMMARY).read_text(encoding="utf-8"))
         same = (summary["save_id"], str(summary["revision"]), summary["synthetic"]) == (
             order["save_id"], str(order["revision"]), order["synthetic"])
     except (OSError, ValueError, KeyError, TypeError):
@@ -924,6 +1135,8 @@ def _same_object(a: Any, b: Any) -> bool:
 
 
 def _preview_path(step: dict[str, Any]) -> str | None:
+    if (step.get("expect") or {}).get("kind") == traffic_execute.KIND:
+        return traffic_execute.preview_path(step["expect"])
     # 路口和开采区的预演要看桥的回读和回执（preview_junction、preview_lot），现装桥没有；守卫放行了路由也不算有预演。
     if step["route"] in ("/build/junction", city_plan.EXTRACTOR_ROUTE):
         return None
@@ -1237,7 +1450,21 @@ def _construction_snapshot(snapshot: dict[str, Any], steps: list[dict[str, Any]]
     notifications = (snapshot.get("notifications") or {}).get("notifications")
     targets = {key: [row for row in notifications if isinstance(row, dict) and row.get("type") == icon]
                for key, icon in OUTAGE_ICONS.items()} if isinstance(notifications, list) else {}
-    return {"scene": list(scene), "frontage": operation_faults.frontage_ids(snapshot, steps, plan),
+    frontage = operation_faults.frontage_ids(snapshot, steps, plan)
+    traffic_steps = [step for step in steps if step["expect"]["kind"] == traffic_execute.KIND]
+    if traffic_steps:
+        roads = (snapshot.get("road_graph") or {}).get("roads") or []
+        for step in traffic_steps:
+            expect = step["expect"]
+            nodes = {node[0] for node in traffic_execute.configuration_members(expect)}
+            nodes.add(int(expect["node"].split(":")[0]))
+            frontage[step["op_id"]] = [road["road"] for road in roads if road.get("road")
+                                       and nodes.intersection((road.get("startNode"), road.get("endNode")))]
+    session = snapshot["state"].get("session") or {}
+    return {"scene": list(scene), "frontage": frontage,
+            **({"traffic_scene": session.get("nextTrafficScene"),
+                "traffic_runtime_profile": session.get("trafficRuntimeProfile"),
+                "traffic_isolation_mode": session.get("trafficIsolationMode")} if traffic_steps else {}),
             "faults": {"deadlocks": deadlocks.get("count"),
                        "deadlock_items": deadlocks.get("items"), "outage_targets": targets}}
 
@@ -1495,16 +1722,20 @@ class _Bridge:
     def __init__(self, role: str, token: str | None, transport: Callable[..., Any] | None) -> None:
         self.role, self.token, self.transport = role, token, transport
         self.plan_zone_scope: bridge_guard._PlanZoneScope | None = None
+        self.plan_traffic_scope: bridge_guard._PlanTrafficScope | None = None
 
     def call(self, method: str, path: str, params: dict[str, Any], *, body: Any = None,
-             timeout: float = TIMEOUT_S, zone_step: str | None = None) -> tuple[int, Any]:
+             timeout: float = TIMEOUT_S, zone_step: str | None = None,
+             traffic_step: str | None = None) -> tuple[int, Any]:
         query = urlencode({k: str(v).lower() if isinstance(v, bool) else v for k, v in params.items()})
         target = f"{path}?{query}" if query else path
         plan_zone = (bridge_guard._PlanZoneRequest(self.plan_zone_scope, zone_step, target)
                      if self.plan_zone_scope is not None and zone_step is not None else None)
+        traffic_auth = ({"plan_traffic": bridge_guard._PlanTrafficRequest(self.plan_traffic_scope, traffic_step)}
+                        if self.plan_traffic_scope is not None and traffic_step is not None else {})
         reply = bridge_guard.guarded_request(
             method, target, role=self.role, lock_token=self.token, body=body, timeout=timeout,
-            transport=self.transport, return_http_error=True, plan_zone=plan_zone)
+            transport=self.transport, return_http_error=True, plan_zone=plan_zone, **traffic_auth)
         body = reply.get("body")
         try:
             body = json.loads(body)
@@ -2199,6 +2430,30 @@ class _Site:
             done = control == mode
         return "built" if done else "missing"
 
+    def _traffic_control(self, step: dict[str, Any], expect: dict[str, Any]) -> str | None:
+        try:
+            status, body = self.bridge.call("GET", traffic_execute.read_path(expect), {"node": expect["node"]})
+        except bridge_guard.BridgeTransportError:
+            return None
+        if not isinstance(body, dict) or type(body.get("frame")) is not int:
+            return None
+        compiled = self.order.get("construction_snapshot") or {}
+        stored = compiled.get("scene") or []
+        native = (*stored[:-1], body["frame"]) if len(stored) == 5 and body["frame"] >= stored[-1] else None
+        scene = traffic_execute.observed_scene(status, body, expect, native)
+        if (scene is not None and compiled.get("traffic_scene") == scene.token and not _traffic_stale(step, scene.token)
+                and traffic_execute.profile_matches(expect, scene.runtime_profile, scene.isolation_mode)
+                and (traffic_execute.write_profile(expect) is None
+                     or scene.runtime_profile == compiled.get("traffic_runtime_profile")
+                     and scene.isolation_mode == compiled.get("traffic_isolation_mode"))):
+            if (expect.get("live_city") is True and expect["control"] == "lanes"
+                    and traffic_execute.lane_evidence_failures(body.get("data"), expect.get("lane_evidence"), expect["changes"])):
+                return None  # 路口后来改过，同一个编号已是另一条车道，核不了
+            dispatched = _traffic_dispatch_recorded(step)
+            preview = (step["result"].get("traffic_preview") or {}).get("body") if dispatched else None
+            return traffic_execute.control_state(body, expect, preview=preview)
+        return None
+
     def _transit_stop(self, _: dict[str, Any], expect: dict[str, Any]) -> str:
         stops = self.bridge.read("/transit/stops", type=expect["type"], x=expect["at"][0], z=expect["at"][1],
                                  radius=STOP_TOLERANCE_M)["stops"]
@@ -2584,6 +2839,8 @@ class _Run:
         self.after_confirmed, self.sent_in_run = after_confirmed, set()
         self.on_authorized_stop = hold.record_authorized_stop if hold else on_authorized_stop
         self.summary, self.frame, self.plan, self.held = ready.summary, ready.frame, ready.plan, ready.held
+        self.native_scene, self.traffic_scene = ready.scene, ready.traffic_scene
+        self.traffic_runtime_profile, self.traffic_isolation_mode = ready.traffic_runtime_profile, ready.traffic_isolation_mode
         saved_scene = order.get("construction_snapshot") or {}
         self.snapshot_faults = (saved_scene.get("faults") if ready.scene is not None
                                 and saved_scene.get("scene") == list(ready.scene) else None)
@@ -2683,7 +2940,8 @@ class _Run:
                 except Halt as halt:
                     if halt.code == "NOT_JOINED" and self.held:
                         self.name_held(halt)
-                    if halt.code == MAYOR_HOLD or halt.code in UNSUPPORTED_CODES and not self.keep_going:  # 扣着的、桥做不了的不算失败
+                    if (halt.code in (MAYOR_HOLD, TRAFFIC_STALE, TRAFFIC_WRONG_BRIDGE) or halt.code in UNSUPPORTED_CODES and not self.keep_going
+                            or (self.keep_going or self.wanted is None) and traffic_not_written(step, halt.code)):  # 扣着的、桥做不了的不算失败
                         self.note_blocked([step], halt)
                         self.unsupported.add(step["op_id"])
                     elif not (self.keep_going and self.set_aside(step, halt)):
@@ -2747,6 +3005,8 @@ class _Run:
         elif step["state"] in ("sent", "unknown") and "batch" in step["result"]:
             self.settle_batch([s for s in self.order["steps"] if s["state"] in ("sent", "unknown")
                                and s["result"].get("batch") == step["result"]["batch"]], confirmed=False)
+        elif kind == traffic_execute.KIND:
+            self.change_traffic(step)
         elif kind in CHANGE_KINDS:
             self.change(step)
         elif len(batch := self.batch_from(step)) > 1:
@@ -2787,6 +3047,8 @@ class _Run:
             before = f"{before}；" if "没接上" in before else ""
             target["result"]["blocked"] = {"code": halt.code, "reason": before + str(halt.reason)[:300], "at": now_iso(),
                                            **_blocked_errors(halt, target["op_id"])}
+            if target["expect"].get("live_city") is True and (note := traffic_note(halt.code, halt.reason)):
+                target["result"]["blocked"]["reason"] = note  # 给施工席照办的整句话，不截断
             if halt.code == "STOP_LINE" and isinstance(halt.reason, dict) and "related" in halt.reason:
                 target["result"]["blocked"]["related"] = halt.reason["related"]
         self.save()
@@ -3131,6 +3393,303 @@ class _Run:
         result["intervention"] = text
         self.interventions.append(text)
         self.save()
+
+    def traffic_state(self, expect: dict[str, Any]) -> tuple[traffic_execute.Scene, dict[str, Any], tuple[Any, ...]]:
+        status, body = self.bridge.call("GET", traffic_execute.read_path(expect), {"node": expect["node"]})
+        native = (*self.native_scene[:-1], self.clock) if self.native_scene is not None else None
+        scene = traffic_execute.observed_scene(status, body, expect, native)
+        compiled = self.order.get("construction_snapshot") or {}
+        source = expect.get("configuration_source")
+        if (scene is None or list(native[:-1]) != (compiled.get("scene") or [])[:-1]
+                or compiled.get("traffic_scene") != scene.token or scene.token != self.traffic_scene
+                or source is not None and not traffic_execute.same_source(source, native, scene.token)
+                or not traffic_execute.profile_matches(expect, scene.runtime_profile, scene.isolation_mode)
+                or traffic_execute.write_profile(expect) is not None and not (
+                    scene.runtime_profile == self.traffic_runtime_profile == compiled.get("traffic_runtime_profile")
+                    and scene.isolation_mode == self.traffic_isolation_mode == compiled.get("traffic_isolation_mode"))):
+            raise Halt("PREVIEW_UNAVAILABLE", {"status": status, "body": body, "reason": "TRAFFIC_READBACK_SCENE_UNVERIFIED"})
+        return scene, body, native
+
+    def settle_traffic(self, step: dict[str, Any], *, received: bool) -> None:
+        """桥只报写了什么、读到什么。通不通过在这里判，不通过就当场撤销，读回原样后可以重新预览。"""
+        result, expect = step["result"], step["expect"]
+        if not traffic_execute.undoable(expect):
+            return self.settle_member_offset(step, received=received)
+        if not _traffic_dispatch_recorded(step):
+            self.traffic_unknown(step, "没有完整的发送记录")
+        body = (result.get("response") or {}).get("body")
+        body = body if isinstance(body, dict) and (body.get("kind"), body.get("node")) == (expect["control"], expect["node"]) else {}
+        status, data = body.get("status"), body.get("data")
+        if status in traffic_execute.NOT_WRITTEN and body.get("applied") in (False, None):
+            reply = _traffic_brief(result["response"])
+            self.close_traffic_attempt(step, "refused")
+            raise Halt("REQUEST_REFUSED", {"op": step["op_id"], **reply})
+        if status == "APPLY_UNVERIFIED" or _traffic_brief(result.get("traffic_undo"))["status"] == "UNDO_UNVERIFIED":
+            self.traffic_unknown(step, self.locked_note("桥自己也没能撤回", expect))
+        if status == "APPLY_UNDONE":
+            if not self.traffic_restored(step):
+                self.traffic_unknown(step, "桥说已撤销，读回却和写入前不同")
+            reply = _traffic_brief(result["response"])
+            self.close_traffic_attempt(step, "undone")
+            raise Halt("TRAFFIC_NOT_EFFECTIVE", {"op": step["op_id"], "restored": True, "bridge": reply})
+        if status in ("APPLIED_OBSERVED", "NO_CHANGE"):
+            try:
+                scene, reading, _ = self.traffic_state(expect)
+                if status == "NO_CHANGE":
+                    built = traffic_execute.control_state(reading, expect) == "built"
+                    judged = {"passed": built, "failures": [] if built else ["桥说已是目标值，读回不是"]}
+                else:
+                    judged = traffic_execute.verdict(data, reading.get("data"), (result.get("traffic_preview") or {}).get("body"), expect)
+            except (Halt, bridge_guard.BridgeGuardError) as exc:
+                judged = {"passed": False, "failures": [f"写入后读不到：{exc.code}"]}
+            result["traffic_verdict"] = {**judged, "at": now_iso()}
+            if judged["passed"]:
+                result["traffic_readback"] = {"found": "built", "scene": scene.token, "frame": scene.frame,
+                                              **({"applied_in_this_run": False} if status == "NO_CHANGE" else {})}
+                self.done(step)
+                return
+        self.undo_failed_traffic(step)
+
+    @staticmethod
+    def locked_note(why: str, expect: dict[str, Any]) -> str:
+        """测试档的办法接在原因后面；主城的由 traffic_unknown 统一给。"""
+        return why if expect.get("live_city") is True else f"{why}，写入口已锁。从菜单载入交通测试原档重做，不要载入滚动槽"
+
+    def traffic_unknown(self, step: dict[str, Any], why: str, *, undone: bool = False) -> None:
+        result = step["result"]
+        if step["expect"].get("live_city") is True:
+            again = "" if undone else f"先点名撤销一次（plan_executor.py traffic-undo --wo {self.path} --lock-token T --op {step['op_id']}）。仍说不清，"
+            why = f"{why}。{again}{TRAFFIC_UNLOCK}"
+        step["state"] = "unknown"
+        self.save()
+        raise Halt("STEP_UNKNOWN", {"op": step["op_id"], "message": why, "response": _traffic_brief(result.get("response")),
+                                    "verdict": result.get("traffic_verdict"), "undo": _traffic_brief(result.get("traffic_undo"))})
+
+    def traffic_restored(self, step: dict[str, Any]) -> bool:
+        """另读一次，和写入前比。没有写入前读数时比预览记下的保存值。"""
+        result, body = step["result"], (step["result"].get("response") or {}).get("body")
+        try:
+            _, reading, _ = self.traffic_state(step["expect"])
+        except (Halt, bridge_guard.BridgeGuardError):
+            return False
+        return traffic_execute.restored(reading.get("data"), body.get("data") if isinstance(body, dict) else None,
+                                        (result.get("traffic_preview") or {}).get("body"), step["expect"])
+
+    def send_traffic_undo(self, step: dict[str, Any]) -> tuple[str | None, bool]:
+        """发一次撤销再读回。桥的回执丢了也以读回为准。"""
+        result, expect = step["result"], step["expect"]
+        payload = {"node": expect["node"], "scene": result["traffic_scene"]["scene"],
+                   "undoId": ((result.get("traffic_preview") or {}).get("body") or {}).get("previewToken")}
+        try:
+            status, body = self.bridge.call("POST", traffic_execute.undo_path(expect), {}, body=payload, traffic_step=step["op_id"])
+            result["traffic_undo"] = {"status": status, "body": body}
+        except bridge_guard.BridgeTransportError as exc:
+            result["traffic_undo"] = {"error": exc.code, "detail": str(exc)}
+        self.save()
+        if expect.get("live_city") is True and traffic_execute.write_in_progress(result["traffic_undo"].get("body")):
+            self.traffic_unknown(step, "桥正在写另一次交通设置，没有处理这次撤销，现在读回的不算数，等几秒再办")
+        said = _traffic_brief(result["traffic_undo"])["status"]
+        return said, said != "UNDO_UNVERIFIED" and self.traffic_restored(step)
+
+    def undo_failed_traffic(self, step: dict[str, Any]) -> None:
+        step["state"] = "unknown"  # 撤销途中断了，下次先接着核对，不会重发写入
+        self.save()
+        said, restored = self.send_traffic_undo(step)
+        if not restored:
+            self.traffic_unknown(step, "写入没有通过，也没能确认撤回" if said != "UNDO_UNVERIFIED"
+                                 else self.locked_note("撤销后读不回原保存值", step["expect"]))
+        result = step["result"]
+        reason = {"op": step["op_id"], "restored": True, "failures": (result.get("traffic_verdict") or {}).get("failures"),
+                  "bridge": _traffic_brief(result.get("response")), "undo": said}
+        self.close_traffic_attempt(step, "undone")
+        raise Halt("TRAFFIC_NOT_EFFECTIVE", reason)
+
+    def close_traffic_attempt(self, step: dict[str, Any], outcome: str) -> None:
+        """现场确认没变或已复原：这次的原件归档，步骤退回待办，改好后可以重新预览。"""
+        result = step["result"]
+        record = {key: result.pop(key) for key in TRAFFIC_ATTEMPT_KEYS if key in result}
+        result.setdefault("traffic_attempts", []).append({**record, "outcome": outcome, "at": now_iso()})
+        step.update(state="pending", attempts=0)
+        step.pop("was_sent", None)
+        self.save()
+
+    def undo_traffic(self, step: dict[str, Any]) -> dict[str, Any]:
+        """施工席点名撤销一个已完成的步骤。桥没动现场时，原来的完成状态不变。"""
+        if step["state"] not in ("ok", "sent", "unknown") or not _traffic_dispatch_recorded(step):
+            raise Halt("TRAFFIC_NOT_DISPATCHED", f"{step['op_id']} 没有可撤销的写入")
+        if not traffic_execute.undoable(step["expect"]):
+            raise Halt("TRAFFIC_UNDO_UNSUPPORTED", "信号组偏移没有撤销入口")
+        self.check_city_bridge(step)
+        if _traffic_stale(step, self.traffic_scene):
+            raise Halt(TRAFFIC_STALE, f"{step['op_id']} 写入后换过载入，桥里已没有它的撤销记录，没有发送。要改回就重新读数、出草稿")
+        finished = step["state"] == "ok"
+        said, restored = self.send_traffic_undo(step)
+        reply = _traffic_brief(step["result"]["traffic_undo"])
+        if restored:
+            self.close_traffic_attempt(step, "undone")
+            return {"ok": True, "code": "UNDONE", "op": step["op_id"], "step_state": step["state"], "undo": reply}
+        if finished and said == "UNDO_REFUSED":
+            return {"ok": False, "code": "UNDO_REFUSED", "op": step["op_id"], "step_state": step["state"], "undo": reply}
+        self.traffic_unknown(step, "撤销后没有读回写入前的样子", undone=True)
+
+    def refresh_traffic(self, step: dict[str, Any]) -> dict[str, Any]:
+        """只让游戏重算这个路口的车道，不写设置。"""
+        expect, op = step["expect"], step["op_id"]
+        if expect["control"] != "lanes":
+            raise Halt("TRAFFIC_REFRESH_UNSUPPORTED", "只有车道类步骤有刷新入口")
+        self.check_city_bridge(step)
+        scene, _, _ = self.traffic_state(expect)
+        try:
+            status, body = self.bridge.call("POST", traffic_execute.REFRESH_PATH, {}, traffic_step=op,
+                                            body={"node": expect["node"], "scene": scene.token})
+            reply = {"status": status, "body": body}
+        except bridge_guard.BridgeTransportError as exc:
+            reply = {"error": exc.code, "detail": str(exc)}
+        step["result"].setdefault("traffic_refreshes", []).append({**reply, "at": now_iso()})
+        self.save()
+        brief = _traffic_brief(reply)
+        data = (reply.get("body") or {}).get("data") if isinstance(reply.get("body"), dict) else None
+        if traffic_execute.writes_locked(reply.get("body")):
+            raise Halt("PREVIEW_UNAVAILABLE", {"op": op, "reason": "TRAFFIC_WRITES_LOCKED", "message": f"没有刷新。{TRAFFIC_LOCKED}"})
+        return {"ok": brief["status"] == "REFRESHED", "code": brief["status"] or "REFRESH_UNVERIFIED", "op": op, "reply": brief,
+                "refreshed_differences": data.get("refreshedDifferences") if isinstance(data, dict) else None}
+
+    def settle_member_offset(self, step: dict[str, Any], *, received: bool) -> None:
+        """已有信号组的偏移沿用原来的回执和读回核对，没有撤销。"""
+        result, expect = step["result"], step["expect"]
+        response = result.get("response") or {}
+        try:
+            if not _traffic_dispatch_recorded(step):
+                raise Halt("STEP_UNKNOWN", "traffic dispatch evidence missing")
+            if not self.tools_idle():
+                raise Halt("STEP_UNKNOWN", "traffic tool cleanup unverified")
+            scene, reading, native = self.traffic_state(expect)
+            saved = result.get("traffic_scene") or {}
+            if (saved.get("scene") != scene.token or saved.get("load") != list(native[:-1])
+                    or saved.get("runtimeProfile") != scene.runtime_profile
+                    or saved.get("isolationMode") != scene.isolation_mode):
+                raise Halt("STEP_UNKNOWN", "traffic readback does not belong to the dispatched scene")
+            found = traffic_execute.control_state(reading, expect)
+        except (Halt, bridge_guard.BridgeGuardError) as exc:
+            result["traffic_readback_error"] = {"code": exc.code, "detail": str(exc)}
+            found = None
+        else:
+            result["traffic_readback"] = {"found": found, "scene": scene.token, "frame": scene.frame}
+            body = response.get("body")
+            dispatch_scene = traffic_execute.Scene(scene.token, result.get("sent_frame"), scene.load_generation,
+                                                   scene.session_guid, scene.runtime_profile, scene.isolation_mode)
+            bound = dispatch_scene.matches(body, expect)
+            verified_reply = (bound and 200 <= response["status"] < 300 and body.get("cleanupVerified") is True and (
+                body.get("status") == "APPLIED_VERIFIED" and body.get("applied") is True
+                or body.get("status") == "NO_CHANGE" and body.get("applied") is False))
+            if found == "built" and (verified_reply or not received and "status" not in response):
+                result.pop("traffic_readback_error", None)
+                self.done(step)
+                return
+            if (found == "missing" and bound and body.get("status") == "REFUSED"
+                    and body.get("applied") is False and body.get("cleanupVerified") is True):
+                step["state"] = "failed"
+                self.save()
+                raise Halt("REQUEST_REFUSED", response)
+        step["state"] = "unknown"
+        self.save()
+        raise Halt("STEP_UNKNOWN", {"op": step["op_id"], "readback": found, "response": response})
+
+    def check_city_bridge(self, step: dict[str, Any]) -> None:
+        """换过桥一定换过载入，先看桥对不对，免得叫人白跑重读、重起草。"""
+        if step["expect"].get("live_city") is True and self.traffic_runtime_profile != traffic_execute.CITY_PROFILE:
+            raise Halt(TRAFFIC_WRONG_BRIDGE, f"{traffic_execute.WRONG_BRIDGE}。{step['op_id']} 没有发送，其他步骤照常")
+
+    def change_traffic(self, step: dict[str, Any]) -> None:
+        result, expect, op = step["result"], step["expect"], step["op_id"]
+        self.check_city_bridge(step)
+        if _traffic_stale(step, self.traffic_scene):
+            raise Halt(TRAFFIC_STALE, TRAFFIC_REDRAFT if not _was_sent(step) else f"{op} 结果未定时换过载入，桥已放开交通写入口。没有重发，"
+                                                                                  f"先看清现在的设置，要做就{TRAFFIC_AGAIN}")
+        if step["state"] in ("sent", "unknown"):
+            self.settle_traffic(step, received=False)
+            return
+        if (_was_sent(step) or step["attempts"] != 0
+                or any(key in result for key in ("sent_at", "sent_frame", "sent_revision", "traffic_scene"))):
+            raise Halt("STEP_FAILED", {"op": op, "reason": "TRAFFIC_ALREADY_DISPATCHED", **result})
+        if "traffic_void" in step:
+            raise Halt(TRAFFIC_STALE, step["traffic_void"])
+        unresolved = [*self.order.get("traffic_waiting_on", {}).get(op, []),
+                      *(s["op_id"] for s in (*self.order["steps"], *self.order["orphaned"])
+                        if s["op_id"] != op and s["state"] in ("sent", "unknown")
+                        and _same_traffic_attempt(s, step))]
+        if unresolved:
+            raise Halt("STEP_UNKNOWN", {"op": op, "previous_controls": unresolved})
+        if self.snapshot_faults is None or self.clock != self.frame:
+            self.traffic_reading()  # Reuse normal four-line observations after the compile frame has passed.
+        self.allow(step)
+        self.check_related_faults(step, road_ids=[*traffic_execute.configuration_members(expect),
+                                                 tuple(map(int, expect["node"].split(":")))])
+        scene, current, native = self.traffic_state(expect)
+        if expect.get("live_city") is True and expect["control"] == "lanes" and (moved := traffic_execute.lane_evidence_failures(
+                current.get("data"), expect.get("lane_evidence"), expect["changes"])):
+            raise Halt(TRAFFIC_STALE, f"{op}：{'；'.join(moved[:4])}。{TRAFFIC_REWORKED}")
+        before = traffic_execute.control_state(current, expect)
+        if before == "built":
+            result["traffic_readback"] = {"found": before, "scene": scene.token, "frame": scene.frame}
+            # This is the current native state, not a verified effect of a send.
+            # A sent/unknown step instead goes through the saved-preview scope above.
+            result["traffic_readback"].update(found="observed_existing", applied_in_this_run=False)
+            self.done(step)
+            return
+        payload = {**step["params"], "scene": scene.token}
+        try:
+            status, preview = self.bridge.call("POST", traffic_execute.preview_path(expect), {},
+                                               body=payload, traffic_step=op)
+        except bridge_guard.BridgeTransportError as exc:
+            raise Halt("PREVIEW_FAILED", {"op": op, "error": exc.code, "detail": str(exc)}) from exc
+        detail = {"op": op, "status": status, "body": preview}
+        result["traffic_preview"] = detail
+        self.save()
+        if traffic_execute.writes_locked(preview):
+            raise Halt("PREVIEW_UNAVAILABLE", {"op": op, "reason": "TRAFFIC_WRITES_LOCKED", "message": f"没有发送。{TRAFFIC_LOCKED}"})
+        if traffic_execute.diagnostic_preview(status, preview, expect, scene):
+            raise Halt("PREVIEW_UNAVAILABLE", {**detail, "reason": "NATIVE_PREVIEW_UNSUPPORTED"})
+        if isinstance(preview, dict) and preview.get("status") == "NO_CHANGE":
+            raise Halt("PREVIEW_UNAVAILABLE", {**detail, "reason": "TRAFFIC_NO_CHANGE"})
+        preview_receipt_id = traffic_execute.preview_token(status, preview, expect, scene)
+        if preview_receipt_id is None:
+            raise Halt("PREVIEW_FAILED", detail)
+        roads = (traffic_execute.configuration_members(expect) if expect["changes"].get("operation") == traffic_execute.MEMBER_OFFSET
+                 else traffic_execute.affected_edges(preview))
+        if before != "missing" or not roads:
+            raise Halt("PREVIEW_UNAVAILABLE", {**detail, "reason": "TRAFFIC_BEFORE_OR_IMPACT_UNVERIFIED"})
+        self.check_related_faults(step, road_ids=[*roads, tuple(map(int, expect["node"].split(":")))])
+        state = _game_state(self.bridge, self.order)
+        if (_native_scene(state) != native or state["simulation"]["paused"] is not True
+                or state["session"].get("nextTrafficScene") != scene.token
+                or traffic_execute.write_profile(expect) is not None
+                and (state["session"].get("trafficRuntimeProfile") != scene.runtime_profile
+                     or state["session"].get("trafficIsolationMode") != scene.isolation_mode)):
+            raise Halt("SIM_ADVANCED", {"op": op, "reason": "traffic scene changed after preview", "message": (
+                f"{op} 预览以后城市走过、没停住或换过载入，没有发送。确认游戏停住，重跑同一条命令")})
+        result.update(sent_revision=self.order["revision"], sent_at=now_iso(), sent_frame=self.clock,
+                      traffic_scene={"scene": scene.token, "load": list(native[:-1]), "runtimeProfile": scene.runtime_profile,
+                                     "isolationMode": scene.isolation_mode})
+        step.update(state="sent", attempts=1)
+        self.save()
+        received = False
+        try:
+            status, body = self.bridge.call("POST", step["route"], {}, body={**payload, "previewToken": preview_receipt_id},
+                                            traffic_step=op)
+        except bridge_guard.BridgeTransportError as exc:
+            result["response"] = {"error": exc.code, "detail": str(exc)}
+        except bridge_guard.BridgeGuardError:
+            result.pop("traffic_scene", None)
+            self.not_sent(step)
+            raise
+        else:
+            result["response"] = {"status": status, "body": body}
+            received = True
+        self.sent += 1
+        self.sent_in_run.add(op)
+        self.save()
+        self.settle_traffic(step, received=received)
 
     def build(self, step: dict[str, Any]) -> None:
         if self.settled_elsewhere(step):
@@ -4454,7 +5013,9 @@ def _half_roadworks(steps: list[dict[str, Any]], plan: dict[str, Any], skip: set
 
 def _why_hold(bridge: _Bridge, order: dict[str, Any], plan: dict[str, Any], skip: set[str], growing: str | None = None) -> str | None:
     """城市现在能不能放开走：能返回 None，不能返回是哪一条。只读，不改工单，不发控制请求。growing 是走到一半的推进步骤。"""
-    unsettled = [step["op_id"] for step in order["steps"] if step["state"] in ("sent", "unknown", "failed") and step["op_id"] != growing]
+    # 换过载入并重编以后，主城上次没定的交通写入不会还在进行。
+    unsettled = [step["op_id"] for step in order["steps"] if step["state"] in ("sent", "unknown", "failed") and step["op_id"] != growing
+                 and not _traffic_stale(step, _compiled_load(order)[0])]
     if unsettled:
         return f"还有没了结的步骤：{'、'.join(unsettled[:10])}"
     links = {link["id"]: link for link in plan.get("links", [])}
@@ -4545,6 +5106,9 @@ class _Ready(NamedTuple):
     registered: bool  # 基准档已在回滚台账登记，可以用脚本读回
     held: dict[str, str]  # 项目编号 → 等市长定什么
     scene: tuple[Any, ...] | None = None
+    traffic_scene: str | None = None
+    traffic_runtime_profile: str | None = None
+    traffic_isolation_mode: str | None = None
 
 
 def _check_baseline(order: dict[str, Any], baseline: str, saves: list[dict[str, Any]]) -> None:
@@ -4567,18 +5131,21 @@ def _check_baseline(order: dict[str, Any], baseline: str, saves: list[dict[str, 
 
 
 def _check_registered(order: dict[str, Any], baseline: str, saves: list[dict[str, Any]], lock_path: str,
-                      session: dict[str, Any]) -> None:
+                      session: dict[str, Any], *, traffic_test: bool = False) -> None:
     """只看城名和时间会放过同名的另一座城市、别的工单的基准，也看不出这个槽后来被快速存档盖过。"""
     try:
-        ledger = work_order_lock.read_ledger(work_order_lock.ledger_path(lock_path)) or {"slots": {}}
+        ledger = work_order_lock.read_ledger(work_order_lock.ledger_path(lock_path, traffic_test=traffic_test)) or {"slots": {}}
     except work_order_lock.LockError as exc:
         raise Halt("BASELINE_NOT_REGISTERED", str(exc)) from exc
     slot = ledger["slots"].get(baseline, {})
-    if (slot.get("session_guid") != session.get("sessionGuid") or slot.get("abandoned") is True
+    same_session = (traffic_execute.same_native_guid(slot.get("session_guid"), session.get("sessionGuid"))
+                    if traffic_test else slot.get("session_guid") == session.get("sessionGuid"))
+    if (not same_session or slot.get("abandoned") is True
             or slot.get("run_id", order["run_id"]) != order["run_id"]
             or any(slot.get(key) != order[key] for key in ("save_id", "synthetic", "wo_id", "revision"))
             or not any(
             save.get("name") == baseline and save.get("local") is True and save.get("lastModified") == slot.get("saved_at")
+            and (not traffic_test or traffic_execute.same_native_guid(save.get("checkpointGuid"), slot.get("checkpoint_guid")))
             for save in saves)):
         raise Halt("BASELINE_NOT_REGISTERED", f"{baseline} 没有登记为本工单 revision {order['revision']} 的基准，登记的不是游戏里这座城市，或登记后存档又变过；"
                                               "请暂停游戏，用 rollback_slots.py save --lock-token … 存基准档，再以它给出的槽名运行")
@@ -4613,9 +5180,26 @@ def _check_snapshot_age(order: dict[str, Any], frame: int) -> None:
         raise Halt("SAVE_ROLLED_BACK", "游戏帧号比编工单用的快照还小。请先用 verify 核对，再按原回档流程重编")
 
 
+def _fixed_steps(order: dict[str, Any], plan: dict[str, Any]) -> list[dict[str, Any]]:
+    fixed = _plan_steps(plan, order["phase"])
+    if (order["plan_sha256"] != city_plan.plan_sha256(plan) or len(fixed) != len(order["steps"])
+            or any(ours.get(key) != value for ours, theirs in zip(order["steps"], fixed) for key, value in theirs.items())):
+        raise Halt("WORK_ORDER_STALE", "工单步骤与批准的方案不一致，须重新 compile")
+    return fixed
+
+
+def _traffic_lock_scope(order: dict[str, Any], lock: dict[str, Any], selected: list[dict[str, Any]]) -> bool:
+    isolated = any(step["expect"].get("isolated_test") is True for step in selected)
+    traffic_test = isolated and ((order.get("construction_snapshot") or {}).get("traffic_isolation_mode")
+                                 == traffic_execute.SAME_ROOT_ISOLATION)
+    if traffic_test != (lock.get("traffic_test") is True):
+        raise Halt("TRAFFIC_LOCK_SCOPE_MISMATCH", "the work order and writer lock have different physical rollback scopes")
+    return traffic_test
+
+
 def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str, skip: set[str] = frozenset(),
                hold: sim_hold.Hold | None = None, *, single_facility: bool = False,
-               zone_steps: frozenset[str] = frozenset()) -> _Ready:
+               zone_steps: frozenset[str] = frozenset(), traffic_steps: frozenset[str] = frozenset()) -> _Ready:
     """开工前逐项核对，缺一即停。先查离线项，都通过才访问游戏；给了 hold（短暂停）就在这时自己停下。"""
     plan = city_plan.load_plan(order["plan"])
     approval = Path(order["approval"])
@@ -4629,12 +5213,13 @@ def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str, skip: set[
         held = consultation.active_holds(plan, order["plan"], order["phase"], approved)
     except (OSError, ValueError) as exc:  # 记录读不懂就不知道该扣什么，不开工
         raise Halt("HOLD_UNREADABLE", str(exc)) from exc
-    fixed = _plan_steps(plan, order["phase"])
-    if (order["plan_sha256"] != city_plan.plan_sha256(plan) or len(fixed) != len(order["steps"])
-            or any(ours.get(key) != value for ours, theirs in zip(order["steps"], fixed) for key, value in theirs.items())):
-        raise Halt("WORK_ORDER_STALE", "工单步骤与批准的方案不一致，须重新 compile")
+    fixed = _fixed_steps(order, plan)
     lock = _check_lock(order, bridge)
-    summary = {} if single_facility else _audit_summary(order)
+    compiled_mode = (order.get("construction_snapshot") or {}).get("traffic_isolation_mode")
+    selected = [step for step in fixed if step["op_id"] in traffic_steps and step["op_id"] not in skip]
+    traffic_test = _traffic_lock_scope(order, lock, selected)
+    audit_path = (work_order_lock.traffic_root(lock["lock_path"]) / "snapshot" / "audit_summary.json") if traffic_test else None
+    summary = {} if single_facility else _audit_summary(order, audit_path) if traffic_test else _audit_summary(order)
     if not single_facility and (blocked := _scope_block(summary, {})):
         raise Halt(*blocked)
     if single_facility:
@@ -4642,15 +5227,27 @@ def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str, skip: set[
             summary = _audit_summary(order)
         except Halt:
             pass  # 已有点名入口继续允许没有这份综合体检。
-    if not BASELINE_SLOT.fullmatch(baseline):
-        raise Halt("BASELINE_INVALID", "基准档须为 pre_wo_slot_1 至 pre_wo_slot_5")
+    slot_pattern = TRAFFIC_BASELINE_SLOT if traffic_test else BASELINE_SLOT
+    if not slot_pattern.fullmatch(baseline):
+        raise Halt("BASELINE_INVALID", f"Expected a baseline in {slot_pattern.pattern}")
+    def bound_state() -> dict[str, Any]:
+        current = _game_state(bridge, order)
+        session = current.get("session") or {}
+        mode = session.get("trafficIsolationMode")
+        if ((mode == traffic_execute.SAME_ROOT_ISOLATION) != traffic_test or traffic_test and mode != compiled_mode
+                or any(traffic_execute.foreign_profile(step["expect"], session.get("trafficRuntimeProfile")) for step in selected)):
+            raise Halt("TRAFFIC_TEST_SCOPE_ACTIVE", traffic_execute.WRONG_BRIDGE if any(step["expect"].get("live_city") is True for step in selected)
+                       else "the live process and work order have different traffic test scopes")
+        return current
+
     if hold:
         if type(order.get("snapshot_frame")) is not int:
             raise Halt("WORK_ORDER_STALE", "工单没有记快照帧号（旧版工单，或快照里没有 state.simulation），"
                                            "短暂停须重新采集、体检并 compile")
+        hold.read_state = bound_state
         hold.pause()
 
-    state = hold.state if hold else _game_state(bridge, order)
+    state = hold.state if hold else bound_state()
     sim = state["simulation"]
     growing = next((s for s in order["steps"] if s["state"] != "ok" and s["op_id"] not in skip), {}).get("route") == "/sim/run"
     if sim["paused"] is not True and not growing:
@@ -4658,11 +5255,15 @@ def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str, skip: set[
     saves = bridge.read("/game/saves")["saves"]
     _check_baseline(order, baseline, saves)
     if state.get("session"):
-        _check_registered(order, baseline, saves, lock["lock_path"], state["session"])
+        _check_registered(order, baseline, saves, lock["lock_path"], state["session"], traffic_test=traffic_test)
     _check_snapshot_age(order, sim["frameIndex"])
     if zone_steps:
         bridge.plan_zone_scope = bridge_guard._plan_zone_scope(lock, fixed, zone_steps, bridge.token)
-    return _Ready(summary, sim["frameIndex"], plan, bool(state.get("session")), held, _native_scene(state))
+    if traffic_steps:
+        bridge.plan_traffic_scope = bridge_guard._plan_traffic_scope(lock, fixed, traffic_steps, bridge.token)
+    session = state.get("session") or {}
+    return _Ready(summary, sim["frameIndex"], plan, bool(session), held, _native_scene(state),
+                  session.get("nextTrafficScene"), session.get("trafficRuntimeProfile"), session.get("trafficIsolationMode"))
 
 
 def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 40, max_seconds: float = 90.0,
@@ -4697,7 +5298,9 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
             chosen_ids = frozenset(step["op_id"] for step in chosen)
             wanted = lambda step: step["op_id"] in chosen_ids
         local = single_facility or point_zone
-        ready = _preflight(order, bridge, baseline, skip, hold, single_facility=local, zone_steps=zone_steps)
+        traffic_steps = frozenset(step["op_id"] for step in chosen if step["expect"]["kind"] == traffic_execute.KIND)
+        ready = _preflight(order, bridge, baseline, skip, hold, single_facility=local, zone_steps=zone_steps,
+                           traffic_steps=traffic_steps)
         _check_skip(order, ready.plan, skip, skip_reason)
         job = _Run(path, order, bridge, ready, max_ops=max_ops, max_seconds=max_seconds,
                    without_preview=without_preview if _text(without_preview) else None, receipt=tia_receipt,
@@ -4737,7 +5340,13 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
             waiting[step["result"]["blocked"]["reason"]].append(step["op_id"])
     if blocked and stop["code"] == "PHASE_DONE":
         stop["reason"] = "除列出步骤外，本期步骤全部完成" + ("；有步骤扣着等市长，见 mayor_hold" if waiting else "")
-    held = {"simulation": {**_close_run(hold, job, stop["code"]), "paused_seconds": hold.seconds()}} if hold else {}
+    ended = stop["code"]
+    if ended == "PHASE_DONE" and (left := [step["op_id"] for step in order["steps"] if step["expect"].get("live_city") is True
+                                           and step["state"] != "ok" and step["op_id"] not in job.skipped
+                                           and blocked.get(step["op_id"]) in TRAFFIC_NOT_WRITTEN]):
+        stop = {"code": "PHASE_PARTIAL", "reason": f"交通步骤 {'、'.join(left)} 没有做成，原因见 traffic_notes；{stop['reason']}"}
+    # 后面的步骤都照常做完了，游戏放不放开仍按整期做完办。
+    held = {"simulation": {**_close_run(hold, job, ended), "paused_seconds": hold.seconds()}} if hold else {}
     if job:
         order["last_stop"] = {**stop, **held, "op_id": job.at, "at": now_iso()}
         job.save()
@@ -4746,6 +5355,8 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
             "skipped": job.skipped if job else [], **held,
             **({"interventions": job.interventions} if job and job.interventions else {}),
             **({"blocked": blocked} if keep_going or blocked else {}),
+            **({"traffic_notes": notes} if (notes := {step["op_id"]: step["result"]["blocked"]["reason"] for step in order["steps"]
+                                                      if step["op_id"] in blocked and step["expect"].get("live_city") is True}) else {}),
             **({"mayor_hold": dict(waiting)} if waiting else {}),
             **({"city_audit": {key: job.summary[key] for key in ("build_allowed", "build_blockers", "health_blockers",
                 "unobservable_blocking", "manual_clearance_errors") if key in job.summary}} if job and job.summary else {}),
@@ -4781,6 +5392,36 @@ def confirm_sent(wo_path: str | Path, lock_token: str, op_id: str, *, transport:
     step["result"].pop("blocked", None)
     _save(path, order)
     return {**out, "code": "ALREADY_INSTALLED"}
+
+
+def traffic_action(wo_path: str | Path, lock_token: str, op_id: str, action: str, *,
+                   transport: Callable[..., Any] | None = None) -> dict[str, Any]:
+    """点名撤销或只刷新一个已批的交通步骤。沿用工单的批准、写锁、测试档和暂停核对，不另存基准档。"""
+    path = Path(wo_path)
+    order = load_json(str(path))
+    if order["synthetic"] and transport is None:
+        raise Halt("SYNTHETIC_WORK_ORDER", "演练工单不能对着真实游戏施工")
+    bridge = _Bridge(bridge_guard.WRITER_ROLE, lock_token, transport)
+    plan, approval = city_plan.load_plan(order["plan"]), Path(order["approval"])
+    refused = city_plan.check_approval(plan, load_json(str(approval)) if approval.is_file() else None, order["phase"])
+    if refused:
+        raise Halt(*refused.split(": ", 1))
+    fixed, lock = _fixed_steps(order, plan), _check_lock(order, bridge)
+    step = next((step for step in order["steps"] if step["op_id"] == op_id), None)
+    if step is None or step["expect"]["kind"] != traffic_execute.KIND:
+        raise Halt("BAD_INPUT", f"工单里没有交通步骤 {op_id}")
+    _traffic_lock_scope(order, lock, [step])
+    state = _game_state(bridge, order)
+    if state["simulation"]["paused"] is not True:
+        raise Halt("GAME_NOT_PAUSED", "须先暂停游戏")
+    bridge.plan_traffic_scope = bridge_guard._plan_traffic_scope(lock, fixed, frozenset({op_id}), lock_token)
+    session = state.get("session") or {}
+    if traffic_execute.foreign_profile(step["expect"], session.get("trafficRuntimeProfile")):
+        raise Halt("TRAFFIC_TEST_SCOPE_ACTIVE", "the live process and work order have different traffic test scopes")
+    ready = _Ready({}, state["simulation"]["frameIndex"], plan, bool(session), {}, _native_scene(state), session.get("nextTrafficScene"),
+                   session.get("trafficRuntimeProfile"), session.get("trafficIsolationMode"))
+    job = _Run(path, order, bridge, ready, max_ops=1, max_seconds=90, without_preview=None, receipt=None, gap_approval=None, no_batch=True)
+    return {"wo_id": order["wo_id"], **(job.undo_traffic(step) if action == "undo" else job.refresh_traffic(step))}
 
 
 # ------------------------------------------------------------------ 只观察
@@ -4877,7 +5518,8 @@ def _states(order: dict[str, Any]) -> dict[str, int]:
 
 def status(order: dict[str, Any]) -> dict[str, Any]:
     following = next((s for s in order["steps"] if s["state"] != "ok"), None)
-    return {**{key: order[key] for key in ("wo_id", "phase", "save_id", "run_id", "synthetic", "revision", "last_stop")},
+    reloaded = _traffic_reloaded(order["steps"], *_compiled_load(order))
+    return {**({"traffic_reloaded": reloaded} if reloaded else {}), **{key: order[key] for key in ("wo_id", "phase", "save_id", "run_id", "synthetic", "revision", "last_stop")},
             "steps": len(order["steps"]), "states": _states(order),
             "next": following and {key: following[key] for key in ("seq", "op_id", "route", "state", "attempts")}}
 
@@ -4892,6 +5534,8 @@ def verify(order: dict[str, Any], *, role: str, lock_token: str | None = None, b
 
     not_working 是建成了却挂接不上路、水、电、污，或应出力而出力为 0 的设施，不空也不算完成。function_unjudged 是还判断不了的
     （建成后模拟没走满 1 游戏小时，或读不到）；function 为 unjudged 时 complete 只说明建到了，不说明能用。
+
+    traffic_reloaded 是主城换过载入以前写的交通设置和各自的说明。它们列在 unverifiable，不算没建成。
     """
     site = _Site(_Bridge(role, lock_token, transport), order, verify_zones=True)
     found: dict[str, list[str]] = {"built": [], "missing": [], "deviated": [], "unverifiable": []}
@@ -4921,6 +5565,10 @@ def verify(order: dict[str, Any], *, role: str, lock_token: str | None = None, b
         out["zone_readback"] = (site.zone_sample if include_zone_sample_time else {
             key: value for key, value in site.zone_sample.items() if key not in ("started_at", "received_at")
         })
+    if any(s["expect"].get("live_city") is True and _was_sent(s) for s in order["steps"]):
+        session = site.bridge.read("/state").get("session") or {}
+        if reloaded := _traffic_reloaded(order["steps"], session.get("nextTrafficScene"), session.get("loadedFrameIndex")):
+            out["traffic_reloaded"] = reloaded
     if receipts := [s["op_id"] for s in order["steps"] if s["result"].get("verified") == "receipt_only"]:
         out["receipt_only"] = receipts  # 桥读不回升级标志，只认回执，验收时到游戏里看
     if baseline is not None:
@@ -5159,7 +5807,12 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--lock-token", default=None, help="builder-ops 必填")
     v.add_argument("--snapshot", default=None, help="施工前的快照，用来找多出来的路")
     s = sub.add_parser("status", help="查看进度，不访问游戏")
-    for command in (r, o, v, s):
+    traffic = {name: sub.add_parser(f"traffic-{name}", help=text) for name, text in (
+        ("undo", "撤销一个已写入的交通步骤，读回原样后退回待办"), ("refresh", "只让游戏重算该步骤路口的车道，不写设置"))}
+    for command in traffic.values():
+        command.add_argument("--op", required=True, help="工单里的交通步骤编号")
+        command.add_argument("--lock-token", required=True)
+    for command in (r, o, v, s, *traffic.values()):
         command.add_argument("--wo", required=True)
     args = parser.parse_args(argv)
     try:
@@ -5174,6 +5827,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "observe":
             result = observe(args.wo, args.lock_token, args.out, hours=args.hours, interval=args.interval,
                              max_seconds=args.max_seconds, population_add_max=args.population_add_max, brief=args.brief)
+        elif args.command in ("traffic-undo", "traffic-refresh"):
+            result = traffic_action(args.wo, args.lock_token, args.op, args.command.removeprefix("traffic-"))
         elif args.command == "verify":
             result = verify(load_json(args.wo), role=args.role, lock_token=args.lock_token,
                             baseline=load_json(args.snapshot) if args.snapshot else None, include_zone_sample_time=True)

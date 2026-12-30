@@ -331,6 +331,23 @@ def _side(node: dict, road: dict) -> str:
     return ("北", "东北", "东", "东南", "南", "西南", "西", "西北")[round(bearing / 45) % 8]
 
 
+def _approach_bearing(node: dict, road: dict) -> float | None:
+    """Direction away from the junction along the observed near-end curve tangent."""
+    controls = road.get("controls")
+    if not isinstance(controls, list) or len(controls) != 6 or not sc.road_curve_points(road):
+        return None
+    at_start = road["startNode"] == node["node"]["index"]
+    origin, other = (road["start"], road["end"]) if at_start else (road["end"], road["start"])
+    near, far = ((controls[0], controls[2]), (controls[3], controls[5]))
+    if not at_start:
+        near, far = far, near
+    for x, z in (near, far, (other["x"], other["z"])):
+        dx, dz = x - origin["x"], z - origin["z"]
+        if math.hypot(dx, dz) > EPS:
+            return math.degrees(math.atan2(dx, dz)) % 360
+    return None
+
+
 def _queues(fetch: Callable[..., dict]) -> dict[tuple[int, int], float] | None:
     """各路段排队米数；只有候选桥有这个读数，读不到返回 None。"""
     try:
@@ -406,6 +423,9 @@ def read_junctions(fetch: Callable[..., dict], road_graph: dict, junctions: dict
                 "inbound_flow_by_period": row.get("inboundFlowByPeriod"),
                 "queue_m": None if queues is None else queues.get(road_key, 0.0),
             }
+            bearing = _approach_bearing(node, road)
+            if bearing is not None:
+                approach["bearing_degrees"] = bearing
             inbound = approach["inbound_flow_by_period"]
             flows = approach["flow_by_period"]
             approach.update(display_index=None if flows is None else r1(display_index(flows)),
@@ -438,7 +458,8 @@ def take_sample(collector: cap.Collector, identity: dict, *, site: dict | None =
     except (KeyError, TypeError) as exc:
         raise ReviewError(f"桥返回的结构与约定不符：{exc!r}") from exc
     frame = cap._frame(state)
-    if type(frame) is not int or frame != cap._frame(cap._live_state(collector)):
+    end_state = cap._live_state(collector)
+    if type(frame) is not int or frame != cap._frame(end_state):
         raise ReviewError("取样期间模拟在推进，请先在游戏里暂停再重采")
 
     nodes, edges = _index_graph(graph)
@@ -447,6 +468,17 @@ def take_sample(collector: cap.Collector, identity: dict, *, site: dict | None =
               "game_datetime": (state.get("simulation") or {}).get("gameDateTime"),
               "network": network_fingerprint({k: road for index in junctions.values()
                                               for k, road in edges[index].items()}.values())}
+    session = state.get("session") or {}
+    end_session = end_state.get("session") or {}
+    generation = session.get("loadGeneration")
+    session_guid = session.get("sessionGuid")
+    if (type(generation) is int and generation > 0 and isinstance(session_guid, str) and session_guid
+            and type(end_session.get("loadGeneration")) is int and end_session["loadGeneration"] == generation
+            and end_session.get("sessionGuid") == session_guid):
+        sample.update(load_generation=generation, session_guid=session_guid)
+        scene = session.get("nextTrafficScene")
+        if isinstance(scene, str) and scene and end_session.get("nextTrafficScene") == scene:
+            sample["native_traffic_scene"] = scene
     before = {j["intersection_id"]: j["readings"] for j in previous["junctions"]} if previous else {}
     samples = [*(previous["samples"] if previous else []), sample]
     if previous and previous["basis"] == "segment":

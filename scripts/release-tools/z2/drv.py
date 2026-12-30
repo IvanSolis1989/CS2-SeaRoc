@@ -26,11 +26,11 @@ def readings(token):
     return result, bridge
 
 
-def take(order):
+def take(order, *, traffic_test=False):
     record = work_order_lock.acquire(
         save_id=order["save_id"], run_id=order["run_id"], wo_id=order["wo_id"],
         synthetic=order["synthetic"], revision=order["revision"],
-        lock_path=bridge_guard.DEFAULT_LOCK_PATH,
+        lock_path=bridge_guard.DEFAULT_LOCK_PATH, **({"traffic_test": True} if traffic_test else {}),
     )
     return record["token"]
 

@@ -37,6 +37,10 @@ LOCK_FIELDS = ("owner", "token", "save_id", "run_id", "wo_id", "synthetic", "rev
 PUBLIC_FIELDS = ("owner", "save_id", "run_id", "wo_id", "synthetic", "revision", "pid", "timestamp")
 BASELINE_SLOTS = tuple(f"pre_wo_slot_{n}" for n in range(1, 6))
 HOLD_SLOT = "pre_restore_hold"
+TRAFFIC_BASELINE_SLOTS = tuple(f"pre_traffic_slot_{n}" for n in range(1, 6))
+TRAFFIC_HOLD_SLOT = "pre_traffic_restore_hold"
+TRAFFIC_CANARY_SAVE = "特拉普-交通测试"
+PROTECTED_TRAFFIC_SAVES = frozenset({TRAFFIC_CANARY_SAVE, "特拉普-正式保留", "特拉普-备用恢复"})
 
 
 class LockError(RuntimeError):
@@ -114,6 +118,8 @@ def read_lock(lock_path: str | os.PathLike[str] | None = None) -> dict[str, Any]
     revision = data.get("revision")
     if type(revision) is not int or revision < 1:
         raise LockError(f"corrupt lock file {path}: revision must be a positive integer (>= 1)")
+    if "traffic_test" in data and (data["traffic_test"] is not True or data.get("synthetic") is not False):
+        raise LockError(f"corrupt lock file {path}: traffic_test must be true on a formal order")
     if not isinstance(data.get("pid"), int) or isinstance(data.get("pid"), bool):
         raise LockError(f"corrupt lock file {path}: pid must be an integer")
     return data
@@ -121,12 +127,26 @@ def read_lock(lock_path: str | os.PathLike[str] | None = None) -> dict[str, Any]
 
 def is_rollback_slot(name: Any) -> bool:
     """存档名是否由 rollback_slots.py 管理。Windows 不分大小写，也会去掉末尾的点和空格，写法不同仍是同一个文件。"""
-    return re.split(r"[\\/]", str(name))[-1].strip(" .").casefold() in (*BASELINE_SLOTS, HOLD_SLOT)
+    return canonical_save_name(name) in (*BASELINE_SLOTS, HOLD_SLOT, *TRAFFIC_BASELINE_SLOTS, TRAFFIC_HOLD_SLOT)
 
 
-def ledger_path(lock_path: str | os.PathLike[str] | None = None) -> Path:
+def canonical_save_name(name: Any) -> str:
+    value = re.split(r"[\\/]", str(name))[-1].strip(" .").casefold()
+    return value.removesuffix(".cok").strip(" .")
+
+
+def is_traffic_rollback_slot(name: Any) -> bool:
+    return canonical_save_name(name) in (*TRAFFIC_BASELINE_SLOTS, TRAFFIC_HOLD_SLOT)
+
+
+def traffic_root(lock_path: str | os.PathLike[str] | None = None) -> Path:
+    return _resolve_lock_path(lock_path).parent / "traffic-test"
+
+
+def ledger_path(lock_path: str | os.PathLike[str] | None = None, *, traffic_test: bool = False) -> Path:
     """回滚台账总在锁文件旁边的 rollback/ 里，换了锁路径（测试）台账也跟着换。"""
-    return _resolve_lock_path(lock_path).parent / "rollback" / "ledger.json"
+    root = traffic_root(lock_path) if traffic_test else _resolve_lock_path(lock_path).parent
+    return root / "rollback" / "ledger.json"
 
 
 def city_key(save_id: str, synthetic: bool) -> str:
@@ -165,7 +185,7 @@ def _below_floor(ledger: dict[str, Any] | None, save_id: str, synthetic: bool, r
 def rollback_block(lock: dict[str, Any], path: str | os.PathLike[str] | None = None) -> str | None:
     """回滚没有收尾，或这把锁属于已放弃的时间线时，返回不能写游戏的原因。"""
     try:
-        ledger = read_ledger(path or ledger_path())
+        ledger = read_ledger(path or ledger_path(traffic_test=lock.get("traffic_test") is True))
     except LockError as exc:
         return str(exc)
     if ledger and ledger["pending"]:
@@ -214,6 +234,7 @@ def acquire(
     pid: int | None = None,
     timestamp: str | None = None,
     token: str | None = None,
+    traffic_test: bool = False,
 ) -> dict[str, Any]:
     """Atomically acquire the lock and return the written identity record.
 
@@ -235,7 +256,9 @@ def acquire(
         raise ValueError("token must be a non-empty string")
     path = _resolve_lock_path(lock_path)
     # 未定的回滚不挡取锁：wait 也要持锁才能读游戏。
-    stale = _below_floor(read_ledger(ledger_path(path)), save_id, synthetic, revision)
+    if type(traffic_test) is not bool or traffic_test and synthetic:
+        raise ValueError("traffic_test requires a formal work order and an explicit boolean scope")
+    stale = _below_floor(read_ledger(ledger_path(path, traffic_test=traffic_test)), save_id, synthetic, revision)
     if stale:
         raise LockError(stale)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -249,6 +272,7 @@ def acquire(
         "revision": revision,
         "pid": final_pid,
         "timestamp": final_timestamp,
+        **({"traffic_test": True} if traffic_test else {}),
     }
     payload = (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
@@ -320,6 +344,8 @@ def status(lock_path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
     if data is None:
         return {"locked": False, "lock_path": str(path)}
     public = {k: data.get(k) for k in PUBLIC_FIELDS}
+    if data.get("traffic_test") is True:
+        public["traffic_test"] = True
     public["locked"] = True
     public["lock_path"] = str(path)
     return public
@@ -427,6 +453,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_acq.add_argument("--pid", type=int, default=None)
     p_acq.add_argument("--timestamp", default=None)
     p_acq.add_argument("--token", default=None)
+    p_acq.add_argument("--traffic-test", action="store_true", help="take the same writer lock for the isolated traffic save")
 
     p_rel = sub.add_parser("release", help="release the lock (holder token required)")
     p_rel.add_argument("--lock", default=argparse.SUPPRESS, help="lock file path")
@@ -454,6 +481,7 @@ def main(argv: list[str] | None = None) -> int:
                 pid=args.pid,
                 timestamp=args.timestamp,
                 token=args.token,
+                traffic_test=args.traffic_test,
             )
             print(json.dumps({"acquired": True, "lock_path": str(_resolve_lock_path(lock_path)), **record}, ensure_ascii=False))
             return 0

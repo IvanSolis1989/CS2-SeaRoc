@@ -177,6 +177,7 @@ import plan_review  # noqa: E402
 import plan_tram  # noqa: E402
 import source_contract as sc  # noqa: E402
 import consultation
+import traffic_execute
 from _common import (CELL_M, CLASS_CN, CLASS_ORDER, clean_id, dist, dump_json, identity_of, load_json, norm_class, now_iso,  # noqa: E402
                      point_in_polygon, polyline_length, r1, validate_identity)
 from audit_city_systems import (POLLUTION_BUFFER, TIA_DEFAULT_BOOTSTRAP_MAX_POP, TIA_DEFAULT_HARD_PCT,  # noqa: E402
@@ -904,6 +905,8 @@ _REQUIRED = {
     "category_use": {"type": _one_of(*plan_completeness.CATEGORIES), "use": _one_of(*plan_completeness.USES)},
     "widens": {"at": _is_xz, "bearing": _is_num, "prefab": _is_text, "length": _is_num},
     "junctions": {"at": _is_xz},
+    "traffic_controls": {"kind": _one_of(*traffic_execute.CONTROLS), "node": traffic_execute.entity,
+                         "changes": traffic_execute.changes},
     "settings": {"kind": _is_text, "key": _is_text, "value": lambda v: v is not None, "reason": _is_text},
     "removals": {"kind": _one_of(*REMOVAL_KINDS), "name": _is_text},
     "tiles": {"tiles": lambda v: isinstance(v, list) and 0 < len(v) <= TILES_MAX and all(map(_is_xz, v))},
@@ -1001,6 +1004,16 @@ def _format_errors(plan: dict[str, Any]) -> list[dict[str, Any]]:
                     bad("BAD_FIELD", f"{label}.{field} 取值无效：{item[field]!r}", label)
             if name not in UNPHASED and item.get("phase") not in phases:
                 bad("BAD_FIELD", f"{label}.phase 不在 phases 里：{item.get('phase')!r}", label)
+    if errors:
+        return errors
+
+    for item in plan.get("traffic_controls", []):
+        if all(item.get(key) is not None for key in traffic_execute.PROFILE_MARKS):
+            bad("BAD_FIELD", f"{item['id']}: isolated_test（测试档）和 live_city（主城）只能写一个", item["id"])
+        elif item.get("live_city") is True and item["kind"] == "lanes" and item.get("lane_evidence") is None:
+            bad("BAD_FIELD", f"{item['id']}: 缺 lane_evidence（起草时的车道断面），用 traffic_control_draft.py 从本次载入的读数重新出草稿", item["id"])
+        elif not traffic_execute.valid_plan_control(item):
+            bad("BAD_FIELD", f"{item['id']}: invalid approved traffic configuration difference", item["id"])
     if errors:
         return errors
 
@@ -1990,6 +2003,8 @@ def phase_steps(plan: dict[str, Any], phase: int, laid: tuple[Any, ...] | None =
                 ranked.append((R_CONTROL, {
                     "op_id": op_id, "source": junction["id"], "route": "/build/junction", "params": dict(params),
                     "expect": {**expect, field: junction[field]}, "resolve": {"kind": "junction"}}))
+    ranked += [(R_CONTROL, traffic_execute.plan_step(item))
+               for item in sorted(mine("traffic_controls"), key=lambda item: item["id"])]
     for item in mine("roadworks"):
         ranked += _roadwork_steps(plan, item, order)
     for item in mine("upgrades"):
@@ -7427,7 +7442,7 @@ def frozen_differences(base: dict[str, Any], plan: dict[str, Any], phases: list[
         raise ValueError(f"UNKNOWN_PHASE: 已批准方案的分期是 {sorted(p['no'] for p in base['phases'])}")
     tables = {}
     for name in ("phases", "links", "grids", "facilities", "zones", "districts", "transit", "extractions", "widens", "junctions",
-                 "settings", "removals", "tiles", "roadworks", "upgrades", "dezones", "building_upgrades"):
+                 "traffic_controls", "settings", "removals", "tiles", "roadworks", "upgrades", "dezones", "building_upgrades"):
         key, at = ("no", "no") if name == "phases" else ("id", "phase")
         old, new = ({item[key]: item for item in side.get(name, [])} for side in (base, plan))
         ids = [i for i in dict.fromkeys([*old, *new]) if {old.get(i, {}).get(at), new.get(i, {}).get(at)} & wanted]

@@ -1,0 +1,207 @@
+{
+ "schema_version": 1,
+ "title": "交通测试档直写五项",
+ "note": "坐标取自交通测试档的原生读数（x、z，米）。每次载入实体号都会变，编号由 traffic_live.py 现认。",
+ "junctions": {
+  "yield": {
+   "position": [1592.0, 472.0],
+   "arms": 3
+  },
+  "connection": {
+   "position": [1424.0, 704.0],
+   "arms": 4
+  },
+  "right": {
+   "position": [1592.0, 904.0],
+   "arms": 3
+  },
+  "signals": {
+   "position": [1712.0, 704.0],
+   "arms": 4
+  }
+ },
+ "stage_names": {
+  "lanes": "让行、车道连接、专用右转，及信号路口四条左转专用车道",
+  "kerb": "信号路口四个进口的右转只进最外侧出口车道，不与对向左转交叉",
+  "initialize": "信号路口初始化为许可左转",
+  "pedestrian": "信号路口独立行人相位",
+  "protected": "信号路口保护左转"
+ },
+ "stages": {
+  "lanes": [
+   {
+    "id": "DW-YIELD",
+    "kind": "lanes",
+    "junction": "yield",
+    "action": "priority",
+    "from": [1583.48022, 470.5],
+    "priority": "yield"
+   },
+   {
+    "id": "DW-CONNECT",
+    "kind": "lanes",
+    "junction": "connection",
+    "action": "remove",
+    "from": [1415.39331, 699.500061],
+    "to": [1432.60791, 699.500061],
+    "turn": "straight",
+    "neighbour_keeps_turn": true
+   },
+   {
+    "id": "DW-RIGHT",
+    "kind": "lanes",
+    "junction": "right",
+    "action": "keep_only",
+    "from": [1583.44788, 902.4999],
+    "keep": [
+     {
+      "to": [1590.5, 895.3622],
+      "turn": "right"
+     }
+    ]
+   },
+   {
+    "id": "DW-LEFT-1",
+    "kind": "lanes",
+    "junction": "signals",
+    "action": "remove",
+    "from": [1710.5, 716.802],
+    "to": [1710.5, 691.1847],
+    "turn": "straight",
+    "neighbour_keeps_turn": true
+   },
+   {
+    "id": "DW-LEFT-2",
+    "kind": "lanes",
+    "junction": "signals",
+    "action": "remove",
+    "from": [1713.49988, 691.1847],
+    "to": [1713.5, 716.802],
+    "turn": "straight",
+    "neighbour_keeps_turn": true
+   },
+   {
+    "id": "DW-LEFT-3",
+    "kind": "lanes",
+    "junction": "signals",
+    "action": "remove",
+    "from": [1728.62134, 705.5],
+    "to": [1695.38867, 705.5],
+    "turn": "straight",
+    "neighbour_keeps_turn": true
+   },
+   {
+    "id": "DW-LEFT-4",
+    "kind": "lanes",
+    "junction": "signals",
+    "action": "remove",
+    "from": [1695.38879, 702.5],
+    "to": [1728.62122, 702.5],
+    "turn": "straight",
+    "neighbour_keeps_turn": true
+   }
+  ],
+  "kerb": [
+   {
+    "id": "DW-KERB-1",
+    "kind": "lanes",
+    "junction": "signals",
+    "action": "keep_only",
+    "from": [1704.5, 716.802],
+    "keep": [
+     {
+      "to": [1704.5, 691.1847],
+      "turn": "straight"
+     },
+     {
+      "to": [1695.38867, 708.5],
+      "turn": "right"
+     }
+    ]
+   },
+   {
+    "id": "DW-KERB-2",
+    "kind": "lanes",
+    "junction": "signals",
+    "action": "keep_only",
+    "from": [1728.62134, 708.5],
+    "keep": [
+     {
+      "to": [1695.38867, 708.5],
+      "turn": "straight"
+     },
+     {
+      "to": [1719.5, 716.802],
+      "turn": "right"
+     }
+    ]
+   },
+   {
+    "id": "DW-KERB-3",
+    "kind": "lanes",
+    "junction": "signals",
+    "action": "keep_only",
+    "from": [1719.49988, 691.1847],
+    "keep": [
+     {
+      "to": [1719.5, 716.802],
+      "turn": "straight"
+     },
+     {
+      "to": [1728.62122, 699.5],
+      "turn": "right"
+     }
+    ]
+   },
+   {
+    "id": "DW-KERB-4",
+    "kind": "lanes",
+    "junction": "signals",
+    "action": "keep_only",
+    "from": [1695.38879, 699.5],
+    "keep": [
+     {
+      "to": [1728.62122, 699.5],
+      "turn": "straight"
+     },
+     {
+      "to": [1704.5, 691.1847],
+      "turn": "right"
+     }
+    ]
+   }
+  ],
+  "initialize": [
+   {
+    "id": "DW-TLE-INIT",
+    "kind": "signals",
+    "junction": "signals",
+    "changes": {
+     "operation": "initializePermittedTurns"
+    }
+   }
+  ],
+  "pedestrian": [
+   {
+    "id": "DW-TLE-PED",
+    "kind": "signals",
+    "junction": "signals",
+    "changes": {
+     "operation": "exclusivePedestrian",
+     "enabled": true
+    }
+   }
+  ],
+  "protected": [
+   {
+    "id": "DW-TLE-LEFT",
+    "kind": "signals",
+    "junction": "signals",
+    "changes": {
+     "operation": "protectedTurn",
+     "enabled": true
+    }
+   }
+  ]
+ }
+}
