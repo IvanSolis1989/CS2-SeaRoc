@@ -519,6 +519,21 @@
     },
     {
       "action": "shell",
+      "resource": "*python*/junction_review.py* queues*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\junction_review.py* queues*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* junction_review.py* queues*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
       "resource": "*python*/junction_review.py* sample*",
       "effect": "deny"
     },
@@ -1135,6 +1150,21 @@
         {
           "action": "shell",
           "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* queues*",
           "effect": "deny"
         },
         {
@@ -1759,6 +1789,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/junction_review.py* sample*",
           "effect": "deny"
         },
@@ -2378,6 +2423,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/junction_review.py* sample*",
           "effect": "deny"
         },
@@ -2993,6 +3053,21 @@
         {
           "action": "shell",
           "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* queues*",
           "effect": "deny"
         },
         {
@@ -3617,6 +3692,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/junction_review.py* sample*",
           "effect": "deny"
         },
@@ -4233,6 +4323,21 @@
         {
           "action": "shell",
           "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* queues*",
           "effect": "deny"
         },
         {
@@ -4857,6 +4962,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/junction_review.py* sample*",
           "effect": "deny"
         },
@@ -5473,6 +5593,21 @@
         {
           "action": "shell",
           "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* queues*",
           "effect": "deny"
         },
         {
@@ -6097,6 +6232,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/junction_review.py* sample*",
           "effect": "deny"
         },
@@ -6713,6 +6863,21 @@
         {
           "action": "shell",
           "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* queues*",
           "effect": "deny"
         },
         {
@@ -7337,6 +7502,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/junction_review.py* sample*",
           "effect": "deny"
         },
@@ -7953,6 +8133,21 @@
         {
           "action": "shell",
           "resource": "*python* bridge_guard.py* --execute*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* queues*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* queues*",
           "effect": "deny"
         },
         {

@@ -348,6 +348,40 @@ class JunctionReviewTests(unittest.TestCase):
         with self.assertRaises(jr.ReviewError):
             jr.read_turns(fetch, 50, 0)
 
+    def test_queues_name_the_roadside_buildings_trucks_are_heading_for(self):
+        def building(index, prefab, x, z, kind="industrial"):
+            return {"entity": {"index": index, "version": 1}, "prefab": prefab, "kind": kind,
+                    "position": {"x": x, "y": 0, "z": z}, "lotMeters": {"width": 32, "depth": 40}}
+
+        road = {"road": {"index": 9, "version": 1}, "start": {"x": -80, "y": 0, "z": 0}, "end": {"x": 80, "y": 0, "z": 0}}
+        # 队首位置是路段中点：30 号楼在路的另一头，离中点 70 米，仍要查到；31 号在后排，不算
+        snapshot = {"vehicles": {"queueHeads": [
+            {"location": {"kind": "junction", "entity": {"index": 5, "version": 1}, "position": {"x": 0, "z": 500}},
+             "vehiclesQueued": 3, "headWaitingFor": {"Signal": 1}, "headVehicleTypes": {"personalCar": 1}},
+            {"location": {"kind": "road", "entity": {"index": 9, "version": 1}, "prefab": "Medium Road",
+                          "position": {"x": 0, "z": 0}},
+             "vehiclesQueued": 178, "headWaitingFor": {"Crossing": 1}, "headVehicleTypes": {"deliveryTruck": 1}}]},
+            "road_graph": {"roads": [road]},
+            "buildings": {"buildings": [building(30, "IndustrialStorageForestry01_L2_4x5", 70, 32),
+                                        building(31, "IndustrialManufacturing01_L3_4x5", 0, 80),
+                                        building(32, "CargoHarbor01", 0, -30, "service/other"),
+                                        building(33, "IndustrialOreHub02_L5", -60, 28)]}}
+        offline = jr._snapshot_reader(snapshot)
+
+        def live(path, **query):
+            if path != "/city/traffic-routes":
+                return offline(path, **query)
+            return {"totals": {"passing": {"count": 100, "byKind": {"deliveryTruck": 90, "personalCar": 10}}},
+                    "destinationsTotal": 1, "destinations": [{"entity": {"index": 30, "version": 1}, "count": 60,
+                                                              "byKind": {"deliveryTruck": 57, "personalCar": 3}}]}
+
+        longest, second = jr.read_queues(live, 5)["queues"]
+        self.assertEqual([(row["entity"]["index"], row["grown"], row["trucksBound"]) for row in longest["beside"]],
+                         [(30, True, 57), (33, False, 0), (32, False, 0)])
+        self.assertEqual((longest["queued"], longest["trucksOnRoad"], longest["trucksBoundBeside"]), (178, 90, 57))
+        self.assertNotIn("beside", second)
+        self.assertNotIn("trucksOnRoad", jr.read_queues(offline, 1)["queues"][0])
+
     def test_old_bridge_reads_blocked_roads_and_never_fills_gaps(self):
         bridge = FakeBridge(new=False)
         self.sample(bridge, "--site", "0,0,20")

@@ -17,6 +17,7 @@ import html
 import json
 import math
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -40,6 +41,7 @@ MIN_INBOUND_INDEX = 25.0    # 桥 below25Percent 的分界。50 线是双向混�
 ROUNDING = 0.5              # 整段口径的车流已取整，真值最多低这么多
 MIN_VOLUME = 1.0            # 桥 /city/traffic 的 minVolume 默认值：低于它算没车
 QUEUE_RATIO = 0.8           # 与 audit_road_hierarchy 的短路段回溢线相同
+ROADSIDE_M = 25.0           # 楼的地块边到路中线：紧挨着路的一排，不含后排
 AT_M = 8.0                  # turns 的坐标落在路口一格内就行
 FRAMES_PER_DAY = 262144     # TimeSystem.kTicksPerDay
 SITE_REACH_M = 48.0         # 最大可生长地块 6 格 × 8 m
@@ -554,6 +556,82 @@ def _vehicles(tally: dict | None) -> tuple[int, dict[str, int]]:
     return sum(kinds.values()), kinds
 
 
+# ---------- 长队堵因（只给治堵用，不进核对单） ----------
+
+
+def _grown(item: dict) -> bool:
+    """划区自己长出来的楼：四类用途，名字以地块尺寸结尾。标志楼、开采中心和认不出的都按设施算。"""
+    name = str(item.get("prefab"))
+    return (item.get("kind") in ("residential", "commercial", "industrial", "office")
+            and re.search(r"_\d+x\d+$", name) is not None and "Signature" not in name and "Hub" not in name)
+
+
+def _snapshot_reader(snapshot: dict) -> Callable[..., dict]:
+    """拿保存的完整快照顶替现场读数；车辆去向快照里没有。"""
+    def fetch(path: str, **query: Any) -> dict:
+        if path == "/city/vehicles":
+            return snapshot["vehicles"]
+        if path == "/city/road-graph":
+            return snapshot["road_graph"]
+        if path == "/city/buildings/near":
+            return snapshot["buildings"]
+        raise cap.CaptureError("快照里没有车辆去向")
+    return fetch
+
+
+def read_queues(fetch: Callable[..., dict], top: int) -> dict:
+    """最长的几条队：队首在等什么，那段路两边有哪些楼，路上有多少货车正要去这些楼。"""
+    heads = sorted(fetch("/city/vehicles", limit=100)["queueHeads"], key=lambda row: -row["vehiclesQueued"])
+    queues = []
+    for head in heads[:top]:
+        place = head["location"]
+        x, z = place["position"]["x"], place["position"]["z"]
+        row = {"at": [round(x), round(z)], "queued": head["vehiclesQueued"], "headWaitingFor": head["headWaitingFor"],
+               "headTypes": head["headVehicleTypes"], "heading": head.get("heading"), "road": place.get("prefab"),
+               "entity": place.get("entity")}
+        queues.append(row)
+        if place["kind"] != "road":
+            row["note"] = "队首在路口里或认不出路段，没有查两边的楼"
+            continue
+        key = cap._entity_key(place, "entity")
+        page = fetch("/city/road-graph", x=x, z=z, radius=250, limit=3000, curves="true")
+        for road, controls in zip(page["roads"], page.get("curves") or []):
+            road["controls"] = controls
+        road = next((road for road in page["roads"] if cap._entity_key(road, "road") == key), None)
+        if road is None:
+            row["note"] = "路网里找不到这段路，可能刚改过，重读一次"
+            continue
+        line = city_plan._road_points(road)
+        reach = math.ceil(max(math.dist(end, (x, z)) for end in (line[0], line[-1])) + ROADSIDE_M + SITE_REACH_M)
+        beside = []
+        for item in fetch("/city/buildings/near", x=x, z=z, radius=reach, limit=300)["buildings"]:
+            at, lot = item["position"], item.get("lotMeters") or {"width": 0, "depth": 0}
+            gap = city_plan._nearest(line, (at["x"], at["z"]))[0] - min(lot["width"], lot["depth"]) / 2
+            if gap <= ROADSIDE_M and not item.get("isSubBuilding"):
+                beside.append({"entity": item["entity"], "prefab": item["prefab"], "at": [round(at["x"]), round(at["z"])],
+                               "grown": _grown(item), "gap": round(gap)})
+        try:
+            routes = fetch("/city/traffic-routes", index=key[0], version=key[1], limit=100)
+        except cap.CaptureError as exc:
+            row["note"] = f"没有车辆去向：{exc}"
+            beside.sort(key=lambda item: item["gap"])
+        else:
+            bound = {cap._entity_key(to, "entity"): to["byKind"].get("deliveryTruck", 0) for to in routes["destinations"]}
+            row["trucksOnRoad"] = ((routes["totals"].get("passing") or {}).get("byKind") or {}).get("deliveryTruck", 0)
+            for item in beside:
+                item["trucksBound"] = bound.get(cap._entity_key(item, "entity"), 0)
+            beside.sort(key=lambda item: (-item["trucksBound"], item["gap"]))
+            row["trucksBoundBeside"] = sum(item["trucksBound"] for item in beside)
+            if routes["destinationsTotal"] > len(routes["destinations"]):
+                row["note"] = (f"目的地共 {routes['destinationsTotal']} 处，桥只列车最多的 {len(routes['destinations'])} 处，"
+                               "没列到的楼按 0 计")
+        row["besideTotal"], row["beside"] = len(beside), beside[:5]
+    return {"ok": True, "status": "QUEUES_READ", "queuesListed": len(heads), "queues": queues,
+            "note": "at 是队首那段路的中点，不是车停的位置，所以两边的楼按整段路找。heading 是队首行驶方向，0 北 90 东。"
+                    "grown 为 true 是划区自长的楼，false 是设施、标志楼或认不出，不能当自长楼拆。trucksBound 是此刻路上"
+                    "正要去这栋楼的货车，不是日流量；数多只说明它可能是堵因，拆前仍要核对实体。"}
+
+
 # ---------- 汇总与核对单 ----------
 
 def summarize(review: dict) -> dict:
@@ -704,6 +782,17 @@ def _turns(args: argparse.Namespace) -> dict:
     return result
 
 
+def _queue_causes(args: argparse.Namespace) -> dict:
+    fetch = _snapshot_reader(load_json(args.snapshot)) if args.snapshot else cap.Collector().get
+    try:
+        result = read_queues(fetch, args.top)
+    except (KeyError, TypeError) as exc:
+        raise ReviewError(f"读数的结构与约定不符：{exc!r}") from exc
+    if args.out:
+        dump_json(result, args.out)
+    return result
+
+
 def _sheet(args: argparse.Namespace) -> dict:
     data = Path(args.input).read_bytes()
     review = validate_review(json.loads(data))
@@ -743,6 +832,10 @@ def main(argv: list[str] | None = None) -> int:
     turns = commands.add_parser("turns", help="只读：某个路口此刻各进口去各出口的车辆数，不用工单，不停模拟")
     turns.add_argument("--at", required=True, help="路口坐标 x,z；x 为负时写成 --at=-100,20")
     turns.add_argument("--out", help="另存一份 JSON")
+    queues = commands.add_parser("queues", help="只读：全城最长的几条队，队首在等什么，路边哪些楼在招货车；不用工单，不停模拟")
+    queues.add_argument("--top", type=int, choices=range(1, 21), default=5, metavar="1-20", help="列几条，默认 5")
+    queues.add_argument("--snapshot", help="改用保存的完整快照，不读现场；快照里没有车辆去向")
+    queues.add_argument("--out", help="另存一份 JSON")
     args = ap.parse_args(argv)
     if args.command == "sample" and (args.revision < 1 or not all(
             (args.save_id, args.run_id, args.wo_id, args.proposal_id))):
@@ -750,7 +843,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "sample" and bool(args.plan) != (args.phase is not None):
         ap.error("--plan 与 --phase 须一起给出")
     try:
-        receipt = {"sample": _sample, "sheet": _sheet, "turns": _turns}[args.command](args)
+        receipt = {"sample": _sample, "sheet": _sheet, "turns": _turns, "queues": _queue_causes}[args.command](args)
     except cap.BridgeUnavailable as exc:
         receipt = {"ok": False, "status": "BRIDGE_OFFLINE", "error": str(exc)}
     except bridge_guard.BridgeGuardError as exc:
