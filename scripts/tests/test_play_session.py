@@ -263,6 +263,12 @@ class PlaySessionTests(unittest.TestCase):
             for codex in (False, True):
                 self.assertEqual(ask(road, "Bash", codex, command=f"python {flags} " + check.removeprefix("python ")), "deny", flags)
         self.assertEqual(ask(road, "Bash", command="python -B -X utf8 " + check.removeprefix("python ")), "pass")
+        look = f"python scripts/plan_parts.py brief --agent {road} --plan p --snapshot s"  # 看现场的几个只读选项，坐标可以是负数
+        for extra, wanted in ((" --jams", "pass"), (" --highways --page 2", "pass"), (" --box -2700 -1500.5 -1300 300", "pass"),
+                              (" --along -600 0 400 -200", "pass"), (" --box -2700 -o x", "deny"), (" --box -1e3 0 1 1", "deny"),
+                              (" --box -2700 0 1 1 > x", "deny"), (" --boxes 1", "deny"), (" -1x", "deny"), (" --out x", "deny")):
+            for codex in (False, True):
+                self.assertEqual(ask(road, "Bash", codex, command=look + extra), wanted, (extra, codex))
         for command in ("python scripts/city_plan.py compare --plans a.json b.json --snapshot s",
                         "python scripts/city_plan.py check-built --plan p --base b --phases 1 2 --approval a",
                         "python scripts/consultation.py check --plan p --phases 29 30 --base b",

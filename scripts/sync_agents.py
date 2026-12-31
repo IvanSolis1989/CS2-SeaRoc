@@ -87,7 +87,8 @@ PLAN_COMMANDS = {
 SHELL_JOINERS = (";", "&", "|", "<", ">", "`", "$(", "\n", "--out")  # 拼接、重定向和另写文件的写法一律不许
 # 只认这几个选项；别的一律拒绝，免得 -o、--ou 这类写法覆盖任意文件。
 PLAN_OPTIONS = frozenset(("--plan", "--plans", "--snapshot", "--phase", "--phases", "--agent", "--part", "--base",
-                          "--approval", "--ids", "-h", "--help"))
+                          "--approval", "--ids", "-h", "--help",
+                          "--jams", "--highways", "--box", "--along", "--page"))  # 只读看现场（市长 2026-12-31 同意）
 # OpenCode 只能按字符匹配：另写文件的选项写法、能在运行时拼出选项的 $ 和花括号一律拒绝。
 OPENCODE_PLAN_DENY = (" -o", '"-o', "'-o", "\\-", " --o", '"--o', "'--o", "$", "{")
 # Codex 的编制内席位要用命令行读文件，不能照搬白名单：拒绝重定向和常见的写文件命令，python 只许跑白名单里的几条。
@@ -647,7 +648,8 @@ def _plan_command_ok(command: str, agent: str) -> bool:
         rest = shlex.split(found[5] or "")
     except ValueError:
         return False
-    return all(word.split("=", 1)[0] in PLAN_OPTIONS for word in rest if word.startswith("-"))
+    return all(word.split("=", 1)[0] in PLAN_OPTIONS or re.fullmatch(r"-\d+(\.\d+)?", word, re.ASCII)  # 负坐标
+               for word in rest if word.startswith("-"))
 
 
 def _codex_seat_writes(command: str, agent: str) -> bool:
