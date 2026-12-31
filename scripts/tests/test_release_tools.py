@@ -454,6 +454,28 @@ class PortableReleaseToolsTests(ExecutorCase):
         self.assertEqual([path for path, _ in self.city.formal()], ["/build/zone"])
         self.assertEqual((self.steps()["Z0"]["state"], self.steps()["Z1"]["state"]), ("pending", "ok"))
 
+    def test_a_box_with_no_cell_to_zone_does_not_stop_the_batch_unless_the_preview_left_something(self):
+        for residue, state, formal in ((0, "ok", ["/build/zone"]), (1, "pending", [])):
+            with self.subTest(residue=residue):
+                self.setUp()
+                self.named_zones("EU Commercial Low", build_allowed=False, build_blockers=["FORECAST_BREACHED"])
+                post = self.city.post
+                empty = {**self.refusal(residue=residue), "verdict": "nothing_generated", "errors": [], "errorCount": 0,
+                         "zoning": {"changedCells": 0, "occupiedCells": 0}}
+
+                def bridge_post(path, query):
+                    if path == "/build/preview/zone" and float(query["x1"]) == 0:
+                        self.city.posts.append((path, query))
+                        return empty
+                    return post(path, query)
+
+                with (patch.object(self.city, "post", side_effect=bridge_post),
+                      patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"})):
+                    output = self.invoke(args=["1", "Z0", "Z1"])[3]
+                self.assertIn("BATCH_STOPPED" if residue else "BATCH_PARTIAL", output)
+                self.assertEqual([path for path, _ in self.city.formal()], formal)
+                self.assertEqual((self.steps()["Z0"]["state"], self.steps()["Z1"]["state"]), ("pending", state))
+
     def same_scene_with_frontage(self):
         self.city.session = {"sessionGuid": "zone-sample", "loadGeneration": 2, "loadedFrameIndex": self.city.frame}
         snapshot = self.city.snapshot(self.revision)

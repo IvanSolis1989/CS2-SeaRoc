@@ -4939,12 +4939,21 @@ def _preview_cleared(body: Any) -> bool:
                     for field in ("definitions", "temp", "errorMarkers")))
 
 
+def _nothing_to_zone(reason: Any) -> bool:
+    """划区预演正常跑完、现场没有残留，只是这一框一格都不会变：没有可划的格子，或已经是这个分区。"""
+    body = reason.get("body") if isinstance(reason, dict) and reason.get("status") == 200 else None
+    return (isinstance(body, dict) and body.get("verdict") == "nothing_generated" and body.get("errorCount") == 0
+            and isinstance(body.get("zoning"), dict) and body["zoning"].get("changedCells") == 0 and _preview_cleared(body))
+
+
 def _skippable(halt: Halt, kind: str) -> bool:
     """这个停工能不能记下跳过。预演没回音、回执缺内容、回读对不上的道路和建筑都不行。"""
     if kind == "tiles":  # 地买不到，后面的东西会落在未购地块上
         return False
     if halt.code == "PREVIEW_FAILED":
         reason = halt.reason
+        if kind == "zone" and _nothing_to_zone(reason):
+            return True
         if not isinstance(reason, dict) or type(status := reason.get("status")) is not int or not 400 <= status < 500:
             return False
         body = reason.get("body")
