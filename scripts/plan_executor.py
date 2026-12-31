@@ -3183,7 +3183,7 @@ class _Run:
             ("game_time", "bottlenecks", "deadlocks", "stopped_vehicles", "driving_vehicles",
              "population_with_move_in", "no_water", "no_power", "sewage_backup")}
         self.check_related_faults(step)
-        if bridge_guard._plan_zone_step(step):
+        if bridge_guard._plan_zone_step(step) and not bridge_guard._tower_zone_step(step):  # 高层原来不查这一条，不新增
             dead, items = seen.get("deadlocks"), seen.get("deadlock_items")
             localized = isinstance(items, list) and type(dead) is int and len(items) == dead and all(
                 isinstance(item, dict) and item.get("locations") and all(

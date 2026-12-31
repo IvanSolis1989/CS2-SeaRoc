@@ -1015,6 +1015,20 @@ class ZoningTests(ExecutorCase):
                 done = self.run_order()
                 self.assertEqual((done["code"], done["sent"]), (code, int(code == "PHASE_DONE")), done)
 
+    def test_tower_zoning_gains_no_deadlock_reading_check(self):
+        """高层原来就不查“死锁范围缺读”，放开体检限制时不能顺带加上。"""
+        self.start(self.small_plan(zones=[{"id": "Z1", "phase": 1, "zone": "Office High", "density": "high", "rect": [0, 0, 160, 80]}]))
+        self.assertEqual(self.run_order()["code"], "CHECKPOINT")
+        for build_allowed in (True, False):
+            with self.subTest(build_allowed=build_allowed):
+                self.next_revision(build_allowed=build_allowed)
+                self.city.deadlocks, self.city.deadlock_items = 1, None
+                self.city.frame += 1
+                done = self.run_order(wanted=lambda step: step["op_id"] == "Z1", max_ops=1)
+                self.assertNotEqual(done["code"], "STOP_LINE", done)
+                self.assertEqual(self.order()["steps"][-1]["state"], "ok", done)
+                self.edit_order(lambda order: order["steps"][-1].update(state="pending", attempts=0, result={}))
+
     def test_kind_of_tia_follows_the_zone(self):
         plan = self.small_plan()
         for zone, density, kind in (("EU Residential High", "high", "high_density_housing"),
