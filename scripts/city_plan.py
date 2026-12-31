@@ -4349,7 +4349,8 @@ def _check_facilities(plan: dict[str, Any], pieces: list[Piece], sites: dict[str
                             "地面道路自带低压电和水管，接不上就不供应", [f["id"]], f["phase"])
         elif not beside:
             must = "RequireRoad" in str((info.get("building") or {}).get("flags")) and f["id"] not in built
-            (_judge(report, phase, f["phase"]) if must else report.warn)(
+            # 门口的路已编在后面一期（先放下设施、平好场地再接路），只提醒。
+            (_judge(report, phase, f["phase"]) if must and not roadside else report.warn)(
                 "FACILITY_NO_ROAD", f"{f['id']} 的正面 {ROAD_ACCESS_M} m 内没有同期或更早的地面道路，请核对 rotation 或补路"
                 + ("；这种设施必须接路，建成也用不了" if must else "") + (f"。门口的路排在第 {min(roadside)} 期" if roadside else ""),
                 [f["id"]], f["phase"])

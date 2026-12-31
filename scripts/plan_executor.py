@@ -356,6 +356,8 @@ def checked_plan(plan: dict[str, Any], plan_file: Path, snapshot: dict[str, Any]
     cut = check(city_plan.upto(plan, max(chosen)))
     if cut["stats"] is None:  # 这次用到了更晚分期的东西，裁完格式就不过
         raise Halt("PLAN_INVALID", [e for e in result["errors"] if e["phase"] is None or e["phase"] <= max(chosen)] or cut["errors"])
+    whole = set(map(key, result["errors"]))  # 门口的路编在后面一期时，裁完就看不见它，以整份校验为准
+    cut["errors"] = [e for e in cut["errors"] if e["code"] != "FACILITY_NO_ROAD" or key(e) in whole]
     stopping = cut["errors"] + [e for e in result["errors"] if key(e) not in set(map(key, cut["errors"])) and (
         e["code"] == "DATA_MISSING" and e["phase"] is None  # 编工单要展开全部分期，后面的设施缺占地尺寸也编不了
         or e["code"] in ("DEPENDS_ON_LATER_PHASE", "JUNCTION_PHASE_EARLY") and e["phase"] <= max(chosen))]

@@ -1054,6 +1054,29 @@ class LabelTests(ExecutorCase):
             with self.assertRaisesRegex(pe.Halt, code):
                 self.compile()
 
+    def test_a_facility_may_go_in_before_the_road_planned_for_the_next_phase(self):
+        """先放下设施、平好场地，下一期再接门口的路：路编了就放行；路离得远或没编，照旧拦。"""
+        plan = self.small_plan()
+        plan["prefabs"]["SubwayStation01"] = {"building": {"lotMeters": {"width": 48, "depth": 48}, "flags": "RequireRoad"},
+                                              "geometry": {"size": {"y": 5.0}}, "service": {}}
+        plan["facilities"] = [{"id": "S", "phase": 2, "service": "subway_station", "prefab": "SubwayStation01", "place": "free",
+                               "x": 300, "z": 400, "rotation": 0}]
+        plan["phases"] = [*plan["phases"][:2], {**plan["phases"][1], "no": 3}]
+        for z, refused in ((434, False), (480, True)):
+            plan["nodes"] = [n for n in plan["nodes"] if n["id"] not in ("D1", "D2")] + [
+                {"id": "D1", "x": 200, "z": z}, {"id": "D2", "x": 400, "z": z}]
+            plan["links"] = [k for k in plan["links"] if k["id"] != "DOOR"] + [
+                {"id": "DOOR", "phase": 3, "net": "road", "prefab": "Small Road", "from": "D1", "to": "D2"}]
+            self.write_plan(plan)
+            with self.subTest(z=z):
+                if refused:
+                    with self.assertRaises(pe.Halt) as caught:
+                        self.compile(2)
+                    self.assertIn("FACILITY_NO_ROAD", [e["code"] for e in caught.exception.reason])
+                else:
+                    self.compile(2)
+                    self.assertEqual([s["source"] for s in self.order(2)["steps"] if s["expect"]["kind"] == "building"], ["S"])
+
     def test_an_error_of_this_phase_is_not_carried_off_by_a_later_road(self):
         """第 1 期主干路平着穿过快速路；第 2 期又有一条路接到同一个路口，整份校验会把错误记到第 2 期。"""
         plan = self.small_plan()
