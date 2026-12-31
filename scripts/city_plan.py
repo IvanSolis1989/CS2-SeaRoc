@@ -131,7 +131,7 @@ phase_steps 返回的步骤：{seq, op_id, source, route, params, expect}
     building_upgrade（host、upgrade；resolve.kind=building_host 按现场补主体编号和落点）。
   - 航线步骤 resolve.kind=route_stops：按现场认出各站的实体号补进 stops。
   - 改建步骤一段现状路一步（<id>、<id>#2…，kind=roadwork_replace 或 roadwork_demolish），resolve.kind=cover 按现场
-    补路段编号，一步可能分几次发。次序：新路 → 换型 → 拆除 → 升级 → 路口控制；同期新路叠在待拆段上的，该段最先拆。
+    补路段编号，一步可能分几次发。次序：新路 → 换型 → 拆除 → 升级 → 路口控制；同期新路叠在待拆段上的，该段最先拆（顶替旧匝道的高架也算）。
   - 同期新路的加宽不另出步骤：路段本身换成不对称预制件，expect.toward 写路口坐标（终点须朝它）。整段替换是 approach 步骤
     （/build/road/replace，resolve.kind=approach 补 roads 与 invert）。路口控制是 junction 步骤（mode 一步 <id>，进口一步 <id>#2，
     resolve.kind=junction 补路口和进口路段编号），排在本期道路全部修完、检查点之前。
@@ -6263,25 +6263,36 @@ def _two_images(compare: dict[str, Any], item: str) -> bool:
     return isinstance(compare.get(item), list) and len(set(compare[item])) >= 2
 
 
-def _presses(plan: dict[str, Any], piece: Piece, line: list[Point], prefab: str) -> bool:
-    """新路段是否顺着现状线叠上去（不先拆就铺不下）。横穿和首尾相接的不算。"""
+def _presses(plan: dict[str, Any], piece: Piece, line: list[Point], prefab: str, *, any_level: bool = False) -> bool:
+    """新路段是否顺着现状线叠上去（不先拆就铺不下）。横穿和首尾相接的不算；any_level 不看新路高低。"""
     reach = _half_width(plan, piece.prefab) + _half_width(plan, prefab) - ROAD_PRESS_TOLERANCE_M
     hits, points = 0, piece.points
     for p, f in _samples(points, 4.0):
         gap, at = _nearest(line, p)
-        if gap < reach and 0.001 < at < 0.999 and abs(piece.elevation(f)) < LEVEL_GAP_M and _aligned(line, points, at, f):
+        if gap < reach and 0.001 < at < 0.999 and (any_level or abs(piece.elevation(f)) < LEVEL_GAP_M) \
+                and _aligned(line, points, at, f):
             hits += 1
     return hits >= 3
 
 
 def _roadwork_steps(plan: dict[str, Any], item: dict[str, Any], order: list[Piece]) -> list[tuple[float, dict[str, Any]]]:
-    """一段现状路一步；换型在前，拆除在后。同期新路叠在待拆段上的，那一段提到最前面拆。"""
+    """一段现状路一步；换型在前，拆除在后。同期新路叠在待拆段上的，那一段提到最前面拆。
+
+    写进 with 的新路和旧匝道从同一个点出发、又沿同一条线走的，高架也算叠上：起点同高，桥面桥墩必定互相顶住。
+    """
     replacing, out = item["action"] == "replace", []
+    lines = [_polyline(_segment_path(seg)) for seg in item["segments"]]
+    paired = [piece for piece in order if piece.net == "road" and piece.source in (item.get("with") or [])]
+    # 顶替旧匝道的新路：有一端就在旧路端点上，并且顺着那一段走。它压着的每一段都先拆。
+    instead = [] if replacing else [piece for piece in paired if any(
+        any(dist(_xz(end), tip) <= SNAP_M for end in (piece.points[0], piece.points[-1]) for tip in (line[0], line[-1]))
+        and _presses(plan, piece, line, seg["prefab"], any_level=True) for line, seg in zip(lines, item["segments"]))]
     for i, seg in enumerate(item["segments"], 1):
         rank, route = R_WIDEN, "/build/net/replace" if item.get("net") == "track" else "/build/road/replace"
         if not replacing:
-            line = _polyline(_segment_path(seg))
-            first = any(piece.net == "road" and _presses(plan, piece, line, seg["prefab"]) for piece in order)
+            line = lines[i - 1]
+            first = any(piece.net == "road" and _presses(plan, piece, line, seg["prefab"]) for piece in order) \
+                or any(_presses(plan, piece, line, seg["prefab"], any_level=True) for piece in instead)
             rank, route = R_DEMOLISH_FIRST if first else R_WIDEN + 0.3, "/build/demolish"
         out.append((rank, {"op_id": item["id"] if i == 1 else f"{item['id']}#{i}", "source": item["id"], "route": route,
                            "params": {"prefab": item["prefab"]} if replacing else {}, "expect": roadwork_expect(item, seg),

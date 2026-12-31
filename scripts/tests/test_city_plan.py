@@ -2265,6 +2265,18 @@ class RoadworkTests(unittest.TestCase):
         steps = city_plan.phase_steps(plan, 2)
         self.assertEqual([s["op_id"] for s in steps][:2], ["RW1", "L1#1"])  # 不先拆就铺不下
 
+    def test_elevated_ramp_replacing_an_old_one_is_built_after_the_demolition(self) -> None:
+        nodes = [{"id": "A", "x": -600, "z": 400, "elev": 9.6}, {"id": "B", "x": -400, "z": 400, "elev": 10},
+                 {"id": "C", "x": -640, "z": 400, "elev": 9.6}]
+        link = {"id": "L1", "phase": 1, "net": "road", "prefab": "Medium Road", "from": "A", "to": "B"}
+        demolish = work("RW1", "demolish", TOP, **{"with": ["L1"]})
+        order = lambda plan: [s["op_id"] for s in city_plan.phase_steps(plan, 1)]
+        self.assertEqual(order(rework_plan(demolish, nodes=nodes, links=[link]))[:2], ["RW1", "L1#1"])  # 同一起点顶替旧路
+        over = [{**nodes[0], "x": -640}, {**nodes[1], "x": -360}, nodes[2]]  # 起点错开：从旧路上空越过去，旧路仍最后拆
+        self.assertEqual(order(rework_plan(demolish, nodes=over, links=[link]))[-1], "RW1")
+        alone = work("RW1", "demolish", TOP)  # 没写成配套的不改次序
+        self.assertEqual(order(rework_plan(alone, nodes=nodes, links=[link]))[-1], "RW1")
+
     def test_field_errors(self) -> None:
         for item in (work("RW1", "move", BRANCH), work("RW1", "replace", BRANCH), work("RW1", "demolish"),
                      work("RW1", "demolish", BRANCH, seg("Small Road", (-600, 400), (-400, 400)))):
