@@ -476,6 +476,20 @@ class PortableReleaseToolsTests(ExecutorCase):
                 self.assertEqual([path for path, _ in self.city.formal()], formal)
                 self.assertEqual((self.steps()["Z0"]["state"], self.steps()["Z1"]["state"]), ("pending", state))
 
+    def test_a_zone_the_game_took_but_did_not_paint_is_settled_without_sending_again(self):
+        self.named_zones("EU Commercial Low", build_allowed=False, build_blockers=["FORECAST_BREACHED"])
+        self.city.next = [lambda build: {"zoned": True}]  # 桥回成功，现场一格没变
+        with patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"}):
+            output = self.invoke(args=["1", "Z0", "Z1"])[3]
+            self.assertIn("BATCH_PARTIAL", output)
+            self.assertEqual((self.steps()["Z0"]["state"], self.steps()["Z1"]["state"]), ("failed", "ok"))
+            self.next_revision(build_allowed=False, build_blockers=["FORECAST_BREACHED"])
+            self.assertEqual(self.steps()["Z0"]["state"], "unknown")
+            before = len(self.city.formal())
+            output = self.invoke(args=["1", "Z0"])[3]
+        self.assertIn("READBACK_MISMATCH", output)
+        self.assertEqual((self.steps()["Z0"]["state"], len(self.city.formal())), ("failed", before), output)
+
     def same_scene_with_frontage(self):
         self.city.session = {"sessionGuid": "zone-sample", "loadGeneration": 2, "loadedFrameIndex": self.city.frame}
         snapshot = self.city.snapshot(self.revision)

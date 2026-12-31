@@ -1055,7 +1055,13 @@ def main(argv: list[str] | None = None) -> int:
                 body=body,
                 timeout=args.timeout,
                 terraform_candidate=args.terraform_candidate,
+                return_http_error=not args.terraform_candidate,
             )
+            if not args.terraform_candidate and isinstance(result.get("status"), int) and result["status"] >= 300:
+                # 桥拒绝时把原话一起给出来；退出码和错误码不变。
+                print(json.dumps({"error": "BRIDGE_HTTP_ERROR", "detail": f"bridge returned HTTP {result['status']}",
+                                  "body": result.get("body")}, ensure_ascii=False), file=sys.stderr)
+                return BridgeTransportError.exit_code
             if args.terraform_candidate:
                 result = {"http_status": result["status"], "body": result["body"], "request_sent": True}
         else:

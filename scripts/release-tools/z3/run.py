@@ -56,10 +56,15 @@ def _read_back_only(step):
     return step["expect"]["kind"] == "building_upgrade" and step["state"] != "ok" and not _unsent(step)
 
 
+def _zone_to_settle(step):
+    """发过、桥回过成功、当时没读出结果的划区步：执行器先读回，划上了记完成，没划上记没生效，这一次不重发。"""
+    return step["expect"]["kind"] == "zone" and step["state"] in ("sent", "unknown") and pe._acknowledged(step)
+
+
 def _pending_target(step):
     if step["state"] == "ok":
         return False
-    if not _unsent(step) and not _read_back_only(step):
+    if not _unsent(step) and not _read_back_only(step) and not _zone_to_settle(step):
         raise ValueError(f"{step['op_id']} 的工单记录不是未发送的待办；请回读上次结果，勿重发")
     return True
 
@@ -229,6 +234,8 @@ def _preview_cleared(preview):
 def _can_continue(result, step):
     if pe.traffic_not_written(step, result["code"]):
         return True  # 主城交通步骤没写进去，或已读回原样。结果说不清的是 STEP_UNKNOWN，不在内。
+    if result["code"] == "READBACK_MISMATCH" and step["expect"]["kind"] == "zone" and step["state"] == "failed":
+        return True  # 划区读回没划上，现场没变，不拖住后面的框。
     if result["sent"] or not _unsent(step):
         return False
     if result["code"] == "DEPENDENCY_PENDING" or (
@@ -324,6 +331,7 @@ def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
             if result["code"] not in ("PHASE_DONE", "PHASE_PARTIAL") or step["state"] != "ok":
                 if _can_continue(result, step):
                     progress["refused"].append(op_id)
+                    unsaved = unsaved or bool(result["sent"])
                     if stop_on_refusal:
                         progress.update(stopped_at=op_id, stop_code=result["code"])
                         break

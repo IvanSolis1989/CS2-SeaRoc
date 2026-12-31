@@ -255,6 +255,16 @@ class WorkOrderGuardTests(unittest.TestCase):
             reply = bg.guarded_request("POST", "/build/road/connect", return_http_error=True, **send)
         self.assertEqual((reply["status"], reply["body"]), (409, '{"error":"would_demolish"}'))
 
+    def test_command_line_shows_why_the_bridge_refused_and_still_fails(self):
+        refused = {"status": 409, "body": '{"error":"not destroyed; nothing was built"}'}
+        for reply, code, stream in ((refused, bg.BridgeTransportError.exit_code, "stderr"), ({"status": 200, "body": "{}"}, 0, "stdout")):
+            with (self.subTest(reply["status"]), patch.object(bg, "guarded_request", return_value=reply),
+                  patch("sys.stdout", new_callable=io.StringIO) as out, patch("sys.stderr", new_callable=io.StringIO) as err):
+                self.assertEqual(bg.main(["--role", "builder-ops", "--method", "POST", "--path", "/build/road/connect", "--execute"]), code)
+            shown = json.loads({"stdout": out, "stderr": err}[stream].getvalue())
+            self.assertEqual(shown["body"], reply["body"])
+            self.assertEqual(shown.get("error"), "BRIDGE_HTTP_ERROR" if code else None)
+
 
 if __name__ == "__main__":
     unittest.main()

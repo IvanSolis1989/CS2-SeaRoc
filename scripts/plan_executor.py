@@ -4869,6 +4869,8 @@ class _Run:
         if found == "built":
             self.done(step)
             return True
+        # 划区请求桥回过成功、工具已空闲、现场也读得出：没划上就是没生效，不算结果未定。
+        confirmed = confirmed or step["expect"]["kind"] == "zone" and _acknowledged(step)
         if not confirmed and not _definite_refusal(step["result"].get("response")):
             step["state"] = "unknown"
             self.save()
