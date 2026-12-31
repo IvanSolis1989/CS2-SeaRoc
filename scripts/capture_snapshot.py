@@ -391,6 +391,16 @@ def _bridge_readings(collector: Collector, facts: Any, failed: list[str], notes:
     return out
 
 
+def _zoned_empty(collector: Collector) -> dict[str, Any]:
+    """已经划区、还没长楼的格子。长了楼的格子由 buildings 块表示，不重复存。"""
+    data = collector.get("/city/zoning/cells", zonedOnly="true")
+    zones, cells = data.get("zones"), data.get("cells")
+    if not isinstance(zones, list) or not isinstance(cells, list):
+        raise CaptureError("/city/zoning/cells 缺少 zones 或 cells")
+    return {"note": "cells = [格心 x, 格心 z, zones 里的序号]", "zones": zones,
+            "cells": [[x, z, zone] for x, z, zone, occupied in cells if zone >= 0 and not occupied]}
+
+
 def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., dict[str, Any]] = guarded_fetch,
             release: Callable[[], None] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """返回 (快照, 回执)。桥接不可用时抛 BridgeUnavailable。release 在最后一次读取之后调用。"""
@@ -450,6 +460,7 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
     take("specialized_areas", lambda: collector.get("/build/specialized-area/list"), required=False)
     # 路网图只收有交通量的道路；轨道单独取一份，总规用它查平交和净空。
     take(sc.RAIL_GRAPH_BLOCK, lambda: collector.road_graph(nets="all", query="Track"), required=False)
+    take(sc.ZONED_EMPTY_BLOCK, lambda: _zoned_empty(collector), required=False)
     # 只有带城市事实分区的候选桥才有这个端点；旧桥返回 404，盲区照旧等人工确认。
     take(sc.CITY_FACTS_BLOCK, lambda: collector.get("/city/facts", lists="true", limit=5000), required=False)
     # 界面面板的读数，供 city_facts.py reconcile 对账；旧桥返回 404，照旧人工对表。

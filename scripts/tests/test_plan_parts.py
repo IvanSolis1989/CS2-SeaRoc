@@ -319,6 +319,23 @@ class PlanPartsTests(unittest.TestCase):
         self.assertTrue(rects)
         self.assertEqual([r for r in rects if r[1] < 42.5 and r[3] > 37.5], [])
 
+    def test_zone_fill_leaves_cells_already_zoned_but_empty(self):
+        def boxes(plan, shot):
+            zones, summary = pp.fill_zones(plan, [{**FILL, "agent": pp.LANDUSE}], shot)
+            return [z["rect"] for z, _ in zones], summary["R"]
+
+        before, summary = boxes(self.plan, self.snapshot)
+        self.assertIn("note", summary)  # 快照没存空格位置时照样出框，但要说明没让开
+        x0, z0, _, _ = before[0]
+        cell = [x0 + 4, z0 + 4, 0]
+        shot = {**self.snapshot, "zoned_empty": {"zones": ["EU Residential Medium"], "cells": [cell]}}
+        covers = lambda rects: any(a <= cell[0] <= c and b <= cell[1] <= d for a, b, c, d in rects)
+        after, summary = boxes(self.plan, shot)
+        self.assertEqual((covers(before), covers(after)), (True, False))
+        self.assertEqual((summary["removed_ha"]["已划空格"], "note" in summary), (0.01, False))
+        dezone = {"id": "D1", "phase": 1, "rect": [x0, z0, x0 + 8, z0 + 8], "from": ["EU Residential Medium"]}
+        self.assertTrue(covers(boxes({**self.plan, "dezones": [dezone]}, shot)[0]))  # 先退区的地照样划
+
     def test_zone_fill_refuses_what_it_cannot_avoid(self):
         unknown = {**SCHOOL, "id": "F5", "phase": 2, "prefab": "SomeNewSchool", "x": 160.0, "z": 40.0}
         parts = {pp.LANDUSE: self.part(zone_fill=[FILL]), pp.PUBLIC: self.part(set={"facilities": [unknown]})}

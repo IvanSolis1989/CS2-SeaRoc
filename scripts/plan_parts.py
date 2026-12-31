@@ -489,7 +489,7 @@ def _check_tia(agent: str, part: dict[str, Any], merged: dict[str, Any], refused
 MIN_SIDE_CELLS = 2  # 实测快照里长出的住宅、商业、工业建筑最小占地 16×16 m，比它窄的框长不出房
 SLOPE_MAX_PCT = {"low": 12.0, "medium": 6.0, "high": 6.0}  # AGENTS.md §5：6% 以内是平地，6–12% 只做低密，更陡禁建
 GROWN_KINDS = ("residential", "commercial", "industrial", "office")  # 长出来的房子只让开占地，别的现有建筑按设施让 8 m
-REASONS = ("未购或图外", "离路远", "水面", "陡坡", "道路轨道", "设施", "现有建筑", "遗迹", "预留地", "开采区", "已有分区", "太碎")
+REASONS = ("未购或图外", "离路远", "水面", "陡坡", "道路轨道", "设施", "现有建筑", "遗迹", "预留地", "开采区", "已有分区", "已划空格", "太碎")
 
 
 class _Grid:
@@ -788,6 +788,14 @@ def fill_zones(plan: dict[str, Any], fills: list[dict[str, Any]],
             grid.rect(mask, *rect)
         take("已有分区", mask)
 
+        # 划了区还空着的格子也让开，不然会被改成别的区。游戏按格心在不在框里决定划不划，坐标取过整，放宽 1 m。
+        cleared = [cp._rect(item["rect"]) for item in plan.get("dezones") or [] if item["phase"] <= fill["phase"]]
+        mask = grid.rows()
+        for x, z, *_ in (snapshot.get(cp.sc.ZONED_EMPTY_BLOCK) or {}).get("cells") or []:
+            if not any(x0 < x < x1 and z0 < z < z1 for x0, z0, x1, z1 in cleared):
+                grid.rect(mask, x - 1.5, z - 1.5, x + 1.5, z + 1.5)
+        take("已划空格", mask)
+
         rects = [[float((grid.i0 + i) * CELL_M), float((grid.j0 + j) * CELL_M),
                   float((grid.i0 + i + width) * CELL_M), float((grid.j0 + j + deep) * CELL_M)]
                  for i, j, width, deep in sorted(_pack(free), key=lambda r: (r[1], r[0]))]
@@ -814,6 +822,8 @@ def fill_zones(plan: dict[str, Any], fills: list[dict[str, Any]],
                   if f["agent"] != fill["agent"] and a0 < x1 and x0 < a1 and b0 < z1 and z0 < b1]
         if shared:
             summary[fill["id"]]["contested"] = shared
+        if not isinstance(snapshot.get(cp.sc.ZONED_EMPTY_BLOCK), dict):
+            summary[fill["id"]]["note"] = "这份快照没存已划空格的位置，没有让开它们，可能把空着的别类分区改掉；重采快照再展开"
     return zones, summary
 
 

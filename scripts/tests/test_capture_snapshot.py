@@ -161,6 +161,10 @@ class FakeBridge:
             if not self.panels:
                 raise cap.CaptureError("/city/panels: bridge returned HTTP 404")
             return self.panels
+        if path == "/city/zoning/cells":
+            if not self.planning:
+                raise cap.CaptureError("/city/zoning/cells: bridge returned HTTP 404")
+            return {"zones": ["Office Low"], "count": 2, "cells": [[4, 12, 0, 0], [20, 12, 0, 1]]}
         block = {"/city/overview": "city_overview", "/city/budget": "budget", "/city/demand": "demand",
                  "/city/services": "services", "/city/labor": "labor", "/city/zoning": "zoning",
                  "/city/notifications": "notifications", "/city/vehicles": "vehicles",
@@ -219,13 +223,14 @@ class CaptureSnapshotTests(unittest.TestCase):
         self.assertEqual(receipt["status"], "CAPTURED_FULL")
         self.assertIn("zone_types", old)  # 区划目录旧桥也有，总规按它查区划名
         self.assertTrue(old["zone_types"]["zones"])
-        for name in ("map_tiles", "resource_maps", "outside_connections", "specialized_areas"):
+        for name in ("map_tiles", "resource_maps", "outside_connections", "specialized_areas", "zoned_empty"):
             self.assertNotIn(name, old)
             self.assertTrue(any(note.startswith(f"{name}:") for note in receipt["notes"]), name)
         new, receipt = run(FakeBridge(buildings=20, roads=20, stops=5, facts=FACTS, planning=True, panels=PANELS))
         self.assertEqual((receipt["status"], receipt["notes"]), ("CAPTURED_FULL", []))
         self.assertEqual(sorted(new["resource_maps"]), ["fertility", "fish", "forest", "oil"])
         self.assertEqual(new["outside_connections"]["items"][0]["types"], ["Road"])
+        self.assertEqual(new["zoned_empty"]["cells"], [[4, 12, 0]])  # 长了楼的格子不存
         self.assertTrue(schema.validate(new, scope="full")["full_city_coverage"])
         for name, broken in (("map_tiles", {"totalMatches": 1, "returned": 1, "tiles": [{"owned": True}]}),
                              ("resource_maps", {"oil": {"resolution": 2, "values": [0]}}),

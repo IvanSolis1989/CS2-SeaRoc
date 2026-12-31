@@ -360,7 +360,9 @@ PANEL_READINGS_BLOCK = city_facts.PANEL_BLOCK
 # 0.9.0-searoc.8 起的补充读数汇总（公司、路面磨损、服务车辆、分项税率），只给体检提醒和规划局看。
 BRIDGE_READINGS_BLOCK = city_facts.READINGS_BLOCK
 RAIL_GRAPH_BLOCK = "rail_graph"
-NOT_AUDITED_BLOCKS = (PANEL_READINGS_BLOCK, RAIL_GRAPH_BLOCK)
+# 划了区还没长楼的格子（格心坐标），只给 zone_fill 出框时让开。
+ZONED_EMPTY_BLOCK = "zoned_empty"
+NOT_AUDITED_BLOCKS = (PANEL_READINGS_BLOCK, RAIL_GRAPH_BLOCK, ZONED_EMPTY_BLOCK)
 
 SOURCE_TOP_KEYS = (
     "state", "city_overview", "demand", "budget", "services", "labor", "taxes", "policies",
