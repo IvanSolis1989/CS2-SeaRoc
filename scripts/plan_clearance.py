@@ -188,7 +188,7 @@ def check_over_facilities(plan: dict[str, Any], pieces: list[Any], sites: dict[s
 
 # ------------------------------------------------------------------ 车辆段接轨口
 
-def check_reworks(plan: dict[str, Any], pieces: list[Any], existing: list[dict[str, Any]], tracks: list[dict[str, Any]] | None,
+def check_reworks(plan: dict[str, Any], snapshot: dict[str, Any], pieces: list[Any], existing: list[dict[str, Any]], tracks: list[dict[str, Any]] | None,
                   terrain: dict[str, Any] | None, built: dict[int, set[int]], reworked: Any, phase: int | None, report: Any) -> None:
     """现状路换宽以后，路面会不会压到上下错开的别的路或轨道，每对只提醒一次，以预演为准（市长 2026-12-31 同意加，不拦施工）。
 
@@ -201,20 +201,10 @@ def check_reworks(plan: dict[str, Any], pieces: list[Any], existing: list[dict[s
     if not works:
         return
 
-    def half(prefab: Any) -> float:
-        try:
-            return cp._prefab_number(plan, prefab, "network", "width") / 2
-        except cp.DataMissing:
-            return CELL_M  # 现有道路的宽度不在方案里，按 16 m 宽估算
+    facts = cp._fact_widths(snapshot)
 
-    def wider(old: str, new: str) -> bool:
-        """换完会不会变宽。方案里没有旧路的宽度时按车道数或道路等级比，都比不出就当会变宽。"""
-        try:
-            return cp._prefab_number(plan, new, "network", "width") > cp._prefab_number(plan, old, "network", "width")
-        except cp.DataMissing:
-            lanes = [re.search(r"- (\d+) lanes?$", name, re.I) for name in (old, new)]
-            sizes = [int(m[1]) for m in lanes if m] if all(lanes) else [cp.CLASS_ORDER[cp._road_rank(name)] for name in (new, old)]  # 数越小等级越高
-            return sizes[1] > sizes[0]
+    def half(prefab: Any) -> float:
+        return (cp._road_width(plan, facts, str(prefab)) or 2 * CELL_M) / 2  # 认不出的按 16 m 宽估算
 
     current = {"road": existing, "rail": tracks or []}
     lines = cp._Nearby()
@@ -230,7 +220,7 @@ def check_reworks(plan: dict[str, Any], pieces: list[Any], existing: list[dict[s
         found: dict[str, tuple[float, float, tuple[float, float], bool]] = {}  # 另一条路 → 高差、至少要多少、位置、是不是现有的
         wide = half(work["prefab"])
         for seg in work["segments"]:
-            if not wider(str(seg["prefab"]), work["prefab"]):
+            if wide <= half(seg["prefab"]):
                 continue
             hit = [road for rows in cp.roadwork_state(cp.roadwork_expect(work, seg), existing)[1:] for road, _ in rows]
             mine = {id(road) for road in hit}
@@ -263,7 +253,7 @@ def check_reworks(plan: dict[str, Any], pieces: list[Any], existing: list[dict[s
                         if gap < need and (name not in found or gap < found[name][0]):
                             found[name] = gap, need, p, what != "piece"
         for name, (gap, need, p, old) in found.items():
-            why = (f"会压到旁边的 {name}，两条路几乎同高（差约 {gap:.1f} m）" if gap < cp.LEVEL_GAP_M else
+            why = (f"会压到旁边的 {name}，两条路{'几乎同高（' if gap < cp.LEVEL_SAME_M else '高差只有（'}约 {gap:.1f} m）" if gap < cp.LEVEL_GAP_M else
                    f"和 {name} 上下只差约 {gap:.1f} m，错开至少要 {need:.1f} m")
             report.warn("REWORK_CLEARANCE", f"只提醒：{work['id']} 换成 {work['prefab']} 后{why}；可能换不成，以预演为准，不行就去掉挨着的那一段",
                         [work["id"]] if old else [work["id"], name], work["phase"], gap_m=r1(gap), at=[r1(p[0]), r1(p[1])],

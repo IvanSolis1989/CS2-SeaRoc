@@ -6882,7 +6882,7 @@ def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None =
     cables = plan_piers.power_edges(snapshot, "ground cable")
     raised = plan_piers.raised_cables(plan, pieces, snapshot, placed, built_sites, others)
     _check_layers(plan, pieces, existing, tracks, cables, terrain, contacts, built, ramps, sites, phase, report, raised)
-    plan_clearance.check_reworks(plan, pieces, existing, tracks, terrain, laid, reworked, phase, report)
+    plan_clearance.check_reworks(plan, snapshot, pieces, existing, tracks, terrain, laid, reworked, phase, report)
     plan_clearance.check_station_cables(plan, pieces, sites, snapshot, tracks, cables, terrain, built_sites, phase, report, raised)
     _check_same_ends(pieces, report)
     _check_zero_edges(plan, pieces, existing, laid, contacts, report)

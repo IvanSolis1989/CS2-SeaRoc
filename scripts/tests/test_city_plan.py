@@ -2382,6 +2382,8 @@ class TightClearanceTests(unittest.TestCase):
                               (("Small Road", (400, 300), (800, 300), 6), 1)):  # 从上面跨过去，差 6 m
             with self.subTest(other=other):
                 self.assertEqual(self.warned("REWORK_CLEARANCE", plan, self.town(street, other)), wanted)
+        bare = {**plan, "prefabs": {}}  # 方案没写路宽时按快照和原版宽度认，不能悄悄不查
+        self.assertEqual(self.warned("REWORK_CLEARANCE", bare, self.town(street, ("Small Road", (622, 100), (622, 500), 3))), 1)
         joined = {**plan, "nodes": [{"id": "A", "x": 600, "z": 300}, {"id": "B", "x": 800, "z": 300}],
                   "links": [{"id": "L", "phase": 1, "net": "road", "prefab": "Medium Road", "from": "A", "to": "B"}]}
         self.assertEqual(self.warned("REWORK_CLEARANCE", joined, self.town(street)), 0, "接在加宽路中段的新路是丁字口")
