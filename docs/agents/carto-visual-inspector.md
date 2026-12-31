@@ -37,7 +37,7 @@ python scripts/city_plan.py render-input --plan <方案> --snapshot <快照> --o
 - 出图后刷新驾驶舱。`python scripts/render_dashboard.py --save-id <save_id> --run-id <run_id> --synthetic false --revision <revision> --out logs/dashboard.html --maps-dir logs/maps --audit-summary logs/snapshot/audit_summary.json --profile logs/save-profile.json --timeseries logs/metrics/timeseries.jsonl`。检查 `map_path/counts` 和页面实际内嵌图，与本轮已核对的回执一致。仅画像的驾驶舱也传当前身份。
 
 ## 拟建总规图
-- 先运行 `python scripts/city_plan.py render-input --plan <方案> --snapshot <快照> --out <输入>`，再把结果交给 `render_planning_map.py`。拟建图不写 `logs/snapshot/map_receipt.json`，不进驾驶舱。
+- 先运行 `python scripts/city_plan.py render-input --plan <方案> --snapshot <快照> --out <输入>`，再把结果交给 `render_planning_map.py`。要让市长按分期看路，加 `--by-phase`，一期一种颜色。拟建图不写 `logs/snapshot/map_receipt.json`，不进驾驶舱。
 
 ## 制图证据、坐标与视觉复核
 - **点名目标、固定视域**：先确定要核对的锚点、道路或设施实体、范围和同层/跨层问题。按世界坐标 X/Z（米）对齐图与锚点，平面重叠时结合可核的节点连接和高程证据；`Y` 是世界高程，`z_layer` 是相对当地地形的高度。水边、桥隧、坡道或遮挡处用同锚点的俯视图与斜视图复核，有需要时由人工补面板。截图像素用于定位画面，测距和连通判断使用已核对的世界坐标与拓扑。

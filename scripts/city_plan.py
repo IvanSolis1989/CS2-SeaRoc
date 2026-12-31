@@ -7291,8 +7291,10 @@ _ZONE_KINDS = ("residential", "commercial", "industrial", "office", "mixed")
 
 
 def render_input(plan: dict[str, Any], snapshot: dict[str, Any], only: str | None = None,
-                 side: str | None = None) -> dict[str, Any]:
+                 side: str | None = None, by_phase: bool = False) -> dict[str, Any]:
     """现状快照叠加方案，转成 render_planning_map.py 的输入。
+
+    by_phase 给方案的新路和改建路段标上分期，出图时一期一种颜色，不画现状公交和轨道。
 
     给 only（roadworks 或 dezones 编号）和 side（old、new）时出这一处的对比图：同一范围，old 是现状，new 是改后加配套新路，
     退区的 new 是清掉以后加本期及以后划的区。
@@ -7303,6 +7305,10 @@ def render_input(plan: dict[str, Any], snapshot: dict[str, Any], only: str | Non
     ours, theirs = identity_of(plan), identity_of(snapshot)
     if (ours["save_id"], ours["synthetic"]) != (theirs["save_id"], theirs["synthetic"]):
         raise ValueError("IDENTITY_MISMATCH: 方案与快照不属于同一个存档")
+    if by_phase and only is not None:
+        raise ValueError("BAD_ARGS: --by-phase 画整份方案，不和 --only 一起用")
+    changed = [(w, _polyline(_segment_path(seg))) for w in plan.get("roadworks") or []
+               if w["action"] != "demolish" for seg in w["segments"]] if by_phase else []
     work, cleared, label = None, None, "拟建／未施工"
     if only is None:
         snapshot = _snapshot_after(plan, snapshot)  # 拟建图上要拆的路不再画
@@ -7326,8 +7332,11 @@ def render_input(plan: dict[str, Any], snapshot: dict[str, Any], only: str | Non
     roads = _roads_by_id(plan, carried)
     sites = {f["id"]: _site(plan, f, roads) for f in plan.get("facilities", [])}
     planned_roads = [{"id": p.op_id, "class": p.road_class, "points": p.points,
-                      "geometry_fidelity": sc.GEOMETRY_FIDELITY_OBSERVED} for p in pieces if p.net == "road"]
-    transit = view.get("transit") or {}
+                      "geometry_fidelity": sc.GEOMETRY_FIDELITY_OBSERVED, **({"phase": p.phase} if by_phase else {})}
+                     for p in pieces if p.net == "road"]
+    planned_roads += [{"id": w["id"], "class": norm_class(w.get("prefab")), "points": line, "phase": w["phase"],
+                       "geometry_fidelity": sc.GEOMETRY_FIDELITY_OBSERVED} for w, line in changed]
+    transit = {} if by_phase else view.get("transit") or {}  # 分期图只看路，现状公交地铁的颜色会和分期混
     lines = [{"type": "rail", "points": p.points} for p in pieces if p.net == "track"]
     lines += [{"type": "rail" if t["type"] == "train" else t["type"], "name": t.get("name") or t["id"],
                "points": [outside_point(ref) or sites[ref].at for ref in t["stops"]]} for t in plan.get("transit", [])]
@@ -7344,7 +7353,7 @@ def render_input(plan: dict[str, Any], snapshot: dict[str, Any], only: str | Non
              for f in plan.get("facilities", []) if f["place"] == "stop"]
     notes += [{"x": sites[f["id"]].at[0], "z": sites[f["id"]].at[1], "text": f"拟建 {f['id']} {f['service']}·{f['phase']}期"}
               for f in plan.get("facilities", []) if f["place"] != "stop"]
-    everything = [p for piece in pieces for p in piece.points] + [s.at for s in sites.values()] \
+    everything = [p for piece in pieces for p in piece.points] + [p for _, line in changed for p in line] + [s.at for s in sites.values()] \
         + [_xz(p) for z in zones for p in z["polygon"]]
     if work is not None:
         lines = [_polyline(_segment_path(seg)) for seg in work["segments"]]
@@ -7490,6 +7499,7 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--snapshot", required=True)
     r.add_argument("--only", help="只出这一处改建或退区（roadworks、dezones 编号）的对比图，配 --side")
     r.add_argument("--side", choices=("old", "new"), help="old 现状，new 改后")
+    r.add_argument("--by-phase", action="store_true", help="方案的路一期一种颜色，图例写期号")
     s = sub.add_parser("segments", allow_abbrev=False, help="沿现状路网取两点之间的路段，填进 roadworks 或 upgrades")
     s.add_argument("--snapshot", required=True)
     s.add_argument("--from", dest="start", required=True, help="x,z")
@@ -7552,7 +7562,7 @@ def main(argv: list[str] | None = None) -> int:
             dump_json({"proposal_id": plan.get("proposal_id"), "plan_sha256": plan_sha256(plan), **result}, args.out)
             return 0 if result["ok"] else 2
         if args.command == "render-input":
-            dump_json(render_input(plan, load_json(args.snapshot), args.only, args.side), args.out)
+            dump_json(render_input(plan, load_json(args.snapshot), args.only, args.side, args.by_phase), args.out)
             return 0
         errors = _format_errors(plan)
         if errors:

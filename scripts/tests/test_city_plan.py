@@ -2332,6 +2332,9 @@ class RoadworkTests(unittest.TestCase):
         self.assertEqual(len(new["roads"]), len(old["roads"]) + 1)
         with self.assertRaises(ValueError):
             city_plan.render_input(plan, data, "RW9", "old")
+        phased = {r["id"]: r["phase"] for r in city_plan.render_input(plan, data, by_phase=True)["roads"] if "phase" in r}
+        self.assertEqual(phased.get("RW1"), 1, "改建的路段也要按分期上色")
+        self.assertTrue(any(str(name).startswith("L1") for name in phased))
         self.assertNotIn("RW1", city_plan.built_items(plan, data))
         data["road_graph"]["roads"][-2]["prefab"] = "Medium Road"
         self.assertIn("RW1", city_plan.built_items(plan, data))

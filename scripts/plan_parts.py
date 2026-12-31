@@ -23,6 +23,11 @@ zone_fill 把 rect 里能长房子的地划成 8 m 网格对齐的分区框，�
 用法
   plan_parts.py brief --plan P --agent A [--phases …] [--snapshot S]   这个局的摘要；S 默认取 P 旁的 ../snapshot/raw_latest.json
   plan_parts.py brief --plan P --agent A --ids 编号…                   这些编号的本局条目全文（线带两端节点）
+  plan_parts.py brief --plan P --agent A --jams                        现场哪里在排队，从重到轻，每处附离高速多远和建议的框
+  plan_parts.py brief --plan P --agent A --highways                    全图高速的口子：分合流、接地面路、通城外，各通到哪里、隔多远
+  plan_parts.py brief --plan P --agent A --box X0 Z0 X1 Z1             框内现状：路段、节点高程、可接高速的点、排队、轨道、占地建筑、地面高程
+  plan_parts.py brief --plan P --agent A --along X0 Z0 X1 Z1           沿现状路从一点到另一点的 segments，填进 roadworks 或 upgrades
+                                                                     这四种都要 --snapshot，每页 4 KB，--page N 翻页；格式见 plan_site.py
   plan_parts.py check --plan P --part F --snapshot S [--phases …]      连同 F 同目录的其他分块试拼，只列本局的问题，不写文件；
                                                                      本局分块被拒绝返回码 2
   plan_parts.py merge --plan P --snapshot S --out NEW [--agent-id 局=派单编号 …]
@@ -56,6 +61,7 @@ import agent_runs  # noqa: E402
 import city_plan as cp  # noqa: E402
 import consultation  # noqa: E402
 import plan_completeness  # noqa: E402
+import plan_site  # noqa: E402
 from _common import CELL_M, dump_json, load_json, point_in_polygon  # noqa: E402
 from find_buildable_zone import _map_tiles, _slope_grid  # noqa: E402
 
@@ -1197,6 +1203,12 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--agent", required=True, choices=list(AGENTS))
     b.add_argument("--snapshot", help="默认取方案目录旁的 snapshot/raw_latest.json")
     b.add_argument("--ids", nargs="+", help="只给这些编号的条目全文")
+    look = b.add_mutually_exclusive_group()
+    look.add_argument("--jams", action="store_true", help="现场排队位置清单")
+    look.add_argument("--highways", action="store_true", help="全图高速的口子")
+    look.add_argument("--box", type=float, nargs=4, metavar=("X0", "Z0", "X1", "Z1"), help="框内现状路网、建筑和地形")
+    look.add_argument("--along", type=float, nargs=4, metavar=("X0", "Z0", "X1", "Z1"), help="沿现状路取两点之间的 segments")
+    b.add_argument("--page", type=int, help="--jams、--highways、--box、--along 的第几页")
     c = sub.add_parser("check", allow_abbrev=False, help="试拼一份分块，只列本局的问题")
     c.add_argument("--part", required=True)
     m = sub.add_parser("merge", allow_abbrev=False, help="合并全部分块，写出新方案")
@@ -1211,8 +1223,21 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         plan = cp.load_plan(args.plan)
+        looking = args.command == "brief" and (args.jams or args.highways or args.box or args.along)
+        if args.command == "brief" and (looking and args.ids or args.page is not None and not looking):
+            raise ValueError("BAD_ARGS: --ids 不和看现场的参数一起用；--page 只给 --jams、--highways、--box、--along 用")
         if args.command == "brief" and args.ids:
             result = entries(plan, args.agent, args.ids)
+        elif looking:
+            if not args.snapshot:
+                raise ValueError("SNAPSHOT_MISSING: 看现场要用 --snapshot 指定完整快照")
+            snapshot = load_json(args.snapshot)
+            if [cp.identity_of(plan)[k] for k in ("save_id", "synthetic")] != [cp.identity_of(snapshot)[k] for k in ("save_id", "synthetic")]:
+                raise ValueError("IDENTITY_MISMATCH: 方案与快照不属于同一个存档")
+            page = 1 if args.page is None else args.page
+            result = (plan_site.jams(snapshot, page) if args.jams else plan_site.highways(snapshot, page) if args.highways
+                      else plan_site.site(snapshot, args.box, page) if args.box
+                      else plan_site.along(snapshot, args.along[:2], args.along[2:], page))
         elif args.command == "brief":
             path = Path(args.snapshot or Path(args.plan).resolve().parent.parent / "snapshot" / "raw_latest.json")
             snapshot = load_json(str(path)) if args.snapshot or path.is_file() else None

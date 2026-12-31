@@ -49,6 +49,7 @@ ZONE_COLORS = {
     "residential": "#e7c27d", "commercial": "#e59a86", "industrial": "#b99bd0", "office": "#7fa8d6",
     "mixed": "#e8b56b", "park": "#8fc46a", "civic": "#d7b56d", "agriculture": "#c7d86a",
 }
+PHASE_COLORS = ("#0b5fd6", "#d1221f", "#0f8a4b", "#8a2be2", "#00a0b0", "#d6249f", "#5b3a1e", "#111111")  # 避开上面四级道路的黄白色
 TRANSIT_COLORS = {"metro": "#d62728", "tram": "#ff7f0e", "rail": "#7b2cbf", "bus": "#1f8a8a", "ferry": "#1f77b4"}
 
 
@@ -444,6 +445,14 @@ def render_lightweight(data: dict, out_dir: Path, *, name: str, dpi: int = 170, 
             xs, zs = zip(*pts)
             ax.plot(xs, zs, color=st["fill"], linewidth=st["lw"], solid_capstyle="round", solid_joinstyle="round",
                     linestyle=(0, (4, 2)) if endpoints_only else "-", zorder=12)
+    # 带 phase 的是拟建路，一期一种颜色盖在路网上面。
+    phased = [(r["phase"], _road_points(r)) for r in data.get("roads") or [] if r.get("phase") is not None]
+    # 期数超过颜色数时，后一轮用虚线区分。
+    phase_styles = {no: (PHASE_COLORS[i % len(PHASE_COLORS)], "-" if i < len(PHASE_COLORS) else (0, (3, 1.5)))
+                    for i, no in enumerate(sorted({no for no, _ in phased}))}
+    for no, pts in phased:
+        color, dash = phase_styles[no]
+        ax.plot(*zip(*pts), color=color, linestyle=dash, linewidth=3.0, zorder=13)
     if endpoints_only:
         ax.text(0.995, 0.006, "道路中心线为端点弦线 (ENDPOINTS_ONLY)，非真实曲线；曲线几何不可观测",
                 transform=ax.transAxes, ha="right", va="bottom", fontsize=7.5, color="#922b21", zorder=26,
@@ -507,6 +516,8 @@ def render_lightweight(data: dict, out_dir: Path, *, name: str, dpi: int = 170, 
     for cls, col in (("metro", TRANSIT_COLORS["metro"]), ("tram", TRANSIT_COLORS["tram"]), ("rail", TRANSIT_COLORS["rail"]), ("bus", TRANSIT_COLORS["bus"])):
         if any(str(l.get("type", "")).lower() == cls for l in tr.get("lines") or []):
             legend_items.append(Line2D([0], [0], color=col, lw=2.0, linestyle="--" if cls == "bus" else "-", label=f"轨交/公交 {cls}"))
+    legend_items += [Line2D([0], [0], color=col, linestyle=dash, lw=3.0, label=f"拟建第 {no} 期")
+                     for no, (col, dash) in phase_styles.items()]
     legend_items += [
         Line2D([0], [0], marker="*", color="w", markerfacecolor=sev_style["deadlock"][0], markeredgecolor="white", markersize=13, label="死锁/严重拥堵"),
         Line2D([0], [0], marker="X", color="w", markerfacecolor=sev_style["high"][0], markeredgecolor="white", markersize=9, label="高拥堵节点"),

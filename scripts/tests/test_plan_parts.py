@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import io
 import json
 import os
 import sys
@@ -16,6 +17,7 @@ import agent_runs  # noqa: E402
 import city_plan  # noqa: E402
 import consultation  # noqa: E402
 import plan_parts as pp  # noqa: E402
+import plan_site  # noqa: E402
 from test_city_plan import sample, snapshot  # noqa: E402
 
 SCHOOL = {"id": "F1", "phase": 1, "service": "education", "place": "free", "prefab": "ElementarySchool01",
@@ -709,6 +711,88 @@ class PlanPartsTests(unittest.TestCase):
             pp.TRANSIT: self.part(agent=pp.TRANSIT, set={"category_use": [line]}),
             pp.ROAD: self.part(agent=pp.ROAD, set={"reserves": [lane]})}, self.path, self.snapshot)
         self.assertEqual((refused, merged["category_use"], merged["reserves"][-1]), ([], [line], lane))
+
+
+class SiteBriefTests(unittest.TestCase):
+    """brief --box、--jams、--along：规划局不读原始快照也看得到现场。"""
+
+    def setUp(self) -> None:
+        def road(index, prefab, a, b):
+            spots = {1: (0, 0), 2: (200, 0), 3: (400, 0), 4: (600, 0), 5: (400, -200)}
+            end = lambda n: {"x": float(spots[n][0]), "y": 108.0, "z": float(spots[n][1])}
+            return {"road": {"index": index, "version": 1}, "prefab": prefab, "startNode": a, "endNode": b, "start": end(a),
+                    "end": end(b), "length": 200.0, "flowPercent": 25.0, "volume": 90.0}
+
+        main, ramp = "Highway Oneway - 2 lanes", "Highway Oneway - 1 lane"
+        self.snapshot = {**snapshot(depth=lambda x, z: 0.0), "road_graph": {"junctions": [], "roads": [
+            road(1, main, 1, 2), road(2, main, 2, 3), road(3, main, 3, 4), road(4, ramp, 3, 5)]}}
+        self.snapshot["buildings"] = {"buildings": [
+            HOUSE, {**HOUSE, "prefab": "Hospital01", "kind": "service/healthcare", "position": {"x": 250.0, "z": 60.0}}]}
+        self.snapshot["vehicles"] = {"queueHeads": [
+            {"location": {"prefab": main, "position": {"x": x, "z": 0.0}, "trafficLights": False}, "vehiclesQueued": n,
+             "headWaitingFor": {"Continuing": 1}, "headVehicleTypes": {"deliveryTruck": 1}} for x, n in ((3000.0, 9), (390.0, 5), (210.0, 40))]}
+
+    def test_box_tells_where_each_highway_node_leads_and_what_stands_there(self):
+        seen = plan_site.site(self.snapshot, [100, -300, 700, 100])
+        node = next(row for row in seen["高速节点"] if "(200,0)" in row.split(" ")[0])
+        self.assertIn("中间点，路面高 108 离地 8", node)
+        self.assertIn("往前 朝 90° 2 道 200 m 到分流口(400,0)", node)
+        self.assertIn("来自 朝 90° 2 道 200 m 到断头(0,0)", node)
+        fork = next(row for row in seen["高速节点"] if "(400,0) 分流口" in row)
+        self.assertIn("往前 朝 90° 2 道 200 m 到断头(600,0)；往前 朝 180° 1 道 200 m 到断头(400,-200)", fork)
+        self.assertTrue(any("Hospital01" in row for row in seen["设施和地标（要让开）"]))
+        self.assertFalse(any("EU_Residential" in row for row in seen["设施和地标（要让开）"]), "自长楼不算要让开的设施")
+        self.assertEqual(2, len(seen["排队"]))
+        inside_the_lot = plan_site.site(self.snapshot, [246, 58, 254, 62])
+        self.assertIn("Hospital01", str(inside_the_lot.get("设施和地标（要让开）")), "框落在占地里面也要列出来")
+
+    def test_a_ramp_onto_a_two_way_highway_leads_both_ways_and_stops_at_a_street_or_the_map_edge(self):
+        graph = self.snapshot["road_graph"]
+        spots = {6: (600, 400), 7: (600, -400), 8: (1000, 400)}
+        end = lambda n: {"x": float(spots[n][0]), "y": 108.0, "z": float(spots[n][1])}
+        middle = graph["roads"][2]["end"]  # 单行主线的终点 (600,0) 接到双向高速上
+        extra = {"length": 400.0, "flowPercent": 90.0, "volume": 10.0}
+        graph["roads"] += [
+            {**extra, "road": {"index": 5, "version": 1}, "prefab": "Highway Twoway - 2 lanes", "startNode": 6, "endNode": 4, "start": end(6), "end": middle},
+            {**extra, "road": {"index": 6, "version": 1}, "prefab": "Highway Twoway - 2 lanes", "startNode": 4, "endNode": 7, "start": middle, "end": end(7)},
+            {**extra, "road": {"index": 7, "version": 1}, "prefab": "Medium Road", "startNode": 6, "endNode": 8, "start": end(6), "end": end(8)}]
+        graph["junctions"] = [{"node": {"index": 7, "version": 1}, "position": end(7), "outsideConnection": True}]
+        seen = plan_site.site(self.snapshot, [100, -500, 700, 500])["高速节点"]
+        joint = next(row for row in seen if "(600,0) " in row)
+        self.assertIn("往前 朝 0° 1 道 400 m 到接地面路(600,400)", joint)
+        self.assertIn("往前 朝 180° 1 道 400 m 到通城外(600,-400)", joint)
+        self.assertTrue(any("(600,-400) 通城外" in row for row in seen))
+        listed = plan_site.highways(self.snapshot)["高速口子"]
+        self.assertFalse(any("中间点" in row for row in listed))
+        self.assertTrue(any("(400,0) 分流口" in row for row in listed))
+
+    def test_every_page_fits_and_no_row_is_lost(self):
+        whole = plan_site.site(self.snapshot, [100, -300, 700, 100])
+        with mock.patch.object(plan_site, "PAGE_BYTES", 1200):
+            first = plan_site.site(self.snapshot, [100, -300, 700, 100])
+            pages = [plan_site.site(self.snapshot, [100, -300, 700, 100], no) for no in range(1, int(first["page"].split("/")[1]) + 1)]
+        self.assertGreater(len(pages), 1)
+        for page in pages:
+            self.assertLessEqual(len(json.dumps(page, ensure_ascii=False, separators=(",", ":")).encode("utf-8")), 1200)
+        rows = lambda page: [row for value in page.values() if isinstance(value, list) for row in value if isinstance(row, str)]
+        self.assertEqual(rows(whole), [row for page in pages for row in rows(page)])
+
+    def test_jams_group_nearby_heads_and_along_gives_segments_a_roadwork_takes(self):
+        found = plan_site.jams(self.snapshot)["排队"]
+        self.assertEqual(2, len(found))
+        self.assertIn("共 45 辆／2 处", found[0])
+        segments = [json.loads(row) for row in plan_site.along(self.snapshot, [0, 0], [400, 0])["segments"]]
+        self.assertEqual(city_plan.existing_segments(self.snapshot, (0, 0), (400, 0)), segments)
+
+    def test_brief_refuses_a_snapshot_of_another_city(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plan, data = Path(folder, "p.json"), Path(folder, "s.json")
+            plan.write_text(json.dumps(sample()), encoding="utf-8")
+            data.write_text(json.dumps({**self.snapshot, "save_id": "another"}), encoding="utf-8")
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                code = pp.main(["brief", "--plan", str(plan), "--agent", pp.ROAD, "--snapshot", str(data), "--jams"])
+        self.assertEqual(2, code)
+        self.assertIn("IDENTITY_MISMATCH", out.getvalue())
 
 
 if __name__ == "__main__":
