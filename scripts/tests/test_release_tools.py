@@ -476,6 +476,17 @@ class PortableReleaseToolsTests(ExecutorCase):
                 self.assertEqual([path for path, _ in self.city.formal()], formal)
                 self.assertEqual((self.steps()["Z0"]["state"], self.steps()["Z1"]["state"]), ("pending", state))
 
+    def test_a_box_over_a_protected_office_is_left_out_and_the_next_box_goes_on(self):
+        self.named_zones("EU Commercial Low", build_allowed=False, build_blockers=["FORECAST_BREACHED"])
+        self.city.preview = {**self.refusal(), "verdict": "pass"}  # 预演正常跑完、清场干净
+        with patch.object(pe._Run, "occupied_office", lambda job, step: step["op_id"] == "Z0"):
+            output = self.run_named("Z0", "Z1")
+        self.assertIn("BATCH_PARTIAL", output)
+        self.assertEqual((self.steps()["Z0"]["state"], self.steps()["Z1"]["state"]), ("pending", "ok"))
+        self.assertEqual(len(self.city.formal()), 1)
+        receipt = json.loads(next((self.dir / "release-tools" / "z3").glob("r1_*.json")).read_text(encoding="utf-8"))
+        self.assertEqual((receipt["refused"], receipt["steps"][0]["code"]), (["Z0"], "DEMOLISH_PROTECTED"))
+
     def test_a_zone_the_game_took_but_did_not_paint_is_settled_without_sending_again(self):
         self.named_zones("EU Commercial Low", build_allowed=False, build_blockers=["FORECAST_BREACHED"])
         self.city.next = [lambda build: {"zoned": True}]  # 桥回成功，现场一格没变

@@ -263,6 +263,8 @@ def _can_continue(result, step):
         return (reason.get("op") == step["op_id"] and isinstance(related, list) and bool(related)
                 and not recorded.get("cleared_growables")
                 and ("preview" not in recorded or _preview_cleared(recorded["preview"])))
+    if result["code"] == "DEMOLISH_PROTECTED" and step["expect"]["kind"] == "zone":
+        return _preview_cleared(recorded.get("preview"))  # 这一框压着受保护的地块，预演后就停了、没有发送。
     if result["code"] not in ("PREVIEW_BLOCKED", "NEEDS_APPROVAL", "PREVIEW_WARNING"):
         return False
     preview = reason.get("body") if reason.get("status") == 200 else recorded.get("preview")
