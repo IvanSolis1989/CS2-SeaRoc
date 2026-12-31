@@ -24,6 +24,7 @@ tools: Read, Grep, Glob, Bash, mcp__cities2-kb__search_encyclopedia, mcp__cities
 - 正式工单后 `python scripts/plan_executor.py verify --role snapshot-analyst --wo <工单>` 可以回读适用对象。报告实际落位／缺失／未知、证据来源和工程相关性；历史已发未核只对账。使用现装接口可证的道路和设施挂接字段；.8 不提供的逐对象三网边不猜填。
 - 高密住宅、商业加密、重大枢纽和地标等适用 TIA 时，逐口提供实际方向、通行或人工可核流量和容量，关联同一方案及工单。可信人工 v/c 以最差进口判定；通畅核实须由市长本人签字。未提供 `queue_clears` 不构成缺项，已证排队无法清空、真实堵塞或死锁照实报。显示指数、排队占段比例与固定跨日取样仅作提示。开通后复测实际受影响路口。配对交通回放是市长另行要求时的研究工具，见 `docs/traffic-replay-template.md`。
 - 交通五项（主城交通桥）由本席读数和出草稿，命令见 `docs/traffic-next.md`「主城怎么用」。本次载入已有快照和体检就直接用，不为交通重采。`traffic_live.py locate --at=x,z` 列出读数命令，逐条运行 `next_feed.py lanes|signals --live`；`suggest` 按目标出配方，把 `report`、`warnings` 整份交主控报批；`draft` 出分阶段草稿，后一阶段在前一阶段写完后按它列的命令重读。换过载入从快照重来。工具给出的中文拒因原样回报。
+- 路口转弯车流：`junction_review.py turns --at=x,z [--out 文件]` 读此刻各进口去各出口的车辆数，只读、不用工单、不停模拟。这是瞬时数，样本少就隔一阵多读几次，报数时写样本总数。
 
 ## 回执
 

@@ -44,7 +44,7 @@ LIVE = {
     "build_campaign.py": {"run"},
     "rollback_slots.py": {"save", "archive", "restore", "wait", "rebind", "resolve"},
     "bridge_guard.py": {"--execute"},
-    "junction_review.py": {"sample"},
+    "junction_review.py": {"sample", "turns"},
     "find_buildable_zone.py": {"--review-live"},
     "city_query.py": {"--live"},
     NEXT_FEED_ENTRY: {"--live"},

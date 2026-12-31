@@ -40,6 +40,7 @@ MIN_INBOUND_INDEX = 25.0    # 桥 below25Percent 的分界。50 线是双向混�
 ROUNDING = 0.5              # 整段口径的车流已取整，真值最多低这么多
 MIN_VOLUME = 1.0            # 桥 /city/traffic 的 minVolume 默认值：低于它算没车
 QUEUE_RATIO = 0.8           # 与 audit_road_hierarchy 的短路段回溢线相同
+AT_M = 8.0                  # turns 的坐标落在路口一格内就行
 FRAMES_PER_DAY = 262144     # TimeSystem.kTicksPerDay
 SITE_REACH_M = 48.0         # 最大可生长地块 6 格 × 8 m
 MAP_EDGE_M = 7168.0 - 64    # 旧桥的 outsideConnection 恒为 false，贴着地图边的路头按外部连接认
@@ -504,6 +505,55 @@ def take_sample(collector: cap.Collector, identity: dict, *, site: dict | None =
     })
 
 
+# ---------- 转弯车流（只给治堵用，不进核对单） ----------
+
+
+def _turn(came: float, leaves: float) -> str:
+    """进口、出口都用从路口往外看的方位；相差约半圈是直行。"""
+    turned = (leaves - came - 180) % 360
+    return "直行" if turned <= 45 or turned >= 315 else "右转" if turned < 150 else "左转" if turned > 210 else "掉头"
+
+
+def read_turns(fetch: Callable[..., dict], x: float, z: float) -> dict:
+    """此刻路径经过该路口的车辆，按进口 × 出口计数。每条腿读一次“下一段去哪”，模拟不用停。"""
+    graph = fetch("/city/road-graph", x=x, z=z, radius=250, limit=3000)
+    found = [node for node in graph.get("junctions") or []
+             if math.dist((node["position"]["x"], node["position"]["z"]), (x, z)) <= AT_M]
+    if len(found) != 1:
+        raise ReviewError(f"坐标 ({x:g},{z:g}) 周围 {AT_M:.0f} 米内要正好有一个路口，找到 {len(found)} 个")
+    node = found[0]
+    legs = {cap._entity_key(leg, "road"): leg for leg in node.get("approaches") or []}
+    if len(legs) < 2:
+        raise ReviewError("桥没有给出这个路口的各条进口，读不了转弯")
+    sides = [("北", "东", "南", "西")[round(leg["bearing"] / 90) % 4] for leg in legs.values()]
+    names = {key: side if sides.count(side) == 1 else f"{side}（{leg['bearing']:.0f}°）"
+             for (key, leg), side in zip(legs.items(), sides)}
+    turns, routed = [], {}
+    for key, leg in legs.items():
+        reading = fetch("/city/traffic-routes", index=key[0], version=key[1], limit=100)
+        routed[names[key]] = _vehicles(reading["totals"].get("passing"))[0]
+        for row in reading["goesTo"]:
+            to = cap._entity_key(row, "entity")
+            count, kinds = _vehicles(row)
+            if to in legs and count:
+                turns.append({"from": names[key], "to": names[to], "turn": _turn(leg["bearing"], legs[to]["bearing"]),
+                              "count": count, "byKind": kinds})
+    turns.sort(key=lambda row: -row["count"])
+    total = sum(row["count"] for row in turns)
+    for row in turns:
+        row["share"] = round(row["count"] / total, 3)
+    return {"ok": True, "status": "TURNS_READ", "node": node["node"], "position": node["position"],
+            "trafficLights": node.get("trafficLights"), "vehicles": total, "turns": turns, "vehiclesUsingLeg": routed,
+            "note": "此刻在路上、路径还要经过这个路口的车辆，不是日流量，也不是排队数（vehiclesUsingLeg 是双向合计）；不含行人和公交乘客，"
+                    "已进到路口里面的车不算。各条腿先后读取，模拟在跑时相差几辆是正常的。样本少就隔一阵多读几次。"}
+
+
+def _vehicles(tally: dict | None) -> tuple[int, dict[str, int]]:
+    kinds = {kind: count for kind, count in ((tally or {}).get("byKind") or {}).items()
+             if kind not in ("pedestrian", "transitPassenger")}
+    return sum(kinds.values()), kinds
+
+
 # ---------- 汇总与核对单 ----------
 
 def summarize(review: dict) -> dict:
@@ -640,6 +690,20 @@ def _sample(args: argparse.Namespace) -> dict:
             "next_sample_from_frame": summary["next_sample_from_frame"]}
 
 
+def _turns(args: argparse.Namespace) -> dict:
+    try:
+        x, z = (float(part) for part in args.at.split(","))
+    except ValueError:
+        raise ReviewError("--at 要写成 x,z，负数写成 --at=x,z") from None
+    try:
+        result = read_turns(cap.Collector().get, x, z)
+    except (KeyError, TypeError) as exc:
+        raise ReviewError(f"桥返回的结构与约定不符：{exc!r}") from exc
+    if args.out:
+        dump_json(result, args.out)
+    return result
+
+
 def _sheet(args: argparse.Namespace) -> dict:
     data = Path(args.input).read_bytes()
     review = validate_review(json.loads(data))
@@ -676,6 +740,9 @@ def main(argv: list[str] | None = None) -> int:
     sheet = commands.add_parser("sheet", help="生成市长核对单网页")
     sheet.add_argument("--input", default=str(DEFAULT_OUT))
     sheet.add_argument("--out", help="缺省与输入同名，扩展名 .html")
+    turns = commands.add_parser("turns", help="只读：某个路口此刻各进口去各出口的车辆数，不用工单，不停模拟")
+    turns.add_argument("--at", required=True, help="路口坐标 x,z；x 为负时写成 --at=-100,20")
+    turns.add_argument("--out", help="另存一份 JSON")
     args = ap.parse_args(argv)
     if args.command == "sample" and (args.revision < 1 or not all(
             (args.save_id, args.run_id, args.wo_id, args.proposal_id))):
@@ -683,7 +750,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "sample" and bool(args.plan) != (args.phase is not None):
         ap.error("--plan 与 --phase 须一起给出")
     try:
-        receipt = _sample(args) if args.command == "sample" else _sheet(args)
+        receipt = {"sample": _sample, "sheet": _sheet, "turns": _turns}[args.command](args)
     except cap.BridgeUnavailable as exc:
         receipt = {"ok": False, "status": "BRIDGE_OFFLINE", "error": str(exc)}
     except bridge_guard.BridgeGuardError as exc:

@@ -534,6 +534,21 @@
     },
     {
       "action": "shell",
+      "resource": "*python*/junction_review.py* turns*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\junction_review.py* turns*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* junction_review.py* turns*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
       "resource": "*python*/find_buildable_zone.py* --review-live*",
       "effect": "deny"
     },
@@ -1135,6 +1150,21 @@
         {
           "action": "shell",
           "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* turns*",
           "effect": "deny"
         },
         {
@@ -1744,6 +1774,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/find_buildable_zone.py* --review-live*",
           "effect": "deny"
         },
@@ -2348,6 +2393,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/find_buildable_zone.py* --review-live*",
           "effect": "deny"
         },
@@ -2948,6 +3008,21 @@
         {
           "action": "shell",
           "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* turns*",
           "effect": "deny"
         },
         {
@@ -3557,6 +3632,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/find_buildable_zone.py* --review-live*",
           "effect": "deny"
         },
@@ -4158,6 +4248,21 @@
         {
           "action": "shell",
           "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* turns*",
           "effect": "deny"
         },
         {
@@ -4767,6 +4872,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/find_buildable_zone.py* --review-live*",
           "effect": "deny"
         },
@@ -5368,6 +5488,21 @@
         {
           "action": "shell",
           "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* turns*",
           "effect": "deny"
         },
         {
@@ -5977,6 +6112,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/find_buildable_zone.py* --review-live*",
           "effect": "deny"
         },
@@ -6578,6 +6728,21 @@
         {
           "action": "shell",
           "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* turns*",
           "effect": "deny"
         },
         {
@@ -7187,6 +7352,21 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/find_buildable_zone.py* --review-live*",
           "effect": "deny"
         },
@@ -7788,6 +7968,21 @@
         {
           "action": "shell",
           "resource": "*python* junction_review.py* sample*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\junction_review.py* turns*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* junction_review.py* turns*",
           "effect": "deny"
         },
         {

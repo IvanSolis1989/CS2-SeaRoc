@@ -326,6 +326,28 @@ class JunctionReviewTests(unittest.TestCase):
         _, receipt = self.sample(bridge, "--append", self.file, run_id="run-2")
         self.assertEqual([p["code"] for p in receipt["problems"]], ["TIA_JUNCTION_NETWORK_CHANGED"])
 
+    def test_turns_count_vehicles_by_entry_and_exit(self):
+        legs = {11: 0.0, 12: 90.0, 13: 180.0, 14: 270.0}  # 北、东、南、西四条腿
+        # 北口进来的 7 辆货车左转去东口、3 辆小车右转去西口、2 辆直行；行人和公交乘客不算车
+        next_road = {11: {12: {"deliveryTruck": 7, "pedestrian": 40}, 14: {"personalCar": 3}, 13: {"taxi": 2}, 99: {"taxi": 5}},
+                     12: {11: {"transitPassenger": 6}}, 13: {}, 14: {}}
+
+        def fetch(path, **params):
+            if path == "/city/road-graph":
+                return {"junctions": [{"node": {"index": 1, "version": 1}, "position": {"x": 0, "y": 0, "z": 0},
+                                       "trafficLights": True, "approaches": [
+                                           {"road": {"index": n, "version": 1}, "bearing": b} for n, b in legs.items()]}]}
+            self.assertEqual(path, "/city/traffic-routes")
+            rows = next_road[params["index"]]
+            return {"totals": {}, "goesTo": [{"entity": {"index": n, "version": 1}, "byKind": kinds} for n, kinds in rows.items()]}
+
+        result = jr.read_turns(fetch, 0, 3)
+        self.assertEqual([(row["from"], row["to"], row["turn"], row["count"]) for row in result["turns"]],
+                         [("北", "东", "左转", 7), ("北", "西", "右转", 3), ("北", "南", "直行", 2)])
+        self.assertEqual(result["vehicles"], 12)
+        with self.assertRaises(jr.ReviewError):
+            jr.read_turns(fetch, 50, 0)
+
     def test_old_bridge_reads_blocked_roads_and_never_fills_gaps(self):
         bridge = FakeBridge(new=False)
         self.sample(bridge, "--site", "0,0,20")
