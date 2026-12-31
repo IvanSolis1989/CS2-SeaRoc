@@ -2340,6 +2340,57 @@ class RoadworkTests(unittest.TestCase):
         self.assertIn("RW1", city_plan.built_items(plan, data))
 
 
+class TightClearanceTests(unittest.TestCase):
+    """只提醒的两条净空：高差一到五米的中段交叉，和现状路换宽后压到旁边上下错开的路（市长 2026-12-31 同意加）。"""
+
+    @staticmethod
+    def town(*roads: tuple) -> dict:
+        data = snapshot(depth=lambda x, z: 0.0)
+        for i, (prefab, a, b, y) in enumerate(roads, 50):
+            end = lambda p: {"x": float(p[0]), "y": 100.0 + y, "z": float(p[1])}  # noqa: B023, E731
+            data["road_graph"]["roads"].append({"road": {"index": i, "version": 1}, "prefab": prefab, "startNode": i * 10,
+                                                "endNode": i * 10 + 1, "start": end(a), "end": end(b), "length": 400.0})
+        return data
+
+    @staticmethod
+    def plan(**changes) -> dict:
+        base = sample()
+        out = {key: base[key] for key in ("schema_version", "save_id", "synthetic", "run_id", "revision", "prefabs")}
+        out["prefabs"]["Highway Oneway - 1 lane"] = {**out["prefabs"]["Small Road"], "name": "Highway Oneway - 1 lane"}
+        return {**out, "proposal_id": "c", "phases": [{"no": 1}], "nodes": [], "links": [], "facilities": [], "zones": [], **changes}
+
+    def warned(self, code: str, plan: dict, data: dict) -> int:
+        result = city_plan.validate(plan, data)
+        self.assertNotIn(code, codes(result), "只提醒，不能报成错误")
+        return sum(w["code"] == code for w in result["warnings"])
+
+    def test_raised_roads_crossing_one_to_five_metres_apart_are_pointed_out(self):
+        for old, new, ramp in (("Highway Oneway - 1 lane", "Highway Oneway - 1 lane", True), ("Large Road", "Medium Road", False)):
+            for elev, wanted in ((8, 0), (9.5, 1), (11, 1), (12.5, 1), (16, 0)):  # 现状高架离地 8 m
+                link = {"id": "L", "phase": 1, "net": "road", "prefab": new, "from": "A", "to": "B", **({"ramp": True} if ramp else {})}
+                plan = self.plan(nodes=[{"id": "A", "x": 600, "z": 100, "elev": elev}, {"id": "B", "x": 600, "z": 500, "elev": elev}], links=[link])
+                with self.subTest(old=old, elev=elev):
+                    self.assertEqual(self.warned("LEVELS_TOO_CLOSE", plan, self.town((old, (400, 300), (800, 300), 8))), wanted)
+
+    def test_widening_that_reaches_a_road_on_another_level_is_pointed_out(self):
+        segment = {"prefab": "Small Road", "from": [600, 100], "to": [600, 500]}
+        plan = self.plan(roadworks=[{"id": "RW", "phase": 1, "action": "replace", "prefab": "Large Road", "segments": [segment]}])
+        street = ("Small Road", (600, 100), (600, 500), 0)
+        for other, wanted in ((("Small Road", (622, 100), (622, 500), 3), 1),   # 32 m 宽的路伸到 22 m 外的路面上，只差 3 m
+                              (("Small Road", (622, 100), (622, 500), 9), 0),   # 错得开
+                              (("Small Road", (640, 100), (640, 500), 3), 0),   # 够不着
+                              (("Small Road", (400, 300), (800, 300), 6), 1)):  # 从上面跨过去，差 6 m
+            with self.subTest(other=other):
+                self.assertEqual(self.warned("REWORK_CLEARANCE", plan, self.town(street, other)), wanted)
+        joined = {**plan, "nodes": [{"id": "A", "x": 600, "z": 300}, {"id": "B", "x": 800, "z": 300}],
+                  "links": [{"id": "L", "phase": 1, "net": "road", "prefab": "Medium Road", "from": "A", "to": "B"}]}
+        self.assertEqual(self.warned("REWORK_CLEARANCE", joined, self.town(street)), 0, "接在加宽路中段的新路是丁字口")
+        narrower = copy.deepcopy(plan)
+        narrower["roadworks"][0].update(prefab="Small Road", segments=[{**segment, "prefab": "Large Road"}])
+        wide_street, near = ("Large Road", (600, 100), (600, 500), 0), ("Small Road", (612, 100), (612, 500), 3)
+        self.assertEqual(self.warned("REWORK_CLEARANCE", narrower, self.town(wide_street, near)), 0, "换窄不会多压")
+
+
 def route_plan(*lines: dict) -> dict:
     """样例加一座货运站和一座机场（第一期、沿路和空地）。"""
     plan = sample()

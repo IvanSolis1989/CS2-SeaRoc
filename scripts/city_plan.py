@@ -208,6 +208,7 @@ ROAD_ACCESS_M = 8.4       # 游戏 RoadConnectionSystem：建筑正面中点到�
 
 PORTAL_BEND_M = 48.0  # 隧道口、桥头游戏自己调坡，建成后与方案对不上的长度上限；单城三段是 5、17、43 m，初值，待市长确认
 LEVEL_GAP_M = 5.0  # z_layer 每层相差 10 m，高差小于一半算同层
+LEVEL_SAME_M = 1.0  # 高架交叉处高差不到这么多，当作有意做成同层路口；初值
 # 认现状路时的分层高差：快照实测路段中间节点偏离两端连线最多约 7 m，再大才算另一层。
 DECK_APART_M = 8.0
 # 同一段路叠在一起须超过较短者的这一比例或这么长；实测共节点的两段互相伸出最长 59 m、占较短者 54%。
@@ -3223,6 +3224,26 @@ def _check_layers(plan: dict[str, Any], pieces: list[Piece], existing: list[dict
         if code:
             maybe[(code, *pair(piece, other))] = abs(other.above), other.blur, p
 
+    def nearly_level(i: int, kind: str, key: tuple[str, int], other: _Other, p: Point) -> None:
+        """高架或地下的两条路在中段交叉，高差够不上另一层、又不在同一层：并不成路口，也不够净空。快速路主线另由 _check_expressways 报。"""
+        piece, gap = pieces[i], abs(other.above)
+        if (kind, other.kind) != ("road", "road") or not LEVEL_SAME_M <= gap < LEVEL_GAP_M or past(i) and key[0] != "piece":
+            return
+        if max(abs(piece.elevation(0.5)), abs(other.elev)) < ELEVATION_LIMIT_M:
+            return  # 都贴着地面的是普通路口，读出的高差是地形采样误差
+        if abs(piece.elevation(0.5)) < ELEVATION_LIMIT_M and gap <= other.blur:
+            return  # 新路贴地、高差没超出采样误差，分不出是不是同一层
+        if any(_is_expressway(prefab) and not ramp for prefab, ramp in
+               ((piece.prefab, piece.base in ramps[0] or _is_ramp(piece.prefab)), (other.prefab, other.ramp))):
+            return
+        theirs = line_of(key)
+        if min(dist(p, end) for end in (piece.path[0], piece.path[2], theirs[0], theirs[-1])) < SNAP_M:
+            return  # 端头落在对方身上的是接入
+        where = pair(piece, other)
+        if where not in tight or gap < tight[where][0]:
+            tight[where] = gap, other.blur, p
+
+    tight: dict[tuple[str, str, int], tuple[float, float, Point]] = {}
     maybe: dict[tuple[str, str, str, int], tuple[float, float, Point]] = {}
     low: dict[tuple[str, str, int], tuple[float, float, str, Point, float]] = {}
     crossed: dict[tuple[str, str, int], tuple[int, float, tuple[str, int], float, _Other]] = {}  # low 里交叉的两条路和交点
@@ -3355,6 +3376,7 @@ def _check_layers(plan: dict[str, Any], pieces: list[Piece], existing: list[dict
                     skewed.setdefault(pair(piece, other), (abs(rise), p))
             else:
                 level_crossing(piece, kind, fast, other, p)
+                nearly_level(i, kind, key, other, p)
         # 两条路的端点隔着轨道，桥会把它们吸到一起，接上的那一截就横在轨道上。
         for at, end, meet in bridged[i]:
             for key, _, theirs in lines.crossings([end, meet]):
@@ -3475,6 +3497,11 @@ def _check_layers(plan: dict[str, Any], pieces: list[Piece], existing: list[dict
         else:
             report.warn("RAIL_CROSSES_ROAD", f"{a} 与 {b} 同层相交，游戏会建成平交道口，过车时道路中断；车流大就改为立体交叉",
                         who, no, at=spot(p), **extra)
+    for (a, b, no), (gap, blur, p) in tight.items():
+        who, extra = ids(a, b)
+        report.warn("LEVELS_TOO_CLOSE", f"只提醒：{a} 与 {b} 在中段交叉，高差只有约 {gap:.1f} m{f'（误差约 {blur:.0f} m）' if blur >= 0.5 else ''}，既不同层，"
+                    "也不够上下错开的净空；要相接就在交叉处加同一个节点，要跨过去就把 elev 拉开。以预演为准",
+                    who, no, gap_m=r1(gap), at=spot(p), **extra)
     for (code, a, b, no), (gap, blur, p) in maybe.items():
         who, extra = ids(a, b)
         report.warn(code, f"{a} 贴着地面与现有的 {b} 相交，读出的高差 {gap:.0f} m 没有超出地形采样误差（约 {blur:.0f} m），可能其实在同一层，会建成平交；"
@@ -6855,6 +6882,7 @@ def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None =
     cables = plan_piers.power_edges(snapshot, "ground cable")
     raised = plan_piers.raised_cables(plan, pieces, snapshot, placed, built_sites, others)
     _check_layers(plan, pieces, existing, tracks, cables, terrain, contacts, built, ramps, sites, phase, report, raised)
+    plan_clearance.check_reworks(plan, pieces, existing, tracks, terrain, laid, reworked, phase, report)
     plan_clearance.check_station_cables(plan, pieces, sites, snapshot, tracks, cables, terrain, built_sites, phase, report, raised)
     _check_same_ends(pieces, report)
     _check_zero_edges(plan, pieces, existing, laid, contacts, report)

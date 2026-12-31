@@ -188,6 +188,88 @@ def check_over_facilities(plan: dict[str, Any], pieces: list[Any], sites: dict[s
 
 # ------------------------------------------------------------------ 车辆段接轨口
 
+def check_reworks(plan: dict[str, Any], pieces: list[Any], existing: list[dict[str, Any]], tracks: list[dict[str, Any]] | None,
+                  terrain: dict[str, Any] | None, built: dict[int, set[int]], reworked: Any, phase: int | None, report: Any) -> None:
+    """现状路换宽以后，路面会不会压到上下错开的别的路或轨道，每对只提醒一次，以预演为准（市长 2026-12-31 同意加，不拦施工）。
+
+    和被改的路段共用节点的、接在它身上或与它同层相交的新路不算：那是路口，本来就连在一起。没有变宽的不查。
+    """
+    import city_plan as cp
+
+    works = [w for w in plan.get("roadworks") or [] if w["action"] == "replace" and w.get("net", "road") == "road"
+             and w["id"] not in reworked and not (phase is not None and w["phase"] < phase)]
+    if not works:
+        return
+
+    def half(prefab: Any) -> float:
+        try:
+            return cp._prefab_number(plan, prefab, "network", "width") / 2
+        except cp.DataMissing:
+            return CELL_M  # 现有道路的宽度不在方案里，按 16 m 宽估算
+
+    def wider(old: str, new: str) -> bool:
+        """换完会不会变宽。方案里没有旧路的宽度时按车道数或道路等级比，都比不出就当会变宽。"""
+        try:
+            return cp._prefab_number(plan, new, "network", "width") > cp._prefab_number(plan, old, "network", "width")
+        except cp.DataMissing:
+            lanes = [re.search(r"- (\d+) lanes?$", name, re.I) for name in (old, new)]
+            sizes = [int(m[1]) for m in lanes if m] if all(lanes) else [cp.CLASS_ORDER[cp._road_rank(name)] for name in (new, old)]  # 数越小等级越高
+            return sizes[1] > sizes[0]
+
+    current = {"road": existing, "rail": tracks or []}
+    lines = cp._Nearby()
+    for what, items in current.items():
+        for k, road in enumerate(items):
+            lines.add((what, k), cp._road_points(road))
+    for i, piece in enumerate(pieces):
+        if piece.net in ("road", "track") and i not in built:
+            lines.add(("piece", i), piece.points)
+    widest = max([half(r.get("prefab")) for items in current.values() for r in items]
+                 + [half(p.prefab) for p in pieces if p.net in ("road", "track")], default=0.0)
+    for work in works:
+        found: dict[str, tuple[float, float, tuple[float, float], bool]] = {}  # 另一条路 → 高差、至少要多少、位置、是不是现有的
+        wide = half(work["prefab"])
+        for seg in work["segments"]:
+            if not wider(str(seg["prefab"]), work["prefab"]):
+                continue
+            hit = [road for rows in cp.roadwork_state(cp.roadwork_expect(work, seg), existing)[1:] for road, _ in rows]
+            mine = {id(road) for road in hit}
+            for road in hit:
+                points, ends = cp._road_points(road), {road["startNode"], road["endNode"]}
+                steps = max(1, math.ceil(cp.polyline_length(points) / 4.0))
+                for n in range(steps + 1):
+                    p = cp._along(points, n / steps)
+                    height = cp._road_height(road, n / steps)
+                    if height is None:
+                        continue
+                    for (what, k), apart, at in lines.within(p, wide + widest):
+                        if what == "piece":
+                            other, name = pieces[k], pieces[k].source
+                            theirs = None if terrain is None else cp._deck(terrain, other, at, cp._along(other.points, at))
+                            touching = min(cp._nearest(line, end)[0] for line, ends_of in ((points, other.points), (other.points, points))
+                                           for end in (ends_of[0], ends_of[-1])) < cp.SNAP_M or (
+                                theirs is not None and abs(height - theirs) < cp.LEVEL_GAP_M)
+                        else:
+                            other = current[what][k]
+                            name, theirs = cp._road_name(other), cp._road_height(other, at)
+                            touching = id(other) in mine or bool(ends & {other["startNode"], other["endNode"]})
+                        prefab = other.prefab if what == "piece" else other.get("prefab")
+                        if touching or theirs is None or apart >= wide + half(prefab):
+                            continue
+                        kind = cp._net_kind(plan, "road" if what == "road" or what == "piece" and other.net == "road" else "track", str(prefab))
+                        # 高架还是地面读不出来：上面那条一律按桥面算，偏严。
+                        upper, lower = (("road", work["prefab"]), kind) if height > theirs else ((kind, str(prefab)), "road")
+                        need, gap = cp._clearance((lower, 0.0, ""), (upper[0], cp.LEVEL_GAP_M, upper[1])), abs(height - theirs)
+                        if gap < need and (name not in found or gap < found[name][0]):
+                            found[name] = gap, need, p, what != "piece"
+        for name, (gap, need, p, old) in found.items():
+            why = (f"会压到旁边的 {name}，两条路几乎同高（差约 {gap:.1f} m）" if gap < cp.LEVEL_GAP_M else
+                   f"和 {name} 上下只差约 {gap:.1f} m，错开至少要 {need:.1f} m")
+            report.warn("REWORK_CLEARANCE", f"只提醒：{work['id']} 换成 {work['prefab']} 后{why}；可能换不成，以预演为准，不行就去掉挨着的那一段",
+                        [work["id"]] if old else [work["id"], name], work["phase"], gap_m=r1(gap), at=[r1(p[0]), r1(p[1])],
+                        **({"existing": [name]} if old else {}))
+
+
 def _local(box: Any, p: tuple[float, float]) -> tuple[float, float]:
     (x, z), (ux, uz), _, _ = box
     return (p[0] - x) * ux + (p[1] - z) * uz, (p[1] - z) * ux - (p[0] - x) * uz

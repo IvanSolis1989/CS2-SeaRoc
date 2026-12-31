@@ -15,6 +15,8 @@ from typing import Any
 FIRST = {
     # 建不成，或预演会被拒绝
     "CLEARANCE_TOO_LOW": "上下层净空不够，凑不出坡度预演就失败",
+    "LEVELS_TOO_CLOSE": "高架交叉处高差只有一到五米，不成路口也错不开",
+    "REWORK_CLEARANCE": "换宽后会压到旁边或上下的路，可能换不成",
     "FACILITY_CLEARANCE_LOW": "高架离楼顶或隧道离地下室太近，后建的一头可能过不了预演",
     "FACILITY_HEIGHT_UNKNOWN": "高架从设施上过，够不够高没有核",
     "FACILITY_IN_WATER": "占地有一部分在水里",
