@@ -487,8 +487,43 @@ class PortableReleaseToolsTests(ExecutorCase):
             self.assertEqual(self.steps()["Z0"]["state"], "unknown")
             before = len(self.city.formal())
             output = self.invoke(args=["1", "Z0"])[3]
-        self.assertIn("READBACK_MISMATCH", output)
-        self.assertEqual((self.steps()["Z0"]["state"], len(self.city.formal())), ("failed", before), output)
+            self.assertIn("READBACK_MISMATCH", output)
+            self.assertEqual((self.steps()["Z0"]["state"], len(self.city.formal())), ("failed", before), output)
+
+    def refused_road(self, site=lambda params: None):
+        """一段路和一座不挨着它的学校；路正式发送时被游戏校验拒绝，桥写明什么都没动。"""
+        self.audit()
+        self.start(self.small_plan(facilities=[{"id": "F", "phase": 1, "service": "education", "prefab": "ElementarySchool01",
+                                               "place": "free", "x": 280, "z": 60, "rotation": 0}]))
+        road = next(op for op, step in self.steps().items() if step["expect"]["kind"] == "net")
+
+        def refuse(_):
+            site({key: str(value) for key, value in self.steps()[road]["params"].items()})
+            return 409, {"error": "building the connection blocked by game validation (SteepSlope); nothing was changed"}
+
+        self.city.next = [refuse]
+        return road
+
+    def run_named(self, *args):
+        with patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"}):
+            return self.invoke(args=["1", *args])[3]
+
+    def test_a_road_the_game_refused_is_settled_and_an_unrelated_step_goes_on(self):
+        road = self.refused_road()
+        self.assertIn("BATCH_PARTIAL", self.run_named(road, "F"))
+        self.assertEqual((self.steps()[road]["state"], self.steps()["F"]["state"], len(self.city.formal())), ("failed", "ok", 2))
+
+    def test_running_the_same_command_again_never_steps_over_a_refused_road(self):
+        road = self.refused_road()
+        self.assertIn("BATCH_PARTIAL", self.run_named(road, "F", "--stop-on-refusal"))
+        self.assertIn(f"{road} 上次没做成", self.run_named(road, "F", "--stop-on-refusal"))
+        self.assertEqual((self.steps()["F"]["state"], len(self.city.formal())), ("pending", 1))
+
+    def test_a_refusal_that_left_another_road_there_still_stops_the_batch(self):
+        road = self.refused_road(lambda params: self.city.build("/build/road/connect", {**params, "prefab": "Medium Road"}))
+        self.assertIn("BATCH_STOPPED", self.run_named(road, "F"))
+        self.run_named(road, "F")
+        self.assertEqual(self.steps()["F"]["state"], "pending")
 
     def same_scene_with_frontage(self):
         self.city.session = {"sessionGuid": "zone-sample", "loadGeneration": 2, "loadedFrameIndex": self.city.frame}

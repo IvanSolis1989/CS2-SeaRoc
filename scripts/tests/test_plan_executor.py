@@ -1398,6 +1398,15 @@ class ResumeTests(ExecutorCase):
                 self.assertEqual(self.run_order()["code"], later)
                 self.assertEqual(len(self.city.formal()), 1)
 
+    def test_a_conflict_that_says_nothing_was_changed_is_settled_after_reading_the_site(self):
+        words = "building the connection blocked by game validation (SteepSlope); nothing was changed"
+        self.city.next = [lambda build: (409, {"error": words})]
+        self.assertEqual(self.run_order()["code"], "REQUEST_REFUSED")
+        self.assertEqual(self.states()["L1#1"], "failed")
+        self.assertEqual(len(self.city.formal()), 1)
+        for other in (words + " yet", "another build operation is in progress, retry shortly", "preview_interrupted: nothing was changed"):
+            self.assertFalse(pe._definite_refusal({"status": 409, "body": {"error": other}}), other)
+
     def test_success_reply_without_result_on_site_is_not_repeated(self):
         self.city.next = [lambda build: {"built": True}]
         self.assertEqual(self.run_order()["code"], "READBACK_MISMATCH")

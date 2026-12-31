@@ -936,6 +936,10 @@ def _acknowledged(step: dict[str, Any]) -> bool:
 
 def _definite_refusal(response: Any) -> bool:
     status = response.get("status") if isinstance(response, dict) else None
+    if status == 409:  # 409 多半说不清；只有游戏校验没过、桥清掉预演、写明什么都没动的这一句算数
+        body = response.get("body")
+        error = body.get("error") if isinstance(body, dict) else None
+        return isinstance(error, str) and " blocked by game validation (" in error and error.endswith("); nothing was changed")
     return type(status) is int and 400 <= status < 500 and status not in (408, 409, 425, 429, 499)
 
 

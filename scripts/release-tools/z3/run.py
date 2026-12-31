@@ -56,15 +56,23 @@ def _read_back_only(step):
     return step["expect"]["kind"] == "building_upgrade" and step["state"] != "ok" and not _unsent(step)
 
 
-def _zone_to_settle(step):
-    """发过、桥回过成功、当时没读出结果的划区步：执行器先读回，划上了记完成，没划上记没生效，这一次不重发。"""
-    return step["expect"]["kind"] == "zone" and step["state"] in ("sent", "unknown") and pe._acknowledged(step)
+def _outcome_known(step):
+    """桥的回复本身说得清的步骤：划区回过成功，或游戏校验没过、桥写明什么都没动。成片铺路一批一起结，不在内。"""
+    return "batch" not in step["result"] and (
+        step["expect"]["kind"] == "zone" and pe._acknowledged(step) or pe._definite_refusal(step["result"].get("response")))
+
+
+def _to_settle(step):
+    """发过、还没结的这类步骤：执行器先读回，做成了记完成，没做成记没生效，这一次不重发。"""
+    return step["state"] in ("sent", "unknown") and _outcome_known(step)
 
 
 def _pending_target(step):
     if step["state"] == "ok":
         return False
-    if not _unsent(step) and not _read_back_only(step) and not _zone_to_settle(step):
+    if step["state"] == "failed" and not _read_back_only(step):
+        raise ValueError(f"{step['op_id']} 上次没做成，或现场对不上；先核对现场，这一批点名时去掉它，要重做先改方案再重编")
+    if not _unsent(step) and not _read_back_only(step) and not _to_settle(step):
         raise ValueError(f"{step['op_id']} 的工单记录不是未发送的待办；请回读上次结果，勿重发")
     return True
 
@@ -234,8 +242,9 @@ def _preview_cleared(preview):
 def _can_continue(result, step):
     if pe.traffic_not_written(step, result["code"]):
         return True  # 主城交通步骤没写进去，或已读回原样。结果说不清的是 STEP_UNKNOWN，不在内。
-    if result["code"] == "READBACK_MISMATCH" and step["expect"]["kind"] == "zone" and step["state"] == "failed":
-        return True  # 划区读回没划上，现场没变，不拖住后面的框。
+    if step["state"] == "failed" and _outcome_known(step) and (
+            result["code"] == "REQUEST_REFUSED" or result["code"] == "READBACK_MISMATCH" and step["expect"]["kind"] == "zone"):
+        return True  # 已读回：游戏拒绝、现场没建，或划区没划上、只划上一部分。别的步骤读回对不上仍要停。
     if result["sent"] or not _unsent(step):
         return False
     if result["code"] == "DEPENDENCY_PENDING" or (
