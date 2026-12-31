@@ -5497,6 +5497,159 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
             "orphaned": [step["op_id"] for step in order["orphaned"]]}
 
 
+class _WouldSend(Exception):
+    """只预演时走到了要正式发送的那一刻：预演和各道核对都过了。"""
+
+
+LOOK_LATER = "LOOK_LATER"  # 只预演时看不出结论，要到正式施工才知道
+# 前面的步骤还没建时常见的停工：同一批里有排在前面、没建的步骤，就不能断定正式施工也会被拒。
+AFTER_OTHERS = frozenset({"NOT_JOINED", "PREVIEW_WARNING", "DEPENDENCY_PENDING", "UPGRADE_TARGET_NOT_FOUND", "BUILDING_NOT_FOUND",
+                          "ROUTE_STOP_NOT_FOUND", "JUNCTION_INCOMPLETE", "APPROACH_NOT_FOUND", "LOT_ROAD_NOT_FOUND", "EXTRACTOR_NOT_FOUND"})
+
+
+class _LookOnly(_Run):
+    """只预演：走正式施工的同一条路，到真要发送时停下。除预演入口外一个写请求都发不出去，也不落盘。审批、体检和放量条件不看。"""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.replies: list[dict[str, Any]] = []  # 这一步的预演原文
+        inner = self.bridge.call
+
+        def call(method: str, path: str, params: dict[str, Any], **extra: Any) -> tuple[int, Any]:
+            if method == "GET":
+                return inner(method, path, params, **extra)
+            if path not in bridge_guard.PREVIEW_POST_PATHS:
+                raise Halt(LOOK_LATER, f"这一步要直接发到 {path}，没有单独的预演，正式施工时才看得出")
+            try:
+                status, body = inner(method, path, params, **extra)
+            except bridge_guard.BridgeTransportError as exc:
+                self.replies.append({"path": path, "error": str(exc)})
+                raise
+            self.replies.append({"path": path, "status": status, "body": body})
+            return status, body
+        self.bridge.call = call  # type: ignore[method-assign]
+
+    def save(self) -> None:
+        """工单原样，不落盘。"""
+
+    def note_intervention(self, step: dict[str, Any]) -> None:
+        """不记干预台账。"""
+
+    def allow(self, step: dict[str, Any]) -> None:
+        if missing := self.order.get("unverified_road_dependencies", {}).get(step["op_id"]):
+            raise Halt("DEPENDENCY_PENDING", {"op": step["op_id"], "roads": missing})
+
+    def check_zoning(self, step: dict[str, Any]) -> None:
+        """放量条件不看。"""
+
+    def send(self, step: dict[str, Any], params: dict[str, Any]) -> bool:
+        raise _WouldSend
+
+    def tear_down(self, records: list[dict[str, Any]], steps: list[dict[str, Any]]) -> None:
+        raise Halt(LOOK_LATER, {"message": f"挡着 {len(records)} 栋自长建筑，正式施工时会先拆再重新预演；拆完能不能建现在看不出",
+                                "buildings": [record.get("prefab") for record in records]})
+
+    def clean(self) -> bool:
+        """这几次预演有没有把现场收拾干净。没启动就被挡回的不算动过。"""
+        for reply in self.replies:
+            info, status = reply.get("body") if isinstance(reply.get("body"), dict) else {}, reply.get("status")
+            started = "unchanged" in info or any(key in info for key in ("cleanupPending", "cleanupNeedsReload", "fenced"))
+            refused = (type(status) is int and 400 <= status < 500 and not started
+                       and not str(info.get("error") or "").startswith("preview_interrupted"))
+            if not refused and not _preview_cleared(info):
+                return False
+        return True
+
+    def rest(self, step: dict[str, Any]) -> int:
+        """分几次发的步骤，除了这一次还剩几段没看。"""
+        kind = step["expect"]["kind"]
+        if kind in city_plan.ROADWORK_KINDS:
+            return len(city_plan.roadwork_state(step["expect"], self.site.cover_roads(step["expect"]))[2]) - len(self.targets)
+        return len(self.site.upgrade_targets(step)[1]) - 1 if kind == "upgrade" else 0
+
+    def look(self, step: dict[str, Any], ahead: bool) -> dict[str, Any]:
+        """一步的结论：ok 现在能建或已经建成，refused 会被拒，later 现在看不出。ahead：同一批前面还有没建的步骤。"""
+        kind = step["expect"]["kind"]
+        try:
+            if step["route"] is None or kind in ("sim", "checkpoint"):
+                raise Halt(LOOK_LATER, "不是施工步骤，没有可预演的")
+            if kind in ("junction", "extractor", "extractor_area", traffic_execute.KIND):
+                raise Halt(LOOK_LATER, "这类步骤正式施工时随步预演，这里看不了")
+            self.targets, self.unchanged = set(), False
+            (self.change if kind in CHANGE_KINDS else self.build)(step)
+            if step["state"] == "ok":
+                return {"result": "ok", "note": "现场已经是要的样子"}
+            blocked = step["result"].get("blocked") or {}
+            raise Halt(blocked.get("code") or LOOK_LATER, blocked.get("reason") or "没有走到发送那一步")
+        except _WouldSend:
+            if left := self.rest(step):
+                return {"result": "later", "code": LOOK_LATER, "reason": f"这一步分几次发：第一次能办，另外 {left} 段要等前一次办完才看得出"}
+            return {"result": "ok"}
+        except Halt as halt:
+            later = halt.code in (LOOK_LATER, "PREVIEW_UNAVAILABLE") or ahead and halt.code in AFTER_OTHERS
+            return {"result": "later" if later else "refused", "code": halt.code, "reason": halt.reason,
+                    **({"note": "同一批前面还有没建的步骤，等它们建好再看"} if later and halt.code in AFTER_OTHERS else {})}
+
+
+def preview_steps(wo_path: str | Path, lock_token: str, op_ids: list[str], *,
+                  transport: Callable[..., Any] | None = None) -> dict[str, Any]:
+    """只预演点名的步骤，不发正式请求，也不改工单。逐步走正式施工的预演和核对，结论见 _LookOnly.look。
+
+    点到两段以上还没建的道路（或同一制式轨道）时先成片预演一次：整片能过就都算能建；有几段被挡，就点明这几段，其余再逐段看。
+    预演没清干净就停，不接着预演。
+    """
+    path = Path(wo_path)
+    order = load_json(str(path))
+    if order["synthetic"] and transport is None:
+        raise Halt("SYNTHETIC_WORK_ORDER", "演练工单不能对着真实游戏施工")
+    bridge = _Bridge(bridge_guard.WRITER_ROLE, lock_token, transport)
+    plan = city_plan.load_plan(order["plan"])
+    _fixed_steps(order, plan)
+    _check_lock(order, bridge)
+    state = _game_state(bridge, order)
+    if state["simulation"]["paused"] is not True:
+        raise Halt("GAME_NOT_PAUSED", "须先暂停游戏再预演")
+    ready = _Ready({}, state["simulation"]["frameIndex"], plan, bool(state.get("session")), {})
+    job = _LookOnly(path, order, bridge, ready, max_ops=10**6, max_seconds=10**9, without_preview=None, receipt=None,
+                    gap_approval=None, no_batch=False)
+    steps = [next(step for step in order["steps"] if step["op_id"] == op_id) for op_id in op_ids]
+    rows: list[dict[str, Any]] = []
+    known: dict[str, dict[str, Any]] = {}  # 成片预演已经给出结论的步骤
+    clean = True
+
+    nets: dict[Any, list[dict[str, Any]]] = defaultdict(list)
+    for step in steps:
+        if step["route"] == "/build/road/connect" and step["state"] == "pending" and not step["expect"].get("toward"):
+            nets[step["work"], step["work"] == "track" and city_plan._net_kind(plan, "track", step["params"]["prefab"])].append(step)
+    for batch in nets.values():
+        if not clean or not 1 < len(batch) <= BATCH_MAX or any(job.site.find(step) != "missing" for step in batch):
+            continue
+        job.replies, job.no_batch = [], False
+        by_step: dict[str, Any] = {}
+        try:
+            if job.preview_batch(batch):
+                known.update({step["op_id"]: {"result": "ok", "note": "成片预演"} for step in batch})
+        except Halt as halt:
+            if halt.code == "PREVIEW_BLOCKED" and isinstance(halt.reason, dict):
+                by_step = halt.reason.get("by_step") or {}
+        known.update({op: {"result": "refused", "code": "PREVIEW_BLOCKED", "reason": found, "note": "成片预演"} for op, found in by_step.items()})
+        rows.append({"ops": [step["op_id"] for step in batch], "whole": True, "previews": job.replies})
+        clean = job.clean()
+    unbuilt = False
+    for step in steps:
+        if not clean:
+            break
+        job.replies = []
+        row = known.get(step["op_id"]) or job.look(step, unbuilt)
+        rows.append({"ops": [step["op_id"]], **row, "previews": job.replies})
+        clean = job.clean()
+        unbuilt = unbuilt or step["state"] != "ok"
+    results = {row["result"] for row in rows if "result" in row}
+    code = ("PREVIEW_NOT_CLEARED" if not clean else "PREVIEW_REFUSED" if "refused" in results
+            else "PREVIEW_PARTIAL" if "later" in results else "PREVIEW_PASSED")
+    return {"wo_id": order["wo_id"], "code": code, "sent": 0, "previews": rows}
+
+
 def confirm_sent(wo_path: str | Path, lock_token: str, op_id: str, *, transport: Callable[..., Any] | None = None) -> dict[str, Any]:
     """已经发过、没记成完成的加建件只回读一次：现场装着就记完成；没有、读不出都不重发，步骤原样留着。"""
     path = Path(wo_path)

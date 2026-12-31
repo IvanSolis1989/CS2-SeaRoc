@@ -73,11 +73,12 @@ class PortableReleaseToolsTests(ExecutorCase):
         return {key: order[key] for key in ("save_id", "run_id", "wo_id", "synthetic", "revision")}
 
     def invoke(self, *, save=None, args=None):
-        executor, confirm = pe.run, pe.confirm_sent
+        executor, confirm, look = pe.run, pe.confirm_sent, pe.preview_steps
         output = io.StringIO()
         with (patch.object(self.runner.subprocess, "run", side_effect=save or self.rollback_response) as rollback,
               patch.object(pe, "run", side_effect=lambda *a, **kw: executor(*a, transport=self.city, **kw)) as execute,
               patch.object(pe, "confirm_sent", side_effect=lambda *a: confirm(*a, transport=self.city)),
+              patch.object(pe, "preview_steps", side_effect=lambda *a: look(*a, transport=self.city)),
               contextlib.redirect_stdout(output), contextlib.redirect_stderr(output)):
             result = self.runner.main(["1", TARGET] if args is None else args)
         return result, rollback.call_count, execute.call_count, output.getvalue()
@@ -518,6 +519,55 @@ class PortableReleaseToolsTests(ExecutorCase):
     def run_named(self, *args):
         with patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"}):
             return self.invoke(args=["1", *args])[3]
+
+    def test_preview_only_never_builds_saves_or_touches_the_work_order(self):
+        self.audit()
+        self.start(self.small_plan(facilities=[{"id": "F", "phase": 1, "service": "education", "prefab": "ElementarySchool01",
+                                               "place": "free", "x": 280, "z": 60, "rotation": 0}]))
+        roads = [op for op, step in self.steps().items() if step["expect"]["kind"] == "net"]
+        before = self.order_path.read_bytes()
+        post = self.city.post
+        for verdict, residue, code, word, asked in (
+                ("pass", 0, 0, "PREVIEW_PASSED", ["/build/preview/network", "/build/preview/place"]),
+                ("blocked", 0, 1, "PREVIEW_REFUSED",
+                 ["/build/preview/network", *["/build/preview/road/connect"] * len(roads), "/build/preview/place"]),
+                ("pass", 1, 1, "PREVIEW_NOT_CLEARED", ["/build/preview/network"])):  # 没清干净就不接着预演
+            with self.subTest(verdict=verdict, residue=residue):
+                sent = []
+
+                def bridge_post(path, query):
+                    sent.append(path)
+                    reply = post(path, query)
+                    body = reply["body"] if isinstance(reply, dict) and "body" in reply else reply
+                    return {**body, **self.refusal(residue=residue), "verdict": verdict}
+
+                with patch.object(self.city, "post", side_effect=bridge_post):
+                    result, saves, runs, output = self.invoke(args=["1", *roads, "F", "--preview-only"])
+                self.assertEqual((result, saves, runs, sent), (code, 0, 0, asked), output)
+                self.assertIn(word, output)
+                self.assertEqual(self.order_path.read_bytes(), before)
+                self.assertFalse(self.lock_path.exists())
+
+    def test_preview_only_judges_like_the_real_run(self):
+        self.audit()
+        self.start(self.small_plan())
+        first, second = [op for op, step in self.steps().items() if step["expect"]["kind"] == "net"][:2]
+        post, unchanged = self.city.post, self.refusal()["unchanged"]
+
+        def look(*ops):
+            def bridge_post(path, query):
+                reply = post(path, query)
+                return {**reply, "preview": True, "applied": False, "unchanged": unchanged} if isinstance(reply, dict) else reply
+            with patch.object(self.city, "post", side_effect=bridge_post):
+                return self.invoke(args=["1", *ops, "--preview-only"])[3]
+
+        self.assertIn("能建，成片预演", look(first, second))
+        output = look(second)  # 要接的那条还没建，正式施工也会停在这里
+        self.assertIn("PREVIEW_REFUSED", output)
+        self.assertIn("NOT_JOINED", output)
+        self.city.has_network = False  # 桥没有成片预演：逐段看，接着没建的那段说看不出
+        self.assertIn("PREVIEW_PARTIAL", look(first, second))
+        self.assertEqual(self.city.formal(), [])
 
     def test_a_road_the_game_refused_is_settled_and_an_unrelated_step_goes_on(self):
         road = self.refused_road()

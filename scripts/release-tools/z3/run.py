@@ -212,6 +212,37 @@ def _run(path, phase, op_id, proposal=None):
         drv.drop(token)
 
 
+def _preview_only(path, phase, op_ids, proposal=None):
+    """只预演点名步骤，写回执。不存基准、不发送、不改工单。"""
+    if len(set(op_ids)) != len(op_ids):
+        raise ValueError("同一批点名步骤不可重复")
+    order = load_json(str(path))
+    _check_proposal(order, proposal)
+    if done := [op_id for op_id in op_ids if _target(order, phase, op_id)["state"] in ("ok", "sent", "unknown")]:
+        raise ValueError(f"{'、'.join(done)} 已建成或发送过，不用预演")
+    token = drv.take(order)
+    try:
+        result = {"work_order": str(path), "requested_op_ids": op_ids, **pe.preview_steps(path, token, op_ids)}
+    except pe.Halt as halt:
+        result = {"work_order": str(path), "requested_op_ids": op_ids, "code": halt.code, "reason": halt.reason, "sent": 0, "previews": []}
+    except bridge_guard.BridgeGuardError as exc:
+        result = {"work_order": str(path), "requested_op_ids": op_ids, "code": exc.code, "reason": str(exc), "sent": 0, "previews": []}
+    finally:
+        drv.drop(token)
+    receipt = _receipt(phase, result)
+    print(f"{phase} {result['code']} sent=0 只预演（没看审批、体检和路口签字）回执={receipt}")
+    if result.get("reason"):
+        print(f"  {json.dumps(result['reason'], ensure_ascii=False)[:300]}")
+    for row in (row for row in result["previews"] if not row.get("whole")):
+        more = f" 等 {len(row['ops'])} 步" if len(row["ops"]) > 6 else ""
+        word = {"ok": "能建", "refused": "会被拒", "later": "现在看不出"}[row["result"]]
+        errors = [f"{e.get('type')}({(e.get('position') or {}).get('x')},{(e.get('position') or {}).get('z')})"
+                  for reply in row["previews"] if isinstance(reply.get("body"), dict) for e in reply["body"].get("errors") or [] if isinstance(e, dict)]
+        why = f"，{row['code']} {'；'.join(errors[:4]) or json.dumps(row.get('reason'), ensure_ascii=False)[:200]}" if "code" in row else ""
+        print(f"  {'、'.join(row['ops'][:6])}{more}：{word}{'，' + row['note'] if row.get('note') else ''}{why}".replace("\n", " "))
+    return 0 if result["code"] == "PREVIEW_PASSED" else 1
+
+
 def _check_proposal(order, proposal):
     if proposal is not None and order.get("proposal_id") != proposal:
         raise ValueError(f"命令指定方案 {proposal}，工单内登记方案为 {order.get('proposal_id')!r}，请核对工单")
@@ -374,14 +405,19 @@ def main(argv=None):
     source.add_argument("--proposal", help="方案编号；默认查找相同期次、包含全部点名步骤的唯一工单")
     source.add_argument("--wo", type=Path, help="指定已编制的工单 JSON 路径")
     parser.add_argument("--stop-on-refusal", action="store_true", help="批次步骤未成功时停止后续步骤")
+    parser.add_argument("--preview-only", action="store_true", help="只预演点名步骤并写回执：不存基准、不发送、不改工单")
     parser.add_argument("--record-from", type=Path, metavar="工单",
                         help="只改账不施工：把这份工单（同一张工单的隔离副本）里已读回完成的点名步骤写回 --wo 或 --proposal 指定的主工单")
     parser.add_argument("--receipt", type=Path, help="配合 --record-from：那次执行的 z3 回执")
     args = parser.parse_args(argv)
     if (args.record_from is None) != (args.receipt is None) or args.record_from and not (args.wo or args.proposal):
         parser.error("--record-from 和 --receipt 要一起给，并用 --wo 或 --proposal 指定主工单")
+    if args.preview_only and (args.record_from or args.stop_on_refusal):
+        parser.error("--preview-only 不和 --record-from、--stop-on-refusal 一起用")
     try:
         path = _order_path(args.phase, args.op_id, args.proposal, args.wo)
+        if args.preview_only:
+            return _preview_only(path, args.phase, args.op_id, args.proposal)
         if args.record_from:
             return _record_elsewhere(path, args.phase, args.op_id, args.record_from.resolve(), args.receipt.resolve(), args.proposal)
         if len(args.op_id) == 1 and not _read_back_only(_target(load_json(str(path)), args.phase, args.op_id[0])):
