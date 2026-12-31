@@ -5417,7 +5417,9 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
         single_facility = (wanted is not None and not keep_going and max_ops == 1 and len(chosen) == 1
                            and chosen[0]["route"] in ("/build/place", "/build/place/shoreline")
                            and chosen[0]["expect"]["kind"] == "building")
-        point_zone = wanted is not None and not keep_going and bool(chosen) and len(zone_steps) == len(chosen)
+        # 高层只免 build_allowed，体检的采集和身份照旧核，不走点名划区的捷径。
+        point_zone = (wanted is not None and not keep_going and bool(chosen) and len(zone_steps) == len(chosen)
+                      and not any(map(bridge_guard._tower_zone_step, chosen)))
         if wanted is not None:
             chosen_ids = frozenset(step["op_id"] for step in chosen)
             wanted = lambda step: step["op_id"] in chosen_ids

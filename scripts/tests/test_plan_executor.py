@@ -996,6 +996,25 @@ class ZoningTests(ExecutorCase):
         self.audit()
         self.assertEqual(self.run_order(tia_receipt=receipt)["code"], "PHASE_DONE")
 
+    def test_approved_towers_go_ahead_under_a_red_audit(self):
+        """高层办公直接划；高层住宅仍要 TIA；中低密照旧等体检；点名划也要核体检的采集。"""
+        def zone(name, density):
+            return self.small_plan(zones=[{"id": "Z1", "phase": 1, "zone": name, "density": density, "rect": [0, 0, 160, 80]}])
+        self.start(zone("Office High", "high"))
+        self.assertEqual(self.run_order()["code"], "CHECKPOINT")
+        for name, density, code in (("Office Low", "low", "BRIDGE_BUILD_SCOPE"), ("Residential Medium", "medium", "BRIDGE_BUILD_SCOPE"),
+                                    ("Residential High", "high", "TIA_REQUIRED"), ("Office High", "high", "PHASE_DONE")):
+            with self.subTest(zone=name):
+                self.write_plan(zone(name, density))
+                self.next_revision(build_allowed=False, build_blockers=["NON_FORECAST_HEALTH_FAIL"])
+                if code == "PHASE_DONE":
+                    self.audit(build_allowed=False, coverage_complete=False)
+                    pick = self.run_order(wanted=lambda step: step["op_id"] == "Z1", max_ops=1)
+                    self.assertEqual((pick["code"], pick["sent"]), ("AUDIT_BLOCKED", 0), pick)
+                    self.audit(build_allowed=False, build_blockers=["NON_FORECAST_HEALTH_FAIL"])
+                done = self.run_order()
+                self.assertEqual((done["code"], done["sent"]), (code, int(code == "PHASE_DONE")), done)
+
     def test_kind_of_tia_follows_the_zone(self):
         plan = self.small_plan()
         for zone, density, kind in (("EU Residential High", "high", "high_density_housing"),

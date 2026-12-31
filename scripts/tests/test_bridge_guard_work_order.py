@@ -147,6 +147,36 @@ class WorkOrderGuardTests(unittest.TestCase):
                 self.denied("BRIDGE_BUILD_SCOPE", "POST", where, lock.token,
                             plan_zone=bg._PlanZoneRequest(scope, op, where))
 
+    def test_approved_towers_need_only_build_allowed_waived(self):
+        """市长 2027-01-01「去掉限制」：已批方案里的高层办公、高层住宅不等 build_allowed，别的照旧。"""
+        route, towers = "/build/zone", ["Office High", "EU Residential High"]
+        others = ["Office Low", "EU Residential Medium", "EU Residential Mixed", "Residential LowRent"]
+        steps = [{"op_id": zone, "route": route, "params": {"zone": zone, "x1": 8},
+                  "expect": {"kind": "zone", "zone": zone}} for zone in towers + others]
+        red = {"save_id": "s", "revision": 2, "synthetic": False, "build_allowed": False, "build_scope": "NORMAL"}
+        with self.lock() as lock:
+            record = bg.validate_work_order_lock(lock.token, lock_path=self.lock_path)
+            scope = bg._plan_zone_scope(record, steps, frozenset(towers + others), lock.token)
+
+            def ask(zone, x1=8):
+                path = f"{route}?zone={zone.replace(' ', '+')}&x1={x1}"
+                return path, bg._PlanZoneRequest(scope, zone, path)
+            self.summary.write_text(json.dumps(red), encoding="utf-8")
+            for zone in towers:
+                path, bound = ask(zone)
+                self.assertTrue(self.authorize("POST", path, lock.token, plan_zone=bound)["allowed"])
+                self.denied("BRIDGE_BUILD_SCOPE", "POST", path, lock.token)  # 没绑方案步骤的裸请求
+                path, bound = ask(zone, x1=0)
+                self.denied("BRIDGE_BUILD_SCOPE", "POST", path, lock.token, plan_zone=bound)
+            for zone in others:
+                path, bound = ask(zone)
+                self.denied("BRIDGE_BUILD_SCOPE", "POST", path, lock.token, plan_zone=bound)
+            for wrong in ({"build_scope": "LIFELINES_FIRST"}, {"revision": 1}, {"save_id": "other"}):
+                self.summary.write_text(json.dumps({**red, **wrong}), encoding="utf-8")
+                for zone in towers:
+                    path, bound = ask(zone)
+                    self.denied("BRIDGE_BUILD_SCOPE", "POST", path, lock.token, plan_zone=bound)
+
     def ledger(self, pending=None, floor: int = 0) -> None:
         path = self.lock_path.parent / "rollback" / "ledger.json"
         path.parent.mkdir(exist_ok=True)

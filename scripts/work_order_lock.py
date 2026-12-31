@@ -194,12 +194,13 @@ def rollback_block(lock: dict[str, Any], path: str | os.PathLike[str] | None = N
     return _below_floor(ledger, lock["save_id"], lock["synthetic"], lock["revision"])
 
 
-def zoning_block(lock: dict[str, Any], summary_path: str | os.PathLike[str] | None = None) -> str | None:
+def zoning_block(lock: dict[str, Any], summary_path: str | os.PathLike[str] | None = None, *, approved: bool = False) -> str | None:
     """Why this work order may not zone, or None.
 
     Zoning brings in residents, so it needs a full audit of the lock's own save and revision
     that allows building with build_scope=NORMAL. A map still missing utilities passes with
-    LIFELINES_FIRST: roads and lifelines only.
+    LIFELINES_FIRST: roads and lifelines only. ``approved=True`` is for high-rise zoning bound to an
+    approved plan step (mayor, 2027-01-01): everything but build_allowed still applies.
     """
     try:
         summary = json.loads(Path(summary_path or DEFAULT_AUDIT_SUMMARY).read_text(encoding="utf-8"))
@@ -213,7 +214,7 @@ def zoning_block(lock: dict[str, Any], summary_path: str | os.PathLike[str] | No
         missing = ", ".join(str(r) for r in summary.get("bootstrap_requirements") or [])
         return (f"build_scope=LIFELINES_FIRST: build roads and lifelines ({missing}) first; "
                 "zone after the next full audit reports NORMAL")
-    if summary.get("build_allowed") is not True:
+    if not approved and summary.get("build_allowed") is not True:
         return "the full audit of this revision does not allow building; clear its build_blockers before zoning"
     return None
 
