@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bridge_guard  # noqa: E402
 import capture_snapshot as cap  # noqa: E402
 import city_plan  # noqa: E402
+import consultation  # noqa: E402
 import source_contract as sc  # noqa: E402
 from _common import (REPO_ROOT, clean_id, dump_json, load_json, point, polyline_intersects_polygon,  # noqa: E402
                      r1)
@@ -47,6 +48,7 @@ FRAMES_PER_DAY = 262144     # TimeSystem.kTicksPerDay
 SITE_REACH_M = 48.0         # 最大可生长地块 6 格 × 8 m
 MAP_EDGE_M = 7168.0 - 64    # 旧桥的 outsideConnection 恒为 false，贴着地图边的路头按外部连接认
 PERIOD_HOURS = (0, 6, 12, 18)
+DELEGATED = "市长委托代记"
 CHECKS = {"no_jam_icon": "路口和相连道路都没有“交通堵塞”图标",
           "colors_match_sheet": "画面颜色与核对单的指数相符",
           "queue_clears": "实际排队能够清空"}
@@ -649,11 +651,20 @@ def summarize(review: dict) -> dict:
             "warnings": warnings, "results": results, "next_sample_from_frame": None}
 
 
-def observation_template(review: dict) -> list[dict]:
-    """待市长答复后由体检员填写的记录，默认全部未确认。"""
-    return [{"intersection_id": name, "source": "game_traffic_view", "confirmed": False, "confirmed_by": "",
-             "confirmed_at": "", "evidence_ref": "",
-             "checks": {"no_jam_icon": False}}
+def delegated_signature(review: dict, delegation: str, quote: str) -> dict:
+    """市长授权代记时的签字栏：照实写代记和授权原话，不写成市长看过。"""
+    if not re.search("代记|代签", quote) or not consultation.mandated(
+            quote, REPO_ROOT / delegation, review["proposal_id"], review["save_id"]):
+        raise ReviewError(f"{delegation} 里没有这句让代记的市长原话（要整句一致，委托书要属于本方案或同一存档），不能代记")
+    return {"confirmed": True, "confirmed_by": DELEGATED,
+            "evidence_ref": f"{delegation}：市长原话「{quote.strip()}」；依据 {review['samples'][-1]['sampled_at']} 那次取样的读数",
+            "confirmed_at": datetime.now().astimezone().isoformat(timespec="seconds")}
+
+
+def observation_template(review: dict, signature: dict) -> list[dict]:
+    """逐路口记录。signature 是空签字栏时，待市长答复后由体检员填写。"""
+    return [{"intersection_id": name, "source": "game_traffic_view", **signature,
+             "checks": {"no_jam_icon": signature["confirmed"]}}
             for name in review["required_intersection_ids"]]
 
 
@@ -796,6 +807,8 @@ def _queue_causes(args: argparse.Namespace) -> dict:
 def _sheet(args: argparse.Namespace) -> dict:
     data = Path(args.input).read_bytes()
     review = validate_review(json.loads(data))
+    signature = ({"confirmed": False, "confirmed_by": "", "confirmed_at": "", "evidence_ref": ""}
+                 if args.delegation is None else delegated_signature(review, args.delegation, args.quote))
     summary = summarize(review)
     out = Path(args.out or Path(args.input).with_suffix(".html")).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -805,9 +818,9 @@ def _sheet(args: argparse.Namespace) -> dict:
                "warnings": summary["warnings"]}
     if ready:
         receipt["junction_review"] = {"path": args.input, "sha256": hashlib.sha256(data).hexdigest()}
-        receipt["observations"] = observation_template(review)
+        receipt["observations"] = observation_template(review, signature)
         if review["pass_through_intersection_ids"]:
-            receipt["pass_through_confirmed"] = {"confirmed": False, "confirmed_by": "", "confirmed_at": "", "evidence_ref": ""}
+            receipt["pass_through_confirmed"] = signature
     return receipt
 
 
@@ -829,6 +842,8 @@ def main(argv: list[str] | None = None) -> int:
     sheet = commands.add_parser("sheet", help="生成市长核对单网页")
     sheet.add_argument("--input", default=str(DEFAULT_OUT))
     sheet.add_argument("--out", help="缺省与输入同名，扩展名 .html")
+    sheet.add_argument("--delegation", help="市长授权代记时，登记授权原话的委托文件；与 --quote 合用")
+    sheet.add_argument("--quote", help="委托文件里的市长授权原话，整句照抄。整张单没有堵塞标记和死锁才会填好代记")
     turns = commands.add_parser("turns", help="只读：某个路口此刻各进口去各出口的车辆数，不用工单，不停模拟")
     turns.add_argument("--at", required=True, help="路口坐标 x,z；x 为负时写成 --at=-100,20")
     turns.add_argument("--out", help="另存一份 JSON")
@@ -842,6 +857,8 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("身份与工单参数不能为空，--revision 须为正整数")
     if args.command == "sample" and bool(args.plan) != (args.phase is not None):
         ap.error("--plan 与 --phase 须一起给出")
+    if args.command == "sheet" and (args.delegation is None) != (args.quote is None):
+        ap.error("--delegation 与 --quote 须一起给出")
     try:
         receipt = {"sample": _sample, "sheet": _sheet, "turns": _turns, "queues": _queue_causes}[args.command](args)
     except cap.BridgeUnavailable as exc:

@@ -549,6 +549,17 @@ def _not_said(quote: str) -> str:
     return ""
 
 
+def mandated(quote: str, file: Path, proposal_id: str, save_id: str) -> bool:
+    """quote 是不是这份委托书里的一段市长原话（整句一致），且委托书属于本方案（或总案号）或写着同一存档。"""
+    if not file.name.endswith("-delegation.md") or not file.is_file():
+        return False
+    written = file.read_text(encoding="utf-8")
+    ours = file.name.removesuffix("-delegation.md") in (proposal_id, proposal_id.rsplit("-", 1)[0]) \
+        or bool(save_id) and re.search(rf"(?<![\w-]){re.escape(save_id)}(?![\w-])", written)
+    said = re.findall(r"市长[^「\n]{0,12}原话[^「\n]{0,6}「([^」]+)」", written) if ours else []
+    return _plain(quote) in {_plain(words) for words in said}
+
+
 def _quote_problems(item: dict[str, Any], plan: dict[str, Any], folder: Path) -> list[str]:
     """“已答复”要有原话和日期；按委托代办的要和委托书里的一段市长原话整句一致，且是能代办的事。"""
     out, quote = [], str(item.get("quote") or "")
@@ -560,13 +571,7 @@ def _quote_problems(item: dict[str, Any], plan: dict[str, Any], folder: Path) ->
         out.append(f"写了已答复，要附市长原话 quote 和日期 date（YYYY-MM-DD，不晚于今天）。拒收原因：{why}")
     if "delegation" in item:
         name = Path(str(item["delegation"])).name
-        file = folder / name
-        written = file.read_text(encoding="utf-8") if name.endswith("-delegation.md") and file.is_file() else ""
-        pid, save = str(plan.get("proposal_id")), str(plan.get("save_id") or "")
-        ours = name.removesuffix("-delegation.md") in (pid, pid.rsplit("-", 1)[0]) \
-            or bool(save) and re.search(rf"(?<![\w-]){re.escape(save)}(?![\w-])", written)
-        said = re.findall(r"市长[^「\n]{0,12}原话[^「\n]{0,6}「([^」]+)」", written) if ours else []
-        if _plain(quote) not in {_plain(words) for words in said}:
+        if not mandated(quote, folder / name, str(plan.get("proposal_id")), str(plan.get("save_id") or "")):
             out.append(f"代办的要指到委托书原文：{name} 要是本方案或同一存档的委托书，quote 要和其中一段市长原话整句一致")
         if "nearest_m" in item or NOT_DELEGABLE.search(_words(item)):
             out.append("这类事项委托书不能代办，要问市长本人")

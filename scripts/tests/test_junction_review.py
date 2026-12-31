@@ -289,6 +289,33 @@ class JunctionReviewTests(unittest.TestCase):
                         "--synthetic", "false", "--revision", 1, "--wo-id", "wo", "--proposal-id", "plan")
                     self.assertEqual(code, expected, tia)
 
+    def test_mayor_delegation_signs_only_a_clean_sheet(self):
+        mandate = self.folder / "plan-delegation.md"
+        mandate.write_text("- 市长原话「没堵塞标记就由你代记」\n- 市长原话「继续」。代记之前先问我\n", encoding="utf-8")
+        delegated = ("sheet", "--input", self.file, "--delegation", mandate, "--quote")
+        bridge = FakeBridge()
+        _, receipt = self.sample(bridge, "--site", "0,0,20")
+        code, sheet = self.run_tool(jr, *delegated, "没堵塞标记就由你代记")
+        self.assertEqual({record["confirmed_by"] for record in sheet["observations"]}, {"市长委托代记"})
+        proposal = self.folder / "proposal.json"
+        proposal.write_text(json.dumps({
+            "save_id": "save", "run_id": "run-1", "synthetic": False, "revision": 1, "wo_id": "wo", "proposal_id": "plan",
+            "proposal_types": ["commercial_intensification"], "affected_intersection_ids": receipt["intersection_ids"],
+            "junction_review": sheet["junction_review"], "observations": sheet["observations"]}), encoding="utf-8")
+        code, tia = self.run_tool(
+            audit_city_systems, "--tia-only", "--input", proposal, "--save-id", "save", "--run-id", "run-1",
+            "--synthetic", "false", "--revision", 1, "--wo-id", "wo", "--proposal-id", "plan")
+        self.assertEqual((code, tia["admission"]), (0, "ALLOW"), tia)
+        self.assertIn("没堵塞标记就由你代记", tia["observations"][0]["evidence_ref"])
+
+        for words in ("代记", "继续", "代记之前先问我"):  # 半句、别的事、不是市长说的
+            code, sheet = self.run_tool(jr, *delegated, words)
+            self.assertEqual((code, sheet["status"], "observations" in sheet), (2, "REVIEW_FAILED", False), words)
+        bridge.jammed = {1000 + ROADS.index((5, 6, 120))}
+        self.sample(bridge, "--site", "0,0,20")
+        code, sheet = self.run_tool(jr, *delegated, "没堵塞标记就由你代记")
+        self.assertEqual((code, sheet["status"], "observations" in sheet), (1, "BLOCKED", False))
+
     def test_machine_failure_blocks_signoff(self):
         loaded_road = 1000 + ROADS.index((5, 6, 120))
         for name, new, changes, code in (
