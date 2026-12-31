@@ -63,7 +63,7 @@ result.removed），已是目标记完成不发，回读相等才算完成。它
 下次采集时照抄登记。同一旋钮更晚分期已经设过的，早期步骤不再发旧值，verify 按最后应生效的值核对。
 
 资源开采区分两步：先放占位建筑（route 同为 /build/specialized-area，路段编号、侧别和 t 按现场认），再按多边形重画。两步都用
-开采区清单回读。预演是同一端点带 dryRun：放置那步现用桥只算不建；重画那步只有放置的预演回了 verdict（打过补丁的桥）才带，
+开采区清单回读。预演是同一端点带 dryRun：放置那步旧桥只算不建；重画那步只有桥写明支持、或放置的预演回了 verdict 才带，
 否则桥会忽略 dryRun 直接改，改走 --without-preview。
 
 --without-preview 写市长批准免预演的依据。桥没有某类预演时才会用到：旧桥，以及分区政策。
@@ -4455,13 +4455,13 @@ class _Run:
         raise Halt(codes.get(verdict, "PREVIEW_FAILED"), {**({"message": note} if note else {}), "path": path, "status": status, "body": body})
 
     def preview_lot(self, step: dict[str, Any], params: dict[str, Any]) -> bool:
-        """开采区没有单独的预演端点，是同一端点带 dryRun。现用桥放占位建筑时只算不建；重画分支不认 dryRun、会直接改，
-        所以只有本工单放置那步的预演回了 verdict（打过补丁的桥）才带。
+        """开采区没有单独的预演端点，是同一端点带 dryRun。旧桥放占位建筑时只算不建，重画分支不认 dryRun、会直接改；
+        所以重画只在 /ping 写明支持（specializedAreaPreview），或本工单放置那步的预演回了 verdict 时才带。
         """
         path, placing = step["route"], step["expect"]["kind"] == "extractor"
         if not placing:
             lot = next((s for s in self.order["steps"] if s["op_id"] == step["source"]), None)
-            if not (lot and (lot["result"].get("preview") or {}).get("verdict")):
+            if not (lot and (lot["result"].get("preview") or {}).get("verdict")) and not self.site.capable("specializedAreaPreview"):
                 return self.unpreviewed(step)
         status, body = self.dry_call(path, {**params, "dryRun": "true"},
                                      zone_step=step["op_id"] if self.planned_zone_step(step) else None)

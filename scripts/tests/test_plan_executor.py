@@ -82,6 +82,7 @@ class FakeCity:
         self.outside = 1
         self.unknown_prefabs: set[str] = set()
         self.extra: dict = {}  # 并进快照的额外内容
+        self.capabilities: list[str] = []  # /ping 的能力名
         # 开采区：清单里的占位建筑、现有开采区、放占位建筑时用的路宽；lot_verdict 有值即打过补丁的桥（dryRun 回 verdict）。
         self.placeholders: list[dict] = []
         self.areas: list[dict] = []
@@ -182,6 +183,8 @@ class FakeCity:
         return {"status": code, "body": json.dumps(body, ensure_ascii=False)}
 
     def get(self, path: str, q: dict):
+        if path == "/ping":
+            return {"ok": True, "capabilities": self.capabilities}
         x, z, radius = (float(q.get(k, 0)) for k in ("x", "z", "radius"))
         if path == "/state":
             self.run_for(self.stride)
@@ -659,6 +662,19 @@ class ExtractionTests(ExecutorCase):
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
         self.assertEqual([("points" in q, "dryRun" in q) for q in self.lot_posts()],
                          [(False, True), (False, False), (True, True), (True, False)])
+
+    def test_redraw_of_a_lot_already_on_site_is_previewed_when_the_bridge_says_it_can(self):
+        """占位建筑早就在现场，本工单没有放置的预演可参考：按 /ping 的能力名带预演，被拒就不重画。"""
+        self.roads_first()
+        owner = {"index": 800, "version": 1, "prefab": LIVESTOCK, "position": xz(120, 24), "broken": False}
+        self.city.buildings.append({"entity": {"index": 800, "version": 1}, "prefab": LIVESTOCK, "position": xz(120, 24)})
+        self.city.areas = [{"prefab": "Lot", "center": xz(120, 24), "surfaceArea": 768, "owner": owner}]
+        self.assertEqual((self.run_order()["code"], self.lot_posts()), ("PREVIEW_UNAVAILABLE", []))  # 旧桥仍须授权免预演
+        self.city.capabilities, self.city.lot_verdict = ["specializedAreaPreview"], "blocked"
+        self.assertEqual((self.run_order()["code"], self.sent()), ("PREVIEW_BLOCKED", []))
+        self.city.lot_verdict = "pass"
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        self.assertEqual([("points" in q, "dryRun" in q) for q in self.lot_posts()], [(True, True), (True, True), (True, False)])
 
 
 class WholePlanTests(ExecutorCase):
