@@ -416,6 +416,12 @@ def _report(head: str, sentences: dict[str, str], stages: dict[str, list[dict[st
     return lines
 
 
+def _complete(data: dict[str, Any], name: str) -> None:
+    """The bridge answers OK with a partial connection table when it cannot place a native road connection."""
+    need(data.get("roadConnectionsComplete", True) is True,
+         f"{name} 的读数不完整：有连接归不清，不能当完整读数用：{json.dumps(data.get('unresolvedRoadConnections'), ensure_ascii=False)}")
+
+
 def suggest(graph: dict[str, Any], observations: Path, point: list[float], goal: str,
             approach: list[str] | None = None, pedestrian: bool = False, revision: Any = 0,
             turn: str | None = None, lane: int | None = None) -> tuple[dict[str, Any], list[str]]:
@@ -434,6 +440,7 @@ def suggest(graph: dict[str, Any], observations: Path, point: list[float], goal:
         body = json.loads(file.read_bytes())
         need(body.get("node") == node and body.get("status") == "OK",
              f"{file.name} 不是现在的路口 {node} 的成功读数，重新读数")
+        _complete(body["data"], file.name)
         return body
 
     warnings: list[str] = []
@@ -561,6 +568,7 @@ def draft(recipe: dict[str, Any], stage: str, snapshot: dict[str, Any], observat
         body = json.loads(file.read_bytes())
         node = nodes[case["junction"]]
         need(body.get("node") == node and body.get("status") == "OK", f"{file.name} 不是现在的路口 {node} 的成功读数")
+        _complete(body["data"], file.name)
         rows.append({"id": case["id"], "phase": 1, "node": node, "observation": str(file),
                      "changes": case.get("changes") or _lane_change(case, body["data"])})
     out.mkdir(parents=True, exist_ok=True)

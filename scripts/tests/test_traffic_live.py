@@ -284,6 +284,28 @@ class SuggestTests(unittest.TestCase):
         self.assertEqual(["lanes", "protected"], list(recipe["stages"]))  # 已到位的阶段不进配方，也不报批写入
         self.assertIn("行人单独一段绿灯：已经是这样，不用改", recipe["report"])
 
+    def test_readings_with_unresolved_connections_are_not_used_as_complete(self):
+        """The bridge answers OK with a partial table; the two missing left turns must not read as "no left turn"."""
+        graph = rules.REAL["r127"]["road_graph"]
+        with tempfile.TemporaryDirectory() as temp:
+            data, root = self.signal_case(temp)
+            traffic.lane_reading(data)
+            recipe, _ = live.suggest(graph, root, [1712, 704], "drop_turn", ["N"], turn="left")
+            edge = arm(data, 0.0)
+            lost = [row for row in data["connections"] if row["from"]["edge"] == edge and row["turn"] == "left"]
+            data["connections"] = [row for row in data["connections"] if row not in lost]
+            data.update(roadConnectionsComplete=False, unresolvedRoadConnections=[{"laneEntity": "70:1"}])
+            folder_with(temp, "j1712_704", data)
+            for goal, turn in (("drop_turn", "left"), ("right_only", None)):
+                with self.subTest(goal=goal), self.assertRaisesRegex(live.LiveError, "读数不完整.*70:1"):
+                    live.suggest(graph, root, [1712, 704], goal, ["N"], turn=turn)
+            with self.assertRaisesRegex(live.LiveError, "读数不完整.*70:1"):
+                live.draft(recipe, "drop_turn", {"road_graph": graph, "save_id": "city", "run_id": "run", "revision": 1,
+                                                 "synthetic": False}, root, root / "plans", "partial")
+            self.assertFalse((root / "plans").exists())
+        with self.assertRaisesRegex(ValueError, "unresolved.*70:1"):
+            traffic.lane_reading(data)
+
     def test_drop_turn_takes_one_turn_away_and_refuses_to_strand_a_lane(self):
         graph = rules.REAL["r127"]["road_graph"]
 

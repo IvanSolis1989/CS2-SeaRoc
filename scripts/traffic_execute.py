@@ -407,6 +407,8 @@ def _priority_rows(rows: Any) -> dict[tuple[int, bool], str]:
 
 def lane_reading(data: Any) -> LaneReading:
     _need(isinstance(data, dict) and data.get("scope") == "road_car_lanes", "junction lane scope unreadable")
+    _need(data.get("roadConnectionsComplete", True) is True,
+          f"native road connections unresolved: {data.get('unresolvedRoadConnections')}")
     lanes, moves, saved, priorities = {}, {}, {}, {}
     tables = [_rows(data.get(key)) for key in ("lanes", "connections", "trafficSavedConnections", "trafficSavedPriorities")]
     _need(all(rows is not None for rows in tables), "junction lane inventory unreadable")

@@ -310,11 +310,14 @@ def convert(review, lane_exports=(), signal_exports=(), measurements=None, revie
             before_lanes = len(missing)
             approaches, refs = approaches_for(junction, data, missing)
             row["lane_observation"] = {key: data[key] for key in ("lanes", "connections", "crosswalks",
-                                       "trafficSavedConnections", "trafficSavedPriorities") if key in data}
+                                       "trafficSavedConnections", "trafficSavedPriorities", "sideAccessConnections",
+                                       "roadConnectionsComplete", "unresolvedRoadConnections") if key in data}
             row["lane_map"] = {item["road"]: item["lane_map"] for item in approaches}
             if not approaches or len(missing) != before_lanes:
                 continue
             before_movements = len(missing)
+            if data.get("roadConnectionsComplete", True) is not True:
+                missing.append("movements: native road connections with unresolved ends")
             movements = movement_rows(data, refs, missing) + crosswalks_for(data, approaches, missing)
             if len(missing) != before_movements or not movements:
                 if not movements:

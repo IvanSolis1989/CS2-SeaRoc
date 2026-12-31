@@ -1,3 +1,50 @@
+diff --git a/CS2MCP.Bridge/BridgePreview.cs b/CS2MCP.Bridge/BridgePreview.cs
+index efba932..29a86ae 100644
+--- a/CS2MCP.Bridge/BridgePreview.cs
++++ b/CS2MCP.Bridge/BridgePreview.cs
+@@ -21,6 +21,8 @@ namespace CS2MCP
+     internal sealed class BridgePreview
+     {
+         private const int kMaxItems = 20;
++        /// <summary>拆除清单（willDemolish、连带拆除、重铺路段、result.deleted）单独放宽：清单看不全时工单不能施工。</summary>
++        private const int kMaxDemolitionItems = 200;
+ 
+         private readonly World m_World;
+         private readonly EntityQuery m_Temps, m_Marked, m_Errors, m_Icons, m_Definitions;
+@@ -216,7 +218,7 @@ namespace CS2MCP
+                 ["willHide"] = hidden,
+                 ["cost"] = new { total = cost, unlimitedMoney = unlimited, available },
+                 ["result"] = new { created = created.Take(kMaxItems), createdCount = created.Count, createdTruncated = created.Count > kMaxItems,
+-                    modified, deleted = deleted.Take(kMaxItems), deletedCount = deleted.Count, deletedTruncated = deleted.Count > kMaxItems },
++                    modified, deleted = deleted.Take(kMaxDemolitionItems), deletedCount = deleted.Count, deletedTruncated = deleted.Count > kMaxDemolitionItems },
+                 ["zoning"] = new { changedCells, occupiedCells },
+                 // 游戏开着“忽略错误”时，上面的 errors 挡不住正式施工。
+                 ["ignoreErrorsEnabled"] = IgnoreErrors,
+@@ -302,19 +304,19 @@ namespace CS2MCP
+         {
+             count = entities.Count,
+             buildings = entities.Count(e => EM.HasComponent<Game.Buildings.Building>(e)),
+-            items = entities.Take(kMaxItems).Select(Describe).ToList(),
+-            truncated = entities.Count > kMaxItems,
++            items = entities.Take(kMaxDemolitionItems).Select(Describe).ToList(),
++            truncated = entities.Count > kMaxDemolitionItems,
+         };
+ 
+         private object DescribeSorted(PreviewVerdict.Demolition<Entity> sorted) => new
+         {
+             target = sorted.Target.Select(Describe).ToList(),
+-            collateral = sorted.Collateral.Take(kMaxItems).Select(Describe).ToList(),
++            collateral = sorted.Collateral.Take(kMaxDemolitionItems).Select(Describe).ToList(),
+             collateralCount = sorted.Collateral.Count,
+             collateralBuildings = sorted.Collateral.Count(e => EM.HasComponent<Game.Buildings.Building>(e)),
+-            rebuiltRoads = sorted.Rebuilt.Take(kMaxItems).Select(Describe).ToList(),
++            rebuiltRoads = sorted.Rebuilt.Take(kMaxDemolitionItems).Select(Describe).ToList(),
+             rebuiltRoadCount = sorted.Rebuilt.Count,
+-            truncated = sorted.Collateral.Count > kMaxItems || sorted.Rebuilt.Count > kMaxItems,
++            truncated = sorted.Collateral.Count > kMaxDemolitionItems || sorted.Rebuilt.Count > kMaxDemolitionItems,
+         };
+ 
+         /// <summary>
 diff --git a/CS2MCP.Bridge/BridgeRequest.cs b/CS2MCP.Bridge/BridgeRequest.cs
 index c675213..6b17c44 100644
 --- a/CS2MCP.Bridge/BridgeRequest.cs
@@ -25,6 +72,19 @@ index c675213..6b17c44 100644
  
          private readonly TaskCompletionSource<BridgeResponse> m_Completion =
              new TaskCompletionSource<BridgeResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+diff --git a/CS2MCP.Bridge/BridgeRoadToolSystem.Network.cs b/CS2MCP.Bridge/BridgeRoadToolSystem.Network.cs
+index edc14ee..4e2caf0 100644
+--- a/CS2MCP.Bridge/BridgeRoadToolSystem.Network.cs
++++ b/CS2MCP.Bridge/BridgeRoadToolSystem.Network.cs
+@@ -54,7 +54,7 @@ namespace CS2MCP
+         // 平面偏差和高差的容差；高差只用来区分上下重叠的候选，见 NetworkTopology.HeightAt。
+         private const double kPlanTolerance = 2;
+         private const int kMaxSegmentErrors = 5;
+-        private const int kMaxSegmentDemolish = 20;
++        private const int kMaxSegmentDemolish = 200;
+ 
+         private NetworkBatch m_Network;
+         private EntityQuery m_TempEdgeQuery;
 diff --git a/CS2MCP.Bridge/BridgeSystem.cs b/CS2MCP.Bridge/BridgeSystem.cs
 index 2e9b006..7bc7905 100644
 --- a/CS2MCP.Bridge/BridgeSystem.cs
@@ -997,6 +1057,125 @@ index 0000000..0465053
 +        }
 +    }
 +}
+diff --git a/CS2MCP.Bridge/NextTrafficLanes.Connectors.cs b/CS2MCP.Bridge/NextTrafficLanes.Connectors.cs
+new file mode 100644
+index 0000000..ad7b98c
+--- /dev/null
++++ b/CS2MCP.Bridge/NextTrafficLanes.Connectors.cs
+@@ -0,0 +1,113 @@
++using System.Collections.Generic;
++using System.Linq;
++using Game.Net;
++using Game.Pathfind;
++using Unity.Entities;
++
++namespace CS2MCP
++{
++    public sealed partial class RequestHandlers
++    {
++        // One road lane the game generated inside the junction, before its ends are matched to lanes of the roads.
++        private sealed class NextLaneConnector
++        {
++            public Entity Lane;
++            public Lane Path;
++            public CarLaneFlags Flags;
++            public PathMethod Methods;
++        }
++
++        // A building access or path which meets the junction itself instead of one of its roads. LaneSystem's
++        // CreateNodeConnectionLane runs it from its own segment to a point partway along an ordinary movement.
++        private sealed class NextLaneSideAccess
++        {
++            public NextLaneConnector Native;
++            public bool Entering;
++            public PathNode Outside;
++            public NextLaneConnection Joins;
++            public float[][] Path;
++
++            public object Describe() => new
++            {
++                laneEntity = NextLaneRef(Native.Lane), direction = Entering ? "side_to_junction" : "junction_to_side",
++                sideRoadIndex = Outside.GetOwnerIndex(), sideLane = Outside.GetLaneIndex() & 0xFF,
++                joins = new { from = Joins.From.Describe(), to = Joins.To.Describe(), laneEntity = NextLaneRef(Joins.Lane) },
++                path = Path, pathMethods = Native.Methods.ToString(), pathMethodMask = (int)Native.Methods,
++                nativePriority = NextLanePriorityFlag(Native.Flags)
++            };
++        }
++
++        private sealed class NextLaneUnresolvedConnector
++        {
++            public NextLaneConnector Native;
++            public string Reason;
++
++            public object Describe() => new
++            {
++                laneEntity = NextLaneRef(Native.Lane), reason = Reason,
++                start = DescribeEnd(Native.Path.m_StartNode), end = DescribeEnd(Native.Path.m_EndNode),
++                pathMethods = Native.Methods.ToString(), pathMethodMask = (int)Native.Methods, laneFlags = Native.Flags.ToString()
++            };
++
++            private static object DescribeEnd(PathNode end) => new
++            {
++                ownerIndex = end.GetOwnerIndex(), lane = (int)end.GetLaneIndex(), curvePosition = end.GetCurvePos()
++            };
++        }
++
++        // Every connector ends up as a movement between two road lanes, as a side access, or as unresolved.
++        private static void AttributeNextLaneConnectors(NextLaneState state, List<NextLaneConnector> connectors)
++        {
++            var middles = new List<(PathNode Middle, NextLaneConnection Row)>();
++            var others = new List<NextLaneConnector>();
++            foreach (NextLaneConnector native in connectors)
++            {
++                if (!state.EdgeByIndex.TryGetValue(native.Path.m_StartNode.GetOwnerIndex(), out Entity fromEdge)
++                    || !state.EdgeByIndex.TryGetValue(native.Path.m_EndNode.GetOwnerIndex(), out Entity toEdge))
++                {
++                    others.Add(native);
++                    continue;
++                }
++                var from = new NextLaneKey(fromEdge, (int)(native.Path.m_StartNode.GetLaneIndex() & 0xFF));
++                var to = new NextLaneKey(toEdge, (int)(native.Path.m_EndNode.GetLaneIndex() & 0xFF));
++                if (!state.Endpoints.TryGetValue(from, out NextLaneEndpoint source) || !source.Incoming
++                    || !state.Endpoints.TryGetValue(to, out NextLaneEndpoint target) || !target.Outgoing)
++                {
++                    state.Unresolved.Add(new NextLaneUnresolvedConnector { Native = native, Reason = "road_connection_endpoint_unobserved" });
++                    continue;
++                }
++                var row = new NextLaneConnection
++                {
++                    From = from, To = to, Lane = native.Lane, Turn = NextLaneTurnFlag(native.Flags), Methods = native.Methods,
++                    Priority = NextLanePriorityFlag(native.Flags), HasTrafficSignal = (native.Flags & CarLaneFlags.TrafficLights) != 0,
++                    Unsafe = (native.Flags & CarLaneFlags.Unsafe) != 0, Forbidden = (native.Flags & CarLaneFlags.Forbidden) != 0
++                };
++                state.Connections.Add(row);
++                middles.Add((native.Path.m_MiddleNode, row));
++            }
++
++            foreach (NextLaneConnector native in others)
++            {
++                NextLaneSideAccess access = NextLaneSideAccessOf(state, native, middles);
++                if (access != null) state.SideAccess.Add(access);
++                else state.Unresolved.Add(new NextLaneUnresolvedConnector { Native = native, Reason = "road_connection_edge_unobserved" });
++            }
++        }
++
++        private static NextLaneSideAccess NextLaneSideAccessOf(NextLaneState state, NextLaneConnector native,
++            List<(PathNode Middle, NextLaneConnection Row)> middles)
++        {
++            if ((native.Flags & CarLaneFlags.SideConnection) == 0) return null;
++            bool entering = native.Path.m_EndNode.GetOwnerIndex() == state.Node.Index;
++            PathNode inside = entering ? native.Path.m_EndNode : native.Path.m_StartNode;
++            PathNode outside = entering ? native.Path.m_StartNode : native.Path.m_EndNode;
++            if (inside.GetOwnerIndex() != state.Node.Index || outside.GetOwnerIndex() == state.Node.Index
++                || state.EdgeByIndex.ContainsKey(outside.GetOwnerIndex()))
++                return null;
++            NextLaneConnection[] joined = middles.Where(entry => entry.Middle.EqualsIgnoreCurvePos(inside))
++                .Select(entry => entry.Row).ToArray();
++            return joined.Length != 1 ? null
++                : new NextLaneSideAccess { Native = native, Entering = entering, Outside = outside, Joins = joined[0] };
++        }
++    }
++}
 diff --git a/CS2MCP.Bridge/NextTrafficLanes.EndpointRoles.cs b/CS2MCP.Bridge/NextTrafficLanes.EndpointRoles.cs
 new file mode 100644
 index 0000000..d89cfd4
@@ -1047,10 +1226,10 @@ index 0000000..d89cfd4
 +}
 diff --git a/CS2MCP.Bridge/NextTrafficLanes.Geometry.cs b/CS2MCP.Bridge/NextTrafficLanes.Geometry.cs
 new file mode 100644
-index 0000000..8df611b
+index 0000000..4a59ec7
 --- /dev/null
 +++ b/CS2MCP.Bridge/NextTrafficLanes.Geometry.cs
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,230 @@
 +using System;
 +using System.Collections.Generic;
 +using System.Linq;
@@ -1096,6 +1275,12 @@ index 0000000..8df611b
 +            {
 +                if (EntityManager.HasComponent<Curve>(connection.Lane))
 +                    connection.Path = NextLanePath(EntityManager.GetComponentData<Curve>(connection.Lane));
++            }
++
++            foreach (NextLaneSideAccess access in state.SideAccess)
++            {
++                if (EntityManager.HasComponent<Curve>(access.Native.Lane))
++                    access.Path = NextLanePath(EntityManager.GetComponentData<Curve>(access.Native.Lane));
 +            }
 +
 +            ReadNextLaneCrosswalks(state);
@@ -4509,10 +4694,10 @@ index 0000000..3c918a6
 +}
 diff --git a/CS2MCP.Bridge/RequestHandlers.NextTrafficLanes.cs b/CS2MCP.Bridge/RequestHandlers.NextTrafficLanes.cs
 new file mode 100644
-index 0000000..4a5caa1
+index 0000000..51e528f
 --- /dev/null
 +++ b/CS2MCP.Bridge/RequestHandlers.NextTrafficLanes.cs
-@@ -0,0 +1,448 @@
+@@ -0,0 +1,460 @@
 +using System;
 +using System.Collections.Generic;
 +using System.Globalization;
@@ -4617,17 +4802,35 @@ index 0000000..4a5caa1
 +            public string CrosswalkReason;
 +            public object RoadLaneIssue;
 +            public readonly List<NextLaneNonPort> RoadNonPorts = new List<NextLaneNonPort>();
++            public readonly List<NextLaneSideAccess> SideAccess = new List<NextLaneSideAccess>();
++            public readonly List<NextLaneUnresolvedConnector> Unresolved = new List<NextLaneUnresolvedConnector>();
 +
-+            public object Describe() => new
++            public object Describe()
 +            {
-+                node = NextLaneRef(Node), scope = "road_car_lanes", trafficVersion = NextLaneTrafficVersion.ToString(),
-+                lanes = Endpoints.Values.OrderBy(l => l.Key.Edge.Index).ThenBy(l => l.Key.Index).Select(l => l.Describe()).ToArray(),
-+                connections = Connections.OrderBy(c => c.Lane.Index).Select(c => c.Describe()).ToArray(),
-+                trafficSavedConnections = SavedConnections, trafficSavedPriorities = SavedPriorities,
-+                approaches = Approaches,
-+                excludedRoadSublanes = RoadNonPorts.Select(lane => lane.Describe()).ToArray(),
-+                crosswalkInventoryComplete = CrosswalkReason == null, crosswalkReason = CrosswalkReason, crosswalks = Crosswalks
-+            };
++                var data = new Dictionary<string, object>
++                {
++                    ["node"] = NextLaneRef(Node), ["scope"] = "road_car_lanes", ["trafficVersion"] = NextLaneTrafficVersion.ToString(),
++                    ["lanes"] = Endpoints.Values.OrderBy(l => l.Key.Edge.Index).ThenBy(l => l.Key.Index).Select(l => l.Describe()).ToArray(),
++                    ["connections"] = Connections.OrderBy(c => c.Lane.Index).Select(c => c.Describe()).ToArray(),
++                    ["trafficSavedConnections"] = SavedConnections, ["trafficSavedPriorities"] = SavedPriorities,
++                    ["approaches"] = Approaches,
++                    ["excludedRoadSublanes"] = RoadNonPorts.Select(lane => lane.Describe()).ToArray(),
++                    ["crosswalkInventoryComplete"] = CrosswalkReason == null, ["crosswalkReason"] = CrosswalkReason,
++                    ["crosswalks"] = Crosswalks
++                };
++                // Only junctions which have such lanes carry these fields.
++                if (SideAccess.Count > 0)
++                    data["sideAccessConnections"] = SideAccess.OrderBy(row => row.Native.Lane.Index).Select(row => row.Describe()).ToArray();
++                if (Unresolved.Count > 0)
++                {
++                    data["roadConnectionsComplete"] = false;
++                    data["unresolvedRoadConnections"] = DescribeUnresolved();
++                }
++                return data;
++            }
++
++            public object[] DescribeUnresolved() =>
++                Unresolved.OrderBy(row => row.Native.Lane.Index).Select(row => row.Describe()).ToArray();
 +        }
 +
 +        private static string NextLaneRef(Entity entity) =>
@@ -4755,6 +4958,7 @@ index 0000000..4a5caa1
 +            DynamicBuffer<SubLane> connectors = EntityManager.GetBuffer<SubLane>(node, isReadOnly: true);
 +            if (connectors.Length > NextLaneRowLimit)
 +                return "road_connection_limit";
++            var native = new List<NextLaneConnector>();
 +            foreach (SubLane laneEntry in connectors)
 +            {
 +                if ((laneEntry.m_PathMethods & (PathMethod.Road | PathMethod.Bicycle)) != 0 && !IsNextLaneLive(laneEntry.m_SubLane))
@@ -4765,25 +4969,13 @@ index 0000000..4a5caa1
 +                Entity lane = laneEntry.m_SubLane;
 +                if (!IsNextLaneLive(lane) || !EntityManager.HasComponent<Lane>(lane))
 +                    return "road_connection_not_resolved";
-+                Lane path = EntityManager.GetComponentData<Lane>(lane);
-+                if (!state.EdgeByIndex.TryGetValue(path.m_StartNode.GetOwnerIndex(), out Entity fromEdge)
-+                    || !state.EdgeByIndex.TryGetValue(path.m_EndNode.GetOwnerIndex(), out Entity toEdge))
-+                    return "road_connection_edge_unobserved";
-+
-+                var from = new NextLaneKey(fromEdge, (int)(path.m_StartNode.GetLaneIndex() & 0xFF));
-+                var to = new NextLaneKey(toEdge, (int)(path.m_EndNode.GetLaneIndex() & 0xFF));
-+                if (!state.Endpoints.TryGetValue(from, out NextLaneEndpoint source) || !source.Incoming
-+                    || !state.Endpoints.TryGetValue(to, out NextLaneEndpoint target) || !target.Outgoing)
-+                    return "road_connection_endpoint_unobserved";
-+
-+                CarLaneFlags flags = EntityManager.GetComponentData<CarLane>(lane).m_Flags;
-+                state.Connections.Add(new NextLaneConnection
++                native.Add(new NextLaneConnector
 +                {
-+                    From = from, To = to, Lane = lane, Turn = NextLaneTurnFlag(flags), Methods = laneEntry.m_PathMethods,
-+                    Priority = NextLanePriorityFlag(flags), HasTrafficSignal = (flags & CarLaneFlags.TrafficLights) != 0,
-+                    Unsafe = (flags & CarLaneFlags.Unsafe) != 0, Forbidden = (flags & CarLaneFlags.Forbidden) != 0
++                    Lane = lane, Path = EntityManager.GetComponentData<Lane>(lane),
++                    Flags = EntityManager.GetComponentData<CarLane>(lane).m_Flags, Methods = laneEntry.m_PathMethods
 +                });
 +            }
++            AttributeNextLaneConnectors(state, native);
 +            return null;
 +        }
 +
@@ -4822,8 +5014,9 @@ index 0000000..4a5caa1
 +
 +        private static NextTrafficResult NextLaneRoadReadFailure(NextLaneState state, string reason)
 +        {
-+            object data = state.RoadLaneIssue == null ? (object)new { reason }
-+                : new { reason, laneIssue = state.RoadLaneIssue };
++            object data = state.RoadLaneIssue != null ? new { reason, laneIssue = state.RoadLaneIssue }
++                : state.Unresolved.Count > 0 ? new { reason, unresolvedRoadConnections = state.DescribeUnresolved() }
++                : (object)new { reason };
 +            return new NextTrafficResult("TARGET_UNOBSERVABLE", data);
 +        }
 +
@@ -4847,11 +5040,13 @@ index 0000000..4a5caa1
 +
 +        private NextTrafficResult ReadNextTrafficLanes(Entity target)
 +        {
-+            NextTrafficResult result = ReadNextTrafficLaneState(target, out NextLaneState state);
++            NextTrafficResult result = ReadNextTrafficLaneState(target, out NextLaneState state, allowUnresolved: true);
 +            return result ?? new NextTrafficResult("OK", state.Describe());
 +        }
 +
-+        private NextTrafficResult ReadNextTrafficLaneState(Entity target, out NextLaneState state)
++        // Only the plain read shows a junction with unresolved connections. Planning a change, the reading before a write
++        // and the one after it need every connection attributed.
++        private NextTrafficResult ReadNextTrafficLaneState(Entity target, out NextLaneState state, bool allowUnresolved = false)
 +        {
 +            state = null;
 +            NextTrafficResult error = BindNextLaneTraffic(out NextLaneTrafficBindings bindings);
@@ -4859,6 +5054,8 @@ index 0000000..4a5caa1
 +                return error;
 +            var current = new NextLaneState { Node = target };
 +            string reason = ReadNextLaneRoads(target, current);
++            if (!allowUnresolved && current.Unresolved.Count > 0)
++                reason ??= current.Unresolved[0].Reason;
 +            if (reason != null)
 +                return NextLaneRoadReadFailure(current, reason);
 +            if (!TryReadNextLaneTraffic(bindings, current, out reason))
@@ -6974,6 +7171,76 @@ index 0000000..d3860df
 +        }
 +    }
 +}
+diff --git a/CS2MCP.Bridge/RequestHandlers.Roads.cs b/CS2MCP.Bridge/RequestHandlers.Roads.cs
+index b0022b1..5d7a912 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Roads.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Roads.cs
+@@ -8,6 +8,7 @@ using Game.Simulation;
+ using Game.Tools;
+ using Unity.Collections;
+ using Unity.Entities;
++using Unity.Jobs;
+ using Unity.Mathematics;
+ 
+ namespace CS2MCP
+@@ -53,8 +54,17 @@ namespace CS2MCP
+             NetData netData = EntityManager.GetComponentData<NetData>(prefabEntity);
+ 
+             TerrainHeightData heightData = World.GetOrCreateSystemManaged<TerrainSystem>().GetHeightData();
+-            BridgeRoadToolSystem.BuildEnd start = ResolveBuildEnd(new float2(x1, z1), snap, netData, ref heightData);
+-            BridgeRoadToolSystem.BuildEnd end = ResolveBuildEnd(new float2(x2, z2), snap, netData, ref heightData);
++            // 水上线路（航道）的高度按水面定，与游戏道路工具一样看 GeometryFlags.OnWater。
++            bool onWater = EntityManager.HasComponent<NetGeometryData>(prefabEntity)
++                && (EntityManager.GetComponentData<NetGeometryData>(prefabEntity).m_Flags & Game.Net.GeometryFlags.OnWater) != 0;
++            WaterSurfaceData<SurfaceWater> waterData = default;
++            if (onWater)
++            {
++                waterData = World.GetOrCreateSystemManaged<WaterSystem>().GetSurfaceData(out JobHandle waterDeps);
++                waterDeps.Complete();
++            }
++            BridgeRoadToolSystem.BuildEnd start = ResolveBuildEnd(new float2(x1, z1), snap, netData, ref heightData, onWater, ref waterData);
++            BridgeRoadToolSystem.BuildEnd end = ResolveBuildEnd(new float2(x2, z2), snap, netData, ref heightData, onWater, ref waterData);
+             // Free ends can be raised (bridges, flyovers) or lowered (tunnels); snapped ends keep the height of what they join.
+             if (start.Entity == Entity.Null && request.TryGetFloat("e1", out float e1))
+             {
+@@ -92,7 +102,9 @@ namespace CS2MCP
+             // Follow the terrain between the ends, then lift the middle by the
+             // interpolated end elevations (as cs2_build_road does for bridges).
+             Curve raw = new Curve { m_Bezier = bezier, m_Length = MathUtils.Length(bezier) };
+-            bezier = NetUtils.AdjustPosition(raw, start.Entity != Entity.Null, false, end.Entity != Entity.Null, ref heightData).m_Bezier;
++            bezier = onWater
++                ? NetUtils.AdjustPosition(raw, start.Entity != Entity.Null, false, end.Entity != Entity.Null, ref heightData, ref waterData).m_Bezier
++                : NetUtils.AdjustPosition(raw, start.Entity != Entity.Null, false, end.Entity != Entity.Null, ref heightData).m_Bezier;
+             bezier.b.y += math.lerp(start.Elevation, end.Elevation, 1f / 3f);
+             bezier.c.y += math.lerp(start.Elevation, end.Elevation, 2f / 3f);
+             bezier.a = start.Position;
+@@ -160,10 +172,11 @@ namespace CS2MCP
+         /// Snap like the road tool: the nearest junction of a compatible network
+         /// within the snap distance, else the nearest compatible segment (split
+         /// there, or its end node when the point is at an end), else a free point
+-        /// on the terrain. Compatible = the networks' layers can connect (so a
++        /// on the terrain (on the water surface for waterways). Compatible = the networks' layers can connect (so a
+         /// track never joins a road).
+         /// </summary>
+-        private BridgeRoadToolSystem.BuildEnd ResolveBuildEnd(float2 point, float snap, NetData netData, ref TerrainHeightData heightData)
++        private BridgeRoadToolSystem.BuildEnd ResolveBuildEnd(float2 point, float snap, NetData netData, ref TerrainHeightData heightData,
++            bool onWater, ref WaterSurfaceData<SurfaceWater> waterData)
+         {
+             Entity bestNode = Entity.Null;
+             float bestNodeDistance = snap;
+@@ -241,6 +254,12 @@ namespace CS2MCP
+             {
+                 result.Position = new float3(point.x, 0f, point.y);
+                 result.Position.y = TerrainUtils.SampleHeight(ref heightData, result.Position);
++                if (onWater)
++                {
++                    // 与 NetUtils.SetWaterHeight 相同：水深不足 0.2 m 按陆地，否则取水面。
++                    float surface = WaterUtils.SampleHeight(ref waterData, ref heightData, result.Position, out float depth);
++                    if (depth >= 0.2f) result.Position.y = surface;
++                }
+             }
+             return result;
+         }
 diff --git a/CS2MCP.Bridge/RequestHandlers.Session.cs b/CS2MCP.Bridge/RequestHandlers.Session.cs
 index 11fc42b..5d3e218 100644
 --- a/CS2MCP.Bridge/RequestHandlers.Session.cs
@@ -7114,6 +7381,108 @@ index 11fc42b..5d3e218 100644
              m_LastLoad = new { slot, guid, startedGeneration = generation };
              return BridgeResponse.Json(new
              {
+diff --git a/CS2MCP.Bridge/RequestHandlers.Vehicles.cs b/CS2MCP.Bridge/RequestHandlers.Vehicles.cs
+index ec1beb0..ec8778b 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Vehicles.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Vehicles.cs
+@@ -37,6 +37,70 @@ namespace CS2MCP
+             public int Heads;
+             public readonly Dictionary<string, int> HeadBlockers = new Dictionary<string, int>();
+             public readonly Dictionary<string, int> HeadTypes = new Dictionary<string, int>();
++            public HeadTravel Travel;
++            public bool TravelUnknown;
++        }
++
++        /// <summary>队首在路段上的行驶方向：从哪个节点开往哪个节点，车头朝向（度，北 0 顺时针）。</summary>
++        private sealed class HeadTravel
++        {
++            public Entity FromNode;
++            public Entity ToNode;
++            public double Heading;
++        }
++
++        /// <summary>
++        /// 车沿车道曲线前进（+1）还是倒着走（-1）。m_CurvePosition 的 x 是现位置，z 是本车道要走到的位置。
++        /// 单向车道只能前进，不看这两个值；双向车道上两者相同就分不出方向，返回 0。
++        /// </summary>
++        private static int LaneTravelSign(float current, float target, bool twoway)
++        {
++            if (!twoway) return 1;
++            return target > current ? 1 : target < current ? -1 : 0;
++        }
++
++        private HeadTravel ReadHeadTravel(Entity car, Entity road)
++        {
++            CarCurrentLane current = EntityManager.GetComponentData<CarCurrentLane>(car);
++            Entity lane = current.m_Lane;
++            if (!EntityManager.HasComponent<EdgeLane>(lane) || !EntityManager.HasComponent<Curve>(lane)
++                || !EntityManager.HasComponent<Game.Net.CarLane>(lane))
++            {
++                return null;
++            }
++            float2 delta = EntityManager.GetComponentData<EdgeLane>(lane).m_EdgeDelta;
++            bool twoway = (EntityManager.GetComponentData<Game.Net.CarLane>(lane).m_Flags & Game.Net.CarLaneFlags.Twoway) != 0;
++            int sign = LaneTravelSign(current.m_CurvePosition.x, current.m_CurvePosition.z, twoway);
++            float3 tangent = MathUtils.Tangent(EntityManager.GetComponentData<Curve>(lane).m_Bezier,
++                math.saturate(current.m_CurvePosition.x)) * sign;
++            if (sign == 0 || delta.x == delta.y || !(math.lengthsq(tangent.xz) > 0.000001f))
++            {
++                return null;
++            }
++            Edge ends = EntityManager.GetComponentData<Edge>(road);
++            bool startToEnd = delta.y > delta.x == sign > 0;
++            return new HeadTravel
++            {
++                FromNode = startToEnd ? ends.m_Start : ends.m_End,
++                ToNode = startToEnd ? ends.m_End : ends.m_Start,
++                Heading = JunctionRules.Bearing(tangent.x, tangent.z),
++            };
++        }
++
++        /// <summary>同一处的几辆队首方向一致才给出；有一辆读不到或方向相反就不给。</summary>
++        private void AddHeadTravel(QueueGroup queue, Entity car)
++        {
++            if (queue.TravelUnknown) return;
++            HeadTravel travel = EntityManager.Exists(queue.Location) && EntityManager.HasComponent<Edge>(queue.Location)
++                ? ReadHeadTravel(car, queue.Location)
++                : null;
++            if (travel == null || queue.Travel != null && queue.Travel.FromNode != travel.FromNode)
++            {
++                queue.TravelUnknown = true;
++                queue.Travel = null;
++                return;
++            }
++            queue.Travel = queue.Travel ?? travel;
+         }
+ 
+         private sealed class DeadlockGroup
+@@ -285,6 +349,7 @@ namespace CS2MCP
+                         queue.Heads++;
+                         Increment(queue.HeadBlockers, blockerTypes[i].ToString());
+                         Increment(queue.HeadTypes, types[i]);
++                        AddHeadTravel(queue, cars[i]);
+                     }
+                 }
+ 
+@@ -305,6 +370,9 @@ namespace CS2MCP
+                         headVehicles = q.Heads,
+                         headWaitingFor = q.HeadBlockers,
+                         headVehicleTypes = q.HeadTypes,
++                        fromNode = q.Travel == null ? null : (object)new { index = q.Travel.FromNode.Index, version = q.Travel.FromNode.Version },
++                        toNode = q.Travel == null ? null : (object)new { index = q.Travel.ToNode.Index, version = q.Travel.ToNode.Version },
++                        heading = q.Travel == null ? (double?)null : System.Math.Round(q.Travel.Heading, 1),
+                     });
+                 }
+ 
+@@ -365,6 +433,8 @@ namespace CS2MCP
+                            "building or entering the road, None = stopped by choice (loading, parking, at a stop). " +
+                            "queueHeads follows each stopped vehicle's blockers to the head of its queue: the location of " +
+                            "the head is where the hold-up is; vehiclesQueued counts every stopped vehicle behind it. " +
++                           "For heads on a road, fromNode -> toNode and heading (degrees, 0 = north, clockwise) give their " +
++                           "travel direction; null when unreadable or when heads there travel opposite ways. " +
+                            "deadlocks = loops of vehicles blocking each other (gridlock that cannot clear by itself).",
+                 });
+             }
 diff --git a/CS2MCP.Bridge/RequestHandlers.cs b/CS2MCP.Bridge/RequestHandlers.cs
 index ad1bc9b..a4b38cf 100644
 --- a/CS2MCP.Bridge/RequestHandlers.cs

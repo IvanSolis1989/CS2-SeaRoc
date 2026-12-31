@@ -22,6 +22,7 @@
 ## 数据与边界
 
 - 实际运行数据来自路段 SubLane 的车道方向与路口 SubLane 的 PathNode。按版本化路段及该端的原生车道索引绑定。单独返回 Unsafe、Forbidden 标记，保存配置也单独读回。
+- 下一版桥：旁边建筑或小路的出入口落在路口范围内时，游戏把它的连接线接到某条路口连接的中途（LaneSystem.CreateNodeConnectionLane，带 SideConnection 标志），一端不属于相接道路。这类线单列在 sideAccessConnections，写明接到哪条连接，不混进 connections，也不影响写入。其余归不清的列在 unresolvedRoadConnections 并回 roadConnectionsComplete=false：能读，但预览、写入和写后读回仍按 TARGET_UNOBSERVABLE 拒绝并逐条列出。普通路口不带这三个字段。
 - 车道用途依据原生车型、权限、车道标志和轨道预制数据。无证据的限用类型保留空值。横向序号以车道端点投影到实际道路端部切线的垂直方向确定，沿各自行驶方向从左到右分别计数。双向车道回各自序号。几何缺失、方向不一致或投影重合时相关序号保留空值。
 - 车辆连接和行人过街折线采样实际 Bezier，以其原有方向返回 x/z。过街清单以原生 PedestrianLane.Crosswalk 为准，包含原生 Unsafe 标记的过街路径。两个端点都指向同一现有进路才确认归属，同时核对设计标记与生成实物。过街归属、几何或路端组成不明时返回 crosswalkInventoryComplete=false 和原因。
 - Traffic 数据使用官方 DLL 的公开字段，只读取得 ModifiedLaneConnections、GeneratedConnection、LanePriority 和 DataOwner。保存的空目标列表和越限、缺失或归属错误有不同回执。只消费已加载的精确程序集，不尝试加载另一份 Traffic。

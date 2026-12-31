@@ -225,7 +225,8 @@
 | 能力 | 入口 | 口径与限制 |
 |---|---|---|
 | 缺资产提示与容错 | `/state` 与 `/city/facts` 的 `missingAssets`；各清单和分区的 `unknownPrefabCount` | 认不出的对象标“未知预制件”，其余照常返回；分区计数是尽力统计，0 不代表没有漏计，总量以 `missingAssets` 为准 |
-| 拆除清单分类 | 预演的 `demolition` | `target` 是要拆的目标，`collateral` 是连带拆除，`rebuiltRoads` 是切开后重建的道路；`truncated` 为真时清单不全 |
+| 拆除清单分类 | 预演的 `demolition` | `target` 是要拆的目标，`collateral` 是连带拆除，`rebuiltRoads` 是切开后重建的道路；`truncated` 为真时清单不全。下一版桥把与拆除有关的清单（`willDemolish.items`、`collateral`、`rebuiltRoads`、`result.deleted`、成片预演各段的 `willDemolish`）上限从 20 放宽到 200，错误、警告、`created` 仍为 20 |
+| 队首行驶方向（下一版桥） | `cs2_vehicles` 的 `queueHeads[].fromNode/toNode/heading` | 队首在路段上时按其车道行进方向给出起止节点和车头朝向（度，北 0 顺时针）；读不到、不在路段上，或同一路段的队首方向相反时为 null |
 | 接路替换 | `/build/road/connect` 的 `existingBetweenEnds`（预演）、`replaced`（回执） | 两个路口间已有路时会被新路换掉，这里列出旧段；网格施工在 `cs2_grid_status` 给计数 |
 | 忽略错误标记 | 施工回执的 `errorsIgnored`、`ignoredErrors`，预演的 `ignoreErrorsEnabled` | 只标明游戏开着“忽略错误”，不改变放行结果 |
 | 立交端头与站牌 | `cs2_prefab_info` 的 `netEnds`（道路、朝向、相对高程）、`transitStop` | 端头坐标仍是未旋转的 |

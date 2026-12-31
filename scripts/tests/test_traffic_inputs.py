@@ -102,6 +102,13 @@ class TrafficInputsTests(unittest.TestCase):
         self.assertEqual(design["input_evidence"][0]["missing"], [
             "50:1: native connector geometry", "pedestrians: complete native crosswalk inventory"])
 
+    def test_unresolved_native_road_connections_do_not_pass_as_a_complete_junction(self):
+        review, lanes, signals, _ = replay()
+        lanes["data"].update(roadConnectionsComplete=False, unresolvedRoadConnections=[{"laneEntity": "70:1"}])
+        _, design = self.produce(review, lanes, signals)
+        self.assertFalse(design["intersections"])
+        self.assertEqual(design["input_evidence"][0]["missing"], ["movements: native road connections with unresolved ends"])
+
     def test_native_index_is_not_used_as_lateral_order(self):
         review, lanes, signals, _ = replay()
         lanes["data"]["lanes"][0]["lateralOrderIncoming"] = 1

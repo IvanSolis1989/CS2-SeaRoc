@@ -1288,6 +1288,15 @@ class PreviewTests(ExecutorCase):
         self.assertEqual((result["code"], result["op_id"]), ("NEEDS_APPROVAL", "L2#1"))
         self.assertEqual([q.get("allowDemolish") for _, q in self.city.formal()], ["true"])
 
+    def test_demolition_receipt_with_39_buildings_is_counted_in_full(self):
+        # 下一版桥拆除清单上限 200：39 栋一次列全，工单栋数等于实拆。
+        houses = [{"index": i, "version": 1, "prefab": f"House {i}", "building": True, "position": xz(10 * i, 0)} for i in range(39)]
+        preview = {"willDemolish": {"count": 39, "items": houses, "truncated": False},
+                   "result": {"deleted": [*houses, None], "deletedCount": 40, "deletedTruncated": False},
+                   "demolition": {"truncated": False}}
+        objects, temps = pe._demolished(preview)
+        self.assertEqual((len(objects), temps), (39, 1))
+
     def test_demolition_approval_does_not_reach_other_buildings_after_recompile(self):
         a, b = {"prefab": "House A", "position": xz(5, 5)}, {"prefab": "Tower Y", "position": xz(9, 5)}
         self.edit_order(lambda order: order["steps"][0].update(
