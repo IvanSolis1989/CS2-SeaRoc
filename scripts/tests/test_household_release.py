@@ -1,6 +1,6 @@
 """分批放离家成年子女：放到数就收回门槛，空房不够就停，任何中断都不留着低门槛。
 
-假桥照游戏规则走：每 2048 帧查一次，每次一组（十六分之一），空房多于门槛时这一组里够条件的全放走，不看空房够不够。
+假桥照游戏规则走：每 2048 帧查一次，每次轮到固定的一组（共 16 组），空房多于门槛时这一组里够条件的全放走，不看空房够不够。
 """
 from __future__ import annotations
 
@@ -29,12 +29,16 @@ class City:
         self.lowest = PAUSED
         self.fail: dict[str, int] = {}  # 路由 → 还要断线几次
         self.stall = False
+        self.lose_reads = 0         # 门槛收回以后，读门槛断线几次
+        self.attrition = 0          # 每次检查另外自然减少几人
 
     def advance(self, frames: int) -> None:
         for frame in range(self.frame + 1, self.frame + frames + 1):
-            if frame % 2048 == 700 and self.free > self.min_free:
+            if frame % 2048 == 700:
                 index = frame // 2048 % 16
-                self.groups[index] -= int(self.groups[index] * self.qualified)
+                self.groups[index] -= min(self.groups[index], self.attrition)
+                if self.free > self.min_free:
+                    self.groups[index] -= int(self.groups[index] * self.qualified)
         self.frame += frames
 
     def __call__(self, *, method, url, **_):
@@ -42,6 +46,9 @@ class City:
         query = dict(parse_qsl(parts.query))
         if self.fail.get(parts.path) and (method == "POST"):
             self.fail[parts.path] -= 1
+            raise bridge_guard.BridgeTransportError("BRIDGE_TIMEOUT", "断线")
+        if self.lose_reads and parts.path == hr.READ_PATH and self.writes[-1:] == [(hr.SET_PATH, {"minFree": str(PAUSED)})]:
+            self.lose_reads -= 1
             raise bridge_guard.BridgeTransportError("BRIDGE_TIMEOUT", "断线")
         if method == "POST":
             self.writes.append((parts.path, query))
@@ -77,7 +84,7 @@ class HouseholdReleaseTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
-        for target, name, value in ((hr, "POLL_S", 0), (hr, "STALL_S", 0.05), (hr.sim_hold, "SETTLE_S", 0)):
+        for target, name, value in ((hr, "POLL_S", 0), (hr, "STALL_S", 0.05), (hr, "CLOSE_S", 0.05), (hr.sim_hold, "SETTLE_S", 0)):
             patcher = patch.object(target, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -121,11 +128,42 @@ class HouseholdReleaseTests(unittest.TestCase):
                 self.assertEqual(self.stopped(city).code, code)
                 self.assertEqual(city.writes, [])
 
-    def test_a_check_that_releases_nobody_ends_the_run(self):
-        city = City()
-        city.qualified = 0.0
+    def test_the_gate_still_covers_a_full_group_after_others_were_emptied(self):
+        """放过的组空了，没放过的还是整组 3812 人：空房 2600 时不能再放。"""
+        city = City(free=60000)
+        self.assertEqual(len(self.releaser(city).release(6 * 3812)["batches"]), 6)
+        city.advance(hr.SETTLE_FRAMES)
+        city.free = 2600
+        self.assertEqual(self.stopped(city).code, "HOMES_SHORT")
+        city.free = 4700
+        self.assertEqual(self.releaser(city).release(1)["released"], 3812)
+
+    def test_empty_groups_are_passed_over_and_a_full_round_without_releases_ends_the_run(self):
+        city = City(free=60000)
+        city.groups[1] = city.groups[2] = 0  # 接下来轮到的两组已经放空
+        receipt = self.releaser(city).release(1)
+        self.assertEqual((receipt["code"], receipt["released"], len(receipt["batches"])), ("RELEASED", 3812, 3))
+        city = City(free=60000)
+        city.qualified, city.attrition = 0.0, 3
         receipt = self.releaser(city).release(1000)
-        self.assertEqual((receipt["ok"], receipt["code"], len(receipt["batches"]), city.min_free), (False, "NONE_QUALIFIED", 1, PAUSED))
+        self.assertEqual((receipt["code"], len(receipt["batches"]), city.min_free), ("NONE_QUALIFIED", 16, PAUSED))
+
+    def test_people_released_without_a_count_still_hold_their_homes(self):
+        """放出后读数断线，或命令被杀：账本里已有这一批，马上再跑不会重复放。"""
+        city = City()
+        city.lose_reads = 1000
+        error = self.stopped(city)
+        self.assertEqual((error.exit_code, error.reason["batches_not_counted"]), (3, 1))
+        self.assertEqual(sum(city.groups), 15 * 3812)
+        city.lose_reads, city.speed = 0, 1.0
+        self.releaser(city).close()
+        self.assertEqual(self.stopped(city).code, "HOMES_SHORT")
+        self.assertEqual(sum(city.groups), 15 * 3812)
+
+    def test_a_short_read_outage_does_not_interrupt_the_batch(self):
+        city = City()
+        city.lose_reads = 3
+        self.assertEqual(self.releaser(city).release(1)["released"], 3812)
 
     def test_any_interruption_puts_the_gate_back(self):
         for name in ("run", "stall"):
@@ -157,6 +195,13 @@ class HouseholdReleaseTests(unittest.TestCase):
         self.assertEqual((caught.exception.code, caught.exception.exit_code, city.speed), ("MOVE_OUT_GATE_OPEN", 3, 0.0))
         releaser.transport = city
         releaser.close()
+        self.assertEqual(city.min_free, PAUSED)
+
+    def test_closing_keeps_trying_while_the_bridge_refuses(self):
+        city = City()
+        city.min_free, city.fail[hr.SET_PATH] = 4000, 20
+        with patch.object(hr, "CLOSE_S", 30):
+            self.releaser(city).close()
         self.assertEqual(city.min_free, PAUSED)
 
     def test_a_gate_left_low_is_closed_before_anything_else(self):
