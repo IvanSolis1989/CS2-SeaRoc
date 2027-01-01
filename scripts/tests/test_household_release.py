@@ -29,6 +29,7 @@ class City:
         self.lowest = PAUSED
         self.fail: dict[str, int] = {}  # 路由 → 还要断线几次
         self.stall = False
+        self.generation = 1
         self.lose_reads = 0         # 门槛收回以后，读门槛断线几次
         self.attrition = 0          # 每次检查另外自然减少几人
 
@@ -57,7 +58,7 @@ class City:
                 self.advance(min(500, self.target - self.frame))
                 if self.frame >= self.target:
                     self.speed, self.target = 0.0, 0
-            body = {"cityName": "c", "session": {"sessionGuid": "g", "loadGeneration": 1, "loadedFrameIndex": 1},
+            body = {"cityName": "c", "session": {"sessionGuid": "g", "loadGeneration": self.generation, "loadedFrameIndex": 1},
                     "simulation": {"paused": self.speed == 0, "selectedSpeed": self.speed, "frameIndex": self.frame, "forcedPause": None}}
         elif parts.path == "/sim/control":
             self.speed = float(query["speed"]) if "speed" in query else 0.0
@@ -147,6 +148,28 @@ class HouseholdReleaseTests(unittest.TestCase):
         city.qualified, city.attrition = 0.0, 3
         receipt = self.releaser(city).release(1000)
         self.assertEqual((receipt["code"], len(receipt["batches"]), city.min_free), ("NONE_QUALIFIED", 16, PAUSED))
+
+    def test_empty_rounds_do_not_lower_the_gate_for_the_remaining_full_groups(self):
+        city = City(free=60000)
+        self.releaser(city).release(10 * 3812)
+        city.advance(6 * 2048 + hr.SETTLE_FRAMES * 2)
+        receipt = self.releaser(city).release(1)
+        self.assertGreater(len(receipt["batches"]), 5)
+        self.assertTrue(all(row["min_free"] >= 3812 for row in receipt["batches"]), receipt["batches"])
+        city.advance(hr.SETTLE_FRAMES)
+        city.free = 3000
+        self.assertEqual(self.stopped(city).code, "HOMES_SHORT")
+
+    def test_loading_another_city_midway_does_not_record_its_numbers(self):
+        city = City()
+
+        def load(_releaser, _hold):
+            city.generation, city.groups, city.speed = 2, [30] * 16, 0.0
+            raise hr.Stop("CITY_CHANGED", "换了城市")
+        with patch.object(hr.Releaser, "_one_check", load):
+            error = self.stopped(city)
+        self.assertEqual((error.code, error.reason["released"], error.reason["batches_not_counted"], city.min_free),
+                         ("BATCH_INTERRUPTED", 0, 1, PAUSED))
 
     def test_people_released_without_a_count_still_hold_their_homes(self):
         """放出后读数断线，或命令被杀：账本里已有这一批，马上再跑不会重复放。"""

@@ -155,20 +155,22 @@ class Releaser:
             raise Stop("LEDGER_BROKEN", f"{self.ledger} 读不懂：{exc}") from exc
 
     def _earlier(self, lock: dict[str, Any], frame: int) -> list[tuple[int, int]]:
-        """本城以前各批的（帧，放出人数），没补上实数的按整组算。读过旧档后帧号更大的不算。"""
+        """本城以前真放出过人的各批（帧，放出人数），没补上实数的按整组算。读过旧档后帧号更大的不算。"""
         return [(row["frame"], row["group"] if row["released"] is None else row["released"]) for row in self._records()
-                if (row["save_id"], row["synthetic"]) == (lock["save_id"], lock["synthetic"]) and row["frame"] <= frame]
+                if (row["save_id"], row["synthetic"]) == (lock["save_id"], lock["synthetic"]) and row["frame"] <= frame
+                and (row["released"] is None or row["released"] >= row["group"] * FEW)]
 
     # ------------------------------------------------------------ 放人
     def _next(self, gate: dict[str, Any], lock: dict[str, Any], frame: int) -> dict[str, Any]:
         """下一批的组人数上限和门槛；blocked 非空就不能放。"""
         earlier = self._earlier(lock, frame)
         # 分组是固定的，放过的组空了、没放过的还是满的，所以把最近 15 批放掉的人加回去再除以 16。
-        group = math.ceil((gate["waitingToMoveOut"] + sum(n for _, n in earlier[1 - GROUPS:])) / GROUPS * GROUP_MARGIN)
+        waiting = gate["waitingToMoveOut"]
+        group = min(waiting, math.ceil((waiting + sum(n for _, n in earlier[1 - GROUPS:])) / GROUPS * GROUP_MARGIN))
         unsettled = sum(n for at, n in earlier if frame - at < SETTLE_FRAMES)
         floor, free = min(CLOSED, max(group + unsettled, gate.get("gameDefault") or 1)), gate["freeHomes"]["total"]
         blocked: tuple[str, Any] | None = None
-        if not gate["waitingToMoveOut"]:
+        if not waiting:
             blocked = "NOBODY_WAITING", "没有人在等着离家"
         elif free <= floor or gate["minFreeAskingRent"] <= 0:
             blocked = "HOMES_SHORT", {"free_homes": free, "need_more_than": floor, "just_released": unsettled,
@@ -205,7 +207,7 @@ class Releaser:
             "frame": hold.state["simulation"]["frameIndex"], "group": plan["group"], "min_free": plan["floor"],
             "free_homes": gate["freeHomes"]["total"], "waiting_before": gate["waitingToMoveOut"], "waiting_after": None,
             "released": None, "before": self.city()}
-        past = self._records()
+        past, scene = self._records(), hold._scene(hold.state)
         dump_json({"batches": [*past, row]}, str(self.ledger))
         rows.append(row)
         state: dict[str, Any] | None = None
@@ -221,8 +223,10 @@ class Releaser:
             finally:
                 self.close()
                 after = self.gate()["waitingToMoveOut"]
-                row.update(waiting_after=after, released=max(0, row["waiting_before"] - after))
-                dump_json({"batches": [*past, row]}, str(self.ledger))
+                hold.simulation()
+                if hold._scene(hold.state) == scene:  # 途中换了载入的城市，这个人数不是本城的，留着不补
+                    row.update(waiting_after=after, released=max(0, row["waiting_before"] - after))
+                    dump_json({"batches": [*past, row]}, str(self.ledger))
         hold.record_authorized_stop(state)
         return row
 
