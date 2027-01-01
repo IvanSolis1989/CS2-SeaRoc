@@ -5,7 +5,7 @@
   {"agent": 局名, "base_sha256": 编制时依据的方案指纹,
    "set": {集合: [完整条目…], "prefabs": {名: /prefabs/info 响应}},   编号已有就整条替换，没有就新增
    "remove": {集合: [编号…]},
-   "zone_fill": [{"id", "phase", "zone", "density", "rect": [x0, z0, x1, z1]}],   只给用地和产业两局
+   "zone_fill": [{"id", "phase", "zone", "density", "rect": [x0, z0, x1, z1], "from": 选填}],   只给用地和产业两局
    "mayor": [{"text", "phases": [期号…], "state": "等答复"或"未到时候", "hold"/"until"…}],
             要市长定的事，字段同会诊记录的条件（见 consultation.py 文件头）。分块只能提问，市长的答复在会诊记录里填
    "tia": [{"facilities": [设施编号…], "result": "NOT_APPLICABLE" 或 "APPLICABLE", "basis": 为什么}…],
@@ -19,6 +19,10 @@ roadworks 是现状道路的改建、翻向和拆除，upgrades 是隔音屏、�
 已开工分期里的条目，以及工单里发出过步骤的条目，分块不能改、删；批过的分期里、快照已经对得上现状路或建筑的条目同样不能改、删。
 
 zone_fill 把 rect 里能长房子的地划成 8 m 网格对齐的分区框，编号 <id>-1、<id>-2……
+带 from（一个分区名或分区名数组）是改划：只覆盖快照 zoned_empty 里格心在 rect 内、现在划着这些分区的空格，改成 zone，
+别的地一格不划，长了楼的不动。框按这些格子自己的网格拼，至少 2×2 格；不落进别的分区的空格，让开现有建筑、设施、遗迹、
+预留地、开采区和方案里别的分区。不再按路边范围、坡度、水面、道路筛；只有校验会报 ZONE_WITHOUT_ROAD 的框照样去掉。
+斜路上的格子和拼不成框的零碎格舍去，面积照报。
 
 用法
   plan_parts.py brief --plan P --agent A [--phases …] [--snapshot S]   这个局的摘要；S 默认取 P 旁的 ../snapshot/raw_latest.json
@@ -377,6 +381,8 @@ def combine(plan: dict[str, Any], parts: dict[str, dict[str, Any]], plan_path: s
                 refused.add([agent], item_id, f"的区划 {entry['zone']} 归 {owner('zones', entry) or '（归属表认不出）'}：从本局分块里删掉")
             if cp._named_density(entry["zone"]) not in (None, entry["density"]):
                 refused.add([agent], item_id, f"的区划名 {entry['zone']} 与 density={entry['density']} 对不上：两个改成一致")
+            if "from" in entry and (why := _from_error(entry["from"], snapshot)):
+                refused.add([agent], item_id, why)
             twin = next((f["agent"] for f in fills if f["id"] == item_id), None)
             if twin:
                 refused.add({agent, twin}, item_id, "这个 zone_fill 编号用了两次：换一个")
@@ -489,7 +495,8 @@ def _check_tia(agent: str, part: dict[str, Any], merged: dict[str, Any], refused
 MIN_SIDE_CELLS = 2  # 实测快照里长出的住宅、商业、工业建筑最小占地 16×16 m，比它窄的框长不出房
 SLOPE_MAX_PCT = {"low": 12.0, "medium": 6.0, "high": 6.0}  # AGENTS.md §5：6% 以内是平地，6–12% 只做低密，更陡禁建
 GROWN_KINDS = ("residential", "commercial", "industrial", "office")  # 长出来的房子只让开占地，别的现有建筑按设施让 8 m
-REASONS = ("未购或图外", "离路远", "水面", "陡坡", "道路轨道", "设施", "现有建筑", "遗迹", "预留地", "开采区", "已有分区", "已划空格", "太碎")
+REASONS = ("未购或图外", "离路远", "水面", "陡坡", "道路轨道", "设施", "现有建筑", "遗迹", "预留地", "开采区", "已有分区", "已划空格",
+           "别类空格", "斜网格", "太碎")
 
 
 class _Grid:
@@ -618,6 +625,25 @@ def _pack(free: list[int]) -> list[tuple[int, int, int, int]]:
     return out
 
 
+def _from_names(value: Any) -> set[str]:
+    return {name.casefold() for name in ([value] if isinstance(value, str) else value)}
+
+
+def _from_error(value: Any, snapshot: dict[str, Any] | None) -> str | None:
+    names = [value] if isinstance(value, str) else value
+    if not (isinstance(names, list) and names and all(map(cp._is_text, names))):
+        return "的 from 须是一个分区名或分区名数组"
+    if snapshot is None:
+        return None
+    block = snapshot.get(cp.sc.ZONED_EMPTY_BLOCK)
+    if not (isinstance(block, dict) and isinstance(block.get("zones"), list) and isinstance(block.get("cells"), list)):
+        return "带了 from，但这份快照没有 zoned_empty（已划还空着的格子位置）：重采快照再展开"
+    known = {str(name).casefold() for name in block["zones"]}
+    if missing := [name for name in names if name.casefold() not in known]:
+        return f"的 from 里有快照没有的分区名 {'、'.join(missing)}：快照里有 {'、'.join(map(str, block['zones']))}"
+    return None
+
+
 class _Unfillable(ValueError):
     """zone_fill 展不开。rows 是 [(编号, 用 zone_fill 的局, 缺数据的条目或 None, 原因)]。"""
 
@@ -693,10 +719,130 @@ def fill_zones(plan: dict[str, Any], fills: list[dict[str, Any]],
     def sample(value: float) -> int:
         return min(res - 1, max(0, int((value - low) / cell)))
 
-    done: list[tuple[float, float, float, float]] = [cp._rect(z["rect"]) for z in plan.get("zones") or []]
+    done = [(cp._rect(z["rect"]), str(z.get("zone")).casefold()) for z in plan.get("zones") or []]
     zones: list[tuple[dict[str, Any], str]] = []
     summary: dict[str, Any] = {}
+
+    def guard(grid: _Grid, phase: int, take: Any, dx: float = 0.0, dz: float = 0.0) -> None:
+        """让开设施、现有建筑、遗迹、预留地和开采区。grid 的坐标是世界坐标减 (dx, dz)。"""
+        def lot_at(box: cp.Box, clear: float) -> cp.Box:
+            (x, z), axis, wide, deep = box
+            return (x - dx, z - dz), axis, wide + clear, deep + clear
+
+        def outline(polygon: list[Any]) -> list[cp.Point]:
+            return [(x - dx, z - dz) for x, z in map(cp._xz, polygon)]
+
+        mask = grid.rows()
+        for f in plan.get("facilities") or []:
+            if f["id"] in sites and f["place"] != "stop":
+                grid.lot(mask, lot_at(cp._lot_box(f, sites[f["id"]]), cp.ZONE_CLEAR_M))
+        take("设施", mask)
+
+        standing, ruins = grid.rows(), grid.rows()
+        # 本期和更早退区清单里的楼会先拆掉，这块地照样划。
+        leaving = [entry for item in plan.get("dezones") or [] if item["phase"] <= phase
+                   for entry in item.get("demolish") or []]
+        for item in buildings:
+            position, lot = item.get("position") or {}, item.get("lotMeters") or {}
+            if not (cp._is_num(position.get("x")) and cp._is_num(position.get("z"))) \
+                    or any(cp.same_building(entry, item) for entry in leaving):
+                continue
+            ruin = str(item.get("prefab")).casefold().startswith(cp.SCENERY_PREFIX)
+            clear = cp.SCENERY_CLEAR_M if ruin else 0.0 if item.get("kind") in GROWN_KINDS and lot else cp.ZONE_CLEAR_M
+            box = cp._box((position["x"], position["z"]), float(item.get("facingDegrees") or 0),
+                          lot.get("width") or 0.0, lot.get("depth") or 0.0)
+            grid.lot(ruins if ruin else standing, lot_at(box, clear))
+        take("现有建筑", standing)
+        take("遗迹", ruins)
+
+        mask = grid.rows()
+        for reserve in plan.get("reserves") or []:
+            if abs(cp.sc.Z_LAYER_OFFSETS_M[reserve.get("z_layer") or "0m"]) >= cp.LEVEL_GAP_M:
+                continue
+            grid.polygon(mask, outline(reserve["polygon"]))
+        take("预留地", mask)
+
+        mask = grid.rows()
+        for item in plan.get("extractions") or []:
+            grid.polygon(mask, outline(item["polygon"]))
+        for lot in lots:
+            if lot["id"] in sites:
+                grid.lot(mask, lot_at(cp._lot_box(lot, sites[lot["id"]]), cp.ZONE_CLEAR_M))
+        take("开采区", mask)
+
+    def rezone(fill: dict[str, Any], removed: dict[str, int]) -> list[list[float]]:
+        """带 from 的条目：只把 from 里那些分区的空格拼成框。每套网格偏移单独拼。"""
+        names, block = _from_names(fill["from"]), snapshot[cp.sc.ZONED_EMPTY_BLOCK]
+        listed = [str(name).casefold() for name in block["zones"]]
+        x0, z0, x1, z1 = cp._rect(fill["rect"])
+        grids: dict[tuple[float, float], set[tuple[float, float]]] = defaultdict(set)
+        others: list[tuple[float, float]] = []
+        for x, z, k, *_ in block["cells"]:
+            if listed[k] not in names:
+                others.append((x, z))
+            elif x0 <= x <= x1 and z0 <= z <= z1:
+                grids[x % CELL_M, z % CELL_M].add((x, z))
+
+        rects: list[list[float]] = []
+        for (ox, oz), cells in sorted(grids.items(), key=lambda g: (-len(g[1]), g[0])):
+            if not {ox, oz} <= {0, CELL_M / 2}:
+                removed["斜网格"] += len(cells)
+                continue
+            dx, dz = ox - CELL_M / 2, oz - CELL_M / 2  # 平移后这套格子与 _Grid 对齐
+            cells = [(x - dx, z - dz) for x, z in cells
+                     if not any(a < x < c and b < z < d for a, b, c, d in rects)]  # 另一套网格的框已经划到的不重复出
+            if not cells:
+                continue
+            half = CELL_M / 2
+            grid = _Grid((min(x for x, _ in cells) - half, min(z for _, z in cells) - half,
+                          max(x for x, _ in cells) + half, max(z for _, z in cells) + half))
+            free = grid.rows()
+            for x, z in cells:
+                free[math.floor(z / CELL_M) - grid.j0] |= 1 << (math.floor(x / CELL_M) - grid.i0)
+
+            def take(reason: str, mask: list[int]) -> None:
+                for j, bits in enumerate(mask):
+                    removed[reason] += (free[j] & bits).bit_count()
+                    free[j] &= ~bits
+
+            guard(grid, fill["phase"], take, dx, dz)
+            mask = grid.rows()
+            for (a, b, c, d), zone in done:
+                if zone not in names:  # from 那几类的旧框正是要改划的地
+                    grid.rect(mask, a - dx, b - dz, c - dx, d - dz)
+            take("已有分区", mask)
+            mask = grid.rows()
+            for x, z in others:  # 格心放宽 1 m，口径同下面的“已划空格”
+                grid.rect(mask, x - dx - 1.5, z - dz - 1.5, x - dx + 1.5, z - dz + 1.5)
+            take("别类空格", mask)
+
+            rects += [[(grid.i0 + i) * CELL_M + dx, (grid.j0 + j) * CELL_M + dz,
+                       (grid.i0 + i + width) * CELL_M + dx, (grid.j0 + j + deep) * CELL_M + dz]
+                      for i, j, width, deep in _pack(free)]
+            removed["太碎"] += sum(bits.bit_count() for bits in free)
+        return sorted(rects, key=lambda r: (r[1], r[0]))
+
+    def emit(fill: dict[str, Any], rects: list[list[float]], removed: dict[str, int]) -> None:
+        # validate 另要求框四周 ZONE_REACH_M 内有路中线：宽路外侧最远的小框过不了，直接用它的检查筛掉。
+        report = cp._Report()
+        cp._check_zones({"zones": [{"id": str(n), "phase": fill["phase"], "rect": rect} for n, rect in enumerate(rects)]},
+                        pieces, {}, snapshot, report)
+        far = {int(e["ids"][0]) for e in report.errors}
+        removed["离路远"] += sum(round((x1 - x0) * (z1 - z0) / CELL_M ** 2) for x0, z0, x1, z1 in (rects[n] for n in far))
+        kept = [rect for n, rect in enumerate(rects) if n not in far]
+        for n, rect in enumerate(kept, 1):
+            zones.append(({"id": f"{fill['id']}-{n}", "phase": fill["phase"], "zone": fill["zone"],
+                           "density": fill["density"], "rect": rect}, fill["agent"]))
+            done.append((tuple(rect), fill["zone"].casefold()))
+        hectares = CELL_M * CELL_M / 10000
+        summary[fill["id"]] = {"rects": len(kept), "ha": round(sum((x1 - x0) * (z1 - z0) for x0, z0, x1, z1 in kept) / 10000, 2),
+                               "removed_ha": {k: round(removed[k] * hectares, 2) for k in REASONS if removed[k]}}
+
     for fill in sorted(fills, key=lambda f: (f["phase"], f["id"])):
+        if "from" in fill:
+            removed = Counter()
+            emit(fill, rezone(fill, removed), removed)
+            continue
         grid = _Grid(cp._rect(fill["rect"]))
         everything = grid.bits(grid.i0, grid.i0 + grid.wide)
         free = [everything] * grid.deep
@@ -743,48 +889,9 @@ def fill_zones(plan: dict[str, Any], fills: list[dict[str, Any]],
                     grid.strip(mask, a, b, half + CELL_M / 2 * lean - 0.5)
         take("道路轨道", mask)
 
+        guard(grid, fill["phase"], take)
         mask = grid.rows()
-        for f in plan.get("facilities") or []:
-            if f["id"] in sites and f["place"] != "stop":
-                at, axis, wide, deep = cp._lot_box(f, sites[f["id"]])
-                grid.lot(mask, (at, axis, wide + cp.ZONE_CLEAR_M, deep + cp.ZONE_CLEAR_M))
-        take("设施", mask)
-
-        standing, ruins = grid.rows(), grid.rows()
-        # 本期和更早退区清单里的楼会先拆掉，这块地照样划。
-        leaving = [entry for item in plan.get("dezones") or [] if item["phase"] <= fill["phase"]
-                   for entry in item.get("demolish") or []]
-        for item in buildings:
-            position, lot = item.get("position") or {}, item.get("lotMeters") or {}
-            if not (cp._is_num(position.get("x")) and cp._is_num(position.get("z"))) \
-                    or any(cp.same_building(entry, item) for entry in leaving):
-                continue
-            ruin = str(item.get("prefab")).casefold().startswith(cp.SCENERY_PREFIX)
-            clear = cp.SCENERY_CLEAR_M if ruin else 0.0 if item.get("kind") in GROWN_KINDS and lot else cp.ZONE_CLEAR_M
-            at, axis, wide, deep = cp._box((position["x"], position["z"]), float(item.get("facingDegrees") or 0),
-                                           lot.get("width") or 0.0, lot.get("depth") or 0.0)
-            grid.lot(ruins if ruin else standing, (at, axis, wide + clear, deep + clear))
-        take("现有建筑", standing)
-        take("遗迹", ruins)
-
-        mask = grid.rows()
-        for reserve in plan.get("reserves") or []:
-            if abs(cp.sc.Z_LAYER_OFFSETS_M[reserve.get("z_layer") or "0m"]) >= cp.LEVEL_GAP_M:
-                continue
-            grid.polygon(mask, [cp._xz(p) for p in reserve["polygon"]])
-        take("预留地", mask)
-
-        mask = grid.rows()
-        for item in plan.get("extractions") or []:
-            grid.polygon(mask, [cp._xz(p) for p in item["polygon"]])
-        for lot in lots:
-            if lot["id"] in sites:
-                at, axis, wide, deep = cp._lot_box(lot, sites[lot["id"]])
-                grid.lot(mask, (at, axis, wide + cp.ZONE_CLEAR_M, deep + cp.ZONE_CLEAR_M))
-        take("开采区", mask)
-
-        mask = grid.rows()
-        for rect in done:
+        for rect, _ in done:
             grid.rect(mask, *rect)
         take("已有分区", mask)
 
@@ -800,20 +907,7 @@ def fill_zones(plan: dict[str, Any], fills: list[dict[str, Any]],
                   float((grid.i0 + i + width) * CELL_M), float((grid.j0 + j + deep) * CELL_M)]
                  for i, j, width, deep in sorted(_pack(free), key=lambda r: (r[1], r[0]))]
         removed["太碎"] = sum(bits.bit_count() for bits in free)
-        # validate 另要求框四周 ZONE_REACH_M 内有路中线：宽路外侧最远的小框过不了，直接用它的检查筛掉。
-        report = cp._Report()
-        cp._check_zones({"zones": [{"id": str(n), "phase": fill["phase"], "rect": rect} for n, rect in enumerate(rects)]},
-                        pieces, {}, snapshot, report)
-        far = {int(e["ids"][0]) for e in report.errors}
-        removed["离路远"] += sum(round((x1 - x0) * (z1 - z0) / CELL_M ** 2) for x0, z0, x1, z1 in (rects[n] for n in far))
-        kept = [rect for n, rect in enumerate(rects) if n not in far]
-        for n, rect in enumerate(kept, 1):
-            zones.append(({"id": f"{fill['id']}-{n}", "phase": fill["phase"], "zone": fill["zone"],
-                           "density": fill["density"], "rect": rect}, fill["agent"]))
-            done.append(tuple(rect))
-        hectares = CELL_M * CELL_M / 10000
-        summary[fill["id"]] = {"rects": len(kept), "ha": round(sum((x1 - x0) * (z1 - z0) for x0, z0, x1, z1 in kept) / 10000, 2),
-                               "removed_ha": {k: round(removed[k] * hectares, 2) for k in REASONS if removed[k]}}
+        emit(fill, rects, removed)
     # 两个局圈到同一片时点名对方：地归先展开的一方。
     boxes = [(f, cp._rect(f["rect"])) for f in fills]
     for fill, (x0, z0, x1, z1) in boxes:

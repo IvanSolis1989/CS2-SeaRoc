@@ -336,6 +336,36 @@ class PlanPartsTests(unittest.TestCase):
         dezone = {"id": "D1", "phase": 1, "rect": [x0, z0, x0 + 8, z0 + 8], "from": ["EU Residential Medium"]}
         self.assertTrue(covers(boxes({**self.plan, "dezones": [dezone]}, shot)[0]))  # 先退区的地照样划
 
+    def test_zone_fill_from_rezones_only_those_empty_cells(self):
+        block = lambda xs, zs: [(x, z) for x in xs for z in zs]
+        aligned = block(range(84, 125, 8), range(20, 61, 8))  # 中间压着 HOUSE
+        shifted = block(range(200, 225, 8), range(24, 41, 8))  # 另一套网格：格心 0 mod 8
+        zoned = block(range(324, 341, 8), (20, 28))  # 方案里的低密框 Z1 内
+        medium, slanted = (124, 60), (262, 24)
+        low = [c for c in aligned if c != medium] + shifted + zoned + [slanted]
+        shot = {**self.snapshot, "zoned_empty": {"zones": ["EU Residential Low", "EU Residential Medium"],
+                                                 "cells": [[*c, 0] for c in low] + [[*medium, 1]]}}
+        entry = {**FILL, "zone": "EU Residential Medium", "density": "medium", "from": "EU Residential Low"}
+        merged, _, summary, refused = pp.assemble(self.plan, {pp.LANDUSE: self.part(zone_fill=[entry])}, self.path, shot)
+        self.assertEqual(refused, [])
+        boxes = [z["rect"] for z in merged["zones"][1:]]
+        covered = [(x, z) for x0, z0, x1, z1 in boxes
+                   for x in range(int(x0) + 4, int(x1), 8) for z in range(int(z0) + 4, int(z1), 8)]
+        self.assertEqual(set(covered) - set(low), set())  # 框由整格拼满，一格别的地都没划
+        self.assertEqual(set(shifted + zoned) - set(covered), set())
+        self.assertNotIn(medium, covered)
+        self.assertNotIn(slanted, covered)
+        for x0, z0, x1, z1 in boxes:
+            self.assertFalse(x0 < 107.5 and x1 > 92.5 and z0 < 47.5 and z1 > 32.5, "压到房子")
+        self.assertEqual({k for k in summary["R"]["removed_ha"]} - {"太碎"}, {"现有建筑", "斜网格", "离路远"})  # 离路远：大路外侧那个校验过不了的小框
+        self.assertEqual([e for e in city_plan.validate(merged, shot)["errors"] if any(i.startswith("R-") for i in e["ids"])], [])
+
+    def test_zone_fill_from_needs_the_empty_cells_in_the_snapshot(self):
+        entry = {**FILL, "from": ["EU Residential Low"]}
+        self.assertIn("没有 zoned_empty", self.refused(landuse_housing=self.part(zone_fill=[entry])))
+        self.snapshot["zoned_empty"] = {"zones": ["EU Residential Medium"], "cells": []}
+        self.assertIn("没有的分区名 EU Residential Low", self.refused(landuse_housing=self.part(zone_fill=[entry])))
+
     def test_zone_fill_refuses_what_it_cannot_avoid(self):
         unknown = {**SCHOOL, "id": "F5", "phase": 2, "prefab": "SomeNewSchool", "x": 160.0, "z": 40.0}
         parts = {pp.LANDUSE: self.part(zone_fill=[FILL]), pp.PUBLIC: self.part(set={"facilities": [unknown]})}
