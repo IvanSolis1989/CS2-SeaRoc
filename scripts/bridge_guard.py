@@ -547,10 +547,10 @@ def _job_zone(name: str) -> bool:
 
 
 def _audited_zone(name: str) -> bool:
-    """高层办公和各档密度的住宅：免 build_allowed，体检的采集照旧核。低密办公、廉租和混合不算。"""
+    """高层办公、各档密度的住宅和混合住宅：免 build_allowed，体检的采集照旧核。低密办公和廉租不算。"""
     words = set(re.findall(r"[a-z]+", name.casefold()))
-    density = words & {"high", "medium", "low"}
-    return not words & {"mixed", "lowrent"} and (
+    density = words & {"high", "medium", "low", "mixed"}
+    return "lowrent" not in words and (
         "residential" in words and len(density) == 1 or "office" in words and density == {"high"})
 
 

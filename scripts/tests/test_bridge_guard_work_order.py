@@ -149,10 +149,11 @@ class WorkOrderGuardTests(unittest.TestCase):
                             plan_zone=bg._PlanZoneRequest(scope, op, where))
 
     def test_approved_towers_and_housing_need_only_build_allowed_waived(self):
-        """市长 2027-01-01「去掉限制」「不等体检」：已批方案里的高层办公和住宅不等 build_allowed，别的照旧。"""
+        """市长 2027-01-01「去掉限制」「不等体检」「直接划」（混合住宅）：已批方案里的高层办公和住宅不等 build_allowed，别的照旧。"""
         route = "/build/zone"
-        waived = ["Office High", "EU Residential High", "EU Residential Medium Row", "CN Residential Low 02"]
-        others = ["Office Low", "EU Residential Mixed", "Residential LowRent"]
+        waived = ["Office High", "EU Residential High", "EU Residential Medium Row", "CN Residential Low 02",
+                  "EU Residential Mixed", "EU Residential Mixed Old Town"]
+        others = ["Office Low", "CN Residential LowRent"]
         steps = [{"op_id": zone, "route": route, "params": {"zone": zone, "x1": 8},
                   "expect": {"kind": "zone", "zone": zone}} for zone in waived + others]
         red = {"save_id": "s", "revision": 2, "synthetic": False, "build_allowed": False, "build_scope": "NORMAL"}
