@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "scripts"), str(Path(__file__).resolve().parent.parent / "z2")]
 
 import bridge_guard  # noqa: E402
+import city_plan  # noqa: E402
+import consultation  # noqa: E402
 import drv  # noqa: E402
 import plan_executor as pe  # noqa: E402
 import rollback_slots  # noqa: E402
@@ -107,6 +109,65 @@ def _save_baseline(token, traffic_order=None):
 def _run_step(path, token, slot, op_id):
     return pe.run(path, token, slot, max_ops=1, max_seconds=10**9,
                   wanted=lambda item: item["op_id"] == op_id and item["state"] != "ok", brief=False)
+
+
+def _mayor_holds(order):
+    try:
+        return consultation.active_holds(city_plan.load_plan(order["plan"]), order["plan"], order["phase"],
+                                         load_json(order["approval"]))
+    except (OSError, ValueError):
+        return True  # 读不懂就逐框办，由执行器开工前照常报
+
+
+def _groups(order, pending):
+    """连着点名、工单里也依次往后排、放行规矩相同的划区合成一组，一次办完；别的步骤各自一组。
+
+    有步骤扣着等市长，或拆过的东西还没还，就逐框办：这两样要在每框前后停。
+    """
+    if order.get("restore") or "lines_before" in order or _mayor_holds(order):
+        return [[op_id] for op_id in pending]
+    place = {step["op_id"]: index for index, step in enumerate(order["steps"])}
+    zones = {step["op_id"]: (bridge_guard._plan_zone_step(step), bridge_guard._audited_zone_step(step))
+             for step in order["steps"] if step["expect"]["kind"] == "zone" and _unsent(step)}
+    groups = []
+    for op_id in pending:
+        if (groups and op_id in zones and zones.get(groups[-1][-1]) == zones[op_id]
+                and place[op_id] > place[groups[-1][-1]]):
+            groups[-1].append(op_id)
+        else:
+            groups.append([op_id])
+    return groups
+
+
+def _attempts(path, token, slot, phase, order, pending):
+    """逐步交回 (步骤, 这一步的结果)。一组划区在执行器里一次准备、连着划，每框照旧先预演、发送后读回；
+    执行器停在哪一框，就从那一框之后重新起一次，和逐框运行时一样。"""
+    for group in _groups(order, pending):
+        while group:
+            if len(group) == 1:
+                yield group[0], _run_step(path, token, slot, group[0])
+                break
+            names = frozenset(group)
+            result = pe.run(path, token, slot, max_ops=len(group), max_seconds=10**9,
+                            wanted=lambda item: item["op_id"] in names and item["state"] != "ok", brief=False)
+            steps = {step["op_id"]: step for step in load_json(str(path))["steps"]}
+            clean = result["code"] in ("PHASE_DONE", "PHASE_PARTIAL")
+            left = [op_id for op_id in group if steps[op_id]["state"] != "ok"]
+            # 停在组外（开工前核对、收尾核对）时记在第一框没做成的头上；都做成了就记在最后一框。
+            at = None if clean else result["op_id"] if result["op_id"] in names else (left or group)[0 if left else -1]
+            tried = group[:group.index(at) + 1] if at else group
+            group = group[len(tried):]
+            for op_id in tried:
+                step = steps[op_id]
+                own = {**result, "sent": int(bool(step["result"].get("sent_at"))),
+                       "demolished": result.get("demolished", []) if op_id == tried[-1] else []}  # 整组合计，只记在末一框
+                if over := (result.get("zoned_over") or {}).get(op_id):
+                    own["zoned_over"] = {op_id: over}
+                else:
+                    own.pop("zoned_over", None)
+                if op_id != at and step["state"] == "ok":
+                    own.update(ok=True, code="PHASE_PARTIAL", op_id=None, reason="和同组的划区一次办完")
+                yield op_id, own
 
 
 def _receipt(phase, result, *, traffic_test=False):
@@ -363,8 +424,7 @@ def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
         saver = rollback_slots.Rollback(token, traffic_test=True) if scoped else rollback_slots.Rollback(token)
         facilities = 0
         unsaved = False
-        for op_id in pending:
-            result = _run_step(path, token, slot, op_id)
+        for op_id, result in _attempts(path, token, slot, phase, order, pending):
             step = _target(load_json(str(path)), phase, op_id)
             progress["steps"].append(_step_record(path, phase, op_id, result))
             progress["sent"] += result["sent"]

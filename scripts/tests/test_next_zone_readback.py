@@ -62,7 +62,7 @@ class ZoneReadbackTests(unittest.TestCase):
         with patch.object(pe._Site, "later_changes", side_effect=lambda kinds: later if kinds == ("dezone",) else []):
             baseline = pe._Site(pe._Bridge("snapshot-analyst", None, bridge), order(*targets))
             expected = {step["op_id"]: baseline.find(step) for step in targets}
-        self.assertEqual(len(bridge.calls), 5)
+        self.assertEqual(len(bridge.calls), 4)  # 判为划好的那一框，读数给下一框用一次
         bridge = ReadOnlyBridge(payload(cells))
         with patch.object(pe._Site, "later_changes", side_effect=lambda kinds: later if kinds == ("dezone",) else []):
             report = pe.verify(order(*targets), role="snapshot-analyst", transport=bridge, include_zone_sample_time=True)

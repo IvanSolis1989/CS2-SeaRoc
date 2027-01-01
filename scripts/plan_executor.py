@@ -1785,6 +1785,7 @@ class _Bridge:
         self.role, self.token, self.transport = role, token, transport
         self.plan_zone_scope: bridge_guard._PlanZoneScope | None = None
         self.plan_traffic_scope: bridge_guard._PlanTrafficScope | None = None
+        self.posts = 0  # 发过几次非只读请求（预演、模拟也算）
 
     def call(self, method: str, path: str, params: dict[str, Any], *, body: Any = None,
              timeout: float = TIMEOUT_S, zone_step: str | None = None,
@@ -1795,6 +1796,7 @@ class _Bridge:
                      if self.plan_zone_scope is not None and zone_step is not None else None)
         traffic_auth = ({"plan_traffic": bridge_guard._PlanTrafficRequest(self.plan_traffic_scope, traffic_step)}
                         if self.plan_traffic_scope is not None and traffic_step is not None else {})
+        self.posts += method != "GET"
         reply = bridge_guard.guarded_request(
             method, target, role=self.role, lock_token=self.token, body=body, timeout=timeout,
             transport=self.transport, return_http_error=True, plan_zone=plan_zone, **traffic_auth)
@@ -2077,6 +2079,7 @@ class _Site:
         self.upgrade_readback: bool | None = None  # 能不能读回路段升级
         self.dezoned: list[list[float]] | None = None  # 更晚分期退过区的框，用到时才读
         self.cells: dict[str, Any] = {"zones": [], "cells": []}  # 最近一次读到的分区格
+        self.settled_cells: tuple[int, dict[str, Any]] | None = None  # 刚读回划好一框的那份，没再发过请求就给下一框用一次
 
     def find(self, step: dict[str, Any]) -> str | None:
         if later := self.covering(step):
@@ -2799,7 +2802,8 @@ class _Site:
 
     def _zone_cells_in(self, rect: list[float], *, remember: bool = False) -> tuple[list[Any], Iterable[list[Any]]] | None:
         if not self.verify_zones:
-            data = self.bridge.read("/city/zoning/cells")
+            kept, self.settled_cells = self.settled_cells, None
+            data = kept[1] if kept and kept[0] == self.bridge.posts else self.bridge.read("/city/zoning/cells")
             if remember:
                 self.cells = data
             return data["zones"], (c for c in data["cells"] if _inside(c[0], c[1], rect, 4))
@@ -2849,7 +2853,10 @@ class _Site:
             }
         if inside and not kept:
             return "built"  # 更晚分期整个退掉了，不再核对
-        return "built" if right and all(right) else "deviated" if any(right) else "missing"
+        if right and all(right):
+            self.settled_cells = None if self.verify_zones else (self.bridge.posts, self.cells)
+            return "built"
+        return "deviated" if any(right) else "missing"
 
     def _dezone_demolish(self, _: dict[str, Any], expect: dict[str, Any]) -> str:
         return "missing" if self.buildings_at(expect["at"], expect["prefab"], DEMOLISH_MATCH_M) else "built"

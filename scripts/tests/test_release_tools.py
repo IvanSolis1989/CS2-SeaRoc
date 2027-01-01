@@ -429,13 +429,68 @@ class PortableReleaseToolsTests(ExecutorCase):
                 code, _, _, output = self.write_back(ids[:2], copy_path, receipt_path)
                 self.assertEqual((code == 0, self.order_path.read_bytes() != before), (good, good), output)
 
-    def named_zones(self, zone, **audit):
+    def named_zones(self, zone, count=2, **audit):
         self.audit()
         self.start(self.small_plan(zones=[{"id": f"Z{n}", "phase": 1, "zone": zone, "density": "low",
-                                          "rect": [n * 160, 0, n * 160 + 80, 80]} for n in (0, 1)]))
+                                          "rect": [n * 160, 0, n * 160 + 80, 80]} for n in range(count)]))
         self.run_order()
         self.next_revision(**audit)
         self.city.posts.clear()
+
+    def test_named_zones_share_one_run_and_each_is_still_previewed_and_read_back(self):
+        """一批划区只准备一次；中间一框被拒，只从它后面重新起一次。"""
+        for refused, runs in ((None, 1), ("Z1", 2)):
+            with self.subTest(refused=refused):
+                self.setUp()
+                self.named_zones("EU Commercial Low", 3, build_allowed=False, build_blockers=["FORECAST_BREACHED"])
+                get, post, cells = self.city.get, self.city.post, []
+
+                def count(path, q):
+                    cells.append(path) if path == "/city/zoning/cells" else None
+                    return get(path, q)
+
+                def refuse(path, q):
+                    if refused and path == "/build/preview/zone" and float(q["x1"]) == 160:
+                        self.city.posts.append((path, q))
+                        return self.refusal()
+                    return post(path, q)
+                with (patch.object(self.city, "get", count), patch.object(self.city, "post", refuse),
+                      patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"})):
+                    code, saves, calls, output = self.invoke(args=["1", *(f"Z{n}" for n in range(3))])
+                self.assertEqual((saves, calls), (1, runs), output)
+                done = [f"Z{n}" for n in range(3) if f"Z{n}" != refused]
+                self.assertEqual([op for op, step in self.steps().items() if step["state"] == "ok" and op.startswith("Z")], done, output)
+                sent = [float(q["x1"]) for path, q in self.city.posts if path == "/build/zone"]
+                self.assertEqual(sent, [160.0 * int(op[1]) for op in done])
+                self.assertGreaterEqual(len(cells), len(done) + runs)  # 每框发送后都重读，每次起头也读
+                receipt_path, = (self.dir / "release-tools" / "z3").glob("r1_*.json")
+                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+                self.assertEqual([(row["requested_op_id"], row["sent"], row["step_state"]) for row in receipt["steps"]],
+                                 [(f"Z{n}", int(f"Z{n}" != refused), "pending" if f"Z{n}" == refused else "ok") for n in range(3)])
+                self.assertEqual((receipt["sent"], receipt["refused"]), (len(done), [refused] if refused else []))
+
+    def test_a_held_zone_keeps_the_batch_going_one_box_at_a_time(self):
+        """有框扣着等市长时不合组：到那一框就停，后面的不先划。"""
+        self.named_zones("EU Commercial Low", 3)
+        held = {"Z1": "等市长定"}
+        with (patch.object(self.runner.consultation, "active_holds", return_value=held),
+              patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"})):
+            code, saves, calls, output = self.invoke(args=["1", "Z0", "Z1", "Z2"])
+        self.assertIn("BATCH_STOPPED", output)
+        self.assertEqual((code, calls, [self.steps()[op]["state"] for op in ("Z0", "Z1", "Z2")]),
+                         (1, 2, ["ok", "pending", "pending"]), output)
+
+    def test_zones_under_different_audit_rules_are_not_grouped(self):
+        """商业框不看综合体检，住宅框要看：不能因为排在一起就让商业框也等体检。"""
+        self.audit()
+        self.start(self.small_plan(zones=[{"id": f"Z{n}", "phase": 1, "zone": zone, "density": "low",
+                                          "rect": [n * 160, 0, n * 160 + 80, 80]}
+                                         for n, zone in enumerate(("EU Commercial Low", "EU Commercial Low", "EU Residential Low"))]))
+        self.run_order()
+        self.next_revision(coverage_complete=False)
+        code, saves, calls, output = self.invoke(args=["1", "Z0", "Z1", "Z2"])
+        self.assertIn("BATCH_STOPPED", output)
+        self.assertEqual((calls, [self.steps()[op]["state"] for op in ("Z0", "Z1", "Z2")]), (2, ["ok", "ok", "pending"]), output)
 
     def test_clean_zone_refusal_leaves_other_named_zone_available(self):
         self.named_zones("EU Commercial Low", build_allowed=False, build_blockers=["FORECAST_BREACHED"])
