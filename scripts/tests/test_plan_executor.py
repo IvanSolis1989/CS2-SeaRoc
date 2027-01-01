@@ -5470,11 +5470,95 @@ class ZoneBatchTests(ExecutorCase):
         self.assertEqual((stopped["code"], stopped["op_id"], stopped["sent"]), ("LIMIT_REACHED", "Z3", 3), stopped)
         self.assertEqual([step["state"] for step in self.zones().values()], ["ok", "ok", "ok", "pending"])
 
-    def test_a_box_over_occupied_cells_goes_alone_in_its_turn(self):
-        self.ready(5)
-        next(cell for cell in self.city.cells if cell[:2] == [2 * 96 + 4, 4])[3] = 1
-        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
-        self.assertEqual(self.posted(), [*self.BATCH, *self.SINGLE, *self.BATCH])
+    def box(self, n: int) -> list[list]:
+        return [cell for cell in self.city.cells if n * 96 <= cell[0] <= n * 96 + 80 and 0 <= cell[1] <= 80]
+
+    def house(self, cell: list) -> None:
+        cell[2:] = [self.city.zone_names.index("EU Residential Low"), 1]
+        self.city.buildings.append({"entity": {"index": 9, "version": 1}, "prefab": HOME_PREFAB, "kind": "residential",
+                                    "position": xz(*cell[:2]), "facingDegrees": 0.0, "lotMeters": {"width": 8, "depth": 8}})
+
+    def test_occupied_cells_stay_in_the_batch_unless_homes_would_be_cleared(self):
+        for home, sent in ((False, self.BATCH), (True, [*self.BATCH, *self.SINGLE, *self.BATCH])):
+            with self.subTest(home=home):
+                self.setUp()
+                self.ready(5)
+                self.city.zone_names = ["EU Residential Low"]
+                cell = self.box(2)[20]
+                cell[2:] = [0, 1]
+                if home:
+                    self.house(cell)
+                done = self.run_order()
+                self.assertEqual((done["code"], done["sent"], self.posted()), ("PHASE_DONE", 5, sent), done)
+                self.assertEqual(self.city.zone_names[cell[2]], "EU Commercial Low" if home else "EU Residential Low")
+                if not home:
+                    self.assertIn("没有改", done["zoned_over"]["Z2"])
+
+    def test_going_on_skips_empty_and_office_boxes_and_keeps_the_rest_together(self):
+        self.ready(6)
+        self.city.zone_names = ["Office High", "EU Residential Low"]
+        self.city.cells += [[x, z, -1, 0] for x in range(484, 564, 8) for z in range(4, 84, 8)]
+        gone = {id(cell) for cell in self.box(0)}
+        self.city.cells = [cell for cell in self.city.cells if id(cell) not in gone]  # 框里没有格子
+        self.box(2)[0][2:] = [0, 1]  # 在用办公
+        for cell in self.box(4):  # 全是占用格，底下没有建筑
+            cell[2:] = [1, 1]
+        self.house(self.box(5)[20])
+        done = self.run_order(keep_going=True)
+        self.assertEqual((done["code"], done["sent"], done["blocked"]), ("PHASE_PARTIAL", 3, {
+            "Z0": "NOTHING_TO_ZONE", "Z2": "DEMOLISH_PROTECTED", "Z4": "NOTHING_TO_ZONE"}), done)
+        self.assertEqual(self.posted(), [*self.BATCH, *self.SINGLE])
+        self.assertEqual([step["state"] for step in self.zones().values()],
+                         ["pending", "ok", "pending", "ok", "pending", "ok"])
+        self.assertEqual({self.zones()[op]["attempts"] for op in ("Z0", "Z2", "Z4")}, {0})
+
+    def test_an_empty_box_stops_a_plain_run_before_the_later_boxes(self):
+        for empty, sent in ((0, []), (2, self.BATCH)):
+            with self.subTest(empty=empty):
+                self.setUp()
+                self.ready(4)
+                gone, post = {id(cell) for cell in self.box(empty)}, self.city.post
+                self.city.cells = [cell for cell in self.city.cells if id(cell) not in gone]
+
+                def answer(path, q):
+                    reply = post(path, q)
+                    return {"verdict": "nothing_generated"} if path == self.SINGLE[0] else reply
+                with patch.object(self.city, "post", answer):
+                    stopped = self.run_order()
+                self.assertEqual((stopped["code"], stopped["op_id"], self.posted()),
+                                 ("PREVIEW_FAILED", f"Z{empty}", [*sent, self.SINGLE[0]]), stopped)
+                self.assertEqual([step["state"] for step in self.zones().values()], ["ok"] * empty + ["pending"] * (4 - empty))
+
+    def test_cells_on_the_edge_do_not_decide_a_box(self):
+        self.ready(3)
+        self.city.zone_names = ["Office High", "EU Residential Low"]
+        for cell in self.box(0):  # 整格都被占用，只有压在框边的一格空着
+            cell[2:] = [1, 1]
+        self.city.cells += [[2, 40, -1, 0], [96 + 81, 44, 0, 1]]  # 后一格是框外的在用办公
+        done = self.run_order(keep_going=True)
+        self.assertEqual((done["code"], done["sent"], self.posted()), ("PHASE_DONE", 3, [*self.SINGLE, *self.BATCH]), done)
+
+    def test_going_on_drops_boxes_the_bridge_finds_nothing_in(self):
+        self.ready(4)
+        post = self.city.post
+
+        def answer(path, q):
+            reply = post(path, q)
+            if path == self.BATCH[0]:
+                reply["rects"][1]["cellsSubmitted"] = 0
+            return reply
+        with patch.object(self.city, "post", answer):
+            done = self.run_order(keep_going=True)
+        self.assertEqual((done["sent"], done["blocked"], self.posted()), (3, {"Z1": "NOTHING_TO_ZONE"}, self.BATCH), done)
+        self.assertEqual([row["op"] for row in self.city.formal()[0][1]["zones"]], ["Z0", "Z2", "Z3"])
+
+    def test_an_unpainted_box_does_not_stop_the_rest_when_the_first_was_skipped(self):
+        self.ready(4)
+        gone = {id(cell) for cell in self.box(0)}
+        self.city.cells = [cell for cell in self.city.cells if id(cell) not in gone]
+        self.city.next = [lambda build: self.drop(build, 2)]
+        done = self.run_order(keep_going=True)
+        self.assertEqual((done["code"], done["blocked"]), ("PHASE_PARTIAL", {"Z0": "NOTHING_TO_ZONE", "Z2": "READBACK_MISMATCH"}), done)
 
     def test_a_batch_preview_that_does_not_pass_goes_back_to_single_boxes(self):
         dirty = {"verdict": "pass", "applied": False, "unchanged": {"status": "FAIL", "changed": [], "residue": {

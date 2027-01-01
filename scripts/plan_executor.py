@@ -181,6 +181,7 @@ MAYOR_HOLD = "MAYOR_HOLD"  # 会诊记录扣着、市长还没放行的步骤：
 # 开工核对停在这些代码时，现场没有异常，恢复成停下前的样子。
 RESTORE_CODES = frozenset({"BASELINE_NOT_FOUND", "BASELINE_STALE", "BASELINE_NOT_REGISTERED", "SNAPSHOT_STALE",
                            "SKIP_INVALID"})
+NOTHING_TO_ZONE = "NOTHING_TO_ZONE"  # 整批划区时看出框里没有可划的空格
 # keep_going 时可以记下跳过的停工：请求没有发出，或结果已经确知。另有 TIA_*、*_APPROVAL_REQUIRED，见 _skippable。
 SKIP_CODES = frozenset({
     "PREVIEW_BLOCKED", "PREVIEW_WARNING", "PREVIEW_UNAVAILABLE", "NEEDS_APPROVAL", "NOT_JOINED", "STOP_OFF_TARGET",
@@ -190,7 +191,7 @@ SKIP_CODES = frozenset({
     "GAP_FILL_ONLY", "TRAFFIC_FIX_ONLY", "LIFELINES_FIRST", "LOT_ROAD_NOT_FOUND", "LOT_OFF_TARGET", "EXTRACTOR_NOT_FOUND",
     "JUNCTION_UNSUPPORTED", "JUNCTION_INCOMPLETE", "APPROACH_NOT_FOUND",
     "BRIDGE_UNSUPPORTED", "UPGRADE_WOULD_ERASE", "UPGRADE_NOT_EFFECTIVE", "UPGRADE_TARGET_NOT_FOUND", "ROADWORK_TARGET_NOT_FOUND",
-    "ROUTE_STOP_NOT_FOUND", "DEZONE_MISMATCH", "DEZONE_TARGET_NOT_FOUND",
+    "ROUTE_STOP_NOT_FOUND", "DEZONE_MISMATCH", "DEZONE_TARGET_NOT_FOUND", NOTHING_TO_ZONE,
     "GROWABLE_NOT_DEMOLISHED",  # 回读确认楼还在、这一步没发出
     "BUILDING_NOT_FOUND", "UPGRADE_REFUSED",
 })
@@ -1366,6 +1367,8 @@ def _demolished_brief(records: list[dict[str, Any]], zoned: Iterable[dict[str, A
 
 def _zoned_note(over: dict[str, Any]) -> str:
     """一个框改划有占用格的地：清掉几栋、列出哪些不受影响。"""
+    if over.get("kept"):
+        return f"占用格 {over['occupied_cells']} 格没有改，底下没有会被清掉的自长建筑；其余空格已划"
     parts = [f"占用格 {over['occupied_cells']} 格，按常规放行",
              f"受影响的自长建筑没数出来（{str(over['uncounted'])[:120]}）" if "uncounted" in over else
              f"游戏随后会清掉自长建筑 {len(over['growables'])} 栋（还没拆）"]
@@ -3256,8 +3259,9 @@ class _Run:
             self.change_traffic(step)
         elif kind == "terrain":
             self.level(step)
-        elif kind == "zone" and len(boxes := self.zones_from(step)) > 1:
-            self.build_zones(boxes)
+        elif kind == "zone" and ((boxes := self.zones_from(step)) or self.passed(step)):  # 后者：空框这就记了跳过
+            if boxes:
+                self.build_zones(boxes)
         elif len(batch := self.batch_from(step)) > 1:
             self.build_batch(batch)
         elif len(wave := self.wave_from(step)) > 1:
@@ -3279,7 +3283,7 @@ class _Run:
             return False
         named = halt.reason.get("by_step") if isinstance(halt.reason, dict) else None
         targets = [s for s in self.order["steps"] if s["op_id"] in (named or [step["op_id"]])]
-        if step["state"] != "ok" and step not in targets:
+        if step["state"] != "ok" and step not in targets and "blocked" not in step["result"]:
             return False
         for target in targets:
             kind = target["expect"]["kind"]
@@ -4456,7 +4460,7 @@ class _Run:
                    and _inside(x, z, rect) and "office" in str(current["zones"][zone]).casefold()
                    for x, z, zone, occupied in current["cells"])
 
-    def zone_over(self, step: dict[str, Any], taken: int) -> dict[str, Any]:
+    def zone_over(self, step: dict[str, Any], taken: int, seen: tuple[list[str], list[list[Any]]] | None = None) -> dict[str, Any]:
         """改划有占用格的框：数出游戏随后会清掉的自长建筑，列出别的建筑。只为回执报数，读不到也不停工。
 
         放行依据是游戏程序：分区格变了以后，ZoneCheckSystem 只把分区不符的自长建筑标成待拆，CondemnedBuildingSystem 再按概率删；
@@ -4475,7 +4479,7 @@ class _Run:
             return {**over, "uncounted": f"周边建筑读取失败：{halt.reason}"}
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             return {**over, "uncounted": f"周边建筑清单读不懂：{exc!r}"}
-        names, grid = self.site.cells["zones"], self.site.cells["cells"]
+        names, grid = seen or (self.site.cells["zones"], self.site.cells["cells"])  # seen：整批划区已挑出框里的格子
         ground = [(x, z, str(names[zone]).casefold() if zone >= 0 else None) for x, z, zone, _ in grid if _inside(x, z, rect)]
         growables, safe, unknown = [], [], []
         for b, cells in listed:
@@ -5025,7 +5029,8 @@ class _Run:
         """从 first 起按顺序收可以一次划完的框，返回 [(步骤, 核对前的记录)]；不到两框返回空，走逐框。
 
         每框先过和逐框相同的核对。遇到过不了的、要逐框才看得清的，就到此为止：它停下时，后面的框不能已经划掉。
-        现场已划好的只跳过，轮到它时再记完成。
+        现场已划好的只跳过，轮到它时再记完成。框里有占用格的留在批内，占用格不改；改了会清掉自长建筑的仍逐框。
+        连续施工时这种框不会让整单停下，就不挡后面的：空框和压着在用办公的框当场记跳过，要逐框的留到轮到它时办。
         """
         if self.no_zone_batch or first["op_id"] in self.zone_solo or self.bridge.plan_zone_scope is None:
             return []
@@ -5035,32 +5040,23 @@ class _Run:
             if step["state"] == "ok" or self.passed(step) or step["op_id"] in self.skip and step["state"] == "pending":
                 continue
             if (step["route"] != "/build/zone" or step["state"] != "pending" or step["op_id"] not in bound
-                    or step["op_id"] in self.zone_solo or step["attempts"] >= MAX_ATTEMPTS
+                    or step["op_id"] in self.zone_solo and not self.keep_going or step["attempts"] >= MAX_ATTEMPTS
                     or step.get("demolish_approval") or step.get("resolve")):
                 break
             ahead.append(step)
         if len(ahead) < 2:
             return []
-
-        def crowded(step: dict[str, Any], names: list[Any], cells: Iterable[list[Any]]) -> bool:
-            """框里有已占用、分区又不同的格子：整批接口会跳过它们，逐框不会。办公的在用格子逐框时会停。"""
-            wanted = step["expect"]["zone"].casefold()
-            return any(occupied and ("office" in wanted or zone < 0 or (names[zone] or "").casefold() != wanted)
-                       for _, _, zone, occupied in cells)
         try:
             self.no_zone_batch = not self.site.capable("zoneBatch")
             if self.no_zone_batch:
-                return []
-            data = self.site.zone_data()
-            # 头两框里有一框要逐框就不成批，先看出来，不必给全城的格子分桶。
-            used = [cell for cell in data["cells"] if cell[3]]
-            if any(crowded(step, data["zones"], (c for c in used if _inside(c[0], c[1], step["expect"]["rect"], -1))) for step in ahead[:2]):
                 return []
             sheet = self.site.zone_sheet()
         except (Halt, ValueError, KeyError, TypeError, IndexError):  # 读不到、读不全：由逐框那条路照原样报
             self.no_zone_batch = True
             return []
+        names = [(name or "").casefold() for name in sheet.zones]
         batch: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        aside: dict[str, list[dict[str, Any]]] = {"empty": [], "office": []}
         taken: dict[int, str] = {}  # 前面的框占到的格子 → 要划成的分区
         self.targets = set()
         for step in ahead:
@@ -5068,22 +5064,55 @@ class _Run:
                 break
             rect, wanted = step["expect"]["rect"], step["expect"]["zone"].casefold()
 
-            def name(cell: list[Any]) -> str | None:
-                return (sheet.zones[cell[2]] or "").casefold() if cell[2] >= 0 else None
+            def other(cell: list[Any]) -> bool:
+                return cell[2] < 0 or names[cell[2]] != wanted
             # 格心读数取整过，往外放 1 m，压在边线上的也算框里的。
             cells = list(sheet.inside(rect, -1))
             if any(taken.get(id(cell), wanted) != wanted for cell in cells):
                 break  # 和前面的框抢同一格，要按先后各划一次
+            mine = [(id(cell), wanted) for cell in cells]
+            if step["op_id"] in self.zone_solo:
+                taken.update(mine)
+                continue
             if self.site.zones_found([step]) == ["built"]:
                 if step is first:
                     break
-                taken.update((id(cell), wanted) for cell in cells)
+                taken.update(mine)
                 continue
-            if crowded(step, sheet.zones, cells):
-                break
+            free = [cell for cell in cells if not cell[3] and other(cell)]
+            held = [cell for cell in cells if cell[3] and other(cell)]
+            office = any(cell[3] and cell[2] >= 0 and "office" in names[cell[2]] and _inside(cell[0], cell[1], rect) for cell in cells)
+            if not free and not held:
+                if not self.keep_going:
+                    break  # 轮到它时要停下
+                aside["empty"].append(step)
+                continue
+            if office and self.keep_going:
+                aside["office"].append(step)
+                continue
             # 没有一格要划，或前面的框会顺带划好。
-            if all(id(cell) in taken for cell in sheet.inside(rect) if not cell[3] and name(cell) != wanted):
-                break
+            whole = [cell for cell in free if _inside(cell[0], cell[1], rect, 4)]
+            covered = all(id(cell) in taken for cell in whole) and (bool(whole) or not self.keep_going)  # 只有压边的格子也照发，划没划上看读回
+            over = None
+            if not office and held and (free or self.keep_going) and not self.red:
+                over = self.zone_over(step, len(held), (names, cells))
+            # 改这些占用格会清掉自长建筑，或看不清会不会：整批接口不动占用格，只能逐框。空格全压在框边时，整批划完读回也认不出，同样逐框。
+            solo = office or bool(held) and (over is None or "uncounted" in over or bool(over["growables"] or over.get("unknown"))
+                                             or bool(free) and not whole)
+            if solo:
+                if step is first or not self.keep_going:
+                    break
+                self.zone_solo.add(step["op_id"])
+                taken.update(mine)
+                continue
+            if not free:  # 占用格底下没有会受影响的自长建筑，改不改都长不出东西
+                aside["empty"].append(step)
+                continue
+            if covered:
+                if step is first or not self.keep_going:
+                    break
+                taken.update(mine)
+                continue
             before = dict(step["result"])
             try:
                 if self.site.covering(step) or self.waiting_on(step):
@@ -5093,8 +5122,15 @@ class _Run:
             except Halt:  # 前面的先划，轮到它排第一时会原样报出
                 step["result"] = before
                 break
+            step["result"].pop("zoned_over", None)
+            if over:
+                step["result"]["zoned_over"] = {**over, "kept": True}
             batch.append((step, before))
-            taken.update((id(cell), wanted) for cell in cells)
+            taken.update(mine)
+        if aside["empty"]:
+            self.note_blocked(aside["empty"], Halt(NOTHING_TO_ZONE, "框里没有可划的空格：没有格子、都已是这个分区，或只有占用格"))
+        if aside["office"]:
+            self.note_blocked(aside["office"], Halt("DEMOLISH_PROTECTED", "原有在用办公地块或建筑受保护"))
         if len(batch) == 1:
             batch[0][0]["result"] = batch[0][1]
         return batch if len(batch) > 1 else []
@@ -5103,6 +5139,10 @@ class _Run:
         """整批划区：一次预演、一次落盘、一次发送、一次读回，逐框记账。预演没过，或桥明确回绝、什么都没动时，退回逐框。"""
         batch = [step for step, _ in boxes]
         why, solo = self.preview_zones(batch)
+        boxes = [(step, before) for step, before in boxes if not self.passed(step)]  # 桥说没有可划的，预演时已记跳过
+        batch = [step for step, _ in boxes]
+        if not batch:
+            return
         if not why:
             why = self.send_zones(batch)
         if not why:
@@ -5138,12 +5178,20 @@ class _Run:
             self.no_zone_batch = _no_preview(status, body)
             return f"预演状态 {status}，结论 {verdict or info.get('error')}", {op for op in info.get("ops") or [] if type(op) is str} & {
                 step["op_id"] for step in batch}
-        if odd := {op for op, row in rows.items() if not row.get("cellsSubmitted") or row.get("skippedOccupied")}:
-            return f"{len(odd)} 框没有可划的格子，或有已占用的格子", odd
+        # 桥跳过的占用格须是收框时看到并核过的；没有可划格子的框不会改动任何东西，连续施工时不必为它重做整批预演。
+        if odd := {step["op_id"] for step in batch if rows[step["op_id"]].get("skippedOccupied") and "zoned_over" not in step["result"]
+                   or not rows[step["op_id"]].get("cellsSubmitted") and not self.keep_going}:
+            return f"{len(odd)} 框没有可划的格子，或有没核过的占用格", odd
+        if hollow := [step for step in batch if not rows[step["op_id"]].get("cellsSubmitted")]:
+            for step in hollow:
+                step["result"].pop("zoned_over", None)
+            self.note_blocked(hollow, Halt(NOTHING_TO_ZONE, "整批预演：桥在框里没有找到可划的格子"))
+            batch = [step for step in batch if step not in hollow]
+            if not batch:
+                return "", set()
         if verdict != "pass":
             return f"预演结论 {verdict}", set()
         for step in batch:
-            step["result"].pop("zoned_over", None)
             step["result"]["preview"] = {"verdict": verdict, **{key: info[key] for key in ("preview", "applied") if key in info},
                                          "cellsSubmitted": rows[step["op_id"]]["cellsSubmitted"]}
         batch[0]["result"]["preview"].update({key: info[key] for key in ("warnings", "cost", "unchanged") if info.get(key)})
@@ -5205,6 +5253,7 @@ class _Run:
             step["state"] = "ok" if step["op_id"] not in wrong else "failed" if confirmed else "unknown"
             if step["state"] == "ok":
                 step["result"].pop("blocked", None)
+                self.note_zoned(step)
         self.save()
         if self.after_confirmed:
             for step in batch:
