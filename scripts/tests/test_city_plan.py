@@ -2652,6 +2652,54 @@ class DezoneTests(unittest.TestCase):
         self.assertEqual([d["kind"] for d in city_plan.frozen_differences(plan, changed, [1])], ["dezones"])
 
 
+class TerrainPlanTests(unittest.TestCase):
+    """地形整平：框和标高 → 布好的刷点；每处要市长按编号批准。"""
+
+    def plan(self, **item) -> dict:
+        plan = dezone_plan(demolish=[HOME])
+        plan["terrains"] = [{"id": "T1", "phase": 1, "rect": [0, 0, 224, 112], **(item or {"target": 104})}]
+        return plan
+
+    def test_it_comes_after_clearing_and_covers_the_rect_with_points_on_the_plane(self) -> None:
+        plan = self.plan(corners=[100, 111.2, 100], brush=40)
+        plan["nodes"] = [{"id": "A", "x": -600, "z": 400}, {"id": "B", "x": -600, "z": 560}]
+        plan["links"] = [{"id": "L1", "phase": 1, "net": "road", "prefab": "Small Road", "from": "A", "to": "B"}]
+        steps = city_plan.phase_steps(plan, 1)
+        self.assertEqual([s["op_id"] for s in steps if s["route"]], ["DZ1#1", "DZ1", "T1", "L1#1"])
+        step = steps[2]
+        points = {(x, z): y for x, z, y in step["params"]["points"]}
+        self.assertEqual((step["route"], step["expect"]["tolerance_m"], len(points)), ("/build/terraform", 0.3, 13 * 7))
+        self.assertEqual([points[at] for at in ((0, 0), (224, 0), (0, 112), (224, 112))], [100, 111.2, 100, 111.2])  # 四角都压到
+
+    def test_bad_fields(self) -> None:
+        for item in ({"brush": 32}, {"target": 104, "corners": [1, 2, 3]}, {"corners": [1, 2]}, {"target": 104, "brush": 4},
+                     {"target": 104, "rect": [0, 0, 1600, 1600]}):
+            with self.subTest(item):
+                self.assertIn("BAD_FIELD", codes(city_plan.validate(self.plan(**item), FLAT)))
+
+    def test_the_effect_is_reported_and_roads_are_checked_on_the_levelled_ground(self) -> None:
+        hill = snapshot(height=lambda x, z: 100 + max(0.0, min(x, 600)) * 0.5)
+        hill["buildings"] = {"buildings": [house(32, 40)]}
+        plan = self.plan(rect=[-56, -56, 336, 168], target=150)
+        plan["nodes"] = [{"id": "A", "x": 40, "z": 40}, {"id": "B", "x": 240, "z": 40}]
+        plan["links"] = [{"id": "L1", "phase": 2, "net": "road", "prefab": "Small Road", "from": "A", "to": "B"}]
+        found = city_plan.validate(plan, hill)
+        [note] = [w["message"] for w in found["warnings"] if w["code"] == "TERRAIN_EFFECT"]
+        self.assertRegex(note, r"框外 16 m.*1 栋现有建筑")
+        self.assertNotIn("SLOPE_EXCEEDED", codes(found))
+        plan["terrains"][0]["phase"], plan["links"][0]["phase"] = 2, 1  # 整平排在这条路后面一期：按原来的坡查
+        self.assertIn("SLOPE_EXCEEDED", codes(city_plan.validate(plan, hill)))
+
+    def test_each_one_is_named_by_the_mayor_without_pictures(self) -> None:
+        plan = self.plan()
+        bare = city_plan.approve(plan, [1], "市长", "对话")
+        self.assertIsNone(city_plan.check_approval(plan, bare, 1))  # 没点名的只扣这一处，不挡这一期
+        self.assertEqual(list(city_plan.unapproved_terrains(plan, bare, 1)), ["T1"])
+        self.assertEqual(city_plan.unapproved_terrains(plan, city_plan.approve(plan, [1], "市长", "对话", t0=["T1"]), 1), {})
+        with self.assertRaisesRegex(ValueError, "UNKNOWN_T0"):
+            city_plan.approve(plan, [1], "市长", "对话", t0=["T9"])
+
+
 class UpgradeValidateTests(unittest.TestCase):
     def upgrade_codes(self, *upgrades: dict, level: str = "errors", **fields) -> set[str]:
         result = city_plan.validate(rework_plan(upgrades=list(upgrades), **fields), old_town())

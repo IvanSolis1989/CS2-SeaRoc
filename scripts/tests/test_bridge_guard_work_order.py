@@ -54,7 +54,8 @@ class WorkOrderGuardTests(unittest.TestCase):
     def test_only_the_listed_previews_exist_and_need_the_lock(self):
         previews = {"/build/preview/" + route.removeprefix("/build/").removeprefix("/") for route in PREVIEWED}
         previews |= {"/build/preview/traffic/lanes", "/build/preview/traffic/signals", "/build/preview/zone/batch"}
-        self.assertEqual({p for p in bg.MUTATING_POST_PATHS if p.startswith("/build/preview")}, previews)
+        # 整批作业的预演另要绑定已批步骤，见 test_a_build_batch_…
+        self.assertEqual({p for p in bg.MUTATING_POST_PATHS if p.startswith("/build/preview")}, previews | {"/build/preview/batch"})
         with self.lock() as lock:
             for path in previews:
                 self.assertTrue(self.authorize("POST", path + "?x=1", lock.token)["allowed"])
@@ -216,6 +217,95 @@ class WorkOrderGuardTests(unittest.TestCase):
             self.denied("BRIDGE_LOCK_TOKEN_MISMATCH", "POST", route, "other", **good)
         with self.lock() as lock:
             self.denied("BRIDGE_BUILD_SCOPE", "POST", route, lock.token, **good)  # 换过的锁
+
+    def test_a_build_batch_of_road_line_and_terrain_steps_keeps_the_approved_values(self):
+        """换路、升级、线路设置只放开现场编号和朝向；地形的刷点、标高、刷子全由批准的步骤定。"""
+        points = [[float(x), 0.0, 104.0] for x in range(70)]
+        steps = [{"op_id": "T1", "route": "/build/terraform", "params": {"points": points, "size": 32.0, "strength": 1.0, "frames": 30}, "expect": {"kind": "terrain"}},
+                 {"op_id": "RW", "route": "/build/road/replace", "params": {"prefab": "Medium Road"}, "expect": {"kind": "roadwork_replace"}},
+                 {"op_id": "UP", "route": "/build/upgrade", "params": {"upgrades": "trees", "side": "both"}, "expect": {"kind": "upgrade"}},
+                 {"op_id": "L#fare", "route": "/transit/lines/policies/set", "params": {}, "expect": {"kind": "line_setting", "setting": "fare", "value": 5}},
+                 {"op_id": "L#schedule", "route": "/transit/lines/policies/set", "params": {}, "expect": {"kind": "line_setting", "setting": "schedule", "value": "day"}}]
+        entity = (("index", "40"), ("version", "1"))
+        items = (bg.BuildBatchItem("T1"), bg.BuildBatchItem("RW", (("roads", "7:1"), ("invert", "false"))),
+                 bg.BuildBatchItem("UP", (*entity, ("side", "both"))), bg.BuildBatchItem("L#fare", entity))
+        with self.lock() as lock:
+            record = bg.validate_work_order_lock(lock.token, lock_path=self.lock_path)
+            scope = bg._plan_batch_scope(record, steps, frozenset(step["op_id"] for step in steps), lock.token)
+            body = bg.build_batch_body("j", 5, scope, items)
+            self.assertEqual([(row["id"], row.get("params"), len(row.get("body", {}).get("points", []))) for row in body["items"]], [
+                ("T1/1", None, 64), ("T1/2", None, 6), ("RW", {"prefab": "Medium Road", "roads": "7:1", "invert": "false"}, 0),
+                ("UP", {"upgrades": "trees", "side": "both", "index": "40", "version": "1"}, 0),
+                ("L#fare", {"name": "Route Ticket Price", "active": "true", "adjustment": "5", "index": "40", "version": "1"}, 0)])
+            self.assertNotIn("L#schedule", {step.op_id for step in scope.steps})  # 要发两次请求，走单件
+
+            def ask(sent, given=items):
+                return {"body": sent, "plan_batch": bg._PlanBatchRequest(scope, given)}
+            self.assertTrue(self.authorize("POST", "/build/batch", lock.token, **ask(body))["allowed"])
+            for name, n, path, value in (("挪一个刷点", 0, ("body", "points", 3, 0), 9.5), ("改标高", 1, ("body", "points", 0, 2), 105.0),
+                                         ("换刷子", 0, ("body", "size"), 64.0), ("换路型", 2, ("params", "prefab"), "Large Road"),
+                                         ("改票价", 4, ("params", "adjustment"), "50")):
+                with self.subTest(name):
+                    sent = json.loads(json.dumps(body))
+                    spot = sent["items"][n]
+                    for key in path[:-1]:
+                        spot = spot[key]
+                    spot[path[-1]] = value
+                    self.denied("BRIDGE_BUILD_SCOPE", "POST", "/build/batch", lock.token, **ask(sent))
+            one_side = (*items[:2], bg.BuildBatchItem("UP", (*entity, ("side", "left"))), items[3])
+            self.denied("BRIDGE_BUILD_SCOPE", "POST", "/build/batch", lock.token, **ask(bg.build_batch_body("j", 5, scope, one_side), one_side))
+            self.denied("BRIDGE_PATH_DENIED", "POST", "/build/terraform", lock.token, body=body["items"][0]["body"])  # 单件地形请求照旧不放行
+
+    def test_a_build_batch_passes_only_when_every_item_is_an_approved_step(self):
+        """编号、次序、路由、参数都要和选中的已批步骤相同；现场解析的参数名由步骤决定，放行拆除必须带清单。"""
+        steps = [{"op_id": "F1", "route": "/build/place", "params": {"prefab": "School", "x": 8.0, "z": 16.0}, "expect": {"kind": "building"}},
+                 {"op_id": "W1", "route": "/build/building-upgrade", "params": {"upgrade": "Wing"}, "expect": {"kind": "building_upgrade"}},
+                 {"op_id": "Z1", "route": "/build/zone", "params": {"zone": "EU Commercial Low"}, "expect": {"kind": "zone", "zone": "EU Commercial Low"}},
+                 {"op_id": "T1", "route": "/build/traffic/lanes", "params": {}, "expect": {"kind": "traffic_control"}}]
+        item, host = bg.BuildBatchItem, (("index", "40"), ("version", "1"))
+        body = {"job": "j", "expectFrame": 5, "items": [
+            {"id": "F1", "route": "/build/place", "params": {"prefab": "School", "x": "8.0", "z": "16.0", "allowDemolish": "true"},
+             "demolish": [{"index": 7, "version": 2}]},
+            {"id": "W1", "route": "/build/building-upgrade", "params": {"upgrade": "Wing", "index": "40", "version": "1"}}]}
+        items = (item("F1", demolish=((7, 2),), allow_demolish=True), item("W1", host))
+        route, preview = "/build/batch", "/build/preview/batch"
+        with self.lock() as lock:
+            record = bg.validate_work_order_lock(lock.token, lock_path=self.lock_path)
+            scope = bg._plan_batch_scope(record, steps, frozenset(step["op_id"] for step in steps), lock.token)
+
+            def ask(given=items, sent=body):
+                return {"body": sent, "plan_batch": bg._PlanBatchRequest(scope, given)}
+
+            def changed(n, **fields):
+                return {**body, "items": [{**row, **fields} if i == n else row for i, row in enumerate(body["items"])]}
+            self.assertEqual(bg.build_batch_body("j", 5, scope, items), body)
+            self.assertTrue(self.authorize("POST", route, lock.token, **ask())["allowed"])
+            plain = (item("F1"), item("W1", host))
+            self.assertTrue(self.authorize("POST", preview, lock.token, **ask(plain, bg.build_batch_body("j", 5, scope, plain)))["allowed"])
+            bare = {key: value for key, value in body["items"][0].items() if key != "demolish"}
+            for name, extra in (
+                    ("改一个参数", ask(sent=changed(0, params={**body["items"][0]["params"], "x": "9.0"}))),
+                    ("换主体", ask(sent=changed(1, params={**body["items"][1]["params"], "index": "41"}))),
+                    ("换路由", ask(sent=changed(0, route="/build/place/shoreline"))),
+                    ("换次序", ask(sent={**body, "items": body["items"][::-1]})), ("多一件", ask(sent={**body, "items": body["items"] * 2})),
+                    ("编号重复", ask((items[0],) * 2, {**body, "items": body["items"][:1] * 2})),
+                    ("少拆除清单", ask(sent={**body, "items": [bare, body["items"][1]]})), ("多带字段", ask(sent={**body, "force": True})),
+                    ("帧号写成文字", ask(sent={**body, "expectFrame": "5"})), ("裸请求", {"body": body})):
+                with self.subTest(name):
+                    self.denied("BRIDGE_BUILD_SCOPE", "POST", route, lock.token, **extra)
+            for name, given, at in (("放行拆除却没有清单", (item("F1", allow_demolish=True),), route), ("缺现场参数", (item("W1"),), route),
+                                    ("多现场参数", (item("F1", host),), route), ("预演带拆除", items, preview),
+                                    ("倒着来", items[::-1], route)):
+                with self.subTest(name):
+                    self.denied("BRIDGE_BUILD_SCOPE", "POST", at, lock.token, **ask(given, bg.build_batch_body("j", 5, scope, given)))
+            self.assertEqual({step.op_id for step in scope.steps}, {"F1", "W1"})  # 划区、交通控制不进整批作业
+            self.assertTrue(self.authorize("GET", "/build/batch/status?job=j", role="snapshot-analyst")["allowed"])
+            self.assertTrue(self.authorize("POST", "/build/batch/cancel?job=j", lock.token)["allowed"])
+            self.ledger({"kind": "restore", "slot": "pre_wo_slot_2"})
+            self.denied("BRIDGE_ROLLBACK_BLOCKED", "POST", route, lock.token, **ask())
+            self.ledger()
+        with self.lock() as lock:
+            self.denied("BRIDGE_BUILD_SCOPE", "POST", route, lock.token, **ask())  # 换过的锁
 
     def ledger(self, pending=None, floor: int = 0) -> None:
         path = self.lock_path.parent / "rollback" / "ledger.json"

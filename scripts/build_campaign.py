@@ -468,7 +468,7 @@ class Campaign:
         return done["slot"]
 
     def run_steps(self, order: dict[str, Any], slot: str, base: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
-        """沿计划原顺序执行，五座实建设施与尾批各保存一次，始终复用本单基准。"""
+        """沿计划原顺序执行，每波实建设施（最多 30 座）与尾批各保存一次，始终复用本单基准。"""
         path = self.order_path(order["phase"])
         facilities = 0
         other_work = False
@@ -477,7 +477,7 @@ class Campaign:
             nonlocal facilities, other_work
             if _kind(step) == "building":
                 facilities += 1
-                if facilities == 5:
+                if facilities == pe.FACILITIES_PER_SAVE:
                     self.archive(order)
                     facilities, other_work = 0, False
             elif _kind(step) not in ("sim", "checkpoint"):

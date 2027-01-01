@@ -36,6 +36,7 @@ FIRST = {
     "TIA_WILL_DENY": "这期高密住宅拿不到放行",
     "LINE_NEEDS_BRIDGE": "现装的桥建不了这条线",
     "TARGET_NOT_FOUND": "要改要删的行政区找不到",
+    "TERRAIN_EFFECT": "地形整平没有游戏预演、不能撤销，要市长按编号批准",
     "UPGRADE_NEEDS_BRIDGE": "现装的桥做不了这项升级",
     # 会错接、丢路或返工
     "SNAP_CONFLICT": "端点可能吸到另一层的路上",

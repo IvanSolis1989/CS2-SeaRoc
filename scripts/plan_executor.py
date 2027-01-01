@@ -16,6 +16,9 @@
 连续的道路步骤会一次预演、一次建成（/build/network，全有或全无），每步仍各记各的状态。桥没有这个接口、步骤带
 demolish_approval，或加了 --no-batch 时逐段修。整批被拦时一段都不建，reason.by_step 写明是哪几步。
 连着的已批划区框在桥有 zoneBatch 能力时也一次预演、一次发送、一次读回，每框各记各的状态；预演没过就退回逐框。
+桥有 buildBatchV1 能力时，连着的、互不牵连的几件一波交给桥逐件连着做，收哪几种见 bridge_guard._BUILD_BATCH_STEPS（买地、立交和
+开采区仍逐件）：发送前每件照单件的规矩核对和判断预演，桥遇到第一件没成就停，做完逐件读回、各记各的状态。过不了的那一件改走
+单件，由单件流程照常报。一步要分几次发的改建、升级也走单件。
 整批预演里有端点没接到该接的路时不停工，这一批自动改走逐段；逐段仍接不上才报 NOT_JOINED。轨道的端点没接上站口或该接的
 轨道时直接停在 NOT_JOINED，改端点标高。点名治堵按逐单批准实施，涉及明确影响的段逐段预演。连续多期施工用 build_campaign.py。
 
@@ -50,6 +53,12 @@ DEZONE_MISMATCH；占用格靠预演拦（NEEDS_APPROVAL），没有真预演不
 读，记在 result.capacity；读不到写 null，不影响完成。发过而结果没记成的由 confirm_sent 只回读，不重发。
 
 预演带接不上路、轨道、港口或取不到水的警告时停在 PREVIEW_WARNING；核实过可以接受的，在该步骤里加 "accept_warnings": ["警告码"]。
+地形整平（terrains）：要市长按编号批准（批准文件的 t0），没点名的记 MAYOR_HOLD 跳过；桥没有整批施工能力或没打开地形写入
+（/ping 的 terraformEnabled）记 BRIDGE_UNSUPPORTED 跳过，别的步骤照做。游戏没有地形预演：发前读现场算出挖填方和影响清单，桥只核参数
+和刷点范围，回执 terrain 写明。刷一轮读回一次框内高程，没到容差再刷，最多 TERRAIN_ROUNDS 轮。没有撤销，只能读回基准档。
+整平过的只有读回整平前的旧档才重做，
+后来盖楼修路改了高程的由 verify 的 ground_changed 列出，不算没整平。
+
 推进模拟每段不超过 1 游戏小时，每段之后按步骤的 stop_lines 读停手线，触线停在 STOP_LINE。批与批、步之间帧号或暂停状态变了停在
 SIM_ADVANCED。人口上限在续跑时从“现在的人口减去本期已带来的人”算起，见 settle_growth；回执 population_quota 写明用了多少。
 
@@ -99,6 +108,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -130,6 +140,12 @@ TIMEOUT_S = 15.0  # 桥自己最多等主线程 10 秒，留余量好收到它�
 BATCH_TIMEOUT_S = 35.0  # 成片路网桥最多等 30 秒
 BATCH_ID_MAX = 80  # 成片路网接口的段编号上限；更长的步骤逐段修
 BATCH_MAX, BATCH_SPAN_M = 60, 2000.0  # 一批的段数和包围盒对角线，工程初值，待实机校准；比桥的上限小，失败时牵连的步骤少些
+FACILITIES_PER_SAVE = 30  # AGENTS.md §6：每波存一次（市长 2027-01-01），同 WAVE_MAX；逐座建的也按这个数另存。一波、点名合组都不跨过该存的那一座；改它须市长批准
+FACILITY_KINDS = ("building", "building_upgrade")
+WAVE_MAX = 30  # 一波最多几件，工程初值，实机校准后再放大：结果不明时整波都要人工对账
+JOB_POLL_S = 0.3
+JOB_QUIET = 150  # 查进度这么多次（约 45 秒，比桥等一件的 30 秒长）没有动静就取消；一次查不通抵 JOB_LOST 次
+JOB_LOST = 15
 FRAMES_PER_HOUR = 262144 / 24  # RequestHandlers.Meta.cs 的 kFramesPerHour
 TOOL_WAIT_TRIES, TOOL_WAIT_S = 10, 0.5
 REPLACE_WAITS_S = (0.05, 0.1, 0.2, 0.4, 0.8)  # 存盘被占用时每次重试前等多久，合计不到 2 秒
@@ -188,6 +204,9 @@ PERMANENT_KINDS = city_plan.ROADWORK_KINDS  # 永久改动：连带拆到的自�
 REPLACE_MAX = 50  # RequestHandlers.Roads.cs：一次换路的段数上限
 NET_REPLACE_MAX = 30  # RequestHandlers.NetReplace.cs：一次换轨道的段数上限
 PARTS_MAX = 50    # 一步分多次发的次数上限
+TERRAIN_ROUNDS = 5  # 地形整平最多刷几轮
+TERRAIN_CELL_M = 4.0  # 读回高程的格宽，游戏高程图约 3.5 m 一格
+MAP_HALF_M = 7168.0  # RequestHandlers.cs 的 kWorldHalfSize
 
 # 回读容差，工程初值，待实机校准。道路端点用桥的吸附距离。
 MID_TOLERANCE_M = 3.0
@@ -235,10 +254,14 @@ TRAFFIC_BASELINE_SLOT = re.compile(r"pre_traffic_slot_[1-5]")
 LIFELINE_WORK = {"road", "path", "power", "pipe", *city_plan.UTILITY_SERVICES}
 PLACE_ROUTES = ("/build/place", "/build/place/shoreline", "/transit/stops/place")
 HINTS = ("ends", "placed_at", "sent_frame", "sent_revision", "zone_anyway", "before", "removed", "done", "zoned_over",
-         "installed_before", "capacity", "traffic_attempts", "traffic_refreshes", "tia")  # 桥吸附后的实际位置、发出时的帧号和 revision、破例依据、改前值、删掉对象和改划时框里建筑的信息，重编时要带过来
+         "installed_before", "capacity", "ground_before", "traffic_attempts", "traffic_refreshes", "tia")  # 桥吸附后的实际位置、发出时的帧号和 revision、破例依据、改前值、删掉对象和改划时框里建筑的信息，重编时要带过来
 # 买地、删除、改现有行政区和建成后设置：不修东西，发送前读现值，回读相等才算完成。
 CHANGE_KINDS = ("tiles", "line_removed", "district_removed", "district_shape", "district_renamed", "line_setting", "setting")
-TICKET_POLICY, COUNT_POLICY = "Route Ticket Price", "Route Vehicle Count"  # 线路面板的票价和车辆数滑块
+TICKET_POLICY, COUNT_POLICY = (bridge_guard.LINE_POLICIES[field] for field in ("fare", "vehicle_adjustment"))
+# 整波里谁会碰到谁：占地的、动路的、线路、退区拆楼。没列的（行政区、设置）只看是不是同一个对象。
+WAVE_PLACES = {**dict.fromkeys(("building", "building_upgrade", "transit_stop"), "site"),
+               **dict.fromkeys(("junction", "upgrade", "approach", *city_plan.ROADWORK_KINDS), "road"),
+               **dict.fromkeys(("transit_line", "line_removed", "line_setting"), "line"), "dezone_demolish": "clear"}
 SETTLE = "水电统计在暂停时不更新：先让模拟走 1–2 游戏小时，再暂停、重新采集"
 TIA_SAMPLING = ("按当前方案适用范围核对真实路口通行证据。需要市长签字时，生成写有本方案 plan_sha256 的回执，"
                 "用 --tia-receipt 续办。")
@@ -276,6 +299,26 @@ def _blocked_errors(halt: Halt, op_id: str) -> dict[str, Any]:
                      **({"hits": entity["prefab"]} if isinstance(entity, dict) and entity.get("prefab") else {}),
                      "previewPrefab": error.get("previewPrefab")})
     return {"errors": rows, "error_count": max(total, len(found))}
+
+
+class _Piece(NamedTuple):
+    """整波里的一件。"""
+    step: dict[str, Any]
+    before: dict[str, Any]  # 核对前的记录，退回单件时还原
+    resolved: dict[str, Any]
+    box: city_plan.Box | None = None  # 新占的地，四周各放半格；不新占地的为 None
+    roads: tuple[dict[str, Any], ...] = ()  # 要动的路段；路口是接着它的各段
+    targets: frozenset[tuple[Any, Any]] = frozenset()  # 本来就要改掉、拆掉的实体
+    reading: Any = None  # 删除前的现值，随“已发出”一起落盘
+    demolish: tuple[tuple[int, int], ...] = ()
+    allow: bool = False
+    records: tuple[dict[str, Any], ...] = ()  # 待记的拆除账
+
+    def item(self) -> bridge_guard.BuildBatchItem:
+        return bridge_guard.BuildBatchItem(self.step["op_id"], bridge_guard.query_pairs(self.resolved), self.demolish, self.allow)
+
+    def nodes(self) -> set[Any]:
+        return {road[end] for road in self.roads for end in ("startNode", "endNode")}
 
 
 class _Cleared(Exception):
@@ -746,7 +789,8 @@ def _carry_over(old: dict[str, Any], new: dict[str, Any], everything: list[dict[
                 continue
         if prior["state"] in ("sent", "unknown") or (prior["state"] == "failed" and (
                 _acknowledged(prior) or not _definite_refusal(prior["result"].get("response")))) or (
-                prior["state"] == "ok" and step["expect"]["kind"] in ("interchange", "sim", "junction")):  # 旧桥靠回执认路口控制
+                prior["state"] == "ok" and step["expect"]["kind"] in ("interchange", "sim", "junction", "terrain")):
+            # 旧桥靠回执认路口控制；整平过的地上后来修路、盖楼会改高程，见 _terrain
             step.update({key: prior[key] for key in ("state", "attempts", "result", "under") if key in prior}, recheck=True)
             if prior["state"] == "failed" and "ineffective" not in step["result"]:
                 step["state"] = "unknown"
@@ -772,7 +816,7 @@ def _carry_over(old: dict[str, Any], new: dict[str, Any], everything: list[dict[
     gone = [{**step, "op_id": f"{step['op_id']}@r{old['revision']}"} for step in left.values() if _was_sent(step)]
     # 退区和拆楼不在现场留下东西，改版删掉了也不算遗留。
     new["orphaned"] = [step for step in [*old.get("orphaned", []), *gone]
-                       if step["expect"]["kind"] not in ("sim", "checkpoint", "dezone", "dezone_demolish", *CHANGE_KINDS)
+                       if step["expect"]["kind"] not in ("sim", "checkpoint", "dezone", "dezone_demolish", "terrain", *CHANGE_KINDS)
                        and not _still_planned(step, everything)]
 
 
@@ -927,6 +971,14 @@ def traffic_not_written(step: dict[str, Any], code: str) -> bool:
             and not any(key in step["result"] for key in ("sent_at", "sent_frame", "sent_revision")))
 
 
+def _earthwork(expect: dict[str, Any], gaps: list[float]) -> dict[str, float]:
+    """框内还要填多少、挖多少，最大高差多少。"""
+    x0, z0, x1, z1 = expect["rect"]
+    each = (x1 - x0) * (z1 - z0) / len(gaps)
+    return {"fill_m3": round(sum(gap for gap in gaps if gap > 0) * each), "cut_m3": round(-sum(gap for gap in gaps if gap < 0) * each),
+            "worst_m": round(max(map(abs, gaps)), 2)}
+
+
 def _was_sent(step: dict[str, Any]) -> bool:
     return step["state"] != "pending" or bool(step.get("was_sent"))
 
@@ -943,6 +995,12 @@ def _definite_refusal(response: Any) -> bool:
         error = body.get("error") if isinstance(body, dict) else None
         return isinstance(error, str) and " blocked by game validation (" in error and error.endswith("); nothing was changed")
     return type(status) is int and 400 <= status < 500 and status not in (408, 409, 425, 429, 499)
+
+
+def _network_refused(status: int, body: Any) -> bool:
+    """成片铺路在应用前被桥整批拒绝、一段没建：只认桥 RefusedNetwork 的这两个码，别的 409 仍算说不清。"""
+    return (status == 409 and isinstance(body, dict) and body.get("error") in ("network_blocked", "network_incomplete")
+            and body.get("applied") is False)
 
 
 def _lost(step: dict[str, Any]) -> bool:
@@ -1787,21 +1845,24 @@ class _Bridge:
         self.role, self.token, self.transport = role, token, transport
         self.plan_zone_scope: bridge_guard._PlanZoneScope | None = None
         self.plan_traffic_scope: bridge_guard._PlanTrafficScope | None = None
+        self.plan_batch_scope: bridge_guard._PlanBatchScope | None = None
         self.posts = 0  # 发过几次非只读请求（预演、模拟也算）
 
     def call(self, method: str, path: str, params: dict[str, Any], *, body: Any = None,
              timeout: float = TIMEOUT_S, zone_step: str | tuple[str, ...] | None = None,
-             traffic_step: str | None = None) -> tuple[int, Any]:
+             traffic_step: str | None = None, batch: tuple[bridge_guard.BuildBatchItem, ...] | None = None) -> tuple[int, Any]:
         query = urlencode({k: str(v).lower() if isinstance(v, bool) else v for k, v in params.items()})
         target = f"{path}?{query}" if query else path
         plan_zone = (bridge_guard._PlanZoneRequest(self.plan_zone_scope, zone_step, target)
                      if self.plan_zone_scope is not None and zone_step is not None else None)
         traffic_auth = ({"plan_traffic": bridge_guard._PlanTrafficRequest(self.plan_traffic_scope, traffic_step)}
                         if self.plan_traffic_scope is not None and traffic_step is not None else {})
+        batch_auth = ({"plan_batch": bridge_guard._PlanBatchRequest(self.plan_batch_scope, batch)}
+                      if self.plan_batch_scope is not None and batch is not None else {})
         self.posts += method != "GET"
         reply = bridge_guard.guarded_request(
             method, target, role=self.role, lock_token=self.token, body=body, timeout=timeout,
-            transport=self.transport, return_http_error=True, plan_zone=plan_zone, **traffic_auth)
+            transport=self.transport, return_http_error=True, plan_zone=plan_zone, **traffic_auth, **batch_auth)
         body = reply.get("body")
         try:
             body = json.loads(body)
@@ -2077,13 +2138,14 @@ class _Site:
         self.blind: list[str] = []  # 周边路段超过桥单次返回上限、接合没法核对的步骤
         self.seaways: dict[str, list[dict[str, Any]]] = {}  # 已建成的航道段各端接上了没有，见 seaway_ends
         self.torn: list[list[city_plan.Point]] | None = None  # 更晚分期改建、拆掉的现状线形，用到时才读
-        self.capabilities: set[str] | None = None  # /ping 的能力名，用到时才读
+        self.ping: dict[str, Any] | None = None  # /ping，用到时才读
         self.upgrade_readback: bool | None = None  # 能不能读回路段升级
         self.dezoned: list[list[float]] | None = None  # 更晚分期退过区的框，用到时才读
         self.cells: dict[str, Any] = {"zones": [], "cells": []}  # 最近一次读到的分区格
         self.settled_cells: tuple[int, dict[str, Any]] | None = None  # 刚读回划好一框的那份，没再发过请求就给下一框用一次
         self.sheet: tuple[dict[str, Any], _ZoneReadback] | None = None  # 整批划区用的一份读数和按位置分好桶的它
         self.judging: _ZoneReadback | None = None  # 正按这一份逐框判定
+        self.spotted: dict[str, list[tuple[float, float]]] = {}  # 最近一次核对各设施时附近的同名建筑，整波发送前不必再读
 
     def find(self, step: dict[str, Any]) -> str | None:
         if later := self.covering(step):
@@ -2161,9 +2223,9 @@ class _Site:
         return self.torn
 
     def capable(self, name: str) -> bool:
-        if self.capabilities is None:
-            self.capabilities = set(self.bridge.read("/ping").get("capabilities") or [])
-        return name in self.capabilities
+        if self.ping is None:
+            self.ping = self.bridge.read("/ping")
+        return name in (self.ping.get("capabilities") or [])
 
     def cover_roads(self, expect: dict[str, Any]) -> list[dict[str, Any]]:
         """这条现状线周边能改的路段。查询不完整就按预制件名分开查。"""
@@ -2414,8 +2476,9 @@ class _Site:
         return self.graph([*line, (x0 - m, z0 - m), (x1 + m, z1 + m)])
 
     def _building(self, step: dict[str, Any], expect: dict[str, Any]) -> str:
-        others = step["result"].get("others")
-        mine = [spot for spot in self.spots(expect) if (
+        others, near = step["result"].get("others"), self.spots(expect)
+        self.spotted[step["op_id"]] = near
+        mine = [spot for spot in near if (
             self._owns(step, spot) if others is None else all(dist(spot, tuple(o)) > 1.0 for o in others))]
         gap, spot = min(((dist(spot, tuple(expect["at"])), spot) for spot in mine), default=(math.inf, None))
         if gap <= _tolerance(expect):
@@ -2886,6 +2949,37 @@ class _Site:
             return "built"
         return "deviated" if any(right) else "missing"
 
+    def ground(self, expect: dict[str, Any]) -> tuple[list[float], int]:
+        """（框内各格离目标标高还差多少，正的要填；水深超过 5 cm 的格数）。桥只收边长至少 64 m 的正方形窗口。"""
+        x0, z0, x1, z1 = expect["rect"]
+        side = max(64.0, x1 - x0, z1 - z0)
+        left, low = (max(-MAP_HALF_M, min(v, MAP_HALF_M - side)) for v in (x0, z0))
+        data = self.bridge.read("/city/terrain", x0=left, z0=low, x1=left + side, z1=low + side,
+                                resolution=min(256, math.ceil(side / TERRAIN_CELL_M)))
+        res, cell = data["resolution"], data["cellSize"]
+        if len(data["heights"]) != res * res or len(data["waterDepths"]) != res * res:
+            raise Halt("READBACK_INCOMPLETE", f"地形读数不完整：{res}×{res} 格只有 {len(data['heights'])} 个高程")
+        cells = [(city_plan.terrain_height(expect["rect"], expect["corners"], p) - height, depth)
+                 for n, (height, depth) in enumerate(zip(data["heights"], data["waterDepths"]))
+                 if _inside(*(p := (left + (n % res + 0.5) * cell, low + (n // res + 0.5) * cell)), expect["rect"])]
+        return [gap for gap, _ in cells], sum(depth > city_plan.WATER_DEPTH_M for _, depth in cells)
+
+    def _terrain(self, step: dict[str, Any], expect: dict[str, Any]) -> str:
+        """框内每格都在容差内才算整平。
+
+        整平过以后路和楼建上去，它们底下的高程会变，高差多大都不算没整平：只有读回了整平前的旧档才算。
+        """
+        gaps, wet = self.ground(expect)
+        sizes, limit = sorted(map(abs, gaps)), expect["tolerance_m"]
+        step["result"]["ground"] = {"cells": len(sizes), "off": sum(size > limit for size in sizes), "worst_m": round(sizes[-1], 2), "wet_cells": wet}
+        if sizes[-1] <= limit:
+            return "built"
+        if step["result"].get("levelled"):
+            rewound = (step["result"]["sent_frame"] > self.bridge.read("/state")["simulation"]["frameIndex"]
+                       or _earthwork(expect, gaps) in step["result"].get("ground_before", []))  # 停着存的基准档帧号不变，认地面
+            return "missing" if rewound else "built"
+        return "partial" if "sent_frame" in step["result"] else "missing"
+
     def _dezone_demolish(self, _: dict[str, Any], expect: dict[str, Any]) -> str:
         return "missing" if self.buildings_at(expect["at"], expect["prefab"], DEMOLISH_MATCH_M) else "built"
 
@@ -3000,6 +3094,13 @@ class _Run:
         self.unsupported: set[str] = set()  # 桥做不了、本次记下绕过的步骤
         self.no_zone_batch = no_batch  # 点名不成批，或桥没有整批划区、分区格读不全
         self.zone_solo: set[str] = set()  # 整批没办成、本次改逐框的划区
+        self.named = wanted is not None and not keep_going  # 点名施工：合成一组办时，停手位置与逐步运行相同
+        self.no_wave = no_batch  # 点名不成批，或桥没有整波能力、这次用不了
+        self.wave_solo: set[str] = set()  # 整波里过不了、本次改单件的步骤
+        self.boot: dict[str, Any] = {}  # 桥受理整批作业时给的 bootId、loadGeneration
+        self.together: list[dict[str, Any]] | None = None  # 整波记账：中间不落盘，做成的先攒着，收尾一起回报
+        self.roads: list[dict[str, Any]] = []  # 当前步骤要动的路段，路口是接着它的各段
+        self.more = False  # 当前步骤还有路段要留到下一次发
         self.junction_dry = False  # 当前路口步骤能不能带 dryRun
         self.lanes: dict[str, tuple[Any, Any] | None] = {}  # 预制件 → (顺向, 逆向) 车道数
         self.targets: set[tuple[Any, Any]] = set()  # 当前步骤本来就要改掉的实体
@@ -3009,7 +3110,8 @@ class _Run:
         self.interventions: list[str] = []  # 本次做成、须登记冷却期的干预，record_metrics.py --intervention 的参数
 
     def save(self) -> None:
-        _save(self.path, self.order)
+        if self.together is None:
+            _save(self.path, self.order)
 
     def spent(self) -> bool:
         return self.sent >= self.max_ops or time.monotonic() >= self.deadline
@@ -3084,6 +3186,11 @@ class _Run:
                         self.unsupported.add(step["op_id"])
                     elif not (self.keep_going and self.set_aside(step, halt)):
                         raise
+                else:
+                    if self.named and step["state"] == "ok" and (self.order.get("restore") or "lines_before" in self.order):
+                        _require_restored(self.site, self.order)  # 合成一组以后，仍是拆改没还清就不往下做
+            if self.named and step["op_id"] in self.unsupported and step["result"]["blocked"]["code"] in UNSUPPORTED_CODES:
+                break
         self.at = None
         self.check_clock()
         _require_restored(self.site, self.order)
@@ -3143,14 +3250,20 @@ class _Run:
         elif step["state"] in ("sent", "unknown") and "batch" in step["result"]:
             self.settle_batch([s for s in self.order["steps"] if s["state"] in ("sent", "unknown")
                                and s["result"].get("batch") == step["result"]["batch"]], confirmed=False)
+        elif step["state"] in ("sent", "unknown") and "job" in step["result"]:
+            self.settle_job(step)
         elif kind == traffic_execute.KIND:
             self.change_traffic(step)
-        elif kind in CHANGE_KINDS:
-            self.change(step)
+        elif kind == "terrain":
+            self.level(step)
         elif kind == "zone" and len(boxes := self.zones_from(step)) > 1:
             self.build_zones(boxes)
         elif len(batch := self.batch_from(step)) > 1:
             self.build_batch(batch)
+        elif len(wave := self.wave_from(step)) > 1:
+            self.build_wave(wave)
+        elif kind in CHANGE_KINDS:
+            self.change(step)
         elif step["state"] != "ok":
             self.build(step)
 
@@ -3301,16 +3414,20 @@ class _Run:
                 "航道已建成，但这些端点没有接上现有航道、相邻的航道段或港口的水上接口；人工接通后再续办" if step["work"] == "seaway" else
                 "路已建成，但这些端点没有和相邻的路或立交接上；人工接通后再续办")})
         kind = step["expect"]["kind"]
-        if step["expect"].get("toward") or kind == "approach" or (
-                kind == "roadwork_replace" and step["expect"]["prefab"] in city_plan.ASYM):
+        if _one_sided(step):
             self.check_lanes(step)
         if kind == "building_upgrade":
             self.site.note_capacity(step)
+        elif kind == "terrain":
+            step["result"]["levelled"] = True
         step["state"] = "ok"
         step["result"].pop("blocked", None)
         self.save()
         if self.after_confirmed and step["op_id"] in self.sent_in_run:
-            self.after_confirmed(step)
+            if self.together is None:
+                self.after_confirmed(step)
+            else:
+                self.together.append(step)
 
     def check_lanes(self, step: dict[str, Any]) -> None:
         """不对称道路多出的车道在不在顺向（进口侧），每种预制件读一次现场车道数。读不到记 unverified。"""
@@ -3893,7 +4010,7 @@ class _Run:
         if road is None:
             raise Halt("APPROACH_NOT_FOUND", f"现场 {expect['at']} 处方位角 {expect['bearing']:g} 没有进口路段，"
                                              f"{step['op_id']} 没有替换；核对这段路建成没有")
-        entity = road["road"]
+        entity, self.roads = road["road"], [road]
         # 路段从路口出发时翻转，让路口在终点一侧。
         return {"roads": f"{entity['index']}:{entity['version']}", "invert": road["startNode"] == node["node"]["index"]}
 
@@ -3905,6 +4022,7 @@ class _Run:
             raise Halt("JUNCTION_INCOMPLETE", f"{step['op_id']} 处现场只接了 {count} 条路，须 {max(3, expect['legs'])} 条；"
                                               "没有设置，先核对这些路建成没有")
         self.junction_dry = "approaches" in node
+        self.roads = [road for _, road in legs]
         params: dict[str, Any] = {"index": node["node"]["index"], "version": node["node"]["version"]}
         if "approaches" not in expect:
             return params
@@ -3929,14 +4047,14 @@ class _Run:
         if not todo:
             raise Halt("ROADWORK_TARGET_NOT_FOUND", f"{step['op_id']} 的现状线上没有认得出的 {expect['from_prefab']}，没有施工")
         if expect["kind"] == "roadwork_demolish":
-            entity = todo[0][0]["road"]
+            entity, self.roads, self.more = todo[0][0]["road"], [todo[0][0]], len(todo) > 1
             self.targets = {(entity["index"], entity["version"])}
             return dict(entity)
         strict = city_plan.direction_matters(expect["from_prefab"], expect["prefab"])
         group = ([t for t in todo if t[1] > 0] if strict else todo) or todo
         invert = strict and group[0][1] < 0
         group = group[:NET_REPLACE_MAX if expect["net"] == "track" else REPLACE_MAX]
-        self.targets = {(r["road"]["index"], r["road"]["version"]) for r, _ in group}
+        self.targets, self.roads, self.more = {(r["road"]["index"], r["road"]["version"]) for r, _ in group}, [r for r, _ in group], len(group) < len(todo)
         return {"nets" if expect["net"] == "track" else "roads":
                 ";".join(f"{r['road']['index']}:{r['road']['version']}" for r, _ in group), "invert": invert}
 
@@ -3949,6 +4067,7 @@ class _Run:
         if not todo:
             raise Halt("UPGRADE_TARGET_NOT_FOUND", f"{step['op_id']} 的位置现场没有要升级的路，没有施工")
         road, sign = todo[0]
+        self.roads, self.more = [road], len(todo) > 1
         if not edits:
             self.check_erase(step, road)
         elif (have := self.site.road_upgrades(road)) and (bad := _ineffective(have, expect["upgrades"])):
@@ -4604,8 +4723,8 @@ class _Run:
         self.note_demolished()
         if step["expect"]["kind"] in city_plan.ROADWORK_KINDS and "lines_before" not in self.order:
             self.order["lines_before"] = _transit_lines(self.bridge)  # 换型可能撤掉路边站，收尾核对
-        result.pop("response", None)
-        result.pop("batch", None)
+        for key in ("response", "batch", "job"):
+            result.pop(key, None)
         result.update(sent_revision=self.order["revision"], sent_at=now_iso(), sent_frame=self.clock)
         step.update(state="sent", attempts=step["attempts"] + 1)
         self.save()
@@ -4623,15 +4742,12 @@ class _Run:
         else:
             result["response"] = {"status": status, "body": body}
             confirmed = 200 <= status < 300
-            if step["expect"]["kind"] == "upgrade" and confirmed and isinstance(body, dict) and body.get("effective") is False:
-                self.sent += 1
-                step["state"] = "failed"
-                result["ineffective"] = {"notInPrefabMask": body.get("notInPrefabMask")}
-                self.save()
-                raise _not_effective(step, "请求已经发出、路段已重建（到游戏里看这段路）", result["ineffective"])
-            if step["expect"]["kind"] == "upgrade" and (confirmed or _unchanged(status, body)):
-                self.mark_upgraded(step, params)
-                confirmed = True
+            if step["expect"]["kind"] == "upgrade":
+                try:
+                    confirmed = self.upgrade_receipt(step, params, status, body)
+                except Halt:
+                    self.sent += 1
+                    raise
             if confirmed and isinstance(body, dict) and step["expect"]["kind"] == "net":
                 self.keep_ends(step, *((body.get(end) or {}).get("position") for end in ("start", "end")))
             if status == 409 and isinstance(body, dict) and body.get("error") == "would_demolish":
@@ -4641,9 +4757,22 @@ class _Run:
         self.sent_in_run.add(step["op_id"])
         return self.settle(step, confirmed)
 
+    def upgrade_receipt(self, step: dict[str, Any], entity: dict[str, Any], status: int, body: Any) -> bool:
+        """道路升级的回执算不算成功：桥说已经是这样也算；说做不出效果的当场停。"""
+        confirmed = 200 <= status < 300
+        if confirmed and isinstance(body, dict) and body.get("effective") is False:
+            step["state"] = "failed"
+            step["result"]["ineffective"] = {"notInPrefabMask": body.get("notInPrefabMask")}
+            self.save()
+            raise _not_effective(step, "请求已经发出、路段已重建（到游戏里看这段路）", step["result"]["ineffective"])
+        if confirmed or _unchanged(status, body):
+            self.mark_upgraded(step, entity)
+            return True
+        return False
+
     def not_sent(self, *steps: dict[str, Any]) -> None:
         for step in steps:
-            for key in ("sent_revision", "sent_at", "batch", "removed"):
+            for key in ("sent_revision", "sent_at", "batch", "job", "removed"):
                 step["result"].pop(key, None)
             step.update(state="pending", attempts=step["attempts"] - 1)
             if not step["attempts"] and not step.get("was_sent"):
@@ -4715,12 +4844,14 @@ class _Run:
         self.targets = set()
         """整批一次预演、一次发送，各步一起落盘。桥没有成片接口，或合批接不上时一段都不建，由 go 改走逐段。
 
-        连续施工时整批被挡、一段没建的不停工：出问题的段改走逐段，由逐段那条路定位和记录。
+        连续施工和点名施工时整批被挡、一段没建的不停工：出问题的段改走逐段，由逐段那条路定位和记录。
         """
         try:
             self.send_batch(batch)
         except Halt as halt:
-            if not (self.keep_going and all(s["state"] == "pending" for s in batch) and _skippable(halt, "net")):
+            # 点名施工原来逐段办：成片预演没做成也不在这里停，逐段预演再判断。
+            if not (all(s["state"] == "pending" for s in batch) and (self.named and halt.code == "PREVIEW_FAILED"
+                                                                     or (self.keep_going or self.named) and _skippable(halt, "net"))):
                 raise
             reason = halt.reason if isinstance(halt.reason, dict) else {}
             named = set(reason.get("by_step") or [reason.get("op")])
@@ -4756,6 +4887,16 @@ class _Run:
             if status == 409 and isinstance(body, dict) and body.get("error") == "would_demolish":
                 self.not_sent(*batch)
                 raise Halt("NEEDS_APPROVAL", {"status": status, "body": body})
+            if self.named and (_network_refused(status, body) or _definite_refusal({"status": status, "body": body})):
+                # 一段都没建：桥点到的段改逐段，由逐段报出是哪一段被拒；没点到具体的段就全部逐段。
+                self.not_sent(*batch)
+                listed = body.get("segments") if isinstance(body, dict) else None
+                bad = {row.get("id") for row in listed or [] if row.get("errors") or row.get("problems")}
+                for step in [s for s in batch if s["op_id"] in bad] or batch:
+                    step["result"]["one_by_one"] = f"成批被桥拒绝（{body.get('error') if isinstance(body, dict) else status}），逐段定位"
+                self.save()
+                self.tools_idle()
+                return
             confirmed = 200 <= status < 300
             pieces = _pieces(body, batch) if confirmed else None
             shared = {"status": status}
@@ -4871,6 +5012,8 @@ class _Run:
             for step in batch:
                 if step["state"] == "ok" and step["op_id"] in self.sent_in_run:
                     self.after_confirmed(step)
+        if bad := next((step["op_id"] for step in batch if step["op_id"] in wrong or step["op_id"] in loose), None):
+            self.at = bad
         if wrong:
             raise Halt("STEP_UNKNOWN" if unclear else "READBACK_MISMATCH", {"by_step": wrong, "unjoined": loose, "response": response, "message": (
                 "成片路网本应全有或全无，现场却只有一部分或一段都没有，可能被别的操作动过；没建成的步骤已停下")})
@@ -5073,6 +5216,405 @@ class _Run:
             raise Halt("READBACK_MISMATCH" if confirmed else "STEP_UNKNOWN",
                        {"found": wrong[self.at], "response": bad["result"]["response"], "by_step": wrong})
 
+    # ---- 整波：桥逐件连着做（/build/batch，BuildBatchJobs.cs）
+
+    def wave_from(self, first: dict[str, Any]) -> list[_Piece]:
+        """从 first 起依次收可以一次交给桥连着做的步骤；不到两件返回空，走单件。
+
+        每件先过和单件相同的核对。遇到过不了的、或和本波已收的互相牵连的就到此为止：它停下时，后面的不能已经建了。
+        现场已有的只跳过，轮到它时再记完成。
+        """
+        scope = self.bridge.plan_batch_scope
+        if self.no_wave or scope is None or first["op_id"] in self.wave_solo:
+            return []
+        bound = {step.op_id for step in scope.steps if not step.bodies}
+        ahead: list[dict[str, Any]] = []
+        for step in self.order["steps"][self.order["steps"].index(first):]:
+            if step["state"] == "ok" or self.passed(step) or step["op_id"] in self.skip and step["state"] == "pending":
+                continue
+            if (step["op_id"] not in bound or step["state"] != "pending" or step["op_id"] in self.wave_solo
+                    or step["attempts"] >= MAX_ATTEMPTS or step.get("demolish_approval") or len(ahead) >= WAVE_MAX):
+                break
+            ahead.append(step)
+        if len(ahead) < 2:
+            return []
+        try:
+            self.no_wave = not self.site.capable("buildBatchV1")
+        except Halt:  # 读不到能力：由单件那条路照原样报
+            self.no_wave = True
+        if self.no_wave:
+            return []
+        wave: list[_Piece] = []
+        for step in ahead:
+            if wave and (self.spent() or self.sent + len(wave) >= self.max_ops or self.save_due([p.step for p in wave], step)):
+                break
+            before, found, piece = dict(step["result"]), None, None
+            with contextlib.suppress(Halt, KeyError, TypeError, ValueError):  # 前面的先建，轮到它排第一时单件流程会原样报出
+                found, piece = self.piece_of(step, before)
+            if piece is None or any(self.entangled(piece, other) for other in wave):
+                step["result"] = before
+                if found == "built" and step is not first:
+                    continue
+                break
+            wave.append(piece)
+        if len(wave) == 1:
+            wave[0].step["result"] = wave[0].before
+        return wave if len(wave) > 1 else []
+
+    def piece_of(self, step: dict[str, Any], before: dict[str, Any]) -> tuple[str | None, _Piece | None]:
+        """（现场状态，整波里的这一件）。核对和单件相同；不是待做的、这次发不完的，后一项为 None。"""
+        kind = step["expect"]["kind"]
+        self.targets, self.unchanged, self.roads, self.more = set(), False, [], False
+        if self.waiting_on(step):
+            return None, None
+        if kind in CHANGE_KINDS:
+            return self.change_piece(step, before)
+        found = self.site.find(step)
+        if found != "missing":
+            return found, None
+        if _one_sided(step) and step["expect"]["prefab"] not in self.lanes:
+            return found, None  # 这种路型本次还没核过多出的车道朝哪边：先单独做一条，朝错了就停在这一条
+        self.allow(step)
+        resolved = self.resolved(step) if step.get("resolve") else {}
+        if self.more or kind == "junction" and not self.junction_dry:
+            return found, None
+        return found, _Piece(step, before, resolved, self.new_ground(step, resolved), tuple(self.roads), frozenset(self.targets))
+
+    def change_piece(self, step: dict[str, Any], before: dict[str, Any]) -> tuple[str | None, _Piece | None]:
+        """删除、改行政区和设置：同 change，发送前读现值。只收一次请求就做完、请求和已批步骤对得上的。"""
+        if self.site.covering(step):
+            return "built", None
+        reading, requests = self.site.prepare(step)
+        if not requests:
+            return "built", None
+        category = self.cooldown_category(step)
+        if len(requests) > 1 or category and self.cooling(category):
+            return None, None
+        self.allow(step)
+        bound = next(item for item in self.bridge.plan_batch_scope.steps if item.op_id == step["op_id"])
+        route, params = requests[0]
+        resolved = {key: value for key, value in params.items() if key in bound.resolve_keys}
+        if (route, dict(bridge_guard.query_pairs(params))) != (bound.route, {**dict(bound.params), **dict(bridge_guard.query_pairs(resolved))}):
+            return None, None
+        removal = step["expect"]["kind"] in ("line_removed", "district_removed")
+        if not removal and ("sent_frame" not in step["result"] or "before" not in step["result"]):
+            step["result"]["before"] = reading
+        return "missing", _Piece(step, before, resolved, reading=reading if removal else None)
+
+    def save_due(self, wave: list[dict[str, Any]], step: dict[str, Any]) -> bool:
+        """再收这一座就会跨过该另存进度的地方：一波的设施不超过 FACILITIES_PER_SAVE，本次建成的每满这么多座也要断开。"""
+        kind = step["expect"]["kind"]
+        placed = sum(s["expect"]["kind"] == "building" and s["state"] == "ok" and s["op_id"] in self.sent_in_run for s in self.order["steps"])
+        return (kind in FACILITY_KINDS and sum(s["expect"]["kind"] in FACILITY_KINDS for s in wave) >= FACILITIES_PER_SAVE
+                or kind == "building" and placed % FACILITIES_PER_SAVE + sum(s["expect"]["kind"] == "building" for s in wave) >= FACILITIES_PER_SAVE)
+
+    def new_ground(self, step: dict[str, Any], resolved: dict[str, Any]) -> city_plan.Box | None:
+        """这一件新占的地，四周各放半格。原地加装和路口不新占地。读不出占地抛 KeyError，那一件走单件。"""
+        expect, at, size, turn = step["expect"], None, (0.0, 0.0), 0.0
+        if expect["kind"] == "building":
+            lot = self.plan["prefabs"][expect["prefab"]]["building"]["lotMeters"]
+            at, size, turn = tuple(expect["at"]), (lot["width"], lot["depth"]), float(expect.get("rotation") or 0)
+            if "tolerance_m" in expect:  # 岸边设施：朝向和落点由桥按岸线定，取它可能占到的最大范围
+                size, turn = (2 * (math.hypot(*size) / 2 + _tolerance(expect)),) * 2, 0.0
+        elif expect["kind"] == "transit_stop":
+            at = tuple(expect["at"])
+        elif expect["kind"] == "building_upgrade" and "offset" in expect:
+            at, size = (resolved["x"], resolved["z"]), plan_buildings.catalog()[expect["upgrade"].casefold()]["lot_m"]
+            turn = resolved["rotation"]
+        return at and city_plan._box(at, turn, size[0] + city_plan.CELL_M, size[1] + city_plan.CELL_M)
+
+    def entangled(self, a: _Piece, b: _Piece) -> bool:
+        """两件不能同波：占地挨着、读回时分不清是谁的、装在同一座主体上、共用节点或路段、占地碰到要动的路、改的是同一个对象。
+
+        线路要停的站、走的路，退区拆楼腾出的地，都不和别类的同波。
+        """
+        one, two = a.step["expect"], b.step["expect"]
+        kinds = {one["kind"], two["kind"]}
+        places = {WAVE_PLACES.get(kind) for kind in kinds} - {None}
+        if places == {"site", "road"}:
+            site, road = (a, b) if WAVE_PLACES[one["kind"]] == "site" else (b, a)
+            return site.box is not None and any(
+                city_plan._segment_gap(site.box, p, q) <= city_plan.ROAD_ACCESS_M + city_plan._half_width(self.plan, leg.get("prefab"))
+                for leg in road.roads for line in [city_plan._road_points(leg)] for p, q in zip(line, line[1:]))
+        if len(places) > 1 or _subjects(a.step) & _subjects(b.step) or {one.get("setting"), two.get("setting")} == {"tax", "resource_tax"}:
+            return True  # 资源税按工业税的差额存，要等税率改完再读现值
+        if places == {"road"}:
+            same = {road["road"]["index"] for road in a.roads} & {road["road"]["index"] for road in b.roads}
+            return bool(same) or kinds != {"junction"} and bool(a.nodes() & b.nodes())
+        if kinds == {"building"} and one["prefab"].casefold() == two["prefab"].casefold() and dist(
+                tuple(one["at"]), tuple(two["at"])) <= max(BUILDING_NEAR_M, _tolerance(one) + _tolerance(two)):
+            return True
+        if kinds == {"transit_stop"}:
+            return one["type"] == two["type"] and dist(tuple(one["at"]), tuple(two["at"])) <= 2 * STOP_TOLERANCE_M
+        if kinds == {"building_upgrade"} and plan_buildings.same_place(one["host"], two["host"]):
+            return True
+        return a.box is not None and b.box is not None and city_plan._overlaps(a.box, b.box)
+
+    def build_wave(self, wave: list[_Piece]) -> None:
+        """一次预演、逐件判断、一次落盘、一次发送、做完逐件读回。过不了的那一件改走单件，它后面的重新收波。"""
+        rehearsed = [piece for piece in wave if _rehearsed(piece.step)]
+        known, info = self.run_job(rehearsed, preview=True) if rehearsed else ("rows", {"items": []})
+        ready = self.judge_wave(wave, info) if known == "rows" else []
+        for piece in wave[len(ready):]:
+            piece.step["result"] = piece.before
+        if known != "rows":  # 没受理、没回音或报告丢了：预演没动现场，这次全部改单件，有问题由单件的预演报
+            self.no_wave = True
+        elif len(ready) < len(wave):
+            self.wave_solo.add(wave[len(ready)].step["op_id"])
+        if ready:
+            self.send_wave(ready)
+
+    def judge_wave(self, wave: list[_Piece], info: dict[str, Any]) -> list[_Piece]:
+        """从头逐件按单件的规矩判断，返回能发的那一段。要先拆楼、要还回去、要请示的都截住，由单件流程办。"""
+        rows, ready = {row["id"]: row for row in info["items"]}, []
+        for piece in wave:
+            step, row = piece.step, rows.get(piece.step["op_id"]) or {}
+            body = row.get("body") if isinstance(row.get("body"), dict) else {}
+            self.pending, self.targets, allow, doomed = [], set(piece.targets), False, ()
+            try:
+                if not _rehearsed(step):  # 这类接口没有预演，沿用单件的免预演授权
+                    self.unpreviewed(step)
+                elif row.get("state") != "ok" or row.get("status") != 200 or body.get("verdict") not in ("pass", "needs_approval"):
+                    break
+                else:
+                    allow, doomed = self.judge(step, _preview_path(step) or step["route"], 200, body), _doomed_entities(body)
+                self.check_related_faults(step, road_ids=piece.targets)
+            except Halt:
+                break
+            records, self.pending = self.pending, []
+            if allow and not doomed or any(not record.get("removed") for record in records):
+                break
+            ready.append(piece._replace(allow=allow, demolish=doomed, records=tuple(records)))
+        return ready
+
+    def send_wave(self, wave: list[_Piece]) -> tuple[str, dict[str, Any]]:
+        steps, job = [piece.step for piece in wave], uuid.uuid4().hex
+        for step in steps:
+            if step["expect"]["kind"] == "building" and "others" not in step["result"]:
+                step["result"]["others"] = self.site.spotted[step["op_id"]]  # 收波时读的，此后只预演过；发出后多出来的那座才是这一步的
+        booked: dict[tuple[Any, ...], dict[str, Any]] = {}
+        for piece in wave:
+            for record in piece.records:  # 两件都挡在同一栋上时只拆一次，记在先做的那件
+                booked.setdefault(_record_key(record), {**record, "job": job})
+        self.pending = list(booked.values())
+        self.note_demolished()
+        if "lines_before" not in self.order and any(step["expect"]["kind"] in city_plan.ROADWORK_KINDS for step in steps):
+            self.order["lines_before"] = _transit_lines(self.bridge)  # 同 send：换型可能撤掉路边站，收尾核对
+        if not self.boot:  # 整波都没有预演：先用新编号问一次，桥回“没有这个编号”时带着 bootId，提交没有回音才分得出没收到和游戏重启
+            _, info = self.job_call("GET", bridge_guard.BUILD_BATCH_STATUS_PATH, job, limit=1)
+            self.boot = {"bootId": info["bootId"]} if info.get("bootId") else {}
+        for piece in wave:
+            step = piece.step
+            step["result"].pop("response", None)
+            if piece.reading is not None:
+                step["result"]["removed"] = piece.reading
+            entity = {"entity": {key: piece.resolved[key] for key in ("index", "version")}} if step["expect"]["kind"] == "upgrade" else {}
+            step["result"].update(job={"id": job, **self.boot, "size": len(wave), **entity}, sent_revision=self.order["revision"],
+                                  sent_at=now_iso(), sent_frame=self.clock)
+            step.update(state="sent", attempts=step["attempts"] + 1)
+        self.save()
+        known, info = self.run_job(wave, preview=False, job=job)
+        if known == "absent":  # 桥没受理：撤掉发送记录改单件，锁、帧号这类问题由单件流程照原样报
+            self.no_wave = True
+        self.settle_wave(steps, job, known, info, fresh=True)
+        return known, info
+
+    def job_call(self, method: str, path: str, job: str, **query: Any) -> tuple[int | None, dict[str, Any]]:
+        try:
+            status, body = self.bridge.call(method, path, {"job": job, **query})
+        except bridge_guard.BridgeTransportError as exc:
+            return None, {"error": exc.code, "detail": str(exc)}
+        return status, body if isinstance(body, dict) else {"body": body}
+
+    def run_job(self, wave: list[_Piece], *, preview: bool, job: str | None = None) -> tuple[str, dict[str, Any]]:
+        """提交一批并等它停稳。返回 (rows, 逐件报告)、(absent, 原因) 表示桥确认没开始，或 (unclear, 原因)。"""
+        job, scope = job or uuid.uuid4().hex, self.bridge.plan_batch_scope
+        path = bridge_guard.BUILD_BATCH_PREVIEW_PATH if preview else bridge_guard.BUILD_BATCH_PATH
+        items = tuple(piece.item() for piece in wave)
+        try:
+            try:
+                status, body = self.bridge.call("POST", path, {}, body=bridge_guard.build_batch_body(job, self.clock, scope, items), batch=items)
+            except bridge_guard.BridgeTransportError:
+                status, body = None, None
+            except bridge_guard.BridgeGuardError as exc:  # 守卫没有放行，请求没有发出
+                return "absent", {"error": exc.code, "detail": str(exc)}
+            info = body if isinstance(body, dict) else {}
+            if info.get("accepted") is True:
+                self.boot = {key: info.get(key) for key in ("bootId", "loadGeneration")}
+            elif info.get("accepted") is False or _definite_refusal({"status": status}):
+                return "absent", {"status": status, "body": body}
+            return self.watch_job(job, self.boot.get("bootId"))
+        except BaseException:
+            self.call_off(job)  # 中途退出（含强行中断）：锁一放别人就能写，先让桥停下来
+            raise
+
+    def watch_job(self, job: str, boot: Any) -> tuple[str, dict[str, Any]]:
+        """等这一批停稳。只有桥没重启过又查不到这个编号，才可能是没收到：先取消留下记号，迟到的也不会再做，再按没发出处理。
+
+        boot 为空（第一次提交就没有回音）时一样先取消，但认不出桥有没有重启过，只能报说不清。
+        """
+        quiet, last, cancelled = 0, None, False
+        while True:
+            time.sleep(JOB_POLL_S)
+            status, info = self.job_call("GET", bridge_guard.BUILD_BATCH_STATUS_PATH, job, limit=bridge_guard.BUILD_BATCH_MAX)
+            if status == 200 and info.get("state") in ("done", "stopped", "cancelled"):
+                return "rows", info
+            if status == 410 or info.get("reportKept") is False:
+                return "unclear", info
+            if status == 404 and info.get("code") == "BATCH_JOB_UNKNOWN":
+                if boot is not None and info.get("bootId") != boot:
+                    return "unclear", info
+                _, gone = self.job_call("POST", bridge_guard.BUILD_BATCH_CANCEL_PATH, job)
+                if gone.get("known") is False and gone.get("bootId") == info.get("bootId"):
+                    return "unclear" if boot is None else "absent", info
+            now = status, info.get("state"), info.get("finished")
+            quiet = 0 if status == 200 and now != last else quiet + (1 if status == 200 else JOB_LOST)
+            last = now
+            if quiet >= JOB_QUIET:
+                if cancelled:
+                    return "unclear", info
+                self.job_call("POST", bridge_guard.BUILD_BATCH_CANCEL_PATH, job)
+                quiet, cancelled = 0, True
+
+    def call_off(self, job: str) -> None:
+        """取消在途的批次并等它停稳。联系不上就算了：步骤留着已发送的记录，下次先查这一批再说。"""
+        with contextlib.suppress(bridge_guard.BridgeGuardError):
+            self.job_call("POST", bridge_guard.BUILD_BATCH_CANCEL_PATH, job)
+            quiet = 0
+            while quiet < JOB_QUIET:
+                status, info = self.job_call("GET", bridge_guard.BUILD_BATCH_STATUS_PATH, job, limit=1)
+                if info.get("state") not in ("queued", "running") and status in (200, 404, 410):
+                    return
+                quiet += 1 if status == 200 else JOB_LOST
+                time.sleep(JOB_POLL_S)
+
+    def settle_job(self, step: dict[str, Any]) -> None:
+        """上次整波发出后没记完账：先问桥那一批做到哪，再读回。桥确认没开始的退回待办，别的绝不重发。"""
+        job = step["result"]["job"]
+        batch = [s for s in self.order["steps"] if s["state"] in ("sent", "unknown") and (s["result"].get("job") or {}).get("id") == job["id"]]
+        try:
+            known, info = self.watch_job(job["id"], job.get("bootId"))
+        except BaseException:
+            self.call_off(job["id"])  # 同 run_job：上次那一批可能还在做，先停稳再放锁
+            raise
+        self.settle_wave(batch, job["id"], known, info, fresh=False)
+
+    def settle_wave(self, batch: list[dict[str, Any]], job: str, known: str, info: dict[str, Any], *, fresh: bool) -> None:
+        """按桥的逐件回执和现场读回逐步记账，一次落盘。判定沿用单件的 settle；整波都记完，才照次序报第一件没成的。"""
+        rows = {row["id"]: row for row in info["items"]} if known == "rows" else {}
+        for step in batch:
+            if step["expect"]["kind"] == "terrain" and (mine := [row for op, row in rows.items() if op.startswith(step["op_id"] + "/")]):
+                worst = next((row for row in mine if row["state"] != "ok"), mine[-1])  # 一步分成几件，看第一件没成的
+                rows[step["op_id"]] = mine[0] if worst["state"] == "not_started" else worst  # 前面几件刷过的，照刷了一部分读回
+        back, bad, built, idle = set(), [], [], None
+        self.together = []
+        try:
+            for step in batch:
+                op, row = step["op_id"], rows.get(step["op_id"]) or {}
+                late = row.get("lateReply") or {}
+                status, body = row.get("status", late.get("status")), row.get("body", late.get("body"))
+                error = body.get("error") if isinstance(body, dict) else None
+                # 拆除清单对不上，或现场认好的实体号已经没有了：什么都没动，改单件重新认、重新预演。
+                changed = row.get("state") == "refused" and (error in ("would_demolish", "demolish_changed") or status == 404 and bool(step.get("resolve")))
+                if known == "absent" or row.get("state") == "not_started" or changed:
+                    back.add(op)
+                    self.not_sent(step)
+                    if not step["attempts"] and not step.get("was_sent"):
+                        step["result"].pop("others", None)  # 从没发出过：下次发送前重读附近的同名建筑，不沿用这一波的旧读数
+                    if changed:
+                        self.wave_solo.add(op)
+                    continue
+                step["result"]["response"] = ({"status": status, "body": body} if status is not None else
+                                              {"error": row.get("code") or info.get("code") or info.get("error") or "NO_ANSWER"})
+                if fresh:
+                    self.sent += step["expect"]["kind"] != "terrain" or op not in self.sent_in_run  # 地形一处刷几轮只算一次额度
+                    self.sent_in_run.add(op)
+                if idle is None:
+                    with contextlib.suppress(Halt):
+                        idle = self.tools_idle()
+                try:
+                    confirmed = type(status) is int and 200 <= status < 300
+                    if step["expect"]["kind"] == "upgrade" and type(status) is int:
+                        confirmed = self.upgrade_receipt(step, step["result"]["job"]["entity"], status, body)
+                    if self.settle(step, confirmed, idle):
+                        built.append(step)
+                except Halt as halt:
+                    bad.append((step, halt))
+            # 没做的那几件，发送前记的拆除账一并撤掉。
+            gone = [r for r in self.order.get("removed", []) if r.get("job") == job and r["op"] in back]
+            if gone:
+                self.order["removed"] = [r for r in self.order["removed"] if r not in gone]
+                self.demolished = [r for r in self.demolished if r not in gone]
+            for record in self.order.get("removed", []):
+                if record.get("job") == job:
+                    del record["job"]
+        finally:
+            done, self.together = self.together, None
+            self.save()
+        for step in done:
+            self.after_confirmed(step)
+        for step in built:
+            if step["expect"]["kind"] in CHANGE_KINDS:
+                self.note_intervention(step)
+        bad = [(step, halt) for step, halt in bad if step["op_id"] in self.chosen]  # 续办时别的步骤轮到自己再报
+        if bad:
+            self.at, halt = bad[0][0]["op_id"], bad[0][1]
+            if isinstance(halt.reason, dict) and bad != [(batch[0], halt)]:  # 停的不是这一波第一件时，也要写明是哪一件
+                halt.reason = {**halt.reason, "by_step": {
+                    step["op_id"]: other.reason.get("found") if isinstance(other.reason, dict) else other.code for step, other in bad}}
+            raise halt
+
+    # ---- 地形整平
+
+    def level(self, step: dict[str, Any]) -> None:
+        """单独成批：刷一轮、读回，没到容差再刷。每轮正文相同，都把框内刷向同一个目标，多刷一遍不会刷过头。"""
+        if step["state"] == "failed":
+            raise Halt("STEP_FAILED", {"attempts": step["attempts"], **step["result"]})
+        if self.site.find(step) == "built":
+            return self.done(step)
+        self.allow(step)
+        if not self.site.capable("buildBatchV1") or self.site.ping.get("terraformEnabled") is not True:
+            raise Halt("BRIDGE_UNSUPPORTED", f"现装桥没有整批施工能力，或没有打开地形写入（settings.json 的 terraformEnabled），{step['op_id']} "
+                                             "没有整平；别的工程照做")
+        survey, piece = self.survey(step), _Piece(step, dict(step["result"]), {})
+        found, seen = {key: survey[key] for key in ("fill_m3", "cut_m3", "worst_m")}, step["result"].setdefault("ground_before", [])
+        if found not in seen:  # 每次动手前的地面都记：中途存的档也要认得出
+            seen.append(found)
+        known, info = self.run_job([piece], preview=True)
+        if known != "rows":
+            raise Halt("PREVIEW_FAILED", {"op": step["op_id"], "known": known, **info})
+        if bad := next((row for row in info["items"] if row["state"] != "ok"), None):
+            raise Halt("BRIDGE_UNSUPPORTED" if bad.get("status") == 403 else "PREVIEW_BLOCKED", {"op": step["op_id"], **bad})
+        step["result"].update(preview=survey, without_preview="市长按编号批准（批准文件的 t0）；游戏没有地形预演")
+        while step["state"] != "ok":
+            if time.monotonic() >= self.deadline:
+                raise Halt("LIMIT_REACHED", "本次时限已到，再次运行会接着刷")
+            self.check_clock()
+            self.check_related_faults(step)
+            known, info = self.send_wave([piece])
+            if known == "absent":  # 桥没受理，已退回待办
+                self.check_clock()
+                raise Halt("REQUEST_REFUSED", {"op": step["op_id"], **info})
+
+    def survey(self, step: dict[str, Any]) -> dict[str, Any]:
+        """整平前读一遍现场：挖填多少、影响范围里有什么。只给人看，不拦；这不是游戏的原生预演。"""
+        expect = step["expect"]
+        gaps, wet = self.site.ground(expect)
+        x0, z0, x1, z1 = expect["rect"]
+        area = _brushed(step)
+        out = {"native": False, "note": "不是游戏原生预演：桥只核了参数和刷点范围。没有撤销，只能读回基准档",
+               "affected": [round(v, 2) for v in area], **_earthwork(expect, gaps), "wet_cells": wet}
+        try:
+            nets = [road for road in self.site.graph([area[:2], area[2:]])["roads"] if any(
+                city_plan._hits_rect(a, b, area) for line in [city_plan._road_points(road)] for a, b in zip(line, line[1:]))]
+            near = self.bridge.read("/city/buildings/near", x=(x0 + x1) / 2, z=(z0 + z1) / 2, limit=300,
+                                    radius=math.ceil(math.dist(area[:2], area[2:]) / 2 + ZONE_LOT_REACH_M))["buildings"]
+        except Halt as halt:
+            return {**out, "unread": f"影响范围里有什么没读到：{halt.code}"}
+        for name, found in (("nets", nets), ("buildings", [b for b in near if any(_inside(*p, area) for p in _lot_cells(b))])):
+            out[name] = dict(Counter(str(item.get("prefab")) for item in found).most_common(20))
+        return out
+
     def tools_idle(self) -> bool:
         """空闲时返回 True。请求按先后处理，所以能读到状态就说明之前的写请求已经离开队列。"""
         for attempt in range(TOOL_WAIT_TRIES):
@@ -5083,10 +5625,10 @@ class _Run:
                 return True
         return False
 
-    def settle(self, step: dict[str, Any], confirmed: bool) -> bool:
-        """判定已发出的一步：建成返回 True，确认没建返回 False，说不清就停工。"""
+    def settle(self, step: dict[str, Any], confirmed: bool, idle: bool | None = None) -> bool:
+        """判定已发出的一步：建成返回 True，确认没建返回 False，说不清就停工。idle 是整波已经读过的工具状态。"""
         try:
-            found = self.site.find(step) if self.tools_idle() else None
+            found = self.site.find(step) if (self.tools_idle() if idle is None else idle) else None
             why: Any = "桥工具一直没有空闲，或回读认不出这一步"
         except Halt as halt:
             found, why = None, {"code": halt.code, "reason": halt.reason}
@@ -5108,7 +5650,7 @@ class _Run:
             step.update(state="pending", was_sent=True)
             if confirmed:
                 step["attempts"] = 0
-            if parts > PARTS_MAX:
+            if parts >= TERRAIN_ROUNDS if step["expect"]["kind"] == "terrain" else parts > PARTS_MAX:
                 step["state"] = "failed"
                 self.save()
                 raise Halt("RETRY_LIMIT", {"attempts": parts, **step["result"]})
@@ -5155,6 +5697,62 @@ class _Run:
         if reasons:
             raise Halt("STOP_LINE", {"reasons": reasons, "stop_lines": lines, "last": result["readings"][-1], "message": (
                 "触到停手线，模拟已暂停。" + ("本步时间已走完" if finished else "本步没走完；处理掉原因后再次运行才会继续"))})
+
+
+def _doomed_entities(body: dict[str, Any]) -> tuple[tuple[int, int], ...]:
+    """预演列出的全部要拆的实体，正式施工时交给桥再核一次。口径同桥的 RefuseUnlisted，切开、换型重建的道路不算。"""
+    sorted_out = body.get("demolition") or {}
+    items = ([*(sorted_out.get("target") or []), *(sorted_out.get("collateral") or [])] if "collateral" in sorted_out else
+             [*((body.get("willDemolish") or {}).get("items") or []), *((body.get("result") or {}).get("deleted") or [])])
+    found = {(item.get("index"), item.get("version")) for item in items if item is not None}
+    if any(type(n) is not int for entity in found for n in entity):
+        raise Halt("DEMOLISH_UNREADABLE", {"items": items, "message": "读不出要拆的是哪个实体"})
+    if sorted_out.get("truncated") or sorted_out.get("collateralCount", 0) > len(items) or len(found) > bridge_guard.BUILD_BATCH_DEMOLISH_MAX:
+        raise Halt("DEMOLISH_TRUNCATED", {"demolition": sorted_out, "message": "要拆的对象超过回执能列出的上限"})
+    return tuple(sorted(found))
+
+
+def _one_sided(step: dict[str, Any]) -> bool:
+    """两个方向车道数不同的路：建成后要核多出的车道朝哪边。"""
+    expect = step["expect"]
+    return bool(expect.get("toward")) or expect["kind"] == "approach" or (
+        expect["kind"] == "roadwork_replace" and expect["prefab"] in city_plan.ASYM)
+
+
+def _brushed(step: dict[str, Any]) -> tuple[float, float, float, float]:
+    """地形整平刷得到的范围：框往外半个刷径。"""
+    (x0, z0, x1, z1), reach = step["expect"]["rect"], step["params"]["size"] / 2
+    return x0 - reach, z0 - reach, x1 + reach, z1 + reach
+
+
+def _rehearsed(step: dict[str, Any]) -> bool:
+    """整批预演里有没有这一步：路口的预演在原端点上，别的看有没有单独的预演路由。"""
+    return step["expect"]["kind"] == "junction" or _preview_path(step) is not None
+
+
+def _subjects(step: dict[str, Any]) -> set[tuple[Any, ...]]:
+    """删除、改线路、改行政区和设置动的是哪个对象；同一个对象的两步不同波。"""
+    expect = step["expect"]
+    kind = expect["kind"]
+    if WAVE_PLACES.get(kind) == "line":
+        return {("line", expect["type"], expect["name"])}
+    if kind == "setting":
+        return {(expect["setting"], expect["key"].casefold())}
+    if kind.startswith("district"):
+        names = expect.get("names") or [expect[key] for key in ("existing", "name") if key in expect and kind != "district_policy"]
+        return {("district", step["source"]), *(("district name", name) for name in names)}
+    return set()
+
+
+def mayor_holds(plan: dict[str, Any], order: dict[str, Any], approved: Any) -> dict[str, str]:
+    """扣着等市长的项目编号 → 等市长定什么：会诊记录里扣的，和还没按编号批准的地形整平。"""
+    return {**city_plan.unapproved_terrains(plan, approved, order["phase"]),
+            **consultation.active_holds(plan, order["plan"], order["phase"], approved)}
+
+
+def plain_facility(step: dict[str, Any]) -> bool:
+    """普通设施：点名施工时不等全城体检，仍按已批工单和设施预演办理。"""
+    return step["route"] in ("/build/place", "/build/place/shoreline") and step["expect"]["kind"] == "building"
 
 
 def _zone_rows(body: Any, batch: list[dict[str, Any]]) -> dict[str, dict[str, Any]] | None:
@@ -5556,7 +6154,8 @@ def _traffic_lock_scope(order: dict[str, Any], lock: dict[str, Any], selected: l
 
 def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str, skip: set[str] = frozenset(),
                hold: sim_hold.Hold | None = None, *, single_facility: bool = False,
-               zone_steps: frozenset[str] = frozenset(), traffic_steps: frozenset[str] = frozenset()) -> _Ready:
+               zone_steps: frozenset[str] = frozenset(), traffic_steps: frozenset[str] = frozenset(),
+               chosen: frozenset[str] = frozenset()) -> _Ready:
     """开工前逐项核对，缺一即停。先查离线项，都通过才访问游戏；给了 hold（短暂停）就在这时自己停下。"""
     plan = city_plan.load_plan(order["plan"])
     approval = Path(order["approval"])
@@ -5567,7 +6166,7 @@ def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str, skip: set[
     if wrong := jam_tolerance.read(approved)[1]:  # 写错了不能悄悄当没写
         raise Halt("JAM_TOLERANCE_INVALID", "批准文件的 jam_tolerance：" + "；".join(wrong))
     try:
-        held = consultation.active_holds(plan, order["plan"], order["phase"], approved)
+        held = mayor_holds(plan, order, approved)
     except (OSError, ValueError) as exc:  # 记录读不懂就不知道该扣什么，不开工
         raise Halt("HOLD_UNREADABLE", str(exc)) from exc
     fixed = _fixed_steps(order, plan)
@@ -5618,6 +6217,9 @@ def _preflight(order: dict[str, Any], bridge: _Bridge, baseline: str, skip: set[
         bridge.plan_zone_scope = bridge_guard._plan_zone_scope(lock, fixed, zone_steps, bridge.token)
     if traffic_steps:
         bridge.plan_traffic_scope = bridge_guard._plan_traffic_scope(lock, fixed, traffic_steps, bridge.token)
+    unnamed = city_plan.unapproved_terrains(plan, approved, order["phase"])  # 没按编号批准的地形整平连绑定都不生成
+    bridge.plan_batch_scope = bridge_guard._plan_batch_scope(
+        lock, fixed, chosen - {step["op_id"] for step in fixed if step["source"] in unnamed}, bridge.token)
     session = state.get("session") or {}
     return _Ready(summary, sim["frameIndex"], plan, bool(session), held, _native_scene(state),
                   session.get("nextTrafficScene"), session.get("trafficRuntimeProfile"), session.get("trafficIsolationMode"))
@@ -5634,7 +6236,7 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
     """keep_going、wanted、sim_params、bottlenecks_max 供 build_campaign.py 连续施工：没建成且现场没变的步骤记 result.blocked
     后继续；wanted 返回假的步骤这次不做；sim_params 并进推进模拟的请求；原批准中的堵点和放量条件仍适用；
     settle 为假时人口上限的起点由连续施工自己定（settle_growth）。
-    wanted 只点名一项普通设施、额度为一次且不连续施工时，该次发送独立于全城体检；仍按已批工单与设施预演办理。
+    wanted 点名的全是普通设施、额度等于件数且不连续施工时，这几件的发送独立于全城体检；仍按已批工单与设施预演办理。
     """
     path = Path(wo_path)
     order = load_json(str(path))
@@ -5647,9 +6249,8 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
         skip = set(skip)
         chosen = [step for step in order["steps"] if wanted is None or wanted(step)]
         zone_steps = frozenset(step["op_id"] for step in chosen if bridge_guard._plan_zone_step(step))
-        single_facility = (wanted is not None and not keep_going and max_ops == 1 and len(chosen) == 1
-                           and chosen[0]["route"] in ("/build/place", "/build/place/shoreline")
-                           and chosen[0]["expect"]["kind"] == "building")
+        single_facility = (wanted is not None and not keep_going and bool(chosen) and max_ops == len(chosen)
+                           and all(map(plain_facility, chosen)))
         # 高层办公和住宅只免 build_allowed，体检的采集和身份照旧核，不走点名划区的捷径。
         point_zone = (wanted is not None and not keep_going and bool(chosen) and len(zone_steps) == len(chosen)
                       and not any(map(bridge_guard._audited_zone_step, chosen)))
@@ -5659,7 +6260,7 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
         local = single_facility or point_zone
         traffic_steps = frozenset(step["op_id"] for step in chosen if step["expect"]["kind"] == traffic_execute.KIND)
         ready = _preflight(order, bridge, baseline, skip, hold, single_facility=local, zone_steps=zone_steps,
-                           traffic_steps=traffic_steps)
+                           traffic_steps=traffic_steps, chosen=frozenset(step["op_id"] for step in chosen))
         _check_skip(order, ready.plan, skip, skip_reason)
         job = _Run(path, order, bridge, ready, max_ops=max_ops, max_seconds=max_seconds,
                    without_preview=without_preview if _text(without_preview) else None, receipt=tia_receipt,
@@ -5727,6 +6328,9 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
                if job and job.zoned else {}),
             **({"seaway_ends": ends} if (ends := {step["op_id"]: step["result"]["seaway_ends"] for step in order["steps"]
                                                   if step["result"].get("seaway_ends")}) else {}),
+            **({"terrain": ground} if (ground := {step["op_id"]: {**step["result"]["preview"], "after": step["result"]["ground"], "state": step["state"]}
+                                                  for step in order["steps"] if step["expect"]["kind"] == "terrain"
+                                                  and job and step["op_id"] in job.sent_in_run}) else {}),
             **({"tia_known_jam": jams} if (jams := {step["op_id"]: step["result"]["tia"] for step in order["steps"]
                                                     if step["state"] == "ok" and step["result"].get("tia")}) else {}),
             "orphaned": [step["op_id"] for step in order["orphaned"]]}
@@ -5808,6 +6412,8 @@ class _LookOnly(_Run):
         try:
             if step["route"] is None or kind in ("sim", "checkpoint"):
                 raise Halt(LOOK_LATER, "不是施工步骤，没有可预演的")
+            if kind == "terrain":
+                raise Halt(LOOK_LATER, {"message": "地形没有游戏预演，下面是按现场高程算的", **self.survey(step)})
             if kind in ("junction", "extractor", "extractor_area", traffic_execute.KIND):
                 raise Halt(LOOK_LATER, "这类步骤正式施工时随步预演，这里看不了")
             self.targets, self.unchanged = set(), False
@@ -6054,6 +6660,8 @@ def verify(order: dict[str, Any], *, role: str, lock_token: str | None = None, b
     seaway_ends 是航道各端接上了没有（joined、open、unverified），读不出来的、港口在更晚分期还没接上的同时列进 unchecked。
 
     traffic_reloaded 是主城换过载入以前写的交通设置和各自的说明。它们列在 unverifiable，不算没建成。
+
+    ground_changed 是整平过、现在框内大半格子又对不上标高的地形，多半是后来盖楼修路，不算没建成。
     """
     site = _Site(_Bridge(role, lock_token, transport), order, verify_zones=True)
     found: dict[str, list[str]] = {"built": [], "missing": [], "deviated": [], "unverifiable": []}
@@ -6080,6 +6688,9 @@ def verify(order: dict[str, Any], *, role: str, lock_token: str | None = None, b
            **found, "unjoined": unjoined, **joints, "orphaned": left, "recorded_ok_but_missing": lost, "extra": None, **working}
     if partial:
         out["partial"] = partial
+    if moved := [step["op_id"] for step in order["steps"] if step["result"].get("levelled")
+                 and (ground := step["result"]["ground"])["off"] * 2 > ground["cells"]]:
+        out["ground_changed"] = moved  # 整平过、现在大半格子对不上标高：多半是后来盖楼修路，不算没整平，也不会自动重刷
     if site.seaways:
         out["seaway_ends"] = site.seaways
     if site.zone_sample is not None:

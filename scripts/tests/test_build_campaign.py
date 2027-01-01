@@ -685,6 +685,7 @@ class SavingCity(CampaignCity):
 
 
 class RealBaselineTests(CampaignCase):
+    @patch.object(bc.pe, "FACILITIES_PER_SAVE", 5)
     def test_completed_six_facility_phase_does_not_save_an_empty_second_baseline(self):
         self.city = SavingCity()
         seen = self.dir / "demo" / "snapshot" / "raw_cap.json"
@@ -707,6 +708,7 @@ class RealBaselineTests(CampaignCase):
         self.assertEqual(self.city.saved[1:], [item["name"] for item in done["archives"]])
         self.assertEqual(len(work_order_lock.read_ledger(work_order_lock.ledger_path(self.lock_path))["slots"]), 1)
 
+    @patch.object(bc.pe, "FACILITIES_PER_SAVE", 5)
     def test_six_confirmed_facilities_save_at_five_and_tail_under_one_baseline(self):
         plan = self.small_plan()
         # 不同实际场址；一个原生拒绝不能计入五座。

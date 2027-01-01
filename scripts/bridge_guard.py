@@ -28,6 +28,7 @@ Builder-ops must check human T0 approval and scope in the work order before call
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import hmac
 import http.client
@@ -124,6 +125,7 @@ READ_ONLY_GET_PATHS = NEXT_READ_ONLY_GET_PATHS | frozenset({
     "/camera",
     "/build/specialized-area/list",
     "/build/grid/status",
+    "/build/batch/status",
     "/build/tools/status",
     # 0.9.0-searoc.7/.8 candidate reads; a bridge without them answers 404.
     "/buildings/net-ports",
@@ -173,8 +175,16 @@ PREVIEW_POST_PATHS = TRAFFIC_PREVIEW_PATHS | frozenset({
     "/build/preview/zone/batch",
 })
 
+# 整批作业：一批已批步骤在桥内逐件连着做。预演和正式都只放行绑定过的正文；取消只会少做，持锁就能发。
+BUILD_BATCH_PATH = "/build/batch"
+BUILD_BATCH_PREVIEW_PATH = "/build/preview/batch"
+BUILD_BATCH_STATUS_PATH = "/build/batch/status"
+BUILD_BATCH_CANCEL_PATH = "/build/batch/cancel"
+BUILD_BATCH_PATHS = frozenset({BUILD_BATCH_PATH, BUILD_BATCH_PREVIEW_PATH})
+
 # Known mutating POST routes (must match IsMutatingPath / RequestHandlers.cs).
-MUTATING_POST_PATHS = PREVIEW_POST_PATHS | TRAFFIC_STEP_PATHS | frozenset({
+MUTATING_POST_PATHS = PREVIEW_POST_PATHS | TRAFFIC_STEP_PATHS | BUILD_BATCH_PATHS | frozenset({
+    BUILD_BATCH_CANCEL_PATH,
     "/build/building-upgrade",
     "/build/building-upgrade/remove",
     "/build/rebuild",
@@ -686,6 +696,160 @@ def _zoning_refusal(route: str, target: str, body: Any, plan_zone: _PlanZoneRequ
     return None
 
 
+# 整批作业收的步骤种类。划区和交通控制有各自的绑定和门禁，路网有成片接口，都不进这里；买地、立交和开采区仍逐件。
+_BUILD_BATCH_STEPS = frozenset({
+    ("/build/place", "building"), ("/build/place/shoreline", "building"), ("/build/building-upgrade", "building_upgrade"),
+    ("/transit/stops/place", "transit_stop"), ("/build/junction", "junction"),
+    ("/build/upgrade", "upgrade"), ("/build/road/replace", "approach"), ("/build/road/replace", "roadwork_replace"),
+    ("/build/net/replace", "roadwork_replace"), ("/build/demolish", "roadwork_demolish"), ("/build/demolish", "dezone_demolish"),
+    ("/transit/lines/create", "transit_line"), ("/transit/routes/create", "transit_line"), ("/transit/lines/delete", "line_removed"),
+    ("/transit/lines/policies/set", "line_setting"), ("/transit/lines/vehicles/set", "line_setting"),
+    ("/build/district", "district"), ("/district/policies/set", "district_policy"), ("/build/district/reshape", "district_shape"),
+    ("/build/district/rename", "district_renamed"), ("/build/district/delete", "district_removed"),
+    ("/city/taxes/set", "setting"), ("/city/taxes/resource", "setting"), ("/city/service-budgets/set", "setting"),
+    ("/city/fees/set", "setting"), ("/city/policies/set", "setting"),
+    (TERRAFORM_CANDIDATE_PATH, "terrain"),
+})
+LINE_POLICIES = {"fare": "Route Ticket Price", "vehicle_adjustment": "Route Vehicle Count"}  # 线路面板的票价和车辆数滑块
+TERRAIN_POINTS_MAX = 64  # TerraformParameters.cs 的 MaxPoints：一件地形最多这么多刷点
+BUILD_BATCH_MAX = 500  # BuildBatchRequest.cs 的 MaxItems
+BUILD_BATCH_DEMOLISH_MAX = 200  # 桥的预演回执最多列这么多，超过就看不全
+
+
+class _PlanBatchStep(NamedTuple):
+    op_id: str
+    route: str
+    params: tuple[tuple[str, str], ...]
+    resolve_keys: frozenset[str]
+    sides: tuple[str, ...] = ()  # 道路升级的 side 随现场路段的走向换左右，只许取这几个
+    bodies: tuple[dict[str, Any], ...] = ()  # 地形步骤的正文，每份一件
+
+
+class _PlanBatchScope(NamedTuple):
+    lock: tuple[tuple[str, Any], ...]
+    token_fingerprint: bytes
+    steps: tuple[_PlanBatchStep, ...]
+
+
+class BuildBatchItem(NamedTuple):
+    """一件里除批准参数以外的部分：现场解析的参数、预演认过的拆除清单、要不要带 allowDemolish。"""
+    op_id: str
+    resolved: tuple[tuple[str, str], ...] = ()
+    demolish: tuple[tuple[int, int], ...] = ()
+    allow_demolish: bool = False
+
+
+class _PlanBatchRequest(NamedTuple):
+    scope: _PlanBatchScope
+    items: tuple[BuildBatchItem, ...]
+
+
+def _query_text(value: Any) -> str:
+    """参数在查询串里的写法，与执行器单件发送时相同。"""
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
+def query_pairs(params: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    return tuple(sorted((key, _query_text(value)) for key, value in params.items()))
+
+
+def terrain_bodies(params: dict[str, Any]) -> tuple[dict[str, Any], ...]:
+    """地形一步的全部正文。刷点由 city_plan.terrain_params 按批准的框和标高布好，这里只按桥的上限分件。"""
+    points = params["points"]
+    return tuple({"points": points[i:i + TERRAIN_POINTS_MAX], **{key: params[key] for key in ("size", "strength", "frames")}}
+                 for i in range(0, len(points), TERRAIN_POINTS_MAX))
+
+
+def _batch_resolution(step: dict[str, Any]) -> frozenset[str]:
+    """这一步要看现场才知道的参数名，只由批准的步骤决定；多一个少一个都不放行。"""
+    expect, keys = step["expect"], {"index", "version"}
+    kind = expect["kind"]
+    if kind == "building_upgrade":
+        return frozenset(keys | ({"x", "z", "rotation"} if "offset" in expect else set()))
+    if kind == "junction":
+        specs = expect.get("approaches") or []
+        return frozenset(keys | ({"bans"} if any(spec.get("ban") is not None for spec in specs) else set())
+                         | ({"crosswalks"} if any(spec.get("crosswalk") for spec in specs) else set()))
+    if kind == "upgrade":
+        return frozenset(keys | {"side"})
+    if kind in ("roadwork_replace", "approach"):
+        return frozenset({"nets" if step["route"] == "/build/net/replace" else "roads", "invert"})
+    if step["route"] == "/transit/routes/create":
+        return frozenset({"stops"})
+    if kind in ("district_shape", "district_renamed", "district_removed"):
+        return frozenset({"district"})
+    return frozenset(keys if kind in ("roadwork_demolish", "dezone_demolish", "line_removed", "line_setting", "district_policy") else ())
+
+
+def _batch_step(step: dict[str, Any]) -> _PlanBatchStep | None:
+    """一个已批步骤在整批里的绑定；不进整批的返回 None。"""
+    expect, route, params = step["expect"], step["route"], step["params"]
+    if (route, expect["kind"]) not in _BUILD_BATCH_STEPS:
+        return None
+    bound = functools.partial(_PlanBatchStep, step["op_id"], route, resolve_keys=_batch_resolution(step))
+    if expect["kind"] == "terrain":
+        return bound(params=(), bodies=terrain_bodies(params))
+    if expect["kind"] == "upgrade":
+        side = params["side"]
+        return bound(params=query_pairs({key: value for key, value in params.items() if key != "side"}),
+                     sides=(side,) if side == "both" else ("left", "right"))
+    if expect["kind"] == "line_setting":  # 批准的步骤只写了要改成什么，请求里除线路编号外都由它定
+        field, value = expect["setting"], expect["value"]
+        if field == "schedule":  # 要发两次请求
+            return None
+        params = ({"primary": value, **({"secondary": expect["carriage"]} if expect.get("carriage") else {})} if field == "vehicle" else
+                  {"name": LINE_POLICIES[field], "active": field != "fare" or value != 0, "adjustment": value})
+    return bound(params=query_pairs(params))
+
+
+def _plan_batch_scope(lock: dict[str, Any], fixed: list[dict[str, Any]], op_ids: frozenset[str],
+                      lock_token: str | None) -> _PlanBatchScope:
+    """只从计划执行器已经核过批准和写锁的原始步骤生成进程内绑定。"""
+    return _PlanBatchScope(tuple(sorted(lock.items())), _token_fingerprint(lock_token), tuple(
+        bound for step in fixed if step["op_id"] in op_ids and (bound := _batch_step(step)) is not None))
+
+
+def build_batch_body(job: str, frame: int, scope: _PlanBatchScope, items: tuple[BuildBatchItem, ...]) -> dict[str, Any]:
+    """整批作业的规范正文。批准参数一律取自绑定，不取调用方手里的；守卫用同一函数重算后逐字段比对。
+
+    地形一步按刷点数分成几件，编号 <步骤>/<序号>。
+    """
+    bound, rows = {step.op_id: step for step in scope.steps}, []
+    for item in items:
+        step = bound[item.op_id]
+        rows += [{"id": f"{item.op_id}/{i}", "route": step.route, "body": body} for i, body in enumerate(step.bodies, 1)] or [{
+            "id": item.op_id, "route": step.route,
+            "params": {**dict(step.params), **dict(item.resolved), **({"allowDemolish": "true"} if item.allow_demolish else {})},
+            **({"demolish": [{"index": index, "version": version} for index, version in item.demolish]} if item.demolish else {})}]
+    return {"job": job, "expectFrame": frame, "items": rows}
+
+
+def _matches_plan_batch(request: _PlanBatchRequest | None, route: str, target: str, body: Any, lock: dict[str, Any],
+                        lock_token: str | None) -> bool:
+    """整批正文要和绑定的步骤逐字段相同，有一件对不上整批不放行。"""
+    if (type(request) is not _PlanBatchRequest or type(request.scope) is not _PlanBatchScope or target != route
+            or request.scope.lock != tuple(sorted(lock.items()))
+            or not hmac.compare_digest(request.scope.token_fingerprint, _token_fingerprint(lock_token))
+            or not isinstance(body, dict) or not isinstance(body.get("job"), str) or not body["job"]
+            or type(body.get("expectFrame")) is not int or not 1 <= len(request.items) <= BUILD_BATCH_MAX):
+        return False
+    bound = {step.op_id: step for step in request.scope.steps}
+    place = {op_id: index for index, op_id in enumerate(bound)}
+    order = [place.get(item.op_id, -1) for item in request.items]
+    if any(later <= earlier for earlier, later in zip(order, order[1:])):  # 次序同工单，编号不重复
+        return False
+    for item in request.items:
+        step = bound.get(item.op_id)
+        if (step is None or dict(item.resolved).keys() != step.resolve_keys or step.resolve_keys & dict(step.params).keys()
+                or len(item.demolish) > BUILD_BATCH_DEMOLISH_MAX or any(type(n) is not int for entity in item.demolish for n in entity)
+                or item.allow_demolish and not item.demolish  # 放行拆除必须说清拆哪些
+                or step.sides and dict(item.resolved)["side"] not in step.sides
+                or step.bodies and item.demolish  # 地形件没有拆除这一说
+                or route == BUILD_BATCH_PREVIEW_PATH and (item.demolish or item.allow_demolish)):
+            return False
+    return body == build_batch_body(body["job"], body["expectFrame"], request.scope, request.items)
+
+
 class _PlanTrafficStep(NamedTuple):
     op_id: str
     route: str
@@ -859,6 +1023,7 @@ def authorize_request(
     rollback: bool = False,
     plan_zone: _PlanZoneRequest | None = None,
     plan_traffic: _PlanTrafficRequest | None = None,
+    plan_batch: _PlanBatchRequest | None = None,
 ) -> dict[str, Any]:
     """Validate and authorize a bridge request without performing network I/O.
 
@@ -918,6 +1083,8 @@ def authorize_request(
                 raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "Traffic control requires a formal work-order lock")
             if not _matches_plan_traffic(plan_traffic, route, path, body, lock_summary, lock_token):
                 raise BridgeLockError("BRIDGE_BUILD_SCOPE", "Traffic control requires the selected approved plan step")
+        if route in BUILD_BATCH_PATHS and not _matches_plan_batch(plan_batch, route, path, body, lock_summary, lock_token):
+            raise BridgeLockError("BRIDGE_BUILD_SCOPE", "整批作业的每一件都要与本次选中的已批步骤逐字段相同")
         blocked = _zoning_refusal(route, path, body, plan_zone, lock_summary, lock_token, audit_summary)
         if blocked:
             raise BridgeLockError("BRIDGE_BUILD_SCOPE", blocked)
@@ -1014,6 +1181,7 @@ def guarded_request(
     rollback: bool = False,
     plan_zone: _PlanZoneRequest | None = None,
     plan_traffic: _PlanTrafficRequest | None = None,
+    plan_batch: _PlanBatchRequest | None = None,
 ) -> dict[str, Any]:
     """Authorize and optionally execute a bridge request via the given transport.
 
@@ -1038,6 +1206,7 @@ def guarded_request(
         rollback=rollback,
         plan_zone=plan_zone,
         plan_traffic=plan_traffic,
+        plan_batch=plan_batch,
     )
     if transport is None and auth["route"] in ("/game/save", "/game/load") and auth["lock"]["synthetic"]:
         raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "a synthetic work order must not save or load the real game")

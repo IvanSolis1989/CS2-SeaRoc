@@ -81,10 +81,14 @@
     电车线路要满足什么见 plan_tram.py。
   - 拆除、改建快速路和主干路（改前或改后是这两级）属 T0：approve 用 --t0 点名并用 --compare
     附新旧两张对比图（png、jpg，同一编号写两次）。
+  - terrains[]（可选）地形整平：id、phase、rect [x0, z0, x1, z1]（米），target（整平到的标高，米）和 corners（坡面，依次是 (x0, z0)、
+    (x1, z0)、(x0, z1) 三角的标高）写一个；brush（刷子直径 8–128，默认整平 32、坡面 16）和 tolerance（容差，默认 0.3 m）可不写。
+    实际影响到框外半个刷径，validate 报挖填方、最大高差和范围里的道路、建筑、水面。游戏没有地形预演，也不能撤销，只能读回基准档；
+    每处都要市长按编号批准（approve --t0 编号，不用对比图），没点名的只扣这一处。不收海岸和水坝。要桥打开地形写入。
   - target（可选，开局的大范围总规必填）：规模依据和本图最多能住的人口、岗位，由 mayor_brief.py target 生成；同目录要有
     市长意向书 <proposal_id>.brief.json。
   - tiles[]：id、phase、tiles [[x, z], ...]（地块内任一点，单条最多 50 个），排在该期最前面。
-  次序：买地 → 删线删区和退区（先拆楼后退区） → 原有各步（行政区改名改界同行政区步骤，线路设置紧跟建线）→ settings。
+  次序：买地 → 删线删区和退区（先拆楼后退区） → 地形整平 → 原有各步（行政区改名改界同行政区步骤，线路设置紧跟建线）→ settings。
 
 validate 的几何检查（阈值和出处见下面各常量的注释）
   - 快速路与其他道路同层相接：匝道、首尾相接、两幅单行高速并成一条照常放行，其余报错。
@@ -128,7 +132,8 @@ phase_steps 返回的步骤：{seq, op_id, source, route, params, expect}
   - expect.kind：net（from、to、mid）、building（at、rotation；岸边设施另有 tolerance_m）、interchange、
     transit_stop、transit_line、district、district_policy、zone、extractor、extractor_area、sim、checkpoint、approach、junction、
     tiles、line_removed、district_removed、district_shape、district_renamed、line_setting、setting、dezone_demolish、dezone、
-    building_upgrade（host、upgrade；resolve.kind=building_host 按现场补主体编号和落点）。
+    building_upgrade（host、upgrade；resolve.kind=building_host 按现场补主体编号和落点）、terrain（rect、corners、tolerance_m；
+    params 是布好的刷点，只能随整批作业发）。
   - 航线步骤 resolve.kind=route_stops：按现场认出各站的实体号补进 stops。
   - 改建步骤一段现状路一步（<id>、<id>#2…，kind=roadwork_replace 或 roadwork_demolish），resolve.kind=cover 按现场
     补路段编号，一步可能分几次发。次序：新路 → 换型 → 拆除 → 升级 → 路口控制；同期新路叠在待拆段上的，该段最先拆（顶替旧匝道的高架也算）。
@@ -170,6 +175,7 @@ from typing import Any, Callable, Iterator
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_city_systems  # noqa: E402
 import audit_road_hierarchy  # noqa: E402
+import bridge_guard  # noqa: E402
 import city_facts  # noqa: E402
 import plan_buildings  # noqa: E402
 import plan_clearance  # noqa: E402
@@ -399,6 +405,12 @@ EXTRACTOR_REACH_M = 500.0    # 清单读不到最大半径时，角点超过它�
 # 先加宽后控制：换路会丢掉进口上的禁转。
 R_TILES, R_REMOVE, R_SETTINGS = -2, -1, 100  # 买地最先，删除和退区其次，设置放在每期最后
 R_DEMOLISH_FIRST = -0.5  # 同期新路叠在待拆段上：买地、删除之后，铺路之前
+R_TERRAIN = -0.75  # 地形整平：退区拆楼之后，拆路和铺路之前
+# 地形整平。力度和帧数是工程初值：刷一轮读回一次，没到容差由执行器再刷，收敛几轮待实机校准。
+TERRAIN_BRUSH_M, TERRAIN_SLOPE_BRUSH_M = 32.0, 16.0  # 坡面用小刷子，刷子底是平的
+TERRAIN_TOLERANCE_M = 0.3
+TERRAIN_STRENGTH, TERRAIN_FRAMES = 1.0, 30
+TERRAIN_ITEMS_MAX = 30  # 一处最多分成几件，同 plan_executor.WAVE_MAX
 (R_INTERCHANGE, R_GATEWAY, R_TRUNK, R_GRID_MAJOR, R_STREET, R_GRID_MINOR, R_UTILITY, R_UTILITY_NET, R_WIDEN, R_CONTROL,
  R_CHECKPOINT, R_PUBLIC, R_STATION, R_DEPOT, R_TRACK, R_LINE, R_DISTRICT, R_ZONE, R_GROWTH) = range(19)
 
@@ -919,6 +931,7 @@ _REQUIRED = {
     "upgrades": {"upgrades": lambda v: _is_texts(v) and len(set(v)) == len(v)
                  and set(v) <= {*UPGRADE_NAMES, *UPGRADE_NAMES_NEW}},
     "dezones": {"rect": _is_rect, "from": _is_texts},
+    "terrains": {"rect": _is_rect},
     **plan_buildings.REQUIRED,
 }
 PHASED = frozenset(_REQUIRED) - set(UNPHASED)  # 条目都写 phase 的部分
@@ -950,6 +963,8 @@ _OPTIONAL = {
     "roadworks": {"prefab": _is_text, "with": _is_texts, "net": _one_of("road", "track")},
     "upgrades": {"side": _one_of("left", "right", "both"), "links": _is_texts, "segments": _is_segments},
     "dezones": {"demolish": _is_demolish},
+    "terrains": {"target": _is_num, "corners": lambda v: isinstance(v, list) and len(v) == 3 and all(map(_is_num, v)),
+                 "brush": lambda v: _is_num(v) and 8 <= v <= 128, "tolerance": lambda v: _is_num(v) and 0.05 <= v <= 5},
     **plan_buildings.OPTIONAL,
 }
 
@@ -1106,6 +1121,7 @@ def _format_errors(plan: dict[str, Any]) -> list[dict[str, Any]]:
     _check_change_fields(plan, bad)
     _check_roadwork_fields(plan, bad)
     _check_dezone_fields(plan, bad)
+    _check_terrain_fields(plan, bad)
     plan_buildings.check_fields(plan, bad)
     return errors
 
@@ -1124,6 +1140,14 @@ def _check_dezone_fields(plan: dict[str, Any], bad: Any) -> None:
             if zone["phase"] >= item["phase"] and zone["zone"].casefold() in cleared and _rects_overlap(rect, _rect(zone["rect"])):
                 bad("BAD_FIELD", f"{zone['id']} 在 {item['id']} 退区后又划回 {zone['zone']}，回读分不清退没退；换区划或缩小框",
                     item["id"])
+
+
+def _check_terrain_fields(plan: dict[str, Any], bad: Any) -> None:
+    for item in plan.get("terrains", []):
+        if (item.get("target") is None) == (item.get("corners") is None):
+            bad("BAD_FIELD", f"{item['id']} 的 target（一个标高）和 corners（坡面三角的标高）须写一个", item["id"])
+        elif (count := len(terrain_params(item)["points"])) > (most := TERRAIN_ITEMS_MAX * bridge_guard.TERRAIN_POINTS_MAX):
+            bad("BAD_FIELD", f"{item['id']} 要 {count} 个刷点，一处最多 {most} 个；拆成几条，或把 brush 放大", item["id"])
 
 
 def _check_roadwork_fields(plan: dict[str, Any], bad: Any) -> None:
@@ -2113,8 +2137,34 @@ def phase_steps(plan: dict[str, Any], phase: int, laid: tuple[Any, ...] | None =
     if any(R_CHECKPOINT < rank < R_SETTINGS for rank, _ in ranked):
         ranked.append((R_CHECKPOINT, {"op_id": "checkpoint", "source": f"phase:{phase}", "route": None, "params": {},
                                       "expect": {"kind": "checkpoint", "build_scope": "NORMAL"}}))
+    for item in mine("terrains"):
+        ranked.append((R_TERRAIN, {
+            "op_id": item["id"], "source": item["id"], "route": bridge_guard.TERRAFORM_CANDIDATE_PATH, "params": terrain_params(item),
+            "expect": {"kind": "terrain", "rect": [_r(v) for v in _rect(item["rect"])], "corners": _terrain_corners(item),
+                       "tolerance_m": item.get("tolerance", TERRAIN_TOLERANCE_M)}}))
     ranked.sort(key=lambda item: item[0])
     return [{"seq": i, **step} for i, (_, step) in enumerate(ranked, 1)]
+
+
+def _terrain_corners(item: dict[str, Any]) -> list[float]:
+    return [_r(y) for y in item["corners"]] if item.get("corners") is not None else [_r(item["target"])] * 3
+
+
+def terrain_height(rect: Any, corners: list[float], p: Point) -> float:
+    """整平后 p 处该有的标高：三角标高定的那个平面。"""
+    (x0, z0, x1, z1), (base, east, north) = rect, corners
+    return base + (east - base) * (p[0] - x0) / (x1 - x0) + (north - base) * (p[1] - z0) / (z1 - z0)
+
+
+def terrain_params(item: dict[str, Any]) -> dict[str, Any]:
+    """布刷点：框内按不超过半个刷径的间距排成网格，四边都压到，每个刷点带它那里的目标标高。"""
+    x0, z0, x1, z1 = rect = _rect(item["rect"])
+    corners = _terrain_corners(item)
+    size = float(item.get("brush") or (TERRAIN_BRUSH_M if len(set(corners)) == 1 else TERRAIN_SLOPE_BRUSH_M))
+    nx, nz = (math.ceil((b - a) / (size / 2)) for a, b in ((x0, x1), (z0, z1)))
+    points = [(x0 + (x1 - x0) * i / nx, z0 + (z1 - z0) * j / nz) for j in range(nz + 1) for i in range(nx + 1)]
+    return {"points": [[_r(x), _r(z), _r(terrain_height(rect, corners, (x, z)))] for x, z in points],
+            "size": size, "strength": TERRAIN_STRENGTH, "frames": TERRAIN_FRAMES}
 
 
 def high_density_blocks(plan: dict[str, Any], phase: int) -> int:
@@ -3909,6 +3959,50 @@ def _steepest(terrain: dict[str, Any], piece: Piece, ends: list[float]) -> float
     return max(abs(b - a) for a, b in zip(heights, heights[1:])) / (size / n)
 
 
+def _levelled(plan: dict[str, Any], terrain: dict[str, Any], phase: int) -> dict[str, Any]:
+    """到第 phase 期为止的地形整平做完以后的地面：格心落在框里的采样格换成目标标高。只用来算路的坡度。"""
+    items = [item for item in plan.get("terrains") or [] if item["phase"] <= phase]
+    if not items:
+        return terrain
+    res, low, cell, heights = terrain["resolution"], float(terrain["worldMin"]), float(terrain["cellSize"]), list(terrain["heights"])
+    for item in items:
+        rect = _rect(item["rect"])
+        for n in range(res * res):
+            p = low + (n % res + 0.5) * cell, low + (n // res + 0.5) * cell
+            if rect[0] <= p[0] <= rect[2] and rect[1] <= p[1] <= rect[3]:
+                heights[n] = terrain_height(rect, _terrain_corners(item), p)
+    return {**terrain, "heights": heights}
+
+
+def _check_terrains(plan: dict[str, Any], snapshot: dict[str, Any], terrain: dict[str, Any] | None, phase: int | None,
+                    report: _Report) -> None:
+    """每处地形整平报一条：挖填方、最大高差和影响范围里有什么，供市长按编号批准时看。只提醒。"""
+    for item in plan.get("terrains") or []:
+        no = item["phase"]
+        if terrain is None or phase is not None and no < phase:
+            continue
+        rect, corners, reach = _rect(item["rect"]), _terrain_corners(item), terrain_params(item)["size"] / 2
+        x0, z0, x1, z1 = area = rect[0] - reach, rect[1] - reach, rect[2] + reach, rect[3] + reach
+
+        def spread(box: tuple[float, float, float, float]) -> list[Point]:
+            return [(box[0] + (i + 0.5) * (box[2] - box[0]) / 16, box[1] + (j + 0.5) * (box[3] - box[1]) / 16)
+                    for i in range(16) for j in range(16)]
+
+        gaps = [terrain_height(rect, corners, p) - ground for p in spread(rect)
+                if (ground := sc._terrain_height_at(terrain, *p)[0]) is not None]
+        each = (rect[2] - rect[0]) * (rect[3] - rect[1]) / 256
+        lot = ((x0 + x1) / 2, (z0 + z1) / 2), (1.0, 0.0), (x1 - x0) / 2, (z1 - z0) / 2
+        roads = [line for line in map(_road_points, _existing_roads(snapshot) or [])
+                 if any(_hits_rect(a, b, area) for a, b in zip(line, line[1:]))]
+        buildings = [b for b, box in _buildings(snapshot) if _overlaps(box, lot)]
+        wet = sum(_water_depth(terrain, p) > WATER_DEPTH_M for p in spread(area)) / 256
+        inside = [text for text in (f"{len(roads)} 段现有道路" if roads else "", f"{len(buildings)} 栋现有建筑" if buildings else "",
+                                    f"约 {wet:.0%} 是水面，海岸和水坝不归这里做" if wet else "") if text]
+        report.warn("TERRAIN_EFFECT", f"{item['id']} 影响到框外 {reach:g} m（{x0:g}, {z0:g}）–（{x1:g}, {z1:g}），"
+                    f"约填 {sum(g for g in gaps if g > 0) * each:.0f} m³、挖 {-sum(g for g in gaps if g < 0) * each:.0f} m³，"
+                    f"最大高差 {max(map(abs, gaps), default=0):.1f} m（粗地形估）；里面有{'、'.join(inside) or '空地'}", [item["id"]], no)
+
+
 def _check_pieces(plan: dict[str, Any], pieces: list[Piece], terrain: dict[str, Any] | None, report: _Report) -> None:
     short: dict[tuple[str, int], list[str]] = defaultdict(list)
     steep: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
@@ -3918,8 +4012,9 @@ def _check_pieces(plan: dict[str, Any], pieces: list[Piece], terrain: dict[str, 
     bumpy: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
     wanted = {link["id"]: (link["z_layer"], link["phase"]) for link in plan.get("links", []) if link.get("z_layer")}
     span: dict[str, list[float]] = defaultdict(list)
+    grounds = functools.cache(lambda no, before=terrain: before and _levelled(plan, before, no))
     for piece in pieces:
-        key = piece.source, piece.phase
+        key, terrain = (piece.source, piece.phase), grounds(piece.phase)
         span[piece.source] += [piece.e1, piece.e2]
         if dist(piece.path[0], piece.path[2]) < MIN_SEGMENT_M:
             short[key].append(piece.op_id)
@@ -6241,10 +6336,18 @@ def t0_items(plan: dict[str, Any]) -> list[tuple[str, int]]:
     return [(item["id"], item["phase"]) for item in plan.get("roadworks") or [] if _is_major(item)]
 
 
+def unapproved_terrains(plan: dict[str, Any], approval: dict[str, Any], phase: int) -> dict[str, str]:
+    """本期还没按编号批准的地形整平 → 等市长定什么（AGENTS.md §0 第 5 条）。只扣这一处，别的工程照做。"""
+    named = approval.get("t0") if isinstance(approval.get("t0"), list) else []
+    return {item["id"]: "地形整平要市长按编号批准（approve --t0），没有游戏预演，也不能撤销"
+            for item in plan.get("terrains") or [] if item["phase"] == phase and item["id"] not in named}
+
+
 def _t0_record(plan: dict[str, Any], named: list[str], images: dict[str, list[str]],
                earlier: dict[str, Any]) -> dict[str, Any]:
-    """批准记录里的 T0 点名和对比图指纹；方案没有 T0 条目时不写这两项。"""
-    wanted = {item for item, _ in t0_items(plan)}
+    """批准记录里的 T0 点名和对比图指纹；方案没有 T0 条目时不写这两项。地形整平也点名，不用对比图。"""
+    grounds = {item["id"] for item in plan.get("terrains") or []}
+    wanted = {item for item, _ in t0_items(plan)} | grounds
     if unknown := sorted({*named, *images} - wanted):
         raise ValueError(f"UNKNOWN_T0: {'、'.join(unknown)} 不是本方案的 T0 条目")
     if not wanted:
@@ -6253,7 +6356,7 @@ def _t0_record(plan: dict[str, Any], named: list[str], images: dict[str, list[st
         raise ValueError(f"COMPARE_MISSING: 对比图须是 png 或 jpg，不收 {'、'.join(odd)}")
     shas = {item: [hashlib.sha256(Path(file).read_bytes()).hexdigest() for file in files] for item, files in images.items()}
     compare = {**(earlier.get("compare") or {}), **shas}
-    if bare := [item for item in named if not _two_images(compare, item)]:
+    if bare := [item for item in named if item not in grounds and not _two_images(compare, item)]:
         raise ValueError(f"COMPARE_MISSING: {'、'.join(bare)} 须用 --compare 附新旧两张对比图（同一编号写两次）")
     return {"t0": sorted({*(earlier.get("t0") or []), *named}), "compare": compare}
 
@@ -6854,6 +6957,7 @@ def validate(plan: dict[str, Any], snapshot: dict[str, Any], phase: int | None =
     _check_collisions(view, placed, built_sites, others, phase, report)
     _check_pollution(plan, sites, snapshot, phase, report, done)
     _check_pieces(plan, pieces, terrain, report)
+    _check_terrains(plan, snapshot, terrain, phase, report)
     _check_dependencies(view, roads, report)
     joined = _check_network(plan, pieces, snapshot, sites, terrain, report)
     existing, tracks = _existing_roads(snapshot) or [], _existing_tracks(snapshot)
@@ -7497,7 +7601,7 @@ def frozen_differences(base: dict[str, Any], plan: dict[str, Any], phases: list[
         raise ValueError(f"UNKNOWN_PHASE: 已批准方案的分期是 {sorted(p['no'] for p in base['phases'])}")
     tables = {}
     for name in ("phases", "links", "grids", "facilities", "zones", "districts", "transit", "extractions", "widens", "junctions",
-                 "traffic_controls", "settings", "removals", "tiles", "roadworks", "upgrades", "dezones", "building_upgrades"):
+                 "traffic_controls", "settings", "removals", "tiles", "roadworks", "upgrades", "dezones", "building_upgrades", "terrains"):
         key, at = ("no", "no") if name == "phases" else ("id", "phase")
         old, new = ({item[key]: item for item in side.get(name, [])} for side in (base, plan))
         ids = [i for i in dict.fromkeys([*old, *new]) if {old.get(i, {}).get(at), new.get(i, {}).get(at)} & wanted]
@@ -7558,7 +7662,7 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--phases", type=int, nargs="+", required=True)
     a.add_argument("--approved-by", required=True)
     a.add_argument("--evidence", required=True)
-    a.add_argument("--t0", nargs="+", default=[], metavar="编号", help="市长点名批准的 T0 条目")
+    a.add_argument("--t0", nargs="+", default=[], metavar="编号", help="市长点名批准的 T0 条目和地形整平")
     a.add_argument("--compare", action="append", default=[], metavar="编号=图片", help="T0 条目的新旧对比图，可重复")
     a.add_argument("--base", help="上次批准的方案原件；内容没变的分期不追溯会诊")
     a.add_argument("--without-consultation", metavar="市长原话", help="市长明确免会诊时写原话，会记进批准文件；市长事项照查")

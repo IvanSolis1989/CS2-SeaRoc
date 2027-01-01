@@ -13,11 +13,16 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from test_plan_buildings import ROUTE, WING, SchoolCity, wing
-from test_plan_executor import ExecutorCase, SLOT, bridge_guard, now, pe, timeout, work_order_lock
+from test_plan_executor import (ExecutorCase, SLOT, TerrainCity, WaveBridge, WaveCity, bridge_guard, city_plan, now, pe, timeout,
+                                work_order_lock)
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 TARGET = "SELECTED"
 SHORELINE_NOT_FOUND = "no shoreline within 29m: both water and land must be in range; pick a point on the water's edge"
+
+
+class WaveSchoolCity(WaveBridge, SchoolCity):
+    pass
 
 
 class PortableReleaseToolsTests(ExecutorCase):
@@ -226,6 +231,7 @@ class PortableReleaseToolsTests(ExecutorCase):
         ]))
         return ids
 
+    @patch.object(pe, "FACILITIES_PER_SAVE", 5)
     def test_batch_uses_one_lock_and_baseline_and_archives_after_five_and_at_tail(self):
         selected = self.batch_plan(6)[::-1]
         prior = self.steps()
@@ -249,17 +255,63 @@ class PortableReleaseToolsTests(ExecutorCase):
         self.assertEqual((receipt["requested_op_ids"], receipt["sent"], receipt["baseline_slot"]), (selected, 6, SLOT))
         self.assertFalse(self.lock_path.exists())
 
+    @patch.object(pe, "FACILITIES_PER_SAVE", 5)
     def test_group_of_exactly_five_archives_only_once(self):
         selected = self.batch_plan(5)
         with patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"}) as archive:
             code, saves, calls, output = self.invoke(args=["1", *selected])
-        self.assertEqual((code, saves, calls, archive.call_count), (0, 1, 5, 1), output)
+        self.assertEqual((code, saves, calls, archive.call_count), (0, 1, 1, 1), output)  # 五座合成一组，只开工一次
 
     @staticmethod
     def refusal(*, residue=0):
         return {"verdict": "blocked", "preview": True, "applied": False,
                 "unchanged": {"status": "RESIDUE" if residue else "PASS", "changed": [],
                               "residue": {"temp": residue, "errorMarkers": 0, "definitions": 0}}}
+
+    def test_facilities_handed_over_in_waves_leave_the_same_receipt_as_one_by_one(self):
+        """七座普通设施，全城体检没放行：旧桥逐件、新桥整波，回执行、存档时机、工单状态一致；要求一件没成就停时不用整波。"""
+        refused = lambda build: (409, {"error": "operation blocked by game validation (OverlapExisting); nothing was changed"})
+        for answer, flags in ((None, ()), (refused, ()), (refused, ("--stop-on-refusal",)), (timeout(False), ())):
+            seen = []
+            for capable in (False, True):
+                self.setUp()
+                self.city = WaveCity()
+                self.city.capabilities = ["buildBatchV1"] if capable else []
+                self.audit(build_allowed=False, build_blockers=["FORECAST_BREACHED"])
+                selected, saved = self.batch_plan(7), []
+                self.city.next = [lambda build: build(), answer] if answer else []
+                with patch.object(self.runner.rollback_slots.Rollback, "archive", autospec=True,
+                                  side_effect=lambda _: saved.append(len(self.city.buildings)) or {"ok": True, "code": "ARCHIVED"}):
+                    output = self.invoke(args=["1", *selected, *flags])[3]
+                receipt = self.receipt()
+                seen.append(([(row["requested_op_id"], row["code"], row["sent"], row["step_state"], row["op_id"]) for row in receipt["steps"]],
+                             {key: receipt.get(key) for key in ("code", "sent", "refused", "stopped_at", "stop_code")}, saved,
+                             {op: (step["state"], step["attempts"]) for op, step in self.steps().items()}, self.city.formal()))
+                self.assertEqual(bool(self.city.batches), capable and not flags, output)
+            with self.subTest(answer=answer, flags=flags):
+                self.assertEqual(*seen)
+
+    def test_wings_left_open_by_a_broken_wave_are_asked_about_before_anything_is_sent(self):
+        """整波中途断掉：再点名时桥说没开始的那几所接着装，装过的只读回。"""
+        ids = self.wings()
+        self.city.__class__ = WaveSchoolCity
+        self.city.capabilities, self.city.boot, self.city.batches, self.city.jobs = ["buildBatchV1"], "boot-1", [], {}
+        self.city.cancelled, self.city.calls, self.city.lag, self.city.lost, self.city.doom = [], 0, 0, None, lambda *_: None
+        get = self.city.get
+
+        def stop(path, q):
+            if path == "/build/batch/status" and len(self.city.batches) == 2:
+                rows = self.city.jobs[q["job"]]["items"]
+                rows[1:] = [{"id": row["id"], "state": "not_started"} for row in rows[1:]]
+                self.city.wings = {40: self.city.wings[40]}
+                raise KeyboardInterrupt
+            return get(path, q)
+        with patch.object(self.city, "get", stop), self.assertRaises(KeyboardInterrupt):
+            self.wing_run(ids)
+        self.assertEqual([self.steps()[key]["state"] for key in ids], ["sent"] * 3)
+        code, _, _, output = self.wing_run(ids)
+        self.assertEqual((code, self.installs(), sorted(self.city.wings)), (0, [40, 41, 42, 41, 42], [40, 41, 42]), output)
+        self.assertEqual([(row["requested_op_id"], row["sent"]) for row in self.receipt()["steps"]], [("W0", 0), ("W1", 1), ("W2", 1)])
 
     def test_clean_facility_refusal_leaves_other_named_steps_and_batch_archive_available(self):
         first, second, third = selected = self.batch_plan(3)
@@ -275,7 +327,7 @@ class PortableReleaseToolsTests(ExecutorCase):
               patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"}) as archive):
             code, saves, calls, output = self.invoke(args=["1", *selected])
         self.assertIn("BATCH_PARTIAL", output)
-        self.assertEqual((code, saves, calls, archive.call_count), (1, 1, 3, 1), output)
+        self.assertEqual((code, saves, calls, archive.call_count), (1, 1, 2, 1), output)  # 从被拒那座之后重新起一次
         self.assertEqual([(op, self.steps()[op]["state"]) for op in selected], [(first, "ok"), (second, "pending"), (third, "ok")])
         self.assertEqual([float(query["x"]) for _, query in self.city.formal()], [100, 460])
         receipt_path, = (self.dir / "release-tools" / "z3").glob("r1_*.json")
@@ -313,6 +365,62 @@ class PortableReleaseToolsTests(ExecutorCase):
                          [{"before": 1000, "after": 1500}, None, {"before": 1000, "after": 1500}])
         self.assertEqual(receipt["capacity_added"], 1000)
         self.assertEqual([self.steps()[key]["state"] for key in ids], ["ok", "pending", "ok"])
+
+    def test_ground_that_cannot_be_levelled_yet_does_not_stop_the_named_roads(self):
+        """地形整平没按编号批准、桥没打开地形写入，都只停这一处；做得了时多刷几轮也不占后面路的额度。"""
+        for approved, enabled, state in ((False, True, "pending"), (True, False, "pending"), (True, True, "ok")):
+            with self.subTest(approved=approved, enabled=enabled):
+                self.setUp()
+                self.audit()
+                self.city = TerrainCity()
+                self.city.enabled = enabled
+                plan = self.small_plan(terrains=[{"id": "T", "phase": 1, "rect": [0, 200, 80, 280], "target": 104}])
+                self.write_plan(plan)
+                approval = city_plan.approve(plan, [1], "市长", "对话", t0=["T"] if approved else [])
+                self.plan_path.with_name("plan-a.approval.json").write_text(json.dumps(approval), encoding="utf-8")
+                self.compile()
+                self.city.session = {"sessionGuid": "ground", "loadGeneration": 1}
+                self.register_slot()
+                output = self.run_named(*self.steps())
+                self.assertEqual([step["state"] for step in self.steps().values()], [state, "ok", "ok"], output)
+                self.assertEqual(self.receipt()["refused"], [] if state == "ok" else ["T"])
+
+    def test_ground_levelled_half_way_can_be_named_again(self):
+        """刷了一轮、读回过就停下的整平，再点名接着刷，不当成结果不明。"""
+        self.audit()
+        self.city = TerrainCity()
+        plan = self.small_plan(terrains=[{"id": "T", "phase": 1, "rect": [0, 200, 80, 280], "target": 104}])
+        self.write_plan(plan)
+        self.plan_path.with_name("plan-a.approval.json").write_text(
+            json.dumps(city_plan.approve(plan, [1], "市长", "对话", t0=["T"])), encoding="utf-8")
+        self.compile()
+        self.city.session = {"sessionGuid": "ground", "loadGeneration": 1}
+        self.register_slot()
+        brush = self.city.brush
+
+        def nudged(body, preview):
+            reply = brush(body, preview)
+            self.city.frame += not preview  # 有人碰了一下，帧号变了
+            return reply
+
+        with patch.object(self.city, "brush", nudged):
+            output = self.run_named("T")
+        self.assertEqual((self.steps()["T"]["state"], self.steps()["T"]["result"]["parts"]), ("pending", 1), output)
+        output = self.run_named("T")
+        self.assertEqual((self.steps()["T"]["state"], self.city.rounds), ("ok", 2), output)
+
+    def test_a_step_this_bridge_cannot_do_still_stops_the_group_there(self):
+        ids, allow = self.wings(), pe._Run.allow
+
+        def unsupported(job, step):
+            if step["op_id"] == "W1":
+                raise pe.Halt("BRIDGE_UNSUPPORTED", "现装桥不支持")
+            return allow(job, step)
+        with patch.object(pe._Run, "allow", unsupported):
+            self.wing_run(ids)
+        receipt = self.receipt()
+        self.assertEqual((receipt["code"], receipt["stopped_at"], [row["requested_op_id"] for row in receipt["steps"]], self.installs()),
+                         ("BATCH_STOPPED", "W1", ["W0", "W1"], [40]))
 
     def test_wing_blocked_by_the_native_preview_does_not_stop_the_other_schools(self):
         ids, post = self.wings(), self.city.post
@@ -508,7 +616,7 @@ class PortableReleaseToolsTests(ExecutorCase):
         """有框扣着等市长时不合组：到那一框就停，后面的不先划。"""
         self.named_zones("EU Commercial Low", 3)
         held = {"Z1": "等市长定"}
-        with (patch.object(self.runner.consultation, "active_holds", return_value=held),
+        with (patch.object(self.runner.pe.consultation, "active_holds", return_value=held),
               patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"})):
             code, saves, calls, output = self.invoke(args=["1", "Z0", "Z1", "Z2"])
         self.assertIn("BATCH_STOPPED", output)
@@ -664,6 +772,69 @@ class PortableReleaseToolsTests(ExecutorCase):
         self.assertIn("BATCH_PARTIAL", self.run_named(road, "F"))
         self.assertEqual((self.steps()[road]["state"], self.steps()["F"]["state"], len(self.city.formal())), ("failed", "ok", 2))
 
+    def test_named_roads_are_laid_together_and_the_bad_one_is_found_on_its_own(self):
+        """点名的几段路一次铺成；有一段被挡时只记在它头上，前后的路照建。"""
+        for blocked, odd, sent in ((False, False, ["/build/network"]), (True, False, ["/build/road/connect"] * 2),
+                                   (False, True, ["/build/road/connect"] * 3)):  # 成片预演没做成：照旧逐段
+            with self.subTest(blocked=blocked, odd=odd):
+                self.setUp()
+                self.audit()
+                plan = self.small_plan()
+                plan["nodes"].append({"id": "N4", "x": 0, "z": 300})
+                plan["links"].append({"id": "L3", "phase": 1, "net": "road", "prefab": "Small Road", "from": "N2", "to": "N4"})
+                self.start(plan)
+                self.city.session = {"sessionGuid": "roads", "loadGeneration": 1}
+                self.register_slot()
+                roads = [op for op, step in self.steps().items() if step["expect"]["kind"] == "net"]
+                bad = next(op for op, step in self.steps().items() if step["params"].get("x2") == 480) if blocked else None
+                self.city.steep = {bad}
+                post = self.city.post
+
+                def bridge_post(path, query):
+                    if odd and path == "/build/preview/network":
+                        return 400, {"error": "bad segments"}
+                    if bad and path == "/build/preview/road/connect" and float(query["x2"]) == 480:
+                        self.city.posts.append((path, query))
+                        return self.refusal()
+                    return post(path, query)
+                with patch.object(self.city, "post", side_effect=bridge_post):
+                    output = self.run_named(*roads)
+                self.assertEqual({op: step["state"] for op, step in self.steps().items() if op in roads},
+                                 {op: "pending" if op == bad else "ok" for op in roads}, output)
+                self.assertEqual((self.receipt()["refused"], [path for path, _ in self.city.formal()]), ([bad] if bad else [], sent))
+
+    def test_roads_the_bridge_refuses_as_a_whole_are_retried_one_by_one(self):
+        """成片预演过了、正式施工才被桥拒绝（回执照桥的 RefusedNetwork）：一段没建，只把点到的那段改逐段，锁的也只有它。"""
+        for error, note in (("network_blocked", "the game's validation refused the batch; nothing was built"),
+                            ("network_incomplete", "the game reported no error but would not build or join these segments as requested; nothing was built")):
+            with self.subTest(error):
+                self.setUp()
+                self.audit()
+                plan = self.small_plan()
+                plan["nodes"] += [{"id": "N4", "x": 0, "z": 300}, {"id": "N5", "x": 0, "z": 480}]
+                plan["links"] += [{"id": i, "phase": 1, "net": "road", "prefab": "Small Road", "from": a, "to": b}
+                                  for i, a, b in (("L3", "N2", "N4"), ("L4", "N4", "N5"))]
+                self.start(plan)
+                self.city.session = {"sessionGuid": "roads", "loadGeneration": 1}
+                self.register_slot()
+                roads = [op for op, step in self.steps().items() if step["expect"]["kind"] == "net"]
+                bad, post = next(op for op in roads if self.steps()[op]["params"]["x2"] == 480), self.city.post
+
+                def bridge_post(path, query):
+                    if path == "/build/network" and bad in {segment["id"] for segment in query["segments"]}:
+                        self.city.posts.append((path, query))
+                        return 409, {"error": error, "applied": False, "batchErrors": [], "note": note, "segments": [
+                            {"id": bad, "generated": False, "errors": [{"type": "SteepSlope"}], "problems": ["not_generated"], "willDemolish": [], "willDemolishCount": 0}]}
+                    if path == "/build/road/connect" and float(query["x2"]) == 480:
+                        self.city.posts.append((path, query))
+                        return 409, {"error": "road construction blocked by game validation (SteepSlope); nothing was changed"}
+                    return post(path, query)
+                with patch.object(self.city, "post", side_effect=bridge_post):
+                    output = self.run_named(*roads)
+                self.assertEqual({op: step["state"] for op, step in self.steps().items() if op in roads},
+                                 {op: "failed" if op == bad else "ok" for op in roads}, output)
+                self.assertEqual((self.receipt()["refused"], len(self.city.nets)), ([bad], len(roads) - 1))
+
     def test_running_the_same_command_again_never_steps_over_a_refused_road(self):
         road = self.refused_road()
         self.assertIn("BATCH_PARTIAL", self.run_named(road, "F", "--stop-on-refusal"))
@@ -682,6 +853,9 @@ class PortableReleaseToolsTests(ExecutorCase):
         snapshot["state"]["session"] = self.city.session
         pe.compile_order(self.plan_path, None, 1, snapshot)
         self.assertTrue(self.order()["construction_snapshot"]["frontage"]["Z1"])
+        self.register_slot()
+
+    def register_slot(self):
         saved_at = now(days=1)
         self.city.saves = [{"name": SLOT, "cityName": "新港", "local": True, "lastModified": saved_at}]
         ledger = work_order_lock.ledger_path(self.lock_path)
@@ -805,7 +979,7 @@ class PortableReleaseToolsTests(ExecutorCase):
         with patch.object(self.runner.rollback_slots.Rollback, "archive") as archive:
             code, saves, calls, output = self.invoke(args=["1", *selected])
             self.assertNotEqual(code, 0, output)
-            self.assertEqual((saves, calls, len(self.city.formal()), archive.call_count), (1, 2, 2, 0), output)
+            self.assertEqual((saves, calls, len(self.city.formal()), archive.call_count), (1, 1, 2, 0), output)
             code, saves, calls, output = self.invoke(args=["1", *selected])
             self.assertNotEqual(code, 0, output)
             self.assertEqual((saves, calls, len(self.city.formal()), archive.call_count), (0, 0, 2, 0), output)

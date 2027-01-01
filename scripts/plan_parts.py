@@ -12,10 +12,10 @@
           本局的车站、码头、机场、货运站、大学、大医院要不要做 TIA（见 docs/tia-admission.md）。只交认定、不改方案也行
    "notes": 给审核员看的说明}
 集合是 nodes、links、grids、facilities、transit、zones、districts、reserves、extractions、resource_use、junctions、widens、roadworks、upgrades、dezones、
-building_upgrades、settings、removals、tiles、category_use（必查清单里不做的类别及理由，归属见 plan_completeness.py）。哪个条目归
+building_upgrades、terrains、settings、removals、tiles、category_use（必查清单里不做的类别及理由，归属见 plan_completeness.py）。哪个条目归
 哪个局见下面的归属表。junctions 是路口控制（红绿灯、停车让行、禁转、斑马线），widens 是进口道加宽；逐车道手工连线做不到。
 roadworks 是现状道路的改建、翻向和拆除，upgrades 是隔音屏、行道树这类道路升级件，dezones 是退区，building_upgrades 是给
-现有设施加装附属楼，按主体预制件名归局。
+现有设施加装附属楼，按主体预制件名归局；terrains 是地形整平，每处要市长按编号批准。
 已开工分期里的条目，以及工单里发出过步骤的条目，分块不能改、删；批过的分期里、快照已经对得上现状路或建筑的条目同样不能改、删。
 
 zone_fill 把 rect 里能长房子的地划成 8 m 网格对齐的分区框，编号 <id>-1、<id>-2……
@@ -88,7 +88,7 @@ AGENTS = {
     ECONOMY: "settings 里的税率、资源税、服务预算和收费；没有要设的只写 notes",
     UTILITY: "供电、供水、排污、垃圾、通信、邮政设施，net=power/pipe 的 links",
     PUBLIC: "教育、医疗、殡葬、公园、公园养护、福利设施",
-    ECO: "kind=waterfront、green 的 reserves",
+    ECO: "kind=waterfront、green 的 reserves、地形整平（terrains）",
     URBAN: "districts（含分区政策、改名改界）、删行政区（removals）、全城政策（settings）和其余 reserves",
     INDUSTRY: "工业分区（zones、zone_fill）、资源开采区（extractions）、五类资源怎么用（resource_use）和资源开采设施",
     TOURISM: "酒店、景点、地标",
@@ -100,7 +100,8 @@ for _agent in (TRAFFIC, TRANSIT, PARKING, FREIGHT, UTILITY, PUBLIC, INDUSTRY, SA
 NET_OWNERS = {"road": ROAD, "track": TRANSIT, "path": PARKING, "power": UTILITY, "pipe": UTILITY, "seaway": AVIATION}
 TYPE_NETS = {"RoadPrefab": "road", "TrackPrefab": "track", "WaterwayPrefab": "seaway"}  # /prefabs/info 的 type 定得了 net，归属认 net，两者须一致
 WHOLE_OWNERS = {"grids": ROAD, "transit": TRANSIT, "districts": URBAN, "extractions": INDUSTRY, "resource_use": INDUSTRY,
-                "junctions": TRAFFIC, "traffic_controls": TRAFFIC, "widens": ROAD, "tiles": LANDUSE, "roadworks": ROAD, "upgrades": ROAD, "dezones": LANDUSE}
+                "junctions": TRAFFIC, "traffic_controls": TRAFFIC, "widens": ROAD, "tiles": LANDUSE, "roadworks": ROAD, "upgrades": ROAD, "dezones": LANDUSE,
+                "terrains": ECO}
 RESERVE_OWNERS = {"corridor": ROAD, "waterfront": ECO, "green": ECO}  # 其余归 URBAN
 ZONE_OWNERS = ((r"industr", INDUSTRY), (r"residential|housing|mixed|commercial|office", LANDUSE))
 # 设施：先按 service 或预制件名里的字样认（同一个 service 下的机场、货运、停车另有归属），认不出再按 service 全词认。
@@ -126,7 +127,7 @@ HOST_OWNERS = tuple((re.compile(pattern, re.I), agent) for pattern, agent in (
 
 COLLECTIONS = ("nodes", "links", "grids", "facilities", "transit", "zones", "districts", "reserves", "extractions",
                "resource_use", "category_use", "junctions", "traffic_controls", "widens", "settings", "removals", "tiles",
-               "roadworks", "upgrades", "dezones", "building_upgrades")
+               "roadworks", "upgrades", "dezones", "building_upgrades", "terrains")
 PART_KEYS = {"agent", "base_sha256", "set", "remove", "zone_fill", "mayor", "tia", "notes"}
 MASTER_KEYS = {"schema_version", "proposal_id", "save_id", "run_id", "synthetic", "revision", "title", "note",
                "base_snapshot_sha256", "phases", "prefabs", "target"}

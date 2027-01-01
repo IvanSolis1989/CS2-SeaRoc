@@ -5542,6 +5542,328 @@ class ZoneBatchTests(ExecutorCase):
         self.assertEqual((went_on["code"], went_on["blocked"]), ("PHASE_PARTIAL", {"Z1": "READBACK_MISMATCH"}), went_on)
 
 
+class WaveBridge:
+    """带 buildBatchV1 的假桥，和某个假城合用：逐件做、第一件没成就停，回执照 BuildBatchJobs.cs。
+
+    每件仍走假城自己的单件应答，所以 posts 和逐件施工时可以直接比；整批请求另记在 batches。
+    """
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.capabilities, self.boot = ["buildBatchV1"], "boot-1"
+        self.batches: list[tuple[str, dict]] = []
+        self.jobs: dict[str, dict] = {}
+        self.cancelled: list[str] = []
+        self.calls = 0  # 全部请求数，含只读
+        self.lag = 0  # 提交后前几次查进度仍说在做
+        self.lost = None  # 下一次正式提交没有回音："late" 已经受理，"never" 没收到
+        self.doom = lambda route, params: None  # 正式施工时桥发现清单外的拆除，返回应答
+
+    def __call__(self, **request) -> dict:
+        self.calls += 1
+        return super().__call__(**request)
+
+    def get(self, path: str, q: dict):
+        if path != "/build/batch/status":
+            return super().get(path, q)
+        job = self.jobs.get(q["job"])
+        if job is None:
+            return 404, {"error": "BATCH_JOB_UNKNOWN", "code": "BATCH_JOB_UNKNOWN", "job": q["job"], "bootId": self.boot}
+        if self.lag:
+            self.lag -= 1
+            return {**job, "state": "running", "items": []}
+        return job
+
+    def post(self, path: str, q: dict):
+        if path == "/build/batch/cancel":
+            self.cancelled.append(q["job"])
+            return {"job": q["job"], "known": q["job"] in self.jobs, "cancelled": True, "bootId": self.boot}
+        if path not in ("/build/batch", "/build/preview/batch"):
+            return super().post(path, q)
+        self.batches.append((path, q))
+        lost, self.lost = (self.lost, None) if path == "/build/batch" else (None, self.lost)
+        if lost != "never":
+            if q["expectFrame"] != self.frame:
+                return 409, {"error": "BATCH_FRAME_CHANGED", "code": "BATCH_FRAME_CHANGED", "accepted": False, "bootId": self.boot}
+            self.jobs[q["job"]] = self.work(q, preview=path != "/build/batch")
+        if lost:
+            raise bridge_guard.BridgeTransportError("BRIDGE_TIMEOUT", "bridge request timed out")
+        return {"job": q["job"], "accepted": True, "state": "queued", "count": len(q["items"]), "bootId": self.boot, "loadGeneration": 1}
+
+    def work(self, q: dict, preview: bool) -> dict:
+        rows, stop = [], None
+        for item in q["items"]:
+            if stop:
+                rows.append({"id": item["id"], "state": "not_started"})
+                continue
+            route = "/build/preview/" + item["route"].removeprefix("/build/").removeprefix("/") if preview else item["route"]
+            try:
+                reply = (self.brush(item["body"], preview) if "body" in item else
+                         (None if preview else self.doom(route, item["params"])) or self.post(route, dict(item["params"])))
+            except bridge_guard.BridgeTransportError:
+                rows.append({"id": item["id"], "state": "unknown", "code": "NO_ANSWER"})
+                stop = {"id": item["id"], "code": "ITEM_UNKNOWN"}
+                continue
+            status, body = reply if isinstance(reply, tuple) else (200, reply)
+            good = body.get("verdict", body.get("status")) in ("pass", "needs_approval", "dry_run") if preview else status == 200
+            sure = status != 409 or body.get("error") in ("would_demolish", "demolish_changed") or str(body.get("error")).endswith("nothing was changed")
+            state = "ok" if good else "refused" if sure else "unknown"
+            rows.append({"id": item["id"], "state": state, "status": status, "body": body, "frames": 3, "ms": 98})
+            stop = None if good else {"id": item["id"], "code": "ITEM_REFUSED" if sure else "ITEM_UNKNOWN"}
+        return {"job": q["job"], "preview": preview, "state": "stopped" if stop else "done", "count": len(rows), "bootId": self.boot,
+                "finished": sum(row["state"] != "not_started" for row in rows), "loadGeneration": 1, "stop": stop, "items": rows}
+
+
+class WaveCity(WaveBridge, FakeCity):
+    pass
+
+
+class WaveLaneCity(WaveBridge, LaneCity):
+    pass
+
+
+class WaveTests(ExecutorCase):
+    """整波：桥连着做几件时，核对、记账、停手位置和逐件相同；说不清的绝不重发。"""
+
+    FORMAL = "/build/batch"
+    REFUSED = (409, {"error": "operation blocked by game validation (OverlapExisting); nothing was changed"})
+
+    def schools(self, count: int = 4, capable: bool = True, gap: int = 180, **extra) -> None:
+        self.city = WaveCity()
+        self.city.capabilities = ["buildBatchV1"] if capable else []
+        self.start(self.small_plan(facilities=[
+            {"id": f"F{n}", "phase": 1, "service": "education", "prefab": "ElementarySchool01", "place": "free",
+             "x": 60 + n % 20 * gap, "z": 60 + n // 20 * 180, "rotation": 0} for n in range(count)], **extra))
+
+    def only(self, kinds=("building", "transit_stop"), **options) -> dict:
+        return self.run_order(wanted=lambda step: step["expect"]["kind"] in kinds, **options)
+
+    def steps(self, lead: str = "F") -> dict:
+        return {step["op_id"]: step for step in self.order()["steps"] if step["op_id"].startswith(lead)}
+
+    def waves(self, path: str = FORMAL) -> list[list[str]]:
+        return [[item["id"] for item in body["items"]] for at, body in self.city.batches if at == path]
+
+    def test_one_wave_leaves_the_same_city_and_records_as_one_by_one(self):
+        """全成、第三件被拒、结果未定：两种走法的城市、正式请求、步骤状态、停工码和停手位置一致。"""
+        for name, answer in (("全成", None), ("被拒", lambda build: self.REFUSED), ("说不清", lambda build: (409, {"error": "interrupted"})),
+                             ("没有回音", timeout(False)), ("没有回音但建成", timeout(True))):
+            seen = []
+            for capable in (False, True):
+                self.setUp()
+                self.schools(5, capable)
+                self.city.next = [lambda build: build(), lambda build: build(), answer] if answer else []
+                out = self.only()
+                seen.append(([(b["prefab"], b["position"]) for b in self.city.buildings], self.city.formal(), out["code"], out["op_id"], out["sent"],
+                             out["reason"] if out["code"].startswith("PHASE") else {k: out["reason"].get(k) for k in ("found", "response")} if name != "没有回音" else None,
+                             {op: (s["state"], s["attempts"], s["result"].get("sent_frame"), s["result"].get("placed_at"), s["result"].get("others"))
+                              for op, s in self.steps().items() if s["state"] != "pending"}))
+                self.assertEqual(self.waves()[:1], [[f"F{n}" for n in range(5)]] if capable else [])
+            with self.subTest(name):
+                self.assertEqual(*seen)
+
+    def test_one_the_city_does_not_show_stops_the_run_after_the_wave_is_settled(self):
+        """和逐件唯一的差别：读回在整波之后，所以同波后面互不相干的几件已经建好，照实记完成。"""
+        self.schools(4)
+        self.city.next = [lambda build: build(), lambda build: {"placed": True}]
+        out = self.only()
+        self.assertEqual((out["code"], out["op_id"], out["reason"]["found"]), ("READBACK_MISMATCH", "F1", "missing"), out)
+        self.assertEqual([s["state"] for s in self.steps().values()], ["ok", "failed", "ok", "ok"])
+
+    def test_steps_after_a_refusal_stay_open_and_are_sent_once_next_time(self):
+        self.schools(4)
+        self.city.next = [lambda build: build(), lambda build: self.REFUSED]
+        self.assertEqual(self.only()["code"], "REQUEST_REFUSED")
+        self.assertEqual([(s["state"], s["attempts"], *(key in s["result"] for key in ("sent_at", "job", "others"))) for s in self.steps().values()],
+                         [("ok", 1, True, True, True), ("failed", 1, True, True, True), ("pending", 0, False, False, False), ("pending", 0, False, False, False)])
+        self.assertEqual(self.run_order(wanted=lambda step: step["op_id"] in ("F2", "F3"))["code"], "PHASE_PARTIAL")
+        self.assertEqual(self.waves(), [["F0", "F1", "F2", "F3"], ["F2", "F3"]])
+
+    def test_an_old_bridge_gets_the_same_requests_as_before(self):
+        self.schools(3, capable=False)
+        self.assertEqual(self.only()["code"], "PHASE_PARTIAL")
+        self.assertEqual(([path for path, _ in self.city.posts], self.city.batches), (["/build/preview/place", "/build/place"] * 3, []))
+
+    @patch.object(pe, "FACILITIES_PER_SAVE", 5)
+    def test_a_wave_ends_where_progress_must_be_saved_and_before_plots_that_touch(self):
+        self.schools(7)
+        self.only()
+        self.assertEqual(self.waves(), [["F0", "F1", "F2", "F3", "F4"], ["F5", "F6"]])
+        self.setUp()
+        self.schools(4, gap=50)  # 地块宽 48 m，只隔 2 m：互相牵连，逐件办
+        self.only()
+        self.assertEqual((self.waves(), len(self.city.buildings)), ([], 4))
+
+    @patch.object(pe, "FACILITIES_PER_SAVE", 5)
+    def test_archiving_still_follows_every_fifth_building(self):
+        """一段路先由单件建两座，整波接着建时也在第五座断开。"""
+        self.schools(8)
+        seen = []
+        self.run_order(wanted=lambda step: step["op_id"] in ("F0", "F1"))
+        out = self.only(keep_going=True, after_confirmed=lambda step: seen.append((step["op_id"], len(self.city.buildings))))
+        self.assertEqual(out["code"], "PHASE_PARTIAL")
+        self.assertEqual(self.waves(), [["F0", "F1"], ["F2", "F3", "F4", "F5", "F6"]])
+        self.assertEqual([built for _, built in seen], [7] * 5 + [8])
+
+    def test_the_one_that_fails_its_preview_goes_alone_and_the_rest_wait_for_it(self):
+        self.schools(4)
+        post = self.city.post
+
+        def answer(path, q):
+            if path == "/build/preview/place" and float(q["x"]) == 60 + 2 * 180:
+                self.city.posts.append((path, q))
+                return {"verdict": "pass", "warnings": [{"type": "NoRoadAccess"}]}
+            return post(path, q)
+        with patch.object(self.city, "post", answer):
+            out = self.only()
+        self.assertEqual((out["code"], out["op_id"], self.waves()), ("PREVIEW_WARNING", "F2", [["F0", "F1"]]))
+        self.assertEqual([s["state"] for s in self.steps().values()], ["ok", "ok", "pending", "pending"])
+
+    def test_a_lost_submission_is_looked_up_and_never_sent_twice(self):
+        for lost, boot, code, built, sends in (("late", "boot-1", "PHASE_PARTIAL", 3, 1),  # 已受理，回音丢了：接着等
+                                               ("never", "boot-1", "PHASE_PARTIAL", 3, 1),  # 桥确认没收到：改单件发一次
+                                               ("never", "boot-2", "STEP_UNKNOWN", 0, 1)):  # 游戏重启过：只读回
+            with self.subTest(lost=lost, boot=boot):
+                self.setUp()
+                self.schools(3)
+                self.city.lost = lost
+                submit = self.city.post
+
+                def answer(path, q):
+                    try:
+                        return submit(path, q)
+                    finally:
+                        if path == self.FORMAL:
+                            self.city.boot = boot
+                with patch.object(self.city, "post", answer):
+                    out = self.only()
+                self.assertEqual((out["code"], len(self.city.buildings), len(self.waves())), (code, built, sends), out)
+                self.assertEqual(len(self.city.formal()), built)
+                if code == "STEP_UNKNOWN":
+                    self.assertEqual({s["state"] for s in self.steps().values()}, {"unknown"})
+                    self.assertEqual((self.only()["code"], self.city.formal(), len(self.waves())), (code, [], 1))
+
+    def test_a_lost_first_preview_is_called_off_before_the_steps_go_one_by_one(self):
+        """第一次提交就没有回音，还不知道桥的编号：先取消，免得它迟到开跑，挡住后面的单件。"""
+        self.schools(3)
+        post = self.city.post
+
+        def answer(path, q):
+            if path == "/build/preview/batch" and not self.city.cancelled:
+                raise bridge_guard.BridgeTransportError("BRIDGE_TIMEOUT", "bridge request timed out")
+            return post(path, q)
+        with patch.object(self.city, "post", answer):
+            out = self.only()
+        self.assertEqual((out["code"], len(self.city.cancelled), self.city.batches, len(self.city.formal())), ("PHASE_PARTIAL", 1, [], 3), out)
+
+    def test_a_dropped_report_is_settled_from_the_city_alone(self):
+        self.schools(3)
+        get = self.city.get
+        with patch.object(self.city, "get", lambda path, q: (410, {"error": "BATCH_REPORT_DROPPED", "code": "BATCH_REPORT_DROPPED"})
+                          if path == "/build/batch/status" and self.waves() else get(path, q)):
+            out = self.only()
+        self.assertEqual((out["code"], len(self.city.formal()), {s["state"] for s in self.steps().values()}), ("PHASE_PARTIAL", 3, {"ok"}))
+
+    def test_an_interrupted_wave_is_called_off_before_the_lock_goes_and_settled_next_time(self):
+        self.schools(4)
+        get, reached = self.city.get, []
+
+        def stop(path, q):
+            if path == "/build/batch/status" and self.waves() and not reached:
+                reached.append(q["job"])
+                rows = self.city.jobs[q["job"]]["items"]  # 桥做完两件时被打断，后两件还没开始
+                rows[2:] = [{"id": row["id"], "state": "not_started"} for row in rows[2:]]
+                del self.city.buildings[2:]
+                self.city.lag = 2
+                raise KeyboardInterrupt
+            return get(path, q)
+        with patch.object(self.city, "get", stop), self.assertRaises(KeyboardInterrupt):
+            self.only()
+        self.assertEqual((self.city.cancelled, self.city.lag), (reached, 0))  # 取消过，而且等到它停稳
+        self.assertEqual({s["state"] for s in self.steps().values()}, {"sent"})
+        self.city.lag, again = 2, [True]
+
+        def once_more(path, q):
+            if path == "/build/batch/status" and again:
+                raise KeyboardInterrupt(again.pop())
+            return get(path, q)
+        with patch.object(self.city, "get", once_more), self.assertRaises(KeyboardInterrupt):
+            self.only()
+        self.assertEqual((self.city.cancelled, self.city.lag), (reached * 2, 0))  # 续办查进度时又被打断，也先停稳
+        self.assertEqual(self.only()["code"], "PHASE_PARTIAL")
+        self.assertEqual((self.waves(), len(self.city.buildings)), ([["F0", "F1", "F2", "F3"], ["F2", "F3"]], 4))
+
+    def test_a_moving_clock_stops_everything(self):
+        self.schools(3)
+        post = self.city.post
+
+        def answer(path, q):
+            if path == self.FORMAL:
+                self.city.frame += 1
+            return post(path, q)
+        with patch.object(self.city, "post", answer):
+            out = self.only()
+        self.assertEqual((out["code"], self.city.formal(), {s["state"] for s in self.steps().values()}), ("SIM_ADVANCED", [], {"pending"}))
+
+    def house(self, n: int, prefab: str = "EU_ResidentialLow01_L1_2x2", kind: str = "residential") -> dict:
+        """第 n 座学校的地块上原有的一栋。"""
+        spot = {"entity": {"index": 50 + n, "version": 1}, "prefab": prefab, "kind": kind, "position": xz(60 + n * 180, 60)}
+        self.city.buildings.append(spot)
+        return {**spot["entity"], "prefab": prefab, "position": spot["position"], "building": True}
+
+    def doomed(self, n: int, item: dict) -> Mock:
+        post = self.city.post
+
+        def answer(path, q):
+            if path.startswith("/build/") and path.endswith("/place") and float(q["x"]) == 60 + n * 180 and "preview" in path:
+                self.city.posts.append((path, q))
+                return {"verdict": "needs_approval", "zoning": {"occupiedCells": 0}, "willDemolish": {"count": 1, "items": [item]},
+                        "demolition": {"target": [], "collateral": [item], "collateralCount": 1}}
+            return post(path, q)
+        return patch.object(self.city, "post", answer)
+
+    def test_a_grown_house_in_the_way_goes_with_its_list_and_is_booked_once(self):
+        self.schools(3)
+        with self.doomed(1, self.house(1)):
+            out = self.only()
+        self.assertEqual((out["code"], self.waves()), ("PHASE_PARTIAL", [["F0", "F1", "F2"]]), out)
+        item = self.city.batches[1][1]["items"][1]
+        self.assertEqual((item["params"]["allowDemolish"], item["demolish"]), ("true", [{"index": 51, "version": 1}]))
+        self.assertTrue(all("demolish" not in other for other in self.city.batches[1][1]["items"][::2]))
+        self.assertEqual([(r["op"], r["kind"], "job" in r) for r in self.order()["removed"]], [("F1", "growable", False)])
+
+    def test_a_changed_demolition_list_goes_back_to_a_single_preview(self):
+        self.schools(3)
+        doom = [(409, {"error": "demolish_changed", "applied": False})]
+        self.city.doom = lambda route, params: doom.pop() if doom and params["x"] == "240.0" else None
+        with self.doomed(1, self.house(1)):
+            out = self.only()
+        self.assertEqual((out["code"], self.waves(), [s["attempts"] for s in self.steps().values()]), ("PHASE_PARTIAL", [["F0", "F1", "F2"]], [1, 1, 1]), out)
+        self.assertEqual([r["op"] for r in self.order()["removed"]], ["F1"])
+
+    def test_a_demolition_that_must_be_put_back_is_never_part_of_a_wave(self):
+        self.schools(4)
+        with self.doomed(2, self.house(2, "FireHouse01", "service")):
+            self.city.build = lambda path, q, build=self.city.build: (self.city.buildings.pop(0) if q["x"] == "420.0" else None, build(path, q))[1]
+            out = self.only()
+        self.assertEqual((out["code"], out["op_id"], self.waves(), self.steps()["F3"]["state"]), ("RESTORE_PENDING", "F2", [["F0", "F1"]], "pending"), out)
+        self.assertEqual([r["op"] for r in self.order()["restore"]], ["F2"])
+
+    def test_junctions_share_a_wave_only_when_no_road_runs_between_them(self):
+        """两处之间多一个节点，就不共用路段；同一处的控制方式和禁转分两步，仍各走单件。"""
+        self.city = WaveLaneCity()
+        nodes = {"N1": (-600, 0), "C": (0, 0), "M": (240, 0), "E": (480, 0), "U": (0, 300), "D": (0, -300), "EU": (480, 300), "ED": (480, -300)}
+        plan = self.small_plan(junctions=[{"id": i, "phase": 1, "at": at, "mode": "stop", "approaches": [{"bearing": turn, "ban": ["left"]}]}
+                                          for i, at, turn in (("J", [0, 0], 270), ("K", [480, 0], 0))])
+        plan["nodes"] = [{"id": i, "x": x, "z": z, **({"gateway": "Road"} if i == "N1" else {})} for i, (x, z) in nodes.items()]
+        plan["links"] = [{"id": i, "phase": 1, "net": "road", "prefab": "Large Road", "from": a, "to": b} for i, a, b in (
+            ("LW", "N1", "C"), ("LE", "C", "M"), ("ME", "M", "E"), ("LU", "C", "U"), ("LD", "C", "D"), ("EA", "E", "EU"), ("EB", "E", "ED"))]
+        self.start(plan)
+        out = self.run_order()
+        self.assertEqual((out["code"], self.waves()), ("PHASE_DONE", [["J#2", "K"]]), out)
+        self.assertTrue(self.verify()["complete"])
+
+
 class ChangeCity(FakeCity):
     """再加上税率、预算、收费、政策、地块、线路和行政区的现状与写接口。"""
 
@@ -6004,6 +6326,294 @@ class ChangeTests(ExecutorCase):
                 result = self.run_order(without_preview=BASIS, keep_going=True)
                 self.assertEqual(bool(self.sent("/city/tiles/buy")), bought, result)
                 self.assertEqual(self.city.taxes["Office"], 10)
+
+
+class WaveRoadCity(WaveBridge, RoadworkCity):
+    pass
+
+
+class WaveChangeCity(WaveBridge, ChangeCity):
+    pass
+
+
+class WaveDezoneCity(WaveBridge, DezoneCity):
+    pass
+
+
+class WaveKindTests(RoadworkCase):
+    """整波接其余工序：改路、拆路、升级、线路、行政区和设置。"""
+
+    FORMAL = WaveTests.FORMAL
+
+    def side(self, n: int) -> dict:
+        """第 n 条互不相连的支路。"""
+        return {"prefab": "Small Road", "from": [1000, 600 + 200 * n], "to": [1200, 600 + 200 * n]}
+
+    def roads(self, *works: dict, capable: bool = True, count: int = 4, **fields) -> None:
+        self.city = WaveRoadCity()
+        self.city.capabilities = ["roadUpgradeEdit", *(["buildBatchV1"] if capable else [])]
+        for n in range(count):
+            self.city.add_net("Small Road", [tuple(self.side(n)["from"]), tuple(self.side(n)["to"])])
+        self.start(self.plan(*works, **fields))
+
+    def waves(self) -> list[list[str]]:
+        return [[item["id"] for item in body["items"]] for at, body in self.city.batches if at == self.FORMAL]
+
+    def upgrade(self, item_id: str, segment: dict) -> dict:
+        return {"id": item_id, "phase": 1, "upgrades": ["trees"], "side": "left", "segments": [segment]}
+
+    def records(self) -> dict:
+        return {s["op_id"]: (s["state"], s["attempts"], *(s["result"].get(key) for key in ("before", "removed", "intervention", "done", "sent_frame")))
+                for s in self.order()["steps"]}
+
+    def test_road_works_leave_the_same_city_and_records_as_one_by_one(self):
+        """换型、拆除、升级一波做完；升级朝向反着画的现状路，side 照现场换左右。"""
+        seen = []
+        for capable in (False, True):
+            self.setUp()
+            self.roads(self.work("replace", self.side(0), prefab="Medium Road"), self.work("demolish", self.side(1), "RW2"),
+                       upgrades=[self.upgrade("UP1", self.side(2)), self.upgrade("UP2", SIDE_SEG)], capable=capable)
+            out = self.run_order()
+            seen.append((out["code"], out["sent"], self.city.formal(), [(n["prefab"], n["road"]) for n in self.city.nets], self.city.upgrades,
+                         self.order().get("removed"), self.records()))
+        self.assertEqual(self.waves(), [["RW1", "RW2", "UP1", "UP2"]])
+        self.assertEqual(*seen)
+        self.assertEqual([item["params"].get("side") for item in self.city.batches[1][1]["items"]], [None, None, "left", "right"])
+
+    def test_roads_that_share_a_node_or_need_several_sends_stay_out_of_the_wave(self):
+        self.roads(self.work("replace", self.side(0), prefab="Medium Road"), self.work("replace", self.side(1), "RW2", prefab="Medium Road"),
+                   upgrades=[self.upgrade("UP1", TRUNK_SEG), self.upgrade("UP2", SIDE_SEG)])
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        self.assertEqual(self.waves(), [["RW1", "RW2", "UP1"]])  # 两条升级在 (-600, 200) 共用节点
+        self.setUp()
+        self.roads(self.work("replace", self.side(0), prefab=ONEWAY), self.work("replace", TOP_SEG, "RW2", prefab=ONEWAY),
+                   self.work("replace", self.side(1), "RW3", prefab=ONEWAY))
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        self.assertEqual((self.waves(), len(self.sent("/build/road/replace"))), ([], 4))  # RW2 两段朝向相反，要发两次
+
+    def test_a_plot_beside_a_road_being_rebuilt_waits_for_the_road(self):
+        for z, waves in ((560, []), (850, [["F", "RW1"]])):  # 风机在那条路边上，或离得远
+            with self.subTest(z=z):
+                self.setUp()
+                self.roads(self.work("replace", self.side(0), prefab="Medium Road"), count=1, facilities=[
+                    {"id": "F", "phase": 1, "service": "electricity", "prefab": "WindTurbine01", "place": "free", "x": 1100, "z": z, "rotation": 0}])
+                self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+                self.assertEqual(self.waves(), waves)
+
+    def test_a_road_the_bridge_no_longer_knows_is_looked_up_again_alone(self):
+        """同波前一件让实体号变了：桥说没有这一段、什么都没动，改单件重新认路，不算失败。"""
+        self.roads(*(self.work("replace", self.side(n), f"RW{n}", prefab="Medium Road") for n in range(3)))
+        gone = [(404, {"error": "segment #1 ('7:1') is not an existing road segment"})]
+        self.city.doom = lambda route, params: gone.pop() if gone and params["roads"] == "7:1" else None
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        self.assertEqual((self.waves(), [s["attempts"] for s in self.order()["steps"]]), ([["RW0", "RW1", "RW2"]], [1, 1, 1]))
+
+    def test_settings_lines_and_districts_match_one_by_one(self):
+        seen = []
+        for capable in (False, True):
+            self.setUp()
+            self.city = WaveChangeCity()
+            self.city.capabilities = ["buildBatchV1"] if capable else []
+            for name in ("旧线", "二线"):
+                self.city.add_line(name, [(-500, 0), (-200, 0)])
+            self.city.add_district("老城", [(-600, 300), (-400, 300), (-400, 500), (-600, 500)])
+            metrics = patch.object(pe.record_metrics, "DEMO", self.dir / "timeseries.jsonl")
+            metrics.start()
+            self.addCleanup(metrics.stop)
+            self.start(self.small_plan(
+                districts=[{"id": f"D{n}", "phase": 1, "polygon": [[x, 300], [x + 100, 300], [x + 100, 400], [x, 400]]} for n, x in enumerate((-200, 0))],
+                removals=[{"id": f"X{n}", "phase": 1, "kind": "line", "type": "bus", "name": name} for n, name in enumerate(("旧线", "二线"))]
+                + [{"id": "X2", "phase": 1, "kind": "district", "name": "老城"}], settings=ChangeTests.SETTINGS))
+            out = self.run_order(without_preview=BASIS)
+            self.next_revision()
+            last = self.run_order(without_preview=BASIS) if out["code"] == "CHECKPOINT" else out
+            seen.append((last["code"], out.get("interventions"), last.get("interventions"), self.city.formal(), self.city.lines, self.city.taxes, self.records()))
+        self.assertEqual(self.waves(), [["X0", "X1", "X2"], ["D0", "D1", "S-tax"], ["S-grain", "S-budget", "S-fee", "S-policy"]])  # 资源税不和工业税同波
+        self.assertEqual(*seen)
+
+    def test_listed_houses_in_a_dezone_go_together_each_with_its_own_list(self):
+        self.city = WaveDezoneCity()
+        self.city.buildings.append({**self.city.buildings[0], "entity": {"index": 951, "version": 1}, "position": xz(96, 40)})
+        self.start(self.small_plan(dezones=[{"id": "DZ", "phase": 1, "rect": [0, 0, 160, 96], "from": ["EU Residential Low"],
+                                             "demolish": [{"prefab": HOME_PREFAB, "at": [x, 40]} for x in (32, 96)]}]))
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        self.assertEqual((self.waves(), self.city.buildings, len(self.order()["removed"])), ([["DZ#1", "DZ#2"]], [], 2))
+        self.assertEqual([(item["params"]["allowDemolish"], item["demolish"]) for item in self.city.batches[1][1]["items"]],
+                         [("true", [{"index": index, "version": 1}]) for index in (950, 951)])
+
+    def test_a_first_batch_without_previews_that_never_arrived_is_sent_again(self):
+        """整波都没有预演、又是本次头一批：提交没有回音时查得出桥没收到，退回重做，不记成结果未定。"""
+        for lost in ("never", "late"):
+            with self.subTest(lost):
+                self.setUp()
+                self.city = WaveChangeCity()
+                for name in ("旧线", "二线"):
+                    self.city.add_line(name, [(-500, 0), (-200, 0)])
+                self.start(self.small_plan(nodes=[], links=[], removals=[
+                    {"id": f"X{n}", "phase": 1, "kind": "line", "type": "bus", "name": name} for n, name in enumerate(("旧线", "二线"))]))
+                self.city.lost = lost
+                self.assertEqual((self.run_order(without_preview=BASIS)["code"], len(self.city.lines)), ("PHASE_DONE", 0))
+                self.assertEqual(sum(path.endswith("/delete") for path, _ in self.city.formal()), 2)
+
+    def test_the_first_lopsided_road_goes_alone_to_check_its_direction(self):
+        """两向车道数不同的路型先单独做一条，多出的车道朝错了就停，不会整波一起错。"""
+        prefab = "Medium Road Asymmetric"
+        for forward, backward, code, sent in ((3, 2, "PHASE_DONE", 3), (2, 3, "WIDEN_DIRECTION", 1)):
+            with self.subTest(code):
+                self.setUp()
+                self.roads(*(self.work("replace", self.side(n), f"RW{n}", prefab=prefab) for n in range(3)))
+                self.city.facts = {"roadTypes": {"types": [{"prefab": prefab, "carLanesForward": forward, "carLanesBackward": backward}]}}
+                self.assertEqual((self.run_order()["code"], len(self.sent("/build/road/replace"))), (code, sent))
+                self.assertEqual(self.waves(), [["RW1", "RW2"]] if sent == 3 else [])
+
+    def test_an_upgrade_without_effect_is_skipped_alone_in_a_continuous_run(self):
+        """正式升级回“做不出效果”、现场也没生效：和逐件一样只跳过这一条，后面的照做。"""
+        seen = []
+        for capable in (False, True):
+            self.setUp()
+            self.roads(upgrades=[self.upgrade(f"UP{n}", self.side(n)) for n in range(4)], capable=capable)
+            formal = []
+
+            def ineffective(q, stage):
+                if stage == "preview" or formal.append(q) or len(formal) != 2:
+                    return []
+                self.city.upgrades.pop(int(q["index"]))  # 现场确认没生效
+                return ["trees"]
+
+            self.city.ineffective = ineffective
+            out = self.run_order(keep_going=True)
+            seen.append((out["code"], out.get("blocked"), {s["op_id"]: s["state"] for s in self.order()["steps"]}))
+        self.assertEqual(*seen)
+        self.assertEqual(seen[1][1], {"UP1": "UPGRADE_NOT_EFFECTIVE"})
+
+    def test_changes_still_need_the_waiver_for_having_no_preview(self):
+        self.city = WaveChangeCity()
+        self.start(self.small_plan(nodes=[], links=[], settings=[setting("S1", "budget", "Electricity", 120), setting("S2", "fee", "Electricity", 0.3)]))
+        self.assertEqual((self.run_order()["code"], self.city.formal(), self.waves()), ("PREVIEW_UNAVAILABLE", [], []))
+
+
+class TerrainCity(WaveBridge, FakeCity):
+    """地面平在 100 m；每刷一轮，刷点框里的地面往目标走 pull 这么多。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.enabled, self.pull, self.rounds, self.levels = True, 0.8, 0, {}
+        self.reply = None  # 正式刷地时桥另给的应答
+
+    def ground_at(self, x: float, z: float) -> float:
+        return self.levels.get((round(x, 1), round(z, 1)), 100.0)
+
+    def get(self, path: str, q: dict):
+        if path == "/ping":
+            return {"ok": True, "capabilities": self.capabilities, "terraformEnabled": self.enabled}
+        if path == "/city/terrain":
+            self.window = tuple(float(q[key]) for key in ("x0", "z0", "x1", "z1")), int(q["resolution"])
+            (x0, z0, x1, z1), n = self.window
+            cell = (x1 - x0) / n
+            return {"resolution": n, "cellSize": cell, "waterDepths": [0] * n * n,
+                    "heights": [round(self.ground_at(x0 + (c + 0.5) * cell, z0 + (r + 0.5) * cell), 2) for r in range(n) for c in range(n)]}
+        return super().get(path, q)
+
+    def brush(self, body: dict, preview: bool):
+        if not self.enabled:
+            return 403, {"error": "terrain endpoint disabled"}
+        if preview:
+            return {"status": "dry_run", "applied": False}
+        if self.reply:
+            return self.reply
+        self.rounds += 1
+        (x0, z0, x1, z1), n = self.window
+        cell = (x1 - x0) / n
+        for r in range(n):
+            for c in range(n):
+                x, z = x0 + (c + 0.5) * cell, z0 + (r + 0.5) * cell
+                gap, target = min((math.dist((x, z), (px, pz)), y) for px, pz, y in body["points"])
+                if gap <= body["size"] / 2:
+                    self.levels[round(x, 1), round(z, 1)] = (1 - self.pull) * self.ground_at(x, z) + self.pull * target
+        return {"status": "applied", "applied": True}
+
+
+class TerrainTests(ExecutorCase):
+    """地形整平：没有原生预演、不能撤销，要按编号批准；刷一轮读回一次，结果不明不重发。"""
+
+    def site(self, approved: bool = True, **fields) -> None:
+        self.city = TerrainCity()
+        plan = self.small_plan(terrains=[{"id": "T", "phase": 1, "rect": [0, 200, 80, 280], "target": 104, **fields}])
+        self.write_plan(plan)
+        if approved:
+            approval = city_plan.approve(plan, [1], "市长", "对话", t0=["T"])
+            self.plan_path.with_name("plan-a.approval.json").write_text(json.dumps(approval), encoding="utf-8")
+        self.compile()
+
+    def step(self) -> dict:
+        return self.order()["steps"][0]
+
+    def sends(self) -> int:
+        return sum(path == "/build/batch" for path, _ in self.city.batches)
+
+    def test_it_is_brushed_until_every_cell_is_within_tolerance(self):
+        for fields, pull, code, rounds in (({}, 0.8, "PHASE_DONE", 2), ({"target": None, "corners": [100, 104, 100]}, 1.0, "PHASE_DONE", 1),
+                                           ({}, 0.1, "RETRY_LIMIT", 5)):
+            with self.subTest(fields=fields, pull=pull):
+                self.setUp()
+                self.site(**({**fields, "brush": 8, "tolerance": 0.25} if "corners" in fields else fields))
+                self.city.pull = pull
+                out = self.run_order()
+                self.assertEqual((out["code"], self.sends()), (code, rounds), out)
+                done = code == "PHASE_DONE"
+                self.assertEqual((self.step()["state"], self.step()["result"]["ground"]["off"] == 0, len(self.city.nets)),
+                                 ("ok" if done else "failed", done, 2 if done else 0))
+                self.assertEqual((out["terrain"]["T"]["native"], out["terrain"]["T"]["fill_m3"] > 0, out["terrain"]["T"]["affected"]),
+                                 (False, True, [-4, 196, 84, 284] if "corners" in fields else [-16, 184, 96, 296]))
+
+    def test_unnamed_or_unsupported_it_is_skipped_and_the_roads_go_on(self):
+        for approved, enabled, batch, code in ((False, True, True, "MAYOR_HOLD"), (True, False, True, "BRIDGE_UNSUPPORTED"), (True, True, False, "BRIDGE_UNSUPPORTED")):
+            with self.subTest(code, enabled=enabled):
+                self.setUp()
+                self.site(approved)
+                self.city.enabled = enabled
+                self.city.capabilities = ["buildBatchV1"] if batch else []
+                out = self.run_order()
+                self.assertEqual((out["code"], out["blocked"], self.city.batches, len(self.city.nets)), ("PHASE_DONE", {"T": code}, [], 2), out)
+
+    def test_an_unclear_answer_is_read_back_and_never_brushed_again(self):
+        self.site()
+        self.city.reply = 409, {"status": "interrupted", "applied": None}
+        for _ in range(2):
+            self.assertEqual((self.run_order()["code"], self.step()["state"], self.sends()), ("STEP_UNKNOWN", "unknown", 1))
+
+    def test_ground_changed_by_later_works_is_not_levelled_again(self):
+        """框里后来盖满了楼、修了路，改了多少格都不重刷；读回整平前的旧档才重做。"""
+        self.site()
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        for spot in self.city.levels:
+            self.city.levels[spot] += 1.5
+        self.next_revision()
+        self.assertEqual((self.run_order()["code"], self.sends()), ("PHASE_DONE", 2))
+        seen = self.verify()
+        self.assertEqual((seen["missing"], seen["ground_changed"]), ([], ["T"]))
+        self.city.levels.clear()  # 读回整平前存的基准档：停着存的，帧号不变，地面回到原样
+        self.next_revision()
+        self.assertEqual((self.run_order()["code"], self.sends()), ("PHASE_DONE", 4))
+        self.city.levels.clear()
+        self.city.frame -= 10  # 读回更早的旧档，那时地面还不一样
+        self.city.levels[2.0, 202.0] = 99.0
+        self.next_revision()
+        self.assertEqual((self.run_order()["code"], self.sends()), ("PHASE_DONE", 6))
+
+    def test_a_save_made_between_two_attempts_is_recognised(self):
+        """第一次预演没做成、地面又变过才整平：读回整平前停着存的档，帧号不变，也要认得出。"""
+        self.site()
+        brush = self.city.brush
+        self.city.brush = lambda body, preview: (409, {"error": "x"}) if preview else brush(body, preview)
+        self.run_order()
+        self.city.brush = brush
+        self.city.levels[2.0, 202.0] = 99.0
+        self.assertEqual((self.run_order()["code"], self.sends()), ("PHASE_DONE", 2))
+        self.city.levels.clear()
+        self.city.levels[2.0, 202.0] = 99.0
+        self.next_revision()
+        self.assertEqual((self.run_order()["code"], self.sends()), ("PHASE_DONE", 4))
 
 
 class MayorHoldTests(NewBridgeCase):

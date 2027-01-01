@@ -53,9 +53,14 @@ def _unsent(step):
     return step["state"] == "pending" and step["attempts"] == 0 and not recorded_send
 
 
+def _in_wave(step):
+    """随整波发出、还没结清的步骤：执行器先问桥那一批做到哪，桥确认没开始的才会再发。"""
+    return step["state"] in ("sent", "unknown") and "job" in step["result"]
+
+
 def _read_back_only(step):
     """已经发过、没记成完成的加建件：只回读认账，不重发。"""
-    return step["expect"]["kind"] == "building_upgrade" and step["state"] != "ok" and not _unsent(step)
+    return step["expect"]["kind"] == "building_upgrade" and step["state"] != "ok" and not _unsent(step) and not _in_wave(step)
 
 
 def _outcome_known(step):
@@ -66,7 +71,12 @@ def _outcome_known(step):
 
 def _to_settle(step):
     """发过、还没结的这类步骤：执行器先读回，做成了记完成，没做成记没生效，这一次不重发。"""
-    return step["state"] in ("sent", "unknown") and _outcome_known(step)
+    return step["state"] in ("sent", "unknown") and _outcome_known(step) or _in_wave(step)
+
+
+def _half_levelled(step):
+    """刷过几轮、还没到容差的地形整平：上几轮都已读回，接着刷。"""
+    return step["expect"]["kind"] == "terrain" and step["state"] == "pending"
 
 
 def _pending_target(step):
@@ -74,7 +84,7 @@ def _pending_target(step):
         return False
     if step["state"] == "failed" and not _read_back_only(step):
         raise ValueError(f"{step['op_id']} 上次没做成，或现场对不上；先核对现场，这一批点名时去掉它，要重做先改方案再重编")
-    if not _unsent(step) and not _read_back_only(step) and not _to_settle(step):
+    if not _unsent(step) and not _read_back_only(step) and not _to_settle(step) and not _half_levelled(step):
         raise ValueError(f"{step['op_id']} 的工单记录不是未发送的待办；请回读上次结果，勿重发")
     return True
 
@@ -113,25 +123,32 @@ def _run_step(path, token, slot, op_id):
 
 def _mayor_holds(order):
     try:
-        return consultation.active_holds(city_plan.load_plan(order["plan"]), order["plan"], order["phase"],
-                                         load_json(order["approval"]))
+        return pe.mayor_holds(city_plan.load_plan(order["plan"]), order, load_json(order["approval"]))
     except (OSError, ValueError):
         return True  # 读不懂就逐框办，由执行器开工前照常报
 
 
-def _groups(order, pending):
-    """连着点名、工单里也依次往后排、放行规矩相同的划区合成一组，一次办完；别的步骤各自一组。
+def _rule(step):
+    """放行规矩：相同的才能合成一组。普通设施点名时不等全城体检，和别的混在一组就会丢掉这一条。None 是永远单独办。"""
+    kind = step["expect"]["kind"]
+    if kind in ("sim", "checkpoint", traffic_execute.KIND) or not (_unsent(step) or _in_wave(step)):
+        return None
+    return ("zone" if kind == "zone" else "facility" if pe.plain_facility(step) else "other",
+            bridge_guard._plan_zone_step(step), bridge_guard._audited_zone_step(step))
 
-    有步骤扣着等市长，或拆过的东西还没还，就逐框办：这两样要在每框前后停。
+
+def _groups(order, pending, one_by_one=False):
+    """连着点名、工单里也依次往后排、放行规矩相同的步骤合成一组，一次办完。
+
+    有步骤扣着等市长，或拆过的东西还没还，就逐步办：这两样要在每步前后停。one_by_one 时只有划区合组，组里仍逐框停。
     """
     if order.get("restore") or "lines_before" in order or _mayor_holds(order):
         return [[op_id] for op_id in pending]
     place = {step["op_id"]: index for index, step in enumerate(order["steps"])}
-    zones = {step["op_id"]: (bridge_guard._plan_zone_step(step), bridge_guard._audited_zone_step(step))
-             for step in order["steps"] if step["expect"]["kind"] == "zone" and _unsent(step)}
+    rules = {step["op_id"]: _rule(step) for step in order["steps"] if not one_by_one or step["expect"]["kind"] == "zone"}
     groups = []
     for op_id in pending:
-        if (groups and op_id in zones and zones.get(groups[-1][-1]) == zones[op_id]
+        if (groups and rules.get(op_id) and rules.get(groups[-1][-1]) == rules[op_id]
                 and place[op_id] > place[groups[-1][-1]]):
             groups[-1].append(op_id)
         else:
@@ -139,39 +156,68 @@ def _groups(order, pending):
     return groups
 
 
-def _attempts(path, token, slot, phase, order, pending, one_by_one=False):
-    """逐步交回 (步骤, 这一步的结果, 后面还没交回、但已随同一次整批请求发出的各框)。一组划区在执行器里一次准备、连着划，
-    先预演、发送后逐框读回；执行器停在哪一框，就从那一框之后还没发过的重新起一次，和逐框运行时一样。
-    one_by_one：一框没成就要停住后面的，不用整批请求。"""
-    for group in _groups(order, pending):
-        while group:
+def _fit(group, kinds, room):
+    """从头取到再多一座设施就跨过该另存进度的地方为止。"""
+    count = 0
+    for i, op_id in enumerate(group):
+        count += kinds[op_id] in pe.FACILITY_KINDS
+        if count > room:
+            return group[:i]
+    return group
+
+
+def _attempts(path, token, slot, phase, order, pending, one_by_one=False, room=lambda: pe.FACILITIES_PER_SAVE):
+    """逐步交回 (步骤, 这一步的结果, 后面还没交回、但已随同一次请求发出的各步)。一组在执行器里一次准备、连着做，
+    先预演、发送后逐步读回；执行器停在哪一步，就从那一步之后还没发过的重新起一次，和逐步运行时一样。
+    one_by_one：一步没成就要停住后面的，不用整批请求。room：还能放几座设施就该另存进度。"""
+    kinds = {step["op_id"]: step["expect"]["kind"] for step in order["steps"]}
+    for whole in _groups(order, pending, one_by_one):
+        while whole:
+            group = _fit(whole, kinds, room())
+            rest = whole[len(group):]
+            before = {step["op_id"]: step for step in load_json(str(path))["steps"]}
+            if settled := [op_id for op_id in group if before[op_id]["state"] == "ok"]:  # 续办时随同一波先读回认定了
+                for op_id in settled:
+                    yield op_id, {"ok": True, "code": "PHASE_PARTIAL", "op_id": None, "sent": 0, "reason": "随同一波读回，已记完成"}, []
+                whole = [op_id for op_id in whole if op_id not in settled]
+                continue
             if len(group) == 1:
                 yield group[0], _run_step(path, token, slot, group[0]), []
-                break
+                whole = rest
+                continue
             names = frozenset(group)
             result = pe.run(path, token, slot, max_ops=len(group), max_seconds=10**9,
                             wanted=lambda item: item["op_id"] in names and item["state"] != "ok", brief=False, no_batch=one_by_one)
             steps = {step["op_id"]: step for step in load_json(str(path))["steps"]}
             clean = result["code"] in ("PHASE_DONE", "PHASE_PARTIAL")
             left = [op_id for op_id in group if steps[op_id]["state"] != "ok"]
-            # 停在组外（开工前核对、收尾核对）时记在第一框没做成的头上；都做成了就记在最后一框。
+            # 停在组外（开工前核对、收尾核对）时记在第一步没做成的头上；都做成了就记在最后一步。
             at = None if clean else result["op_id"] if result["op_id"] in names else (left or group)[0 if left else -1]
-            cut = group.index(at) + 1 if at else len(group)
+            # 桥做不了的那一步记下跳过以后，执行器没有往下做。
+            stuck = next((op_id for op_id in left if (result.get("blocked") or {}).get(op_id) in pe.UNSUPPORTED_CODES), None) if clean else at
+            cut = group.index(stuck) + 1 if stuck else len(group)
             tried = [op_id for i, op_id in enumerate(group) if i < cut or not _unsent(steps[op_id])]
-            group = [op_id for op_id in group[cut:] if _unsent(steps[op_id])]
+            whole = [op_id for op_id in group[cut:] if _unsent(steps[op_id])] + rest
             wrong = (result["reason"].get("by_step") or {}) if result["code"] in ("READBACK_MISMATCH", "STEP_UNKNOWN") else {}
+            # 这次发过的；上次整波留下、这次只读回的不算。
+            sent = {op_id for op_id in tried if steps[op_id]["result"].get("sent_at")
+                    and any(steps[op_id]["result"].get(key) != before[op_id]["result"].get(key) for key in ("sent_at", "job"))}
+            # 拆挡路的自长建筑也算发送：停在哪一步就算在哪一步头上，逐步运行时它因此不能当作没发过。
+            extra = max(0, result["sent"] - len(sent))
             rows = []
             for op_id in tried:
                 step = steps[op_id]
-                own = {**result, "sent": int(bool(step["result"].get("sent_at"))),
-                       "demolished": result.get("demolished", []) if op_id == tried[-1] else []}  # 整组合计，只记在末一框
+                own = {**result, "sent": int(op_id in sent) + (extra if op_id == (at or tried[-1]) else 0),
+                       "demolished": result.get("demolished", []) if op_id == tried[-1] else []}  # 整组合计，只记在末一步
+                if op_id != tried[-1]:
+                    own.pop("interventions", None)
                 if over := (result.get("zoned_over") or {}).get(op_id):
                     own["zoned_over"] = {op_id: over}
                 else:
                     own.pop("zoned_over", None)
                 if op_id != at and step["state"] == "ok":
-                    own.update(ok=True, code="PHASE_PARTIAL", op_id=None, reason="和同组的划区一次办完")
-                elif op_id in wrong:  # 整批里可能不止一框没划上，各记各的读回
+                    own.update(ok=True, code="PHASE_PARTIAL", op_id=None, reason="和同组的步骤一次办完")
+                elif op_id in wrong:  # 整批里可能不止一步没做成，各记各的读回
                     own.update(op_id=op_id, reason={"found": wrong[op_id], "response": step["result"].get("response")})
                 elif op_id != at:
                     own["op_id"] = op_id
@@ -347,6 +393,10 @@ def _can_continue(result, step):
     if step["state"] == "failed" and _outcome_known(step) and (
             result["code"] == "REQUEST_REFUSED" or result["code"] == "READBACK_MISMATCH" and step["expect"]["kind"] == "zone"):
         return True  # 已读回：游戏拒绝、现场没建，或划区没划上、只划上一部分。别的步骤读回对不上仍要停。
+    if step["expect"]["kind"] == "building_upgrade" and _in_wave(step) and result["code"] == "STEP_UNKNOWN" and not result["sent"]:
+        return True  # 上次整波里结果不明的加建件：这次只读回，没有重发，同 confirm_sent 读不到的那一所，别的照常。
+    if _half_levelled(step) and not result["sent"] and result.get("blocked", {}).get(step["op_id"]) in (pe.MAYOR_HOLD, "BRIDGE_UNSUPPORTED"):
+        return True  # 地形整平没按编号批准，或桥没打开地形写入：只停这一处，别的照做。
     if result["sent"] or not _unsent(step):
         return False
     if result["code"] == "DEPENDENCY_PENDING" or (
@@ -443,7 +493,8 @@ def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
                 if progress["steps"][-1]["step_state"] == "failed":
                     progress["refused"].append(op_id)
 
-        for op_id, result, late in _attempts(path, token, slot, phase, order, pending, one_by_one=stop_on_refusal):
+        for op_id, result, late in _attempts(path, token, slot, phase, order, pending, one_by_one=stop_on_refusal,
+                                             room=lambda: pe.FACILITIES_PER_SAVE - facilities):
             step = _target(load_json(str(path)), phase, op_id)
             progress["steps"].append(_step_record(path, phase, op_id, result))
             progress["sent"] += result["sent"]
@@ -462,9 +513,9 @@ def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
                                                "stop_code": result["code"]}, **receipt_scope)
             if result["sent"]:
                 unsaved = True
-                if step["expect"]["kind"] in ("building", "building_upgrade"):
+                if step["expect"]["kind"] in pe.FACILITY_KINDS:
                     facilities += 1
-            if facilities == 5:
+            if facilities == pe.FACILITIES_PER_SAVE:
                 if not _archive(saver, progress, **save_scope):
                     return _batch_receipt(phase, {**progress, "code": "BATCH_ARCHIVE_INCOMPLETE"}, **receipt_scope)
                 facilities, unsaved = 0, False
