@@ -27,6 +27,7 @@ developer_instructions = '''
 
 ## 常用入口与返回
 
+- 分批放等着离家的成年子女（市长 2027-01-01「先建房再放」「同意」）：持正式施工锁、游戏在跑时执行 `household_release.py release --count <人数> --lock-token <token>`。它短暂停、放低门槛、只推进一轮检查（2048 帧，到点自动停）、收回门槛，人数不够且空房还够才放下一批；一批约为等待人数的十六分之一，最后一批可能超出目标。`HOMES_SHORT` 是空房放不下下一批，隔一阵再放。退出码 3 先看回执：`MOVE_OUT_GATE_OPEN` 让游戏停着，跑 `close --lock-token <token>` 收回门槛；`BATCH_INTERRUPTED` 门槛已收回，游戏停着。隔一阵跑只读的 `household_release.py status`，报每批放出数、现在的无家可归和因没有合适住房离城的全城读数。门槛不用别的办法改。
 - `plan_executor.py compile --plan <方案> --approval <批准文件> --phase N --snapshot <快照>` 编出正式工单；只读 `verify --wo <工单>` 用于核对结果。先保存已批准的方案原件，依法沿用既有工单与执行历史。不得手改待定、已发或已建状态。
 - `MAYOR_HOLD` 只扣对应步骤及其实际依赖项。道路已换型时用回执交主控按批准方案登记，防止在原路上重铺；预演拒绝或现场不符时保留原始原因。结果未定时禁止再次发写命令。
 - 现装基线与权限入口以 `docs/construction-portability.md`、`docs/mcp-setup.md` 的 .8 段及实际回执为准。取锁、发送、回读、保存与恢复分别按其授权路径完成。

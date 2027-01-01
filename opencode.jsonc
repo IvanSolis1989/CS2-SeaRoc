@@ -504,6 +504,51 @@
     },
     {
       "action": "shell",
+      "resource": "*python*/household_release.py* close*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\household_release.py* close*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* household_release.py* close*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/household_release.py* release*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\household_release.py* release*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* household_release.py* release*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/household_release.py* status*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\household_release.py* status*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* household_release.py* status*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
       "resource": "*python*/bridge_guard.py* --execute*",
       "effect": "deny"
     },
@@ -1135,6 +1180,51 @@
         {
           "action": "shell",
           "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* status*",
           "effect": "deny"
         },
         {
@@ -1774,6 +1864,51 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/bridge_guard.py* --execute*",
           "effect": "deny"
         },
@@ -2408,6 +2543,51 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/bridge_guard.py* --execute*",
           "effect": "deny"
         },
@@ -3038,6 +3218,51 @@
         {
           "action": "shell",
           "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* status*",
           "effect": "deny"
         },
         {
@@ -3677,6 +3902,51 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/bridge_guard.py* --execute*",
           "effect": "deny"
         },
@@ -4308,6 +4578,51 @@
         {
           "action": "shell",
           "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* status*",
           "effect": "deny"
         },
         {
@@ -4947,6 +5262,51 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/bridge_guard.py* --execute*",
           "effect": "deny"
         },
@@ -5578,6 +5938,51 @@
         {
           "action": "shell",
           "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* status*",
           "effect": "deny"
         },
         {
@@ -6217,6 +6622,51 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/bridge_guard.py* --execute*",
           "effect": "deny"
         },
@@ -6848,6 +7298,51 @@
         {
           "action": "shell",
           "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* status*",
           "effect": "deny"
         },
         {
@@ -7487,6 +7982,51 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/bridge_guard.py* --execute*",
           "effect": "deny"
         },
@@ -8118,6 +8658,51 @@
         {
           "action": "shell",
           "resource": "*python* rollback_slots.py* wait*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* close*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* release*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* household_release.py* status*",
           "effect": "deny"
         },
         {

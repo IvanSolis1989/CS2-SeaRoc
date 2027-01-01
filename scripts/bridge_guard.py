@@ -181,10 +181,12 @@ BUILD_BATCH_PREVIEW_PATH = "/build/preview/batch"
 BUILD_BATCH_STATUS_PATH = "/build/batch/status"
 BUILD_BATCH_CANCEL_PATH = "/build/batch/cancel"
 BUILD_BATCH_PATHS = frozenset({BUILD_BATCH_PATH, BUILD_BATCH_PREVIEW_PATH})
+HOUSEHOLD_MOVE_OUT_PATH = "/city/households/move-out/set"  # 离家空房门槛，只准 household_release.py 写
 
 # Known mutating POST routes (must match IsMutatingPath / RequestHandlers.cs).
 MUTATING_POST_PATHS = PREVIEW_POST_PATHS | TRAFFIC_STEP_PATHS | BUILD_BATCH_PATHS | frozenset({
     BUILD_BATCH_CANCEL_PATH,
+    HOUSEHOLD_MOVE_OUT_PATH,
     "/build/building-upgrade",
     "/build/building-upgrade/remove",
     "/build/rebuild",
@@ -1024,10 +1026,12 @@ def authorize_request(
     plan_zone: _PlanZoneRequest | None = None,
     plan_traffic: _PlanTrafficRequest | None = None,
     plan_batch: _PlanBatchRequest | None = None,
+    household_release: bool = False,
 ) -> dict[str, Any]:
     """Validate and authorize a bridge request without performing network I/O.
 
-    ``rollback=True`` is only for scripts/rollback_slots.py; the CLI does not offer it.
+    ``rollback=True`` is only for scripts/rollback_slots.py and ``household_release=True`` only for
+    scripts/household_release.py; the CLI offers neither.
     """
     endpoint = parse_bridge_url(bridge_url, environ=environ)
     if not isinstance(method, str) or method not in ("GET", "POST"):
@@ -1085,6 +1089,12 @@ def authorize_request(
                 raise BridgeLockError("BRIDGE_BUILD_SCOPE", "Traffic control requires the selected approved plan step")
         if route in BUILD_BATCH_PATHS and not _matches_plan_batch(plan_batch, route, path, body, lock_summary, lock_token):
             raise BridgeLockError("BRIDGE_BUILD_SCOPE", "整批作业的每一件都要与本次选中的已批步骤逐字段相同")
+        if route == HOUSEHOLD_MOVE_OUT_PATH:  # 市长 2027-01-01「同意」：只开这一项，只准分批放人的固定命令用
+            if lock_summary["synthetic"]:
+                raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "move-out threshold requires a formal work-order lock")
+            if household_release is not True or body is not None or not re.fullmatch(
+                    re.escape(HOUSEHOLD_MOVE_OUT_PATH) + r"\?minFree=[1-9][0-9]{0,6}", path):
+                raise BridgeLockError("BRIDGE_BUILD_SCOPE", "离家空房门槛只能由 scripts/household_release.py 改")
         blocked = _zoning_refusal(route, path, body, plan_zone, lock_summary, lock_token, audit_summary)
         if blocked:
             raise BridgeLockError("BRIDGE_BUILD_SCOPE", blocked)
@@ -1182,6 +1192,7 @@ def guarded_request(
     plan_zone: _PlanZoneRequest | None = None,
     plan_traffic: _PlanTrafficRequest | None = None,
     plan_batch: _PlanBatchRequest | None = None,
+    household_release: bool = False,
 ) -> dict[str, Any]:
     """Authorize and optionally execute a bridge request via the given transport.
 
@@ -1207,6 +1218,7 @@ def guarded_request(
         plan_zone=plan_zone,
         plan_traffic=plan_traffic,
         plan_batch=plan_batch,
+        household_release=household_release,
     )
     if transport is None and auth["route"] in ("/game/save", "/game/load") and auth["lock"]["synthetic"]:
         raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "a synthetic work order must not save or load the real game")

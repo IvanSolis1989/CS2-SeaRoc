@@ -80,7 +80,8 @@ class PlaySessionTests(unittest.TestCase):
                         "py scripts/rollback_slots.py save", ".\\scripts\\capture_snapshot.py", "uv run scripts/junction_review.py sample",
                         "PYTHONUTF8=1 python \\\n scripts/plan_executor.py observe", "python scripts/capture_snapshot.py; python x.py --help",
                         "python scripts/plan_executor.py preview --plan p --phase 1 --out f",
-                        "python scripts/bridge_guard.py GET /state --execute"):
+                        "python scripts/bridge_guard.py GET /state --execute",
+                        "python scripts/household_release.py release --count 3000 --lock-token T"):
             self.assertTrue(play_session.runs_live_script(command), command)
         for command in ("python scripts/capture_snapshot.py --help", "python scripts/capture_snapshot.py -h",
                         "python scripts/plan_executor.py compile --plan p", "python scripts/rollback_slots.py status",

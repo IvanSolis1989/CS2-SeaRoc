@@ -67,6 +67,20 @@ class WorkOrderGuardTests(unittest.TestCase):
                 self.denied("BRIDGE_PATH_DENIED", "POST", path, lock.token)
             self.denied("BRIDGE_PATH_INVALID", "POST", "/build/preview/../zone?zone=EU", lock.token)
 
+    def test_only_the_release_command_may_write_the_move_out_threshold(self):
+        """市长 2027-01-01「同意」：开放离家门槛的写入，只准施工席用固定命令分批放人。"""
+        path = "/city/households/move-out/set"
+        with self.lock() as lock:
+            self.assertTrue(self.authorize("POST", path + "?minFree=4004", lock.token, household_release=True)["allowed"])
+            self.denied("BRIDGE_BUILD_SCOPE", "POST", path + "?minFree=4004", lock.token)
+            for query in ("", "?minFree=0", "?minFree=4004&minFree=1", "?MINFREE=1&minFree=4004", "?minFree=4004&dryRun=true", "?minFree=%34"):
+                self.denied("BRIDGE_BUILD_SCOPE", "POST", path + query, lock.token, household_release=True)
+            self.denied("BRIDGE_ROLE_DENIED", "POST", path + "?minFree=4004", lock.token, role="snapshot-analyst", household_release=True)
+            self.denied("BRIDGE_LOCK_TOKEN_REQUIRED", "POST", path + "?minFree=4004", household_release=True)
+            self.denied("BRIDGE_PATH_DENIED", "POST", "/city/households/move-out?minFree=4004", lock.token, household_release=True)
+        with WorkOrderLock(owner="builder-ops", save_id="s", run_id="r", wo_id="w", synthetic=True, revision=2, lock_path=self.lock_path) as lock:
+            self.denied("BRIDGE_LOCK_SYNTHETIC", "POST", path + "?minFree=4004", lock.token, household_release=True)
+
     def test_candidate_bridge_routes_keep_the_read_and_write_split(self):
         for path in NEW_READS:
             for role in ("snapshot-analyst", "carto-visual-inspector"):

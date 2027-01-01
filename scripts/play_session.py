@@ -43,6 +43,7 @@ LIVE = {
     "hub_joint_preview.py": {"probe", "joint"},
     "build_campaign.py": {"run"},
     "rollback_slots.py": {"save", "archive", "restore", "wait", "rebind", "resolve"},
+    "household_release.py": {"release", "close", "status"},
     "bridge_guard.py": {"--execute"},
     "junction_review.py": {"sample", "turns", "queues"},
     "find_buildable_zone.py": {"--review-live"},
