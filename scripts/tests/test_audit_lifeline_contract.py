@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import city_facts
 from healthy_fixture import build_healthy_snapshot
 import run_audit
 
@@ -65,6 +66,24 @@ class AuditLifelineContractTests(unittest.TestCase):
         self.assertEqual(run_audit._water_damage(data), [
             {"prefab": "WaterPumpingStation01", "at": (478.6, 1484.2), "state": "受损"},
             {"prefab": "WaterPumpingStation01", "at": (484.6, 1484.2), "state": "已毁"}])
+
+    def test_every_power_bottleneck_is_located_even_when_the_icon_list_is_cut(self):
+        # 通知只给 500 条，瓶颈图标一条都没轮到；线段清单另有全量。
+        line, road = {"index": 65856, "version": 19}, {"index": 240191, "version": 1}
+        edges = {"count": 2, "items": {"totalMatches": 2, "returned": 2, "truncated": False, "items": [
+            {"entity": line, "prefab": "High-voltage Line", "position": {"x": 4874.7, "y": 365.8, "z": -262.6}},
+            {"entity": road, "prefab": "Medium Road", "position": {"x": -28.4, "y": 504.6, "z": 4769.2}}]}}
+        data = {"city_facts": {"schemaVersion": city_facts.SCHEMA_VERSION,
+                               "sections": {"electricity": {"ok": True, "data": {"bottleneckEdges": edges}}}}}
+        data["notifications"] = {"total": 8116, "returned": 0, "notifications": [],
+                                 "countsByType": {"Electricity Bottleneck Notification": 3}}
+        start, end = {"x": 4840.0, "z": -262.6}, {"x": 4909.5, "z": -262.6}
+        data["roads"] = {"roads": [{"entity": line, "prefab": "High-voltage Line", "start": start, "end": end, "length": 69.5}]}
+        self.assertEqual(run_audit._power_bottlenecks(data), {"icons": 3, "count": 2, "segments": [
+            {"entity": line, "prefab": "High-voltage Line", "middle": (4874.7, -262.6), "start": start, "end": end, "length": 69.5},
+            {"entity": road, "prefab": "Medium Road", "middle": (-28.4, 4769.2), "start": None, "end": None, "length": None}]})
+        del data["city_facts"]
+        self.assertIsNone(run_audit._power_bottlenecks(data))
 
 
 if __name__ == "__main__":

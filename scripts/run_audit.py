@@ -456,6 +456,25 @@ def _water_damage(data: dict[str, Any]) -> list[dict[str, Any]]:
             for r in source_contract._notification_rows(data) if r.get("type") in states]
 
 
+def _power_bottlenecks(data: dict[str, Any]) -> dict[str, Any] | None:
+    """带电力瓶颈图标的线段，取自电力分区的全量清单，不受通知条数上限影响。图标比线段多时，多出的挂在瓶颈后方的用电建筑上。读不到记 None。"""
+    edges = (city_facts.sections(data).get("electricity") or {}).get("bottleneckEdges") or {}
+    found = (edges.get("items") or {}).get("items")
+    if not isinstance(found, list):
+        return None
+    roads = {(r["entity"]["index"], r["entity"]["version"]): r
+             for r in (data.get("roads") or {}).get("roads") or [] if r.get("entity")}
+    segments = []
+    for item in found:
+        entity = item["entity"]
+        road = roads.get((entity["index"], entity["version"])) or {}
+        segments.append({"entity": entity, "prefab": item.get("prefab"), "middle": _xz(item),
+                         "start": road.get("start"), "end": road.get("end"), "length": road.get("length")})
+    counts = (data.get("notifications") or {}).get("countsByType")
+    return {"icons": counts.get("Electricity Bottleneck Notification", 0) if isinstance(counts, dict) else None,
+            "count": edges.get("count"), "segments": segments}
+
+
 def _watch_text(watch: list[dict[str, Any]]) -> str:
     def place(row: dict[str, Any]) -> str:
         where = _xz(row)
@@ -1778,6 +1797,7 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
                                  "population_with_move_in": population_with_move_in},  # 堵点位置在 traffic_fix 里
             "traffic_history": history,
             "water_damage": _water_damage(data),
+            "power_bottlenecks": _power_bottlenecks(data),  # 电力瓶颈线段的编号、中点和两端，只作提醒
             "zoning_land": zoning_land,  # 可划、已划、长满和需求；地不够时带 message、advice，只作提醒
             "lines_without_vehicles": idle_lines,  # 开着却没车的客运线，按类型一条，只作提醒
             "lines_without_passengers": empty_lines,  # 开通半天以上一直没载过人的客运线和建议，只作提醒
