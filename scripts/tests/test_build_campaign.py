@@ -531,15 +531,15 @@ class StopTests(CampaignCase):
         self.assertEqual(self.city.speed, 0)
         self.assertFalse(self.lock_path.exists())
 
-    def test_stop_line_halts_before_any_zoning(self):
+    def test_stop_line_holds_only_the_plot_with_the_deadlock(self):
         self.prepare(self.without_growth())
         self.city.speed, self.city.stride = 1, 100
         self.city.deadlocks = 1
         self.city.deadlock_items = [{"locations": [{"position": xz(200, 200)}]}]
         stopped = self.campaign()
-        self.assertEqual((stopped["code"], self.zoned(), self.sim_runs()), ("STOP_LINE", [], []), stopped)
-        self.assertIs(stopped["simulation"]["released"], False)
-        self.assertEqual(self.city.speed, 0)
+        self.assertEqual((stopped["code"], stopped["skipped"], self.zoned()),
+                         ("CAMPAIGN_PARTIAL", {"STOP_LINE": 1}, ["Commercial Low", "Residential Medium"]), stopped)
+        self.assertEqual((self.steps()["Z1"]["state"], self.steps()["Z1"]["attempts"]), ("pending", 0))
 
     def test_time_moving_between_phases_is_a_real_stop(self):
         self.prepare()

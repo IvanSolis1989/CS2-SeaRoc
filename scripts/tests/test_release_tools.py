@@ -618,18 +618,19 @@ class PortableReleaseToolsTests(ExecutorCase):
         self.assertEqual((fault["code"], fault["reason"]["op"], fault["reason"]["related"][0]["kind"]),
                          ("STOP_LINE", "Z0", "deadlocks"))
 
-    def test_unlocalized_deadlock_stops_the_batch(self):
+    def test_deadlock_not_tied_to_the_plots_does_not_stop_the_batch(self):
+        """读不到位置，或认不出地块临哪条路，都不算与地块相关。"""
         self.named_zones("EU Commercial Low")
         self.same_scene_with_frontage()
-        self.city.deadlocks, self.city.deadlock_items = 1, []
-        with patch.object(self.runner.rollback_slots.Rollback, "archive") as archive:
-            code, saves, calls, output = self.invoke(args=["1", "Z0", "Z1"])
-        self.assertIn("BATCH_STOPPED", output)
-        self.assertEqual((code, saves, calls, self.city.posts, archive.call_count), (1, 1, 1, [], 0), output)
-        receipt_path, = (self.dir / "release-tools" / "z3").glob("r1_*.json")
-        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-        self.assertEqual(receipt["stop_code"], "STOP_LINE")
-        self.assertNotIn("related", receipt["steps"][0]["reason"])
+        self.edit_order(lambda order: order["construction_snapshot"].update(frontage={}))
+        for items in ([], [{"locations": [{"position": {"x": 5807, "z": 1545}}], "vehiclesInLoop": 2}]):
+            with self.subTest(items=items):
+                self.city.deadlocks, self.city.deadlock_items = 1, items
+                with patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"}):
+                    output = self.invoke(args=["1", "Z0", "Z1"])[3]
+                self.assertEqual([self.steps()[op]["state"] for op in ("Z0", "Z1")], ["ok", "ok"], output)
+                self.edit_order(lambda order: [step.update(state="pending", attempts=0, result={}) for step in order["steps"]
+                                               if step["op_id"] in ("Z0", "Z1")])
 
     def test_related_fault_with_unverified_preview_cleanup_stops_the_batch(self):
         self.named_zones("EU Commercial Low")

@@ -3183,16 +3183,6 @@ class _Run:
             ("game_time", "bottlenecks", "deadlocks", "stopped_vehicles", "driving_vehicles",
              "population_with_move_in", "no_water", "no_power", "sewage_backup")}
         self.check_related_faults(step)
-        if bridge_guard._plan_zone_step(step) and not bridge_guard._audited_zone_step(step):  # 高层办公和住宅原来不查这一条，不新增
-            dead, items = seen.get("deadlocks"), seen.get("deadlock_items")
-            localized = isinstance(items, list) and type(dead) is int and len(items) == dead and all(
-                isinstance(item, dict) and item.get("locations") and all(
-                    isinstance(loc, dict) and isinstance(p := loc.get("position"), dict)
-                    and sc._finite_num(p.get("x")) and sc._finite_num(p.get("z"))
-                    for loc in item["locations"]) for item in items)
-            if type(dead) is not int or dead < 0 or dead > 0 and (
-                    not localized or step["expect"]["kind"] == "zone" and not self.frontage.get(step["op_id"])):
-                raise Halt("STOP_LINE", {"op": step["op_id"], "why": "原生死锁范围缺读，不能对本单判作无关", "last": seen})
         rules = self.approval.get("zoning_release") or {}
         if not isinstance(rules, dict):
             raise Halt("ZONING_RELEASE_INVALID", "zoning_release 须是一组键值")
