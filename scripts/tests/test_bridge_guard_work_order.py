@@ -53,7 +53,7 @@ class WorkOrderGuardTests(unittest.TestCase):
 
     def test_only_the_listed_previews_exist_and_need_the_lock(self):
         previews = {"/build/preview/" + route.removeprefix("/build/").removeprefix("/") for route in PREVIEWED}
-        previews |= {"/build/preview/traffic/lanes", "/build/preview/traffic/signals"}
+        previews |= {"/build/preview/traffic/lanes", "/build/preview/traffic/signals", "/build/preview/zone/batch"}
         self.assertEqual({p for p in bg.MUTATING_POST_PATHS if p.startswith("/build/preview")}, previews)
         with self.lock() as lock:
             for path in previews:
@@ -177,6 +177,45 @@ class WorkOrderGuardTests(unittest.TestCase):
                 for zone in waived:
                     path, bound = ask(zone)
                     self.denied("BRIDGE_BUILD_SCOPE", "POST", path, lock.token, plan_zone=bound)
+
+    def test_a_zone_batch_passes_only_when_every_row_is_an_approved_step(self):
+        route, names = "/build/zone/batch", {"A": "EU Commercial Low", "B": "Industrial Manufacturing", "H": "EU Residential Low", "O": "Office Low"}
+        steps = [{"op_id": op, "route": "/build/zone", "params": {"zone": zone, "x1": n * 8.0, "z1": 0.0, "x2": n * 8.0 + 8, "z2": 8.0},
+                  "expect": {"kind": "zone", "zone": zone}} for n, (op, zone) in enumerate(names.items())]
+        row = {op: {"op": op, "zone": zone, "x0": n * 8.0, "z0": 0.0, "x1": n * 8.0 + 8, "z1": 8.0} for n, (op, zone) in enumerate(names.items())}
+        red = {"save_id": "s", "revision": 2, "synthetic": False, "build_allowed": False, "build_scope": "NORMAL"}
+        with self.lock() as lock:
+            record = bg.validate_work_order_lock(lock.token, lock_path=self.lock_path)
+            scope = bg._plan_zone_scope(record, steps, frozenset(names), lock.token)
+
+            def ask(*rows, ops=None, target=route, body=None):
+                ops = tuple(r["op"] for r in rows) if ops is None else ops
+                return {"body": {"zones": list(rows)} if body is None else body, "plan_zone": bg._PlanZoneRequest(scope, ops, target)}
+            good = ask(row["A"], row["B"])
+            self.assertEqual(bg.zone_batch_body(steps[:2]), good["body"])
+            self.assertTrue(self.authorize("POST", route, lock.token, **good)["allowed"])
+            self.assertTrue(self.authorize("POST", route, lock.token, **ask(row["B"]))["allowed"])
+            a, b = row["A"], row["B"]
+            for name, extra in (
+                    ("改坐标", ask(a, {**b, "x1": 24.0})), ("改分区", ask(a, {**b, "zone": "EU Commercial Low"})),
+                    ("换编号", ask(a, {**b, "op": "A2"})), ("编号重复", ask(a, a)), ("多一项没批的", ask(a, b, {**b, "op": "X"})),
+                    ("多带字段", ask(a, {**b, "force": True})), ("坐标写成文字", ask({**a, "x0": "0.0"})), ("低密办公", ask(a, row["O"])),
+                    ("正文和绑定的编号不同", ask(a, ops=("A", "B"))), ("空批", ask()), ("正文是文字", ask(body=json.dumps(good["body"]), ops=("A", "B"))),
+                    ("裸请求", {"body": good["body"]})):
+                with self.subTest(name):
+                    self.denied("BRIDGE_BUILD_SCOPE", "POST", route, lock.token, **extra)
+            self.denied("BRIDGE_BUILD_SCOPE", "POST", route + "?x=1", lock.token, **good)
+            # 含住宅的批次：体检的采集照旧核，只免 build_allowed。
+            self.denied("BRIDGE_BUILD_SCOPE", "POST", route, lock.token, **ask(a, row["H"]))
+            self.summary.write_text(json.dumps(red), encoding="utf-8")
+            self.assertTrue(self.authorize("POST", route, lock.token, **ask(a, row["H"]))["allowed"])
+            self.denied("BRIDGE_BUILD_SCOPE", "POST", route, lock.token, body=good["body"])  # 裸请求仍要 build_allowed
+            self.summary.write_text(json.dumps({**red, "build_allowed": True}), encoding="utf-8")
+            self.assertTrue(self.authorize("POST", route, lock.token, body=good["body"])["allowed"])
+            self.summary.unlink()
+            self.denied("BRIDGE_LOCK_TOKEN_MISMATCH", "POST", route, "other", **good)
+        with self.lock() as lock:
+            self.denied("BRIDGE_BUILD_SCOPE", "POST", route, lock.token, **good)  # 换过的锁
 
     def ledger(self, pending=None, floor: int = 0) -> None:
         path = self.lock_path.parent / "rollback" / "ledger.json"

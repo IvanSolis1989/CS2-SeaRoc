@@ -139,24 +139,28 @@ def _groups(order, pending):
     return groups
 
 
-def _attempts(path, token, slot, phase, order, pending):
-    """逐步交回 (步骤, 这一步的结果)。一组划区在执行器里一次准备、连着划，每框照旧先预演、发送后读回；
-    执行器停在哪一框，就从那一框之后重新起一次，和逐框运行时一样。"""
+def _attempts(path, token, slot, phase, order, pending, one_by_one=False):
+    """逐步交回 (步骤, 这一步的结果, 后面还没交回、但已随同一次整批请求发出的各框)。一组划区在执行器里一次准备、连着划，
+    先预演、发送后逐框读回；执行器停在哪一框，就从那一框之后还没发过的重新起一次，和逐框运行时一样。
+    one_by_one：一框没成就要停住后面的，不用整批请求。"""
     for group in _groups(order, pending):
         while group:
             if len(group) == 1:
-                yield group[0], _run_step(path, token, slot, group[0])
+                yield group[0], _run_step(path, token, slot, group[0]), []
                 break
             names = frozenset(group)
             result = pe.run(path, token, slot, max_ops=len(group), max_seconds=10**9,
-                            wanted=lambda item: item["op_id"] in names and item["state"] != "ok", brief=False)
+                            wanted=lambda item: item["op_id"] in names and item["state"] != "ok", brief=False, no_batch=one_by_one)
             steps = {step["op_id"]: step for step in load_json(str(path))["steps"]}
             clean = result["code"] in ("PHASE_DONE", "PHASE_PARTIAL")
             left = [op_id for op_id in group if steps[op_id]["state"] != "ok"]
             # 停在组外（开工前核对、收尾核对）时记在第一框没做成的头上；都做成了就记在最后一框。
             at = None if clean else result["op_id"] if result["op_id"] in names else (left or group)[0 if left else -1]
-            tried = group[:group.index(at) + 1] if at else group
-            group = group[len(tried):]
+            cut = group.index(at) + 1 if at else len(group)
+            tried = [op_id for i, op_id in enumerate(group) if i < cut or not _unsent(steps[op_id])]
+            group = [op_id for op_id in group[cut:] if _unsent(steps[op_id])]
+            wrong = (result["reason"].get("by_step") or {}) if result["code"] in ("READBACK_MISMATCH", "STEP_UNKNOWN") else {}
+            rows = []
             for op_id in tried:
                 step = steps[op_id]
                 own = {**result, "sent": int(bool(step["result"].get("sent_at"))),
@@ -167,7 +171,13 @@ def _attempts(path, token, slot, phase, order, pending):
                     own.pop("zoned_over", None)
                 if op_id != at and step["state"] == "ok":
                     own.update(ok=True, code="PHASE_PARTIAL", op_id=None, reason="和同组的划区一次办完")
-                yield op_id, own
+                elif op_id in wrong:  # 整批里可能不止一框没划上，各记各的读回
+                    own.update(op_id=op_id, reason={"found": wrong[op_id], "response": step["result"].get("response")})
+                elif op_id != at:
+                    own["op_id"] = op_id
+                rows.append((op_id, own))
+            for i, (op_id, own) in enumerate(rows):
+                yield op_id, own, rows[i + 1:]
 
 
 def _receipt(phase, result, *, traffic_test=False):
@@ -424,7 +434,16 @@ def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
         saver = rollback_slots.Rollback(token, traffic_test=True) if scoped else rollback_slots.Rollback(token)
         facilities = 0
         unsaved = False
-        for op_id, result in _attempts(path, token, slot, phase, order, pending):
+
+        def sent_along(late):
+            """批次停在前面一框时，同一次整批请求里已经发出的各框照实记进回执。"""
+            for op_id, result in late:
+                progress["steps"].append(_step_record(path, phase, op_id, result))
+                progress["sent"] += result["sent"]
+                if progress["steps"][-1]["step_state"] == "failed":
+                    progress["refused"].append(op_id)
+
+        for op_id, result, late in _attempts(path, token, slot, phase, order, pending, one_by_one=stop_on_refusal):
             step = _target(load_json(str(path)), phase, op_id)
             progress["steps"].append(_step_record(path, phase, op_id, result))
             progress["sent"] += result["sent"]
@@ -438,6 +457,7 @@ def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
                         progress.update(stopped_at=op_id, stop_code=result["code"])
                         break
                     continue
+                sent_along(late)
                 return _batch_receipt(phase, {**progress, "code": "BATCH_STOPPED", "stopped_at": op_id,
                                                "stop_code": result["code"]}, **receipt_scope)
             if result["sent"]:

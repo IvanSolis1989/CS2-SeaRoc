@@ -264,6 +264,9 @@ class FakeCity:
                 return 404, {"error": f"no game-validated preview for {path}; nothing was built"}
             if path.endswith("/network"):
                 return self.network(q["segments"], preview=True)
+            if path.endswith("/zone/batch"):
+                rows = [row for row, _ in self.zone_rows(q["zones"])]
+                return {**self.preview, "preview": True, "applied": False, "rects": rows, "cellsSubmitted": sum(r["cellsSubmitted"] for r in rows)}
             if path.endswith("/transit/stops/place") and self.preview.get("verdict") == "pass":
                 return {**self.preview, "stop": {"type": q["type"], "position": xz(float(q["x"]) + self.stop_shift, float(q["z"]))}}
             if path.endswith("/transit/lines/create") and self.preview.get("verdict") == "pass":
@@ -297,6 +300,17 @@ class FakeCity:
         if self.next:
             return self.next.pop(0)(lambda: self.build(path, q))
         return self.build(path, q)
+
+    def zone_rows(self, zones: list[dict]) -> list[tuple[dict, list]]:
+        """整批划区逐框的回执行和要改的格子：格心在框内（含边线）、分区不同才改，已占用的跳过。"""
+        rows = []
+        for z in zones:
+            inside = [c for c in self.cells if z["x0"] <= c[0] <= z["x1"] and z["z0"] <= c[1] <= z["z1"]]
+            other = [c for c in inside if c[2] < 0 or self.zone_names[c[2]] != z["zone"]]
+            free = [c for c in other if not c[3]]
+            rows.append(({"op": z["op"], "zone": z["zone"], "cellsSubmitted": len(free), "alreadyZoned": len(inside) - len(other),
+                          "skippedOccupied": len(other) - len(free), "skippedUnavailable": 0}, free))
+        return rows
 
     def lot_spot(self, q: dict) -> dict:
         """桥 PlaceExtractorPlaceholder 的落点：路段贝塞尔参数 t 处，沿法线退半个路宽加半个占地深度（占地按 32 m）。"""
@@ -387,6 +401,14 @@ class FakeCity:
             return {"demolished": True}
         if path == "/build/network":
             return self.network(q["segments"])
+        if path == "/build/zone/batch":
+            rows = self.zone_rows(q["zones"])
+            for row, free in rows:
+                if row["zone"] not in self.zone_names:
+                    self.zone_names.append(row["zone"])
+                for cell in free:
+                    cell[2] = self.zone_names.index(row["zone"])
+            return {"zoned": True, "batch": True, "cellsSubmitted": sum(r["cellsSubmitted"] for r, _ in rows), "rects": [r for r, _ in rows]}
         n = {k: float(v) for k, v in q.items() if k in ("x", "z", "x1", "z1", "x2", "z2", "cx", "cz", "hours")}
         if path == "/build/road/connect":
             a, d = (self.snap((n[f"x{i}"], n[f"z{i}"]), float(q.get("snap", 8)))[0] for i in (1, 2))
@@ -5376,6 +5398,148 @@ class OccupiedZoneTests(ExecutorCase):
         self.city.near_reads = 0
         self.assertEqual(self.run_order()["code"], "PHASE_DONE")
         self.assertEqual((len(self.zones()), self.city.near_reads), (2, 1))
+
+
+class ZoneBatchTests(ExecutorCase):
+    """桥能整批划区时几框一次发送，逐框核对、记账和停工与逐框划相同。"""
+
+    SINGLE = ["/build/preview/zone", "/build/zone"]
+    BATCH = ["/build/preview/zone/batch", "/build/zone/batch"]
+
+    def ready(self, count: int = 3, capable: bool = True) -> None:
+        self.start(self.small_plan(zones=[{"id": f"Z{n}", "phase": 1, "zone": "EU Commercial Low", "density": "low",
+                                           "rect": [n * 96, 0, n * 96 + 80, 80]} for n in range(count)]))
+        self.assertEqual(self.run_order()["code"], "CHECKPOINT")
+        self.next_revision()
+        self.city.capabilities = ["zoneBatch"] if capable else []
+        self.city.posts.clear()
+
+    def zones(self) -> dict:
+        return {step["op_id"]: step for step in self.order()["steps"] if step["op_id"].startswith("Z")}
+
+    def posted(self) -> list[str]:
+        return [path for path, _ in self.city.posts if path in (*self.SINGLE, *self.BATCH)]
+
+    def drop(self, build, *boxes: int) -> dict:
+        """桥回成功，但这几框的格子没有变。"""
+        reply = build()
+        for cell in self.city.cells:
+            if any(n * 96 <= cell[0] <= n * 96 + 80 for n in boxes):
+                cell[2] = -1
+        return reply
+
+    def test_one_request_paints_every_box_and_each_keeps_its_own_record(self):
+        self.ready()
+        get, reads = self.city.get, []
+        with patch.object(self.city, "get", lambda path, q: (reads.append(path), get(path, q))[1]):
+            done = self.run_order()
+        self.assertEqual((done["code"], done["sent"], self.posted(), reads.count("/city/zoning/cells")),
+                         ("PHASE_DONE", 3, self.BATCH, 2), done)
+        self.assertEqual(self.city.formal()[0][1], {"zones": [
+            {"op": f"Z{n}", "zone": "EU Commercial Low", "x0": n * 96.0, "z0": 0.0, "x1": n * 96.0 + 80, "z1": 80.0} for n in range(3)]})
+        for op, step in self.zones().items():
+            self.assertEqual((step["state"], step["attempts"], step["result"]["sent_revision"], step["result"]["sent_frame"],
+                              step["result"]["response"]["body"]["op"]), ("ok", 1, self.revision, self.city.frame, op))
+            self.assertIn("sent_at", step["result"])
+
+    def test_without_the_ability_or_with_no_batch_boxes_go_one_by_one(self):
+        for capable, options in ((False, {}), (True, {"no_batch": True})):
+            with self.subTest(capable=capable):
+                self.setUp()
+                self.ready(capable=capable)
+                done = self.run_order(**options)
+                self.assertEqual((done["code"], done["sent"], self.posted()), ("PHASE_DONE", 3, self.SINGLE * 3), done)
+
+    def test_boxes_after_one_that_would_stop_are_not_painted(self):
+        self.ready(4)
+        check = pe._Run.check_related_faults
+
+        def fault(job, step, **extra):
+            if step["op_id"] == "Z2":
+                raise pe.Halt("STOP_LINE", {"op": "Z2", "related": []})
+            return check(job, step, **extra)
+        with patch.object(pe._Run, "check_related_faults", fault):
+            stopped = self.run_order()
+        self.assertEqual((stopped["code"], stopped["op_id"], stopped["sent"], self.posted()), ("STOP_LINE", "Z2", 2, self.BATCH), stopped)
+        self.assertEqual([step["state"] for step in self.zones().values()], ["ok", "ok", "pending", "pending"])
+        self.assertEqual(self.zones()["Z2"]["attempts"], 0)
+
+    def test_the_batch_keeps_to_the_request_limit(self):
+        self.ready(4)
+        stopped = self.run_order(max_ops=3)
+        self.assertEqual((stopped["code"], stopped["op_id"], stopped["sent"]), ("LIMIT_REACHED", "Z3", 3), stopped)
+        self.assertEqual([step["state"] for step in self.zones().values()], ["ok", "ok", "ok", "pending"])
+
+    def test_a_box_over_occupied_cells_goes_alone_in_its_turn(self):
+        self.ready(5)
+        next(cell for cell in self.city.cells if cell[:2] == [2 * 96 + 4, 4])[3] = 1
+        self.assertEqual(self.run_order()["code"], "PHASE_DONE")
+        self.assertEqual(self.posted(), [*self.BATCH, *self.SINGLE, *self.BATCH])
+
+    def test_a_batch_preview_that_does_not_pass_goes_back_to_single_boxes(self):
+        dirty = {"verdict": "pass", "applied": False, "unchanged": {"status": "FAIL", "changed": [], "residue": {
+            "temp": 1, "errorMarkers": 0, "definitions": 0}}}
+        for name, reply in (("挡住", {"verdict": "blocked", "errors": [{"type": "X"}]}), ("忙", (409, {"error": "busy"})),
+                            ("抢格", (409, {"error": "overlap", "code": "ZONE_BATCH_OVERLAP", "ops": ["Z0", "Z1", "Z2"]})),
+                            ("有残留", dirty), ("没有回音", None)):
+            with self.subTest(name):
+                self.setUp()
+                self.ready()
+                post = self.city.post
+
+                def answer(path, q):
+                    if path != self.BATCH[0]:
+                        return post(path, q)
+                    self.city.posts.append((path, q))
+                    if reply is None:
+                        raise bridge_guard.BridgeTransportError("BRIDGE_TIMEOUT", "bridge request timed out")
+                    return reply
+                with patch.object(self.city, "post", answer):
+                    done = self.run_order()
+                self.assertEqual((done["code"], done["sent"], self.posted()), ("PHASE_DONE", 3, [self.BATCH[0], *self.SINGLE * 3]), done)
+
+    def test_a_refused_batch_that_changed_nothing_goes_back_to_single_boxes(self):
+        for status, error in ((400, "bad zones"), (409, "another build operation is in progress, retry shortly")):
+            with self.subTest(error):
+                self.setUp()
+                self.ready()
+                self.city.next = [lambda build: (status, {"error": error})]
+                done = self.run_order()
+                self.assertEqual((done["code"], done["sent"], self.posted()), ("PHASE_DONE", 3, [*self.BATCH, *self.SINGLE * 3]), done)
+                self.assertEqual({step["attempts"] for step in self.zones().values()}, {1})
+
+    def test_a_batch_answer_that_leaves_it_open_is_never_sent_again(self):
+        for status, error in ((409, "build operation interrupted by another tool; inspect the target before retrying"),
+                              (503, "main thread did not answer")):
+            with self.subTest(error):
+                self.setUp()
+                self.ready()
+                self.city.next = [lambda build: (status, {"error": error})]
+                self.assertEqual((self.run_order()["code"], self.run_order()["code"], self.posted()), ("STEP_UNKNOWN", "STEP_UNKNOWN", self.BATCH))
+
+    def test_a_timed_out_batch_is_read_back_and_never_sent_again(self):
+        for built, code, states in ((True, "PHASE_DONE", {"ok"}), (False, "STEP_UNKNOWN", {"unknown"})):
+            with self.subTest(built=built):
+                self.setUp()
+                self.ready()
+                self.city.next = [timeout(built)]
+                first = self.run_order()
+                self.assertEqual((first["code"], first["sent"], self.posted()), (code, 3, self.BATCH), first)
+                self.assertEqual({step["state"] for step in self.zones().values()}, states)
+                self.assertEqual(self.run_order()["code"], code)
+                self.assertEqual(self.posted(), self.BATCH)
+
+    def test_a_box_left_unpainted_fails_alone(self):
+        self.ready()
+        self.city.next = [lambda build: self.drop(build, 1)]
+        stopped = self.run_order()
+        self.assertEqual((stopped["code"], stopped["op_id"], stopped["reason"]["found"]), ("READBACK_MISMATCH", "Z1", "missing"), stopped)
+        self.assertEqual([step["state"] for step in self.zones().values()], ["ok", "failed", "ok"])
+        self.setUp()
+        self.ready()
+        self.city.next = [lambda build: self.drop(build, 1)]
+        went_on = self.run_order(keep_going=True)  # 连续施工：记下这一框，接着做
+        self.assertEqual((went_on["code"], went_on["blocked"]), ("PHASE_PARTIAL", {"Z1": "READBACK_MISMATCH"}), went_on)
 
 
 class ChangeCity(FakeCity):

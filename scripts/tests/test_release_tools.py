@@ -469,6 +469,41 @@ class PortableReleaseToolsTests(ExecutorCase):
                                  [(f"Z{n}", int(f"Z{n}" != refused), "pending" if f"Z{n}" == refused else "ok") for n in range(3)])
                 self.assertEqual((receipt["sent"], receipt["refused"]), (len(done), [refused] if refused else []))
 
+    def test_zones_sent_in_one_request_leave_the_same_receipt_as_one_by_one(self):
+        """同一批框在有、没有整批接口的桥上：回执行、合计、工单状态一致；要求一框没成就停时不用整批。"""
+        def leave(city, n, build):
+            reply = build()
+            for cell in city.cells:
+                if n * 160 <= cell[0] <= n * 160 + 80:
+                    cell[2] = -1
+            return reply
+        for missed, flags in ((None, ()), (1, ()), (1, ("--stop-on-refusal",))):
+            seen = []
+            for capable in (False, True):
+                self.setUp()
+                self.named_zones("EU Commercial Low", 3, build_allowed=False, build_blockers=["FORECAST_BREACHED"])
+                self.city.capabilities = ["zoneBatch"] if capable else []
+                build = self.city.build
+                if missed is not None:
+                    self.city.build = lambda path, q: leave(self.city, missed, lambda: build(path, q))
+                with patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"}):
+                    output = self.invoke(args=["1", "Z0", "Z1", "Z2", *flags])[3]
+                receipt = json.loads(next((self.dir / "release-tools" / "z3").glob("r1_*.json")).read_text(encoding="utf-8"))
+                seen.append(([(row["requested_op_id"], row["code"], row["sent"], row["step_state"], row["op_id"]) for row in receipt["steps"]],
+                             {key: receipt.get(key) for key in ("code", "sent", "refused", "stopped_at", "stop_code")}, len(receipt["archives"]),
+                             {op: (step["state"], step["attempts"]) for op, step in self.steps().items()}))
+                self.assertEqual(any(path == "/build/zone/batch" for path, _ in self.city.formal()), capable and not flags, output)
+            with self.subTest(missed=missed, flags=flags):
+                self.assertEqual(*seen)
+
+    def test_an_unclear_batch_request_lists_every_box_it_carried(self):
+        self.named_zones("EU Commercial Low", 3, build_allowed=False, build_blockers=["FORECAST_BREACHED"])
+        self.city.capabilities, self.city.next = ["zoneBatch"], [timeout(False)]
+        self.assertIn("BATCH_STOPPED sent=3", self.invoke(args=["1", "Z0", "Z1", "Z2"])[3])
+        receipt = json.loads(next((self.dir / "release-tools" / "z3").glob("r1_*.json")).read_text(encoding="utf-8"))
+        self.assertEqual((receipt["stopped_at"], [(row["requested_op_id"], row["code"], row["step_state"]) for row in receipt["steps"]]),
+                         ("Z0", [(f"Z{n}", "STEP_UNKNOWN", "unknown") for n in range(3)]))
+
     def test_a_held_zone_keeps_the_batch_going_one_box_at_a_time(self):
         """有框扣着等市长时不合组：到那一框就停，后面的不先划。"""
         self.named_zones("EU Commercial Low", 3)

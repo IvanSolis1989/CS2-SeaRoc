@@ -15,6 +15,7 @@
 
 连续的道路步骤会一次预演、一次建成（/build/network，全有或全无），每步仍各记各的状态。桥没有这个接口、步骤带
 demolish_approval，或加了 --no-batch 时逐段修。整批被拦时一段都不建，reason.by_step 写明是哪几步。
+连着的已批划区框在桥有 zoneBatch 能力时也一次预演、一次发送、一次读回，每框各记各的状态；预演没过就退回逐框。
 整批预演里有端点没接到该接的路时不停工，这一批自动改走逐段；逐段仍接不上才报 NOT_JOINED。轨道的端点没接上站口或该接的
 轨道时直接停在 NOT_JOINED，改端点标高。点名治堵按逐单批准实施，涉及明确影响的段逐段预演。连续多期施工用 build_campaign.py。
 
@@ -89,6 +90,7 @@ observe --brief 按原模拟观察规则收尾。
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import functools
 import json
@@ -1788,7 +1790,7 @@ class _Bridge:
         self.posts = 0  # 发过几次非只读请求（预演、模拟也算）
 
     def call(self, method: str, path: str, params: dict[str, Any], *, body: Any = None,
-             timeout: float = TIMEOUT_S, zone_step: str | None = None,
+             timeout: float = TIMEOUT_S, zone_step: str | tuple[str, ...] | None = None,
              traffic_step: str | None = None) -> tuple[int, Any]:
         query = urlencode({k: str(v).lower() if isinstance(v, bool) else v for k, v in params.items()})
         target = f"{path}?{query}" if query else path
@@ -2007,7 +2009,7 @@ def _same_shape(area: dict[str, Any], expect: dict[str, Any]) -> bool:
 
 
 class _ZoneReadback:
-    """One unpaged native zone-cell response, used only by the read-only verify command."""
+    """一份不分页的全城分区格，按位置分桶。只读核对（verify）和整批划区用。"""
 
     BUCKET_M = 64
 
@@ -2042,9 +2044,9 @@ class _ZoneReadback:
     def _bucket(cls, coordinate: float) -> int:
         return math.floor(coordinate / cls.BUCKET_M)
 
-    def inside(self, rect: list[float]) -> Iterable[list[Any]]:
+    def inside(self, rect: list[float], margin: float = 4) -> Iterable[list[Any]]:
         x0, z0, x1, z1 = rect
-        left, bottom, right, top = x0 + 4, z0 + 4, x1 - 4, z1 - 4
+        left, bottom, right, top = x0 + margin, z0 + margin, x1 - margin, z1 - margin
         if left > right or bottom > top:
             return
         bx0, bz0, bx1, bz1 = map(self._bucket, (left, bottom, right, top))
@@ -2054,7 +2056,7 @@ class _ZoneReadback:
             groups = (self.buckets.get((x, z), ()) for x in range(bx0, bx1 + 1) for z in range(bz0, bz1 + 1))
         for group in groups:
             for cell in group:
-                if _inside(cell[0], cell[1], rect, 4):
+                if _inside(cell[0], cell[1], rect, margin):
                     yield cell
 
 
@@ -2080,6 +2082,8 @@ class _Site:
         self.dezoned: list[list[float]] | None = None  # 更晚分期退过区的框，用到时才读
         self.cells: dict[str, Any] = {"zones": [], "cells": []}  # 最近一次读到的分区格
         self.settled_cells: tuple[int, dict[str, Any]] | None = None  # 刚读回划好一框的那份，没再发过请求就给下一框用一次
+        self.sheet: tuple[dict[str, Any], _ZoneReadback] | None = None  # 整批划区用的一份读数和按位置分好桶的它
+        self.judging: _ZoneReadback | None = None  # 正按这一份逐框判定
 
     def find(self, step: dict[str, Any]) -> str | None:
         if later := self.covering(step):
@@ -2800,7 +2804,31 @@ class _Site:
             return "deviated" if found else None
         return "built" if _same_corners([tuple(n) for n in found[0]["nodes"]], expect["polygon"]) else "missing"
 
+    def zone_data(self) -> dict[str, Any]:
+        """整批划区用的全城分区格，没再发过请求就一直用同一份。"""
+        kept = self.settled_cells
+        self.cells = kept[1] if kept and kept[0] == self.bridge.posts else self.bridge.read("/city/zoning/cells")
+        self.settled_cells = self.bridge.posts, self.cells
+        return self.cells
+
+    def zone_sheet(self) -> _ZoneReadback:
+        """上面那份按位置分桶。读得不完整时抛 ValueError。"""
+        data = self.zone_data()
+        if self.sheet is None or self.sheet[0] is not data:
+            self.sheet = data, _ZoneReadback(data)
+        return self.sheet[1]
+
+    def zones_found(self, steps: list[dict[str, Any]]) -> list[str | None]:
+        """这些划区步骤各自划好没有：判法和逐框相同，只是共用一份分区格。"""
+        self.judging = self.zone_sheet()
+        try:
+            return [self.find(step) for step in steps]
+        finally:
+            self.judging = None
+
     def _zone_cells_in(self, rect: list[float], *, remember: bool = False) -> tuple[list[Any], Iterable[list[Any]]] | None:
+        if self.judging is not None:
+            return self.judging.zones, self.judging.inside(rect)
         if not self.verify_zones:
             kept, self.settled_cells = self.settled_cells, None
             data = kept[1] if kept and kept[0] == self.bridge.posts else self.bridge.read("/city/zoning/cells")
@@ -2970,6 +2998,8 @@ class _Run:
         self.chosen = {s["op_id"] for s in order["steps"] if wanted is None or wanted(s)}
         self.traffic: tuple[int, dict[str, Any]] | None = None  # 划区前读过的帧和读数，同一帧不重读
         self.unsupported: set[str] = set()  # 桥做不了、本次记下绕过的步骤
+        self.no_zone_batch = no_batch  # 点名不成批，或桥没有整批划区、分区格读不全
+        self.zone_solo: set[str] = set()  # 整批没办成、本次改逐框的划区
         self.junction_dry = False  # 当前路口步骤能不能带 dryRun
         self.lanes: dict[str, tuple[Any, Any] | None] = {}  # 预制件 → (顺向, 逆向) 车道数
         self.targets: set[tuple[Any, Any]] = set()  # 当前步骤本来就要改掉的实体
@@ -3117,6 +3147,8 @@ class _Run:
             self.change_traffic(step)
         elif kind in CHANGE_KINDS:
             self.change(step)
+        elif kind == "zone" and len(boxes := self.zones_from(step)) > 1:
+            self.build_zones(boxes)
         elif len(batch := self.batch_from(step)) > 1:
             self.build_batch(batch)
         elif step["state"] != "ok":
@@ -4846,6 +4878,201 @@ class _Run:
             raise Halt("NOT_JOINED", {"by_step": loose, "response": response,
                                       "message": "路已建成，但这些端点没有和相邻的路或立交接上；人工接通后再续办"})
 
+    def zones_from(self, first: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """从 first 起按顺序收可以一次划完的框，返回 [(步骤, 核对前的记录)]；不到两框返回空，走逐框。
+
+        每框先过和逐框相同的核对。遇到过不了的、要逐框才看得清的，就到此为止：它停下时，后面的框不能已经划掉。
+        现场已划好的只跳过，轮到它时再记完成。
+        """
+        if self.no_zone_batch or first["op_id"] in self.zone_solo or self.bridge.plan_zone_scope is None:
+            return []
+        bound = {step.op_id for step in self.bridge.plan_zone_scope.steps}
+        ahead: list[dict[str, Any]] = []
+        for step in self.order["steps"][self.order["steps"].index(first):]:
+            if step["state"] == "ok" or self.passed(step) or step["op_id"] in self.skip and step["state"] == "pending":
+                continue
+            if (step["route"] != "/build/zone" or step["state"] != "pending" or step["op_id"] not in bound
+                    or step["op_id"] in self.zone_solo or step["attempts"] >= MAX_ATTEMPTS
+                    or step.get("demolish_approval") or step.get("resolve")):
+                break
+            ahead.append(step)
+        if len(ahead) < 2:
+            return []
+
+        def crowded(step: dict[str, Any], names: list[Any], cells: Iterable[list[Any]]) -> bool:
+            """框里有已占用、分区又不同的格子：整批接口会跳过它们，逐框不会。办公的在用格子逐框时会停。"""
+            wanted = step["expect"]["zone"].casefold()
+            return any(occupied and ("office" in wanted or zone < 0 or (names[zone] or "").casefold() != wanted)
+                       for _, _, zone, occupied in cells)
+        try:
+            self.no_zone_batch = not self.site.capable("zoneBatch")
+            if self.no_zone_batch:
+                return []
+            data = self.site.zone_data()
+            # 头两框里有一框要逐框就不成批，先看出来，不必给全城的格子分桶。
+            used = [cell for cell in data["cells"] if cell[3]]
+            if any(crowded(step, data["zones"], (c for c in used if _inside(c[0], c[1], step["expect"]["rect"], -1))) for step in ahead[:2]):
+                return []
+            sheet = self.site.zone_sheet()
+        except (Halt, ValueError, KeyError, TypeError, IndexError):  # 读不到、读不全：由逐框那条路照原样报
+            self.no_zone_batch = True
+            return []
+        batch: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        taken: dict[int, str] = {}  # 前面的框占到的格子 → 要划成的分区
+        self.targets = set()
+        for step in ahead:
+            if batch and (self.spent() or self.sent + len(batch) >= self.max_ops) or len(batch) >= bridge_guard.ZONE_BATCH_MAX:
+                break
+            rect, wanted = step["expect"]["rect"], step["expect"]["zone"].casefold()
+
+            def name(cell: list[Any]) -> str | None:
+                return (sheet.zones[cell[2]] or "").casefold() if cell[2] >= 0 else None
+            # 格心读数取整过，往外放 1 m，压在边线上的也算框里的。
+            cells = list(sheet.inside(rect, -1))
+            if any(taken.get(id(cell), wanted) != wanted for cell in cells):
+                break  # 和前面的框抢同一格，要按先后各划一次
+            if self.site.zones_found([step]) == ["built"]:
+                if step is first:
+                    break
+                taken.update((id(cell), wanted) for cell in cells)
+                continue
+            if crowded(step, sheet.zones, cells):
+                break
+            # 没有一格要划，或前面的框会顺带划好。
+            if all(id(cell) in taken for cell in sheet.inside(rect) if not cell[3] and name(cell) != wanted):
+                break
+            before = dict(step["result"])
+            try:
+                if self.site.covering(step) or self.waiting_on(step):
+                    break
+                self.allow(step)
+                self.check_zoning(step)
+            except Halt:  # 前面的先划，轮到它排第一时会原样报出
+                step["result"] = before
+                break
+            batch.append((step, before))
+            taken.update((id(cell), wanted) for cell in cells)
+        if len(batch) == 1:
+            batch[0][0]["result"] = batch[0][1]
+        return batch if len(batch) > 1 else []
+
+    def build_zones(self, boxes: list[tuple[dict[str, Any], dict[str, Any]]]) -> None:
+        """整批划区：一次预演、一次落盘、一次发送、一次读回，逐框记账。预演没过，或桥明确回绝、什么都没动时，退回逐框。"""
+        batch = [step for step, _ in boxes]
+        why, solo = self.preview_zones(batch)
+        if not why:
+            why = self.send_zones(batch)
+        if not why:
+            return
+        for step, before in boxes:
+            step["result"] = before
+        solo = solo or {step["op_id"] for step in batch}
+        self.zone_solo |= solo
+        next(step for step in batch if step["op_id"] in solo)["result"]["one_by_one"] = f"整批划区 {len(batch)} 框没办成，改逐框：{why}"[:300]
+        self.save()
+
+    def preview_zones(self, batch: list[dict[str, Any]]) -> tuple[str, set[str]]:
+        """整批预演。通过返回空原因；否则返回原因和要改逐框的步骤，步骤为空就是全部。"""
+        self.pending = []
+        path = "/build/preview/zone/batch"
+        try:
+            status, body = self.bridge.call("POST", path, {}, body=bridge_guard.zone_batch_body(batch), timeout=BATCH_TIMEOUT_S)
+        except bridge_guard.BridgeTransportError as exc:
+            with contextlib.suppress(Halt):  # 那次预演可能还在跑，等它离开；现场有问题由逐框的预演报
+                self.tools_idle()
+            return f"预演没有回音 {exc}", set()
+        except bridge_guard.BridgeGuardError as exc:
+            return f"预演没有放行 {exc}", set()
+        info = body if isinstance(body, dict) else {}
+        verdict, rows = info.get("verdict") if status == 200 else None, _zone_rows(body, batch)
+        doomed, result, warnings = info.get("willDemolish") or {}, info.get("result") or {}, info.get("warnings") or []
+        if (verdict not in ("pass", "nothing_generated") or rows is None or info.get("errors") or info.get("errorCount")
+                or doomed.get("count") or doomed.get("items") or doomed.get("truncated")
+                or result.get("deleted") or result.get("deletedCount") or result.get("deletedTruncated")
+                or info.get("warningCount", 0) > len(warnings)
+                or any(isinstance(w, dict) and w.get("type") in BLOCKING_WARNINGS for w in warnings)
+                or "unchanged" in info and not _preview_cleared(info)):
+            self.no_zone_batch = _no_preview(status, body)
+            return f"预演状态 {status}，结论 {verdict or info.get('error')}", {op for op in info.get("ops") or [] if type(op) is str} & {
+                step["op_id"] for step in batch}
+        if odd := {op for op, row in rows.items() if not row.get("cellsSubmitted") or row.get("skippedOccupied")}:
+            return f"{len(odd)} 框没有可划的格子，或有已占用的格子", odd
+        if verdict != "pass":
+            return f"预演结论 {verdict}", set()
+        for step in batch:
+            step["result"].pop("zoned_over", None)
+            step["result"]["preview"] = {"verdict": verdict, **{key: info[key] for key in ("preview", "applied") if key in info},
+                                         "cellsSubmitted": rows[step["op_id"]]["cellsSubmitted"]}
+        batch[0]["result"]["preview"].update({key: info[key] for key in ("warnings", "cost", "unchanged") if info.get(key)})
+        return "", set()
+
+    def send_zones(self, batch: list[dict[str, Any]]) -> str:
+        """发送并逐框读回。返回空串是已办完；桥明确回绝、没有动现场时撤掉发送记录，返回原因。"""
+        ops = tuple(step["op_id"] for step in batch)
+        for step in batch:
+            step["result"].pop("response", None)
+            step["result"].update(sent_revision=self.order["revision"], sent_at=now_iso(), sent_frame=self.clock)
+            step.update(state="sent", attempts=step["attempts"] + 1)
+        self.save()
+        confirmed, rows = False, None
+        try:
+            status, body = self.bridge.call("POST", bridge_guard.ZONE_BATCH_PATH, {}, body=bridge_guard.zone_batch_body(batch),
+                                            timeout=BATCH_TIMEOUT_S, zone_step=ops)
+        except bridge_guard.BridgeTransportError as exc:
+            reply: dict[str, Any] = {"error": exc.code, "detail": str(exc)}
+        except bridge_guard.BridgeGuardError as exc:
+            self.not_sent(*batch)  # 守卫没有放行，请求没有发出
+            return f"没有放行 {exc}"
+        else:
+            reply = {"status": status, "body": body}
+            error = (body.get("code"), body.get("error")) if isinstance(body, dict) else ()
+            # 桥说自己正忙的这一句，是在排进工具之前就回的。
+            if _definite_refusal(reply) or status == 409 and not {"ZONE_BATCH_OVERLAP", "ZONE_BLOCK_ASSET_MISSING", "would_demolish",
+                                                                  "another build operation is in progress, retry shortly"}.isdisjoint(error):
+                self.not_sent(*batch)
+                return f"桥回绝，状态 {status}，{error}"
+            confirmed = 200 <= status < 300
+            rows = _zone_rows(body, batch) or {step["op_id"]: {} for step in batch} if confirmed else None
+        for step in batch:  # 回执原文只随第一框存一份，几百框不各抄一遍
+            step["result"]["response"] = ({"status": reply["status"], "body": {"zoned": True, "batch": True, **rows[step["op_id"]]}} if rows
+                                          else reply if step is batch[0] or "status" not in reply
+                                          else {"status": reply["status"], "body": {"batch": True, "see": ops[0]}})
+        self.sent += len(batch)
+        self.sent_in_run.update(ops)
+        self.settle_zones(batch, confirmed)
+        return ""
+
+    def settle_zones(self, batch: list[dict[str, Any]], confirmed: bool) -> None:
+        """读回一次，逐框判定、一次落盘；一框没划上不影响同批别的框记完成。结果和停工码与逐框的 settle 相同。"""
+        found, why = None, "桥工具一直没有空闲"
+        try:
+            if self.tools_idle():
+                found = self.site.zones_found(batch)
+        except Halt as halt:
+            why = {"code": halt.code, "reason": halt.reason}
+        except ValueError as exc:
+            why = f"分区格读回不可用：{exc}"
+        if found is None:
+            for step in batch:
+                step["state"] = "unknown"
+            self.save()
+            raise Halt("STEP_UNKNOWN", {"why": why, "steps": len(batch), "response": batch[0]["result"]["response"]})
+        wrong = {step["op_id"]: seen for step, seen in zip(batch, found) if seen != "built"}
+        for step in batch:
+            step["state"] = "ok" if step["op_id"] not in wrong else "failed" if confirmed else "unknown"
+            if step["state"] == "ok":
+                step["result"].pop("blocked", None)
+        self.save()
+        if self.after_confirmed:
+            for step in batch:
+                if step["state"] == "ok":
+                    self.after_confirmed(step)
+        if wrong:
+            bad = next(step for step in batch if step["op_id"] in wrong)
+            self.at = bad["op_id"]
+            raise Halt("READBACK_MISMATCH" if confirmed else "STEP_UNKNOWN",
+                       {"found": wrong[self.at], "response": bad["result"]["response"], "by_step": wrong})
+
     def tools_idle(self) -> bool:
         """空闲时返回 True。请求按先后处理，所以能读到状态就说明之前的写请求已经离开队列。"""
         for attempt in range(TOOL_WAIT_TRIES):
@@ -4928,6 +5155,15 @@ class _Run:
         if reasons:
             raise Halt("STOP_LINE", {"reasons": reasons, "stop_lines": lines, "last": result["readings"][-1], "message": (
                 "触到停手线，模拟已暂停。" + ("本步时间已走完" if finished else "本步没走完；处理掉原因后再次运行才会继续"))})
+
+
+def _zone_rows(body: Any, batch: list[dict[str, Any]]) -> dict[str, dict[str, Any]] | None:
+    """整批划区回执里每框自己的那一行；和发出的框对不上时返回 None。"""
+    rows = body.get("rects") if isinstance(body, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return None
+    found = {row.get("op"): row for row in rows}
+    return found if len(rows) == len(batch) and found.keys() == {step["op_id"] for step in batch} else None
 
 
 def _preview_cleared(body: Any) -> bool:
@@ -6076,7 +6312,7 @@ def main(argv: list[str] | None = None) -> int:
     tia.add_argument("--tia-receipt", default=None, help="高密分区的 TIA 准入回执")
     tia.add_argument("--tia-known-jam", default=None, help="市长知道路口堵着、仍点名照建的记录（JSON），只用于车站、港口这类设施")
     r.add_argument("--gap-fill-approval", default=None, help="体检有严重问题时，市长对本轮补缺口或治堵的批准（JSON）")
-    r.add_argument("--no-batch", action="store_true", help="道路逐段修，不成片修")
+    r.add_argument("--no-batch", action="store_true", help="道路逐段修、划区逐框划，不成批")
     r.add_argument("--skip", action="append", default=[], metavar="步骤编号", help="本次点名跳过的划区或设施步骤，可重复")
     r.add_argument("--skip-reason", default=None, help="跳过的原因，记进工单")
     r.add_argument("--brief", action="store_true", help="短暂停：自己停下游戏，做完马上放开")

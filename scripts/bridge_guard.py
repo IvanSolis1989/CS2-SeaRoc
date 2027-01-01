@@ -169,6 +169,7 @@ PREVIEW_POST_PATHS = TRAFFIC_PREVIEW_PATHS | frozenset({
     "/build/preview/transit/work-routes/create",
     "/build/preview/upgrade",
     "/build/preview/zone",
+    "/build/preview/zone/batch",
 })
 
 # Known mutating POST routes (must match IsMutatingPath / RequestHandlers.cs).
@@ -202,6 +203,7 @@ MUTATING_POST_PATHS = PREVIEW_POST_PATHS | TRAFFIC_STEP_PATHS | frozenset({
     "/build/specialized-area",
     "/build/upgrade",
     "/build/zone",
+    "/build/zone/batch",
     "/camera/set",
     "/city/fees/set",
     "/city/loan/set",
@@ -517,11 +519,12 @@ def _zones(route: str, target: str, body: Any) -> bool:
     """Whether a build request paints zoning; removing zoning (zone=None) does not count.
 
     The bridge matches query keys case-insensitively and lets /build/grid take its zones from the body.
+    /build/zone/batch cannot remove zoning at all.
     """
     query = urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query, keep_blank_values=True)
     painted = [value for key, value in query if key.lower() == "zone" and value not in ("", "None")]
     dezone = any(key.lower() == "zone" and value == "None" for key, value in query)
-    return (route == "/build/specialized-area" or route == "/build/zone" and (bool(painted) or not dezone)
+    return (route in ("/build/specialized-area", ZONE_BATCH_PATH) or route == "/build/zone" and (bool(painted) or not dezone)
             or route == "/build/grid" and (bool(painted) or body not in (None, "", b"")))
 
 
@@ -584,7 +587,7 @@ class _PlanZoneScope(NamedTuple):
 
 class _PlanZoneRequest(NamedTuple):
     scope: _PlanZoneScope
-    op_id: str
+    op_id: str | tuple[str, ...]  # 整批划区给出正文里的全部步骤编号，次序相同
     target: str
 
 
@@ -612,12 +615,45 @@ def _bind_plan_zone_resolution(scope: _PlanZoneScope, op_id: str, resolved: dict
     return scope._replace(steps=tuple(steps))
 
 
+ZONE_BATCH_PATH = "/build/zone/batch"
+ZONE_BATCH_MAX = 500  # 桥最多收 2000；结果不明时整批都要人工对账，先少发些
+_ZONE_BATCH_KEYS = {"x0": "x1", "z0": "z1", "x1": "x2", "z1": "z2"}  # 整批正文的坐标名 → 单框请求的参数名
+
+
+def zone_batch_body(steps: list[dict[str, Any]]) -> dict[str, Any]:
+    """整批划区的规范正文，只由步骤参数生成；守卫按同一写法逐项核对。"""
+    return {"zones": [{"op": step["op_id"], "zone": step["params"]["zone"],
+                       **{key: step["params"][name] for key, name in _ZONE_BATCH_KEYS.items()}} for step in steps]}
+
+
+def _matches_zone_batch(request: _PlanZoneRequest, target: str, body: Any) -> bool:
+    """正文每一项都要和绑定的同编号步骤逐字段相同；有一项对不上，整批不算。"""
+    rows = body.get("zones") if isinstance(body, dict) and body.keys() == {"zones"} else None
+    if target != ZONE_BATCH_PATH or not isinstance(rows, list) or not 1 <= len(rows) <= ZONE_BATCH_MAX:
+        return False
+    bound = {step.op_id: step.params for step in request.scope.steps if step.route == "/build/zone"}
+    for row in rows:
+        if (not isinstance(row, dict) or row.keys() != {"op", "zone", *_ZONE_BATCH_KEYS}
+                or type(row["op"]) is not str or type(row["zone"]) is not str or not _approved_zone(row["zone"])
+                or any(type(row[key]) not in (int, float) for key in _ZONE_BATCH_KEYS)):
+            return False
+        actual = {"zone": row["zone"], **{name: str(row[key]) for key, name in _ZONE_BATCH_KEYS.items()}}
+        if bound.get(row["op"]) != tuple(sorted(actual.items())):
+            return False
+    ops = tuple(row["op"] for row in rows)
+    return len(set(ops)) == len(ops) and request.op_id == ops
+
+
 def _matches_plan_zone(request: _PlanZoneRequest | None, route: str, target: str, body: Any, lock: dict[str, Any],
                        lock_token: str | None) -> bool:
     if (type(request) is not _PlanZoneRequest or type(request.scope) is not _PlanZoneScope
-            or body is not None or request.target != target
+            or request.target != target
             or request.scope.lock != tuple(sorted(lock.items()))
             or not hmac.compare_digest(request.scope.token_fingerprint, _token_fingerprint(lock_token))):
+        return False
+    if route == ZONE_BATCH_PATH:
+        return _matches_zone_batch(request, target, body)
+    if body is not None:
         return False
     matched = [step for step in request.scope.steps if step.op_id == request.op_id and step.route == route]
     if len(matched) != 1:
@@ -642,8 +678,9 @@ def _zoning_refusal(route: str, target: str, body: Any, plan_zone: _PlanZoneRequ
         return None
     if not _matches_plan_zone(plan_zone, route, target, body, lock, lock_token):
         return work_order_lock.zoning_block(lock, audit_summary)
-    query = urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query)
-    if any(key == "zone" and _audited_zone(value) for key, value in query):
+    names = ([row["zone"] for row in body["zones"]] if route == ZONE_BATCH_PATH else
+             [value for key, value in urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query) if key == "zone"])
+    if any(map(_audited_zone, names)):
         return work_order_lock.zoning_block(lock, audit_summary, approved=True)
     return None
 
