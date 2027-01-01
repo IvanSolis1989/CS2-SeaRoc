@@ -626,19 +626,32 @@ index 2e9b006..1873e49 100644
          }
  
 diff --git a/CS2MCP.Bridge/BridgeToolSystem.cs b/CS2MCP.Bridge/BridgeToolSystem.cs
-index a8d213e..fbce508 100644
+index a8d213e..5efe4a1 100644
 --- a/CS2MCP.Bridge/BridgeToolSystem.cs
 +++ b/CS2MCP.Bridge/BridgeToolSystem.cs
-@@ -75,6 +75,8 @@ namespace CS2MCP
+@@ -1,7 +1,9 @@
+ using System;
+ using System.Collections.Generic;
+ using System.Linq;
++using System.Runtime.ExceptionServices;
+ using Colossal.Mathematics;
++using Colossal.Serialization.Entities;
+ using Game;
+ using Game.City;
+ using Game.Common;
+@@ -75,6 +77,11 @@ namespace CS2MCP
          private Quad3 m_PendingZoneQuad;
          private ZoningFlags m_PendingZoningFlags;
          private ZoneBlockChanges[] m_PendingZoneCells;
++        /// <summary>按格划区的待建清单：CreateDefinitions 那一帧交出，BridgeZoneCellPreviewSystem 同帧在 Modification1 取走。</summary>
++        private ZoneBlockChanges[] m_DueZoneCells;
++        private Exception m_ZoneCellsFailure;
 +        /// <summary>/build/zone/batch 的逐框统计，并进预演和正式回执；其他划区为 null。</summary>
 +        private Dictionary<string, object> m_PendingZoneReport;
  
          public sealed class ZoneBlockChanges
          {
-@@ -259,13 +261,15 @@ namespace CS2MCP
+@@ -259,13 +266,15 @@ namespace CS2MCP
          }
  
          /// <summary>Zones an exact cell mask through temporary blocks and ApplyZonesSystem.</summary>
@@ -655,7 +668,41 @@ index a8d213e..fbce508 100644
              m_PendingRequest = request;
              Activate();
              return true;
-@@ -370,14 +374,16 @@ namespace CS2MCP
+@@ -288,6 +297,22 @@ namespace CS2MCP
+             base.OnStopRunning();
+         }
+ 
++        /// <summary>按格划区记着旧城市的区块实体；读档在 ToolUpdate 与 Modification1 之间换城，这里作废，不让清单落到新城。</summary>
++        [Preserve]
++        protected override void OnGameLoaded(Context context)
++        {
++            if (m_PendingZoneCells != null)
++            {
++                const string changed = "the city changed before the zoning finished; read the cells back before retrying";
++                CompletePending(m_Preview.Active
++                    ? BridgePreview.Unverified(m_PendingRequest, 409, changed)
++                    : BridgeResponse.Error(409, changed));
++                applyMode = ApplyMode.None;
++                Deactivate();
++            }
++            base.OnGameLoaded(context);
++        }
++
+         private void Activate()
+         {
+             m_Preview.Start(m_PendingRequest);
+@@ -354,6 +379,10 @@ namespace CS2MCP
+                         break;
+ 
+                     case Stage.Apply:
++                        if (m_PendingZoneCells != null)
++                        {
++                            ThrowIfZoneCellsFailed();
++                        }
+                         if (m_Preview.Active)
+                         {
+                             // 先定下 Clear：就算读取时抛异常，这一帧也会丢弃预演。
+@@ -370,14 +399,16 @@ namespace CS2MCP
                                  m_Preview.Subjects.UnionWith(m_PendingEdits.Select(e => e.Edge));
                                  m_Preview.Subjects.Add(m_PendingTarget);
                              }
@@ -674,7 +721,7 @@ index a8d213e..fbce508 100644
                              if (refusal != null)
                              {
                                  applyMode = ApplyMode.Clear;
-@@ -403,8 +409,7 @@ namespace CS2MCP
+@@ -403,8 +434,7 @@ namespace CS2MCP
                          {
                              applyMode = ApplyMode.Clear;
                              CompletePending(BridgeResponse.Error(409,
@@ -684,7 +731,7 @@ index a8d213e..fbce508 100644
                          }
                          m_Stage = Stage.Finish;
                          break;
-@@ -460,6 +465,32 @@ namespace CS2MCP
+@@ -460,6 +490,32 @@ namespace CS2MCP
              return inputDeps;
          }
  
@@ -717,7 +764,7 @@ index a8d213e..fbce508 100644
          private BridgeResponse BuildSuccessResponse()
          {
              if (IsBuildingWork)
-@@ -509,6 +540,10 @@ namespace CS2MCP
+@@ -509,6 +565,10 @@ namespace CS2MCP
                          note = "committed this frame; verify via /city/roads or /screenshot",
                      });
                  case OperationKind.Zone:
@@ -728,28 +775,89 @@ index a8d213e..fbce508 100644
                      if (m_PendingZoneCells != null)
                      {
                          return BridgeResponse.Json(new { zoned = true, blocks = m_PendingZoneCells.Length,
-@@ -568,6 +603,7 @@ namespace CS2MCP
+@@ -568,6 +628,9 @@ namespace CS2MCP
              m_PendingOwner = Entity.Null;
              m_PendingWorkReceipt = null;
              m_PendingZoneCells = null;
++            m_DueZoneCells = null;
++            m_ZoneCellsFailure = null;
 +            m_PendingZoneReport = null;
              m_PendingEdits = null;
              m_PendingApproaches = null;
              m_StampNodes = null;
-@@ -864,11 +900,8 @@ namespace CS2MCP
-                 Entity original = change.Block;
-                 if (!EntityManager.Exists(original) || EntityManager.HasComponent<Deleted>(original)) continue;
-                 PrefabRef prefab = EntityManager.GetComponentData<PrefabRef>(original);
+@@ -834,7 +897,7 @@ namespace CS2MCP
+         {
+             if (m_PendingZoneCells != null)
+             {
+-                CreateZoneCellPreviews();
++                m_DueZoneCells = m_PendingZoneCells;
+                 return;
+             }
+             EntityCommandBuffer commandBuffer = m_ToolOutputBarrier.CreateCommandBuffer();
+@@ -851,46 +914,25 @@ namespace CS2MCP
+             commandBuffer.AddComponent(e, default(Updated));
+         }
+ 
+-        // Mirrors GenerateZonesSystem.CreateBlocksJob: preserve the original cells,
+-        // select only the requested mask in a Temp block, then let ApplyZonesSystem
+-        // commit it. This retains occupied cells and exact grid exclusions.
+-        private void CreateZoneCellPreviews()
++        /// <summary>取走即清空：不论建成与否，清单都不会留到下一帧。</summary>
++        internal ZoneBlockChanges[] TakeDueZoneCells()
+         {
+-            // Preview entities must appear after the Clear phase, at the same
+-            // barrier used by GenerateZonesSystem, rather than the tool output barrier.
+-            EntityCommandBuffer commands = World.GetOrCreateSystemManaged<ModificationBarrier1>().CreateCommandBuffer();
+-            foreach (ZoneBlockChanges change in m_PendingZoneCells)
++            ZoneBlockChanges[] due = m_DueZoneCells;
++            m_DueZoneCells = null;
++            return due;
++        }
++
++        internal void FailZoneCells(Exception error) => m_ZoneCellsFailure = error;
++
++        private void ThrowIfZoneCellsFailed()
++        {
++            if (TakeDueZoneCells() != null)
+             {
+-                Entity original = change.Block;
+-                if (!EntityManager.Exists(original) || EntityManager.HasComponent<Deleted>(original)) continue;
+-                PrefabRef prefab = EntityManager.GetComponentData<PrefabRef>(original);
 -                // 缺资产道路的区块明说原因，不静默漏划。ZoneBlockData 是 IEmptySerializable，占位实体上组件
 -                // 可能还在，但里面的区块原型没有随存档恢复，所以这里要连资产缺失一起判断。
 -                if (EntityManager.IsMissingPrefab(prefab.m_Prefab)
 -                    || !EntityManager.HasComponent<ZoneBlockData>(prefab.m_Prefab))
 -                    throw new InvalidOperationException("a selected zone block belongs to a road whose asset is not installed");
-+                // 缺资产道路的区块明说原因，不静默漏划。
-+                if (ZoneBlockAssetMissing(EntityManager, original)) throw new InvalidOperationException(ZoneBlockAssetMissingText);
-                 var data = EntityManager.GetComponentData<ZoneBlockData>(prefab.m_Prefab);
-                 Entity preview = commands.CreateEntity(data.m_Archetype);
-                 commands.SetComponent(preview, prefab);
+-                var data = EntityManager.GetComponentData<ZoneBlockData>(prefab.m_Prefab);
+-                Entity preview = commands.CreateEntity(data.m_Archetype);
+-                commands.SetComponent(preview, prefab);
+-                commands.SetComponent(preview, EntityManager.GetComponentData<Game.Zones.Block>(original));
+-                commands.AddComponent(preview, new Temp { m_Original = original });
+-                commands.AddComponent(original, default(Hidden));
+-                commands.AddComponent(original, default(BatchesUpdated));
+-                var source = EntityManager.GetBuffer<Game.Zones.Cell>(original, true);
+-                var cells = commands.SetBuffer<Game.Zones.Cell>(preview);
+-                for (int i = 0; i < source.Length; i++)
+-                {
+-                    var cell = source[i];
+-                    cell.m_State &= ~Game.Zones.CellFlags.Selected;
+-                    if (change.Cells.TryGetValue(i, out var zone)
+-                        && (cell.m_State & Game.Zones.CellFlags.Visible) != 0
+-                        && (cell.m_State & (Game.Zones.CellFlags.Occupied | Game.Zones.CellFlags.Blocked | Game.Zones.CellFlags.Overridden)) == 0)
+-                    {
+-                        cell.m_Zone = zone;
+-                        cell.m_State |= Game.Zones.CellFlags.Selected;
+-                    }
+-                    cells.Add(cell);
+-                }
++                throw new InvalidOperationException("the game skipped the zone preview step; nothing was zoned");
++            }
++            if (m_ZoneCellsFailure != null)
++            {
++                ExceptionDispatchInfo.Capture(m_ZoneCellsFailure).Throw();
+             }
+         }
+ 
 diff --git a/CS2MCP.Bridge/BridgeTransitToolSystem.cs b/CS2MCP.Bridge/BridgeTransitToolSystem.cs
 index 6a2a7ff..d695ede 100644
 --- a/CS2MCP.Bridge/BridgeTransitToolSystem.cs
@@ -763,6 +871,105 @@ index 6a2a7ff..d695ede 100644
              }
              m_Stage = Stage.Finish;
          }
+diff --git a/CS2MCP.Bridge/BridgeZoneCellPreviewSystem.cs b/CS2MCP.Bridge/BridgeZoneCellPreviewSystem.cs
+new file mode 100644
+index 0000000..bd4b40c
+--- /dev/null
++++ b/CS2MCP.Bridge/BridgeZoneCellPreviewSystem.cs
+@@ -0,0 +1,93 @@
++using System;
++using Game;
++using Game.Common;
++using Game.Prefabs;
++using Game.Tools;
++using Unity.Entities;
++using UnityEngine.Scripting;
++
++namespace CS2MCP
++{
++    /// <summary>
++    /// 按格划区的临时区块在这里建。BridgeToolSystem 在 ToolUpdate 里交出清单，本系统同一帧在 Modification1
++    /// 与 GenerateZonesSystem 并排运行：这时 ModificationBarrier1 才允许建命令缓冲，这一帧的 Clear 也已做完，
++    /// 不会把刚建的临时区块清掉。没有清单时什么都不做。
++    /// </summary>
++    public sealed partial class BridgeZoneCellPreviewSystem : GameSystemBase
++    {
++        private BridgeToolSystem m_Tool;
++        private ModificationBarrier1 m_ModificationBarrier;
++
++        [Preserve]
++        protected override void OnCreate()
++        {
++            base.OnCreate();
++            m_Tool = World.GetOrCreateSystemManaged<BridgeToolSystem>();
++            m_ModificationBarrier = World.GetOrCreateSystemManaged<ModificationBarrier1>();
++        }
++
++        [Preserve]
++        protected override void OnUpdate()
++        {
++            BridgeToolSystem.ZoneBlockChanges[] due = m_Tool.TakeDueZoneCells();
++            if (due == null) return;
++            try
++            {
++                CreatePreviews(due);
++            }
++            catch (Exception e)
++            {
++                // 工具下一帧据此回报失败，并照常 Clear。
++                m_Tool.FailZoneCells(e);
++            }
++        }
++
++        // Mirrors GenerateZonesSystem.CreateBlocksJob: preserve the original cells,
++        // select only the requested mask in a Temp block, then let ApplyZonesSystem
++        // commit it. This retains occupied cells and exact grid exclusions.
++        private void CreatePreviews(BridgeToolSystem.ZoneBlockChanges[] changes)
++        {
++            // 先查完再写：命令缓冲一旦写入就会执行，不能只建一半。
++            foreach (BridgeToolSystem.ZoneBlockChanges change in changes)
++            {
++                // 缺资产道路的区块明说原因，不静默漏划。
++                if (Alive(change.Block) && BridgeToolSystem.ZoneBlockAssetMissing(EntityManager, change.Block))
++                {
++                    throw new InvalidOperationException(BridgeToolSystem.ZoneBlockAssetMissingText);
++                }
++            }
++
++            EntityCommandBuffer commands = m_ModificationBarrier.CreateCommandBuffer();
++            foreach (BridgeToolSystem.ZoneBlockChanges change in changes)
++            {
++                Entity original = change.Block;
++                if (!Alive(original)) continue;
++                PrefabRef prefab = EntityManager.GetComponentData<PrefabRef>(original);
++                var data = EntityManager.GetComponentData<ZoneBlockData>(prefab.m_Prefab);
++                Entity preview = commands.CreateEntity(data.m_Archetype);
++                commands.SetComponent(preview, prefab);
++                commands.SetComponent(preview, EntityManager.GetComponentData<Game.Zones.Block>(original));
++                commands.AddComponent(preview, new Temp { m_Original = original });
++                commands.AddComponent(original, default(Hidden));
++                commands.AddComponent(original, default(BatchesUpdated));
++                var source = EntityManager.GetBuffer<Game.Zones.Cell>(original, true);
++                var cells = commands.SetBuffer<Game.Zones.Cell>(preview);
++                for (int i = 0; i < source.Length; i++)
++                {
++                    var cell = source[i];
++                    cell.m_State &= ~Game.Zones.CellFlags.Selected;
++                    if (change.Cells.TryGetValue(i, out var zone)
++                        && (cell.m_State & Game.Zones.CellFlags.Visible) != 0
++                        && (cell.m_State & (Game.Zones.CellFlags.Occupied | Game.Zones.CellFlags.Blocked | Game.Zones.CellFlags.Overridden)) == 0)
++                    {
++                        cell.m_Zone = zone;
++                        cell.m_State |= Game.Zones.CellFlags.Selected;
++                    }
++                    cells.Add(cell);
++                }
++            }
++        }
++
++        private bool Alive(Entity block) => EntityManager.Exists(block) && !EntityManager.HasComponent<Deleted>(block);
++    }
++}
 diff --git a/CS2MCP.Bridge/BuildBatchJobs.cs b/CS2MCP.Bridge/BuildBatchJobs.cs
 new file mode 100644
 index 0000000..0a7ce0c
@@ -1526,7 +1733,7 @@ index c1a0a95..d2b588b 100644
          }
  
 diff --git a/CS2MCP.Bridge/Mod.cs b/CS2MCP.Bridge/Mod.cs
-index 4183783..5df6a51 100644
+index 4183783..f38dc4c 100644
 --- a/CS2MCP.Bridge/Mod.cs
 +++ b/CS2MCP.Bridge/Mod.cs
 @@ -1,6 +1,8 @@
@@ -1538,7 +1745,7 @@ index 4183783..5df6a51 100644
  
  namespace CS2MCP
  {
-@@ -36,16 +38,54 @@ namespace CS2MCP
+@@ -36,16 +38,55 @@ namespace CS2MCP
              "workAreas",                // /buildings/work-areas；/build/specialized-area 可重画填埋区
              "nextWatchedEntitiesV1",
              "nextDesignAssetReadsV1",
@@ -1586,6 +1793,7 @@ index 4183783..5df6a51 100644
 +#endif
              updateSystem.UpdateAt<BridgeSystem>(SystemUpdatePhase.UIUpdate);
              updateSystem.UpdateAt<BridgeToolSystem>(SystemUpdatePhase.ToolUpdate);
++            updateSystem.UpdateAt<BridgeZoneCellPreviewSystem>(SystemUpdatePhase.Modification1);
 +#if SEAROC_TRAFFIC_DIRECT_WRITE
 +            updateSystem.UpdateBefore<NextTrafficDirectWriteSystem, Game.Tools.ToolOutputSystem>(SystemUpdatePhase.ToolUpdate);
 +            NextTrafficTleStages.Register(updateSystem);
@@ -1593,7 +1801,7 @@ index 4183783..5df6a51 100644
              updateSystem.UpdateAt<BridgeTransitToolSystem>(SystemUpdatePhase.ToolUpdate);
              updateSystem.UpdateAt<BridgeTransitRenameSystem>(SystemUpdatePhase.UIUpdate);
              updateSystem.UpdateAt<BridgeMapTileRefreshSystem>(SystemUpdatePhase.ToolUpdate);
-@@ -53,11 +93,14 @@ namespace CS2MCP
+@@ -53,11 +94,14 @@ namespace CS2MCP
              updateSystem.UpdateAt<BridgeAreaToolSystem>(SystemUpdatePhase.ToolUpdate);
              updateSystem.UpdateAt<BridgeGridBuilderSystem>(SystemUpdatePhase.ToolUpdate);
              updateSystem.UpdateAt<BridgeToolWatchdogSystem>(SystemUpdatePhase.ToolUpdate);
