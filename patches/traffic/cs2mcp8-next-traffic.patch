@@ -1,5 +1,30 @@
+diff --git a/CS2MCP.Bridge/BridgeGridBuilderSystem.cs b/CS2MCP.Bridge/BridgeGridBuilderSystem.cs
+index 0954abb..5d4b1c6 100644
+--- a/CS2MCP.Bridge/BridgeGridBuilderSystem.cs
++++ b/CS2MCP.Bridge/BridgeGridBuilderSystem.cs
+@@ -30,15 +30,19 @@ namespace CS2MCP
+         public int Warnings;
+     }
+ 
+-    /// <summary>One zoning rectangle of a grid job.</summary>
++    /// <summary>One zoning rectangle of a grid job or of a /build/zone/batch request.</summary>
+     public sealed class GridZoneRect
+     {
++        public string Op;
+         public float X0, Z0, X1, Z1;
+         public string ZoneName;
+         public ZoneType Zone;
+         public int CellsChanged;
+         public int CellsSkippedOccupied;
+         public int CellsSkippedExcluded;
++        // 只有 /build/zone/batch 统计这两项。
++        public int CellsAlreadyZoned;
++        public int CellsUnavailable;
+     }
+ 
+     public sealed class GridJob
 diff --git a/CS2MCP.Bridge/BridgePreview.cs b/CS2MCP.Bridge/BridgePreview.cs
-index efba932..29a86ae 100644
+index efba932..dc6c0ab 100644
 --- a/CS2MCP.Bridge/BridgePreview.cs
 +++ b/CS2MCP.Bridge/BridgePreview.cs
 @@ -21,6 +21,8 @@ namespace CS2MCP
@@ -11,7 +36,19 @@ index efba932..29a86ae 100644
  
          private readonly World m_World;
          private readonly EntityQuery m_Temps, m_Marked, m_Errors, m_Icons, m_Definitions;
-@@ -216,7 +218,7 @@ namespace CS2MCP
+@@ -151,10 +153,7 @@ namespace CS2MCP
+                     Temp temp = EM.GetComponentData<Temp>(entity);
+                     if ((temp.m_Flags & TempFlags.Cancel) == 0) cost += temp.m_Cost;
+                     if (temp.m_Original != Entity.Null) m_Touched.Add(temp.m_Original);
+-                    // 切开路段时路口临时对象带 Replace、指向原路段；换型、合并的路段临时对象同理。
+-                    // 游戏应用时删掉原段另建新段，不是拆除。
+-                    if ((temp.m_Flags & (TempFlags.Replace | TempFlags.Combine)) != 0
+-                        && EM.HasComponent<Game.Net.Edge>(temp.m_Original)) rebuilt.Add(temp.m_Original);
++                    if (IsRebuiltRoad(temp)) rebuilt.Add(temp.m_Original);
+                     if (EM.HasBuffer<Game.Zones.Cell>(entity))
+                     {
+                         if (EM.HasBuffer<Game.Zones.Cell>(temp.m_Original))
+@@ -216,7 +215,7 @@ namespace CS2MCP
                  ["willHide"] = hidden,
                  ["cost"] = new { total = cost, unlimitedMoney = unlimited, available },
                  ["result"] = new { created = created.Take(kMaxItems), createdCount = created.Count, createdTruncated = created.Count > kMaxItems,
@@ -20,7 +57,7 @@ index efba932..29a86ae 100644
                  ["zoning"] = new { changedCells, occupiedCells },
                  // 游戏开着“忽略错误”时，上面的 errors 挡不住正式施工。
                  ["ignoreErrorsEnabled"] = IgnoreErrors,
-@@ -302,19 +304,19 @@ namespace CS2MCP
+@@ -302,19 +301,19 @@ namespace CS2MCP
          {
              count = entities.Count,
              buildings = entities.Count(e => EM.HasComponent<Game.Buildings.Building>(e)),
@@ -45,8 +82,65 @@ index efba932..29a86ae 100644
          };
  
          /// <summary>
+@@ -329,6 +328,8 @@ namespace CS2MCP
+             // 开着“忽略错误”时 GetAllowApply 照样放行；回执要让调用方看见。
+             m_IgnoredErrors = IgnoreErrors && HasErrors ? errors : null;
+             List<Entity> demolish = Demolished();
++            BridgeResponse unlisted = RefuseUnlisted(request?.ApprovedDemolition, demolish);
++            if (unlisted != null) return unlisted;
+             if (demolish.Count == 0) return null;
+             m_ApplyDemolition = DescribeDemolition(demolish);
+             bool allow = request != null && request.TryGetBool("allowDemolish", out bool value) && value;
+@@ -343,6 +344,47 @@ namespace CS2MCP
+             }, 409);
+         }
+ 
++        /// <summary>
++        /// 整批施工时，预演和施工之间隔着别的件，所以把预演认过的清单带来再核一次：实际要拆的必须都在清单里。
++        /// 口径与预演回执的 demolition.target 加 demolition.collateral 相同，切开、换型重建的道路不算拆除。
++        /// </summary>
++        private BridgeResponse RefuseUnlisted(HashSet<(int index, int version)> approved, List<Entity> forced)
++        {
++            if (approved == null) return null;
++            var deleted = new List<Entity>();
++            var rebuilt = new List<Entity>();
++            using (NativeArray<Entity> entities = m_Temps.ToEntityArray(Allocator.Temp))
++            {
++                foreach (Entity entity in entities)
++                {
++                    Temp temp = EM.GetComponentData<Temp>(entity);
++                    if (temp.m_Original == Entity.Null) continue;
++                    if (IsRebuiltRoad(temp)) rebuilt.Add(temp.m_Original);
++                    if ((temp.m_Flags & TempFlags.Delete) != 0 && !EM.HasBuffer<Game.Zones.Cell>(entity)
++                        && IsReported(entity, EM.HasComponent<Game.Buildings.Building>(entity), (temp.m_Flags & TempFlags.Essential) != 0))
++                    {
++                        deleted.Add(temp.m_Original);
++                    }
++                }
++            }
++            List<Entity> extra = PreviewVerdict.SortDemolition(deleted, forced, rebuilt, Entity.Null).Collateral
++                .Where(entity => !approved.Contains((entity.Index, entity.Version))).ToList();
++            return extra.Count == 0 ? null : BridgeResponse.Json(new
++            {
++                error = "demolish_changed",
++                applied = false,
++                notListed = DescribeDemolition(extra),
++                note = "nothing was changed: the game would now demolish objects that are not on the demolish list; preview this item again",
++            }, 409);
++        }
++
++        /// <summary>
++        /// 切开路段时路口临时对象带 Replace、指向原路段；换型、合并的路段临时对象同理。
++        /// 游戏应用时删掉原段另建新段，不是拆除。
++        /// </summary>
++        private bool IsRebuiltRoad(Temp temp)
++            => (temp.m_Flags & (TempFlags.Replace | TempFlags.Combine)) != 0 && EM.HasComponent<Game.Net.Edge>(temp.m_Original);
++
+         /// <summary>把应用前读到的忽略掉的错误、警告和连带拆除写进成功回执。</summary>
+         public BridgeResponse WithFindings(BridgeResponse receipt) => SnapshotFindings()(receipt);
+ 
 diff --git a/CS2MCP.Bridge/BridgeRequest.cs b/CS2MCP.Bridge/BridgeRequest.cs
-index c675213..6b17c44 100644
+index c675213..1419391 100644
 --- a/CS2MCP.Bridge/BridgeRequest.cs
 +++ b/CS2MCP.Bridge/BridgeRequest.cs
 @@ -2,6 +2,7 @@ using System;
@@ -57,10 +151,14 @@ index c675213..6b17c44 100644
  using System.Threading.Tasks;
  using Newtonsoft.Json;
  using Newtonsoft.Json.Linq;
-@@ -31,6 +32,14 @@ namespace CS2MCP
+@@ -31,6 +32,18 @@ namespace CS2MCP
          internal TerraformRequestLifetime TerraformLifetime;
          /// <summary>调用方已等到超时；还没应用的批量路网据此放弃。</summary>
          internal volatile bool Abandoned;
++        /// <summary>整批作业自己发的一件；批次在做时只放行这种写请求。</summary>
++        internal bool BatchItem;
++        /// <summary>整批作业带来的、预演认过的拆除清单；null 表示没有清单，照单件规则办。</summary>
++        internal HashSet<(int index, int version)> ApprovedDemolition;
 +        internal bool NextTrafficMayHaveChanged;
 +        private int m_NextTrafficApplyReserved;
 +        internal bool NextTrafficApplyReserved => Volatile.Read(ref m_NextTrafficApplyReserved) != 0;
@@ -72,6 +170,16 @@ index c675213..6b17c44 100644
  
          private readonly TaskCompletionSource<BridgeResponse> m_Completion =
              new TaskCompletionSource<BridgeResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+@@ -69,6 +82,9 @@ namespace CS2MCP
+             else m_WhenCompleted = callback;
+         }
+ 
++        /// <summary>已经完成时的回执，没完成为 null。整批作业用它轮询，不占 WhenCompleted 的唯一槽位。</summary>
++        internal BridgeResponse CompletedReply => m_Completion.Task.IsCompleted ? m_Completion.Task.Result : null;
++
+         /// <summary>Returns null on timeout.</summary>
+         public BridgeResponse WaitForResponse(int timeoutMs)
+         {
 diff --git a/CS2MCP.Bridge/BridgeRoadToolSystem.Network.cs b/CS2MCP.Bridge/BridgeRoadToolSystem.Network.cs
 index edc14ee..4e2caf0 100644
 --- a/CS2MCP.Bridge/BridgeRoadToolSystem.Network.cs
@@ -85,8 +193,215 @@ index edc14ee..4e2caf0 100644
  
          private NetworkBatch m_Network;
          private EntityQuery m_TempEdgeQuery;
+diff --git a/CS2MCP.Bridge/BridgeSettings.cs b/CS2MCP.Bridge/BridgeSettings.cs
+new file mode 100644
+index 0000000..0a62212
+--- /dev/null
++++ b/CS2MCP.Bridge/BridgeSettings.cs
+@@ -0,0 +1,141 @@
++using System;
++using System.IO;
++using System.Text;
++using Newtonsoft.Json;
++using Newtonsoft.Json.Linq;
++
++namespace CS2MCP
++{
++    /// <summary>
++    /// 桥自己的设置：用户数据目录下的 ModsData/CS2MCP/settings.json。不放在 Mods/CS2MCP 里，换桥会整个替换那个目录。
++    /// 文件不存在就是全部默认。
++    /// 读不懂时地形写入按关闭，离家门槛沿用本次运行里上一次读到的值（改错一个字符就退回游戏默认，会立刻放走一批人），并说明原因。本文件只依赖 Newtonsoft，离线合同测试直接编译它。
++    /// </summary>
++    internal sealed class BridgeSettings
++    {
++        internal const int MinMoveOut = 1, MaxMoveOut = 1000000;
++        private const string kTerraform = "terraformEnabled", kMoveOut = "householdMoveOutMinFree";
++
++        internal bool TerraformEnabled { get; private set; }
++        /// <summary>市面空房多于它才放成年人离家单过；null 表示没设过，游戏值一点不动。</summary>
++        internal int? MoveOutMinFree { get; private set; }
++        /// <summary>门槛不是这次读到的，是沿用上一份。</summary>
++        internal bool MoveOutKept { get; private set; }
++        internal string Problem { get; private set; }
++
++        internal static BridgeSettings Parse(string text, BridgeSettings last = null)
++        {
++            var settings = new BridgeSettings();
++            try
++            {
++                JObject root = Load(text);
++                JToken terraform = root[kTerraform], moveOut = root[kMoveOut];
++                if (terraform?.Type == JTokenType.Boolean) settings.TerraformEnabled = (bool)terraform;
++                else if (terraform != null) settings.Problem = kTerraform + " must be true or false";
++                if (moveOut?.Type == JTokenType.Integer && int.TryParse(moveOut.ToString(), out int minFree) && ValidMoveOut(minFree))
++                {
++                    settings.MoveOutMinFree = minFree;
++                }
++                else if (moveOut != null) settings.KeepMoveOut($"{kMoveOut} must be an integer from {MinMoveOut} to {MaxMoveOut}", last);
++            }
++            catch (JsonException e)
++            {
++                settings.KeepMoveOut("not a JSON object: " + e.Message, last);
++            }
++            return settings;
++        }
++
++        internal static BridgeSettings Unreadable(string why)
++        {
++            var settings = new BridgeSettings();
++            settings.KeepMoveOut(why, null);
++            return settings;
++        }
++
++        private void KeepMoveOut(string why, BridgeSettings last)
++        {
++            MoveOutMinFree = last?.MoveOutMinFree;
++            MoveOutKept = MoveOutMinFree != null;
++            Problem = why + (MoveOutKept
++                ? $"; {kMoveOut} stays at {MoveOutMinFree} until the game is closed, fix the file before the next start"
++                : $"; no {kMoveOut} is in effect, move-outs follow the game's own value");
++        }
++
++        internal static bool ValidMoveOut(int minFree) => minFree >= MinMoveOut && minFree <= MaxMoveOut;
++
++        /// <summary>只改这一项，其余字段原样保留；原文读不懂时抛 JsonException，不覆盖。</summary>
++        internal static string WithMoveOut(string text, int minFree)
++        {
++            JObject root = Load(text);
++            root[kMoveOut] = minFree;
++            return root.ToString(Formatting.Indented) + "\n";
++        }
++
++        private static JObject Load(string text)
++        {
++            if (text == null) return new JObject();
++            return JObject.Parse(text, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
++        }
++    }
++
++    /// <summary>设置文件的读写。改过才重读，手工改文件不用重启游戏；HTTP 线程和模拟线程都会读。</summary>
++    internal sealed class BridgeSettingsFile
++    {
++        private readonly object m_Lock = new object();
++        private readonly string m_Path;
++        private (bool exists, DateTime written, long length) m_Seen;
++        private BridgeSettings m_Current;
++
++        internal BridgeSettingsFile(string path) => m_Path = path;
++
++        internal string FilePath => m_Path;
++
++        internal BridgeSettings Current
++        {
++            get
++            {
++                lock (m_Lock)
++                {
++                    var file = new FileInfo(m_Path);
++                    var seen = file.Exists ? (true, file.LastWriteTimeUtc, file.Length) : (false, default(DateTime), 0L);
++                    if (m_Current != null && seen.Equals(m_Seen)) return m_Current;
++                    try
++                    {
++                        m_Current = BridgeSettings.Parse(Read(), m_Current);
++                        m_Seen = seen;
++                    }
++                    catch (Exception e) when (e is IOException or UnauthorizedAccessException)
++                    {
++                        // 正在被编辑器写：沿用上一份，下次再读。
++                        return m_Current ?? BridgeSettings.Unreadable("cannot read the file: " + e.Message);
++                    }
++                    return m_Current;
++                }
++            }
++        }
++
++        /// <summary>写入后的全文；现有文件读不懂时抛 JsonException。</summary>
++        internal string WithMoveOut(int minFree)
++        {
++            lock (m_Lock) return BridgeSettings.WithMoveOut(Read(), minFree);
++        }
++
++        internal void SaveMoveOut(int minFree)
++        {
++            lock (m_Lock)
++            {
++                string text = WithMoveOut(minFree);
++                Directory.CreateDirectory(Path.GetDirectoryName(m_Path));
++                string next = m_Path + ".tmp";
++                File.WriteAllText(next, text, new UTF8Encoding(false));
++                if (File.Exists(m_Path)) File.Replace(next, m_Path, null);
++                else File.Move(next, m_Path);
++                // 下次照常重读；万一那时文件正被占用，手里已是新值。
++                m_Current = BridgeSettings.Parse(text);
++                m_Seen = default;
++            }
++        }
++
++        private string Read() => File.Exists(m_Path) ? File.ReadAllText(m_Path) : null;
++    }
++}
+diff --git a/CS2MCP.Bridge/BridgeSystem.Batch.cs b/CS2MCP.Bridge/BridgeSystem.Batch.cs
+new file mode 100644
+index 0000000..6955529
+--- /dev/null
++++ b/CS2MCP.Bridge/BridgeSystem.Batch.cs
+@@ -0,0 +1,54 @@
++using System;
++using System.Diagnostics;
++using Game.Simulation;
++
++namespace CS2MCP
++{
++    /// <summary>整批施工：BuildBatchJobs 管次序和记录，这里只把它接到游戏上。</summary>
++    public sealed partial class BridgeSystem : IBuildBatchHost
++    {
++        /// <summary>地形请求单件的时限；批次里轮到它才开始计时，要比整件 30 秒的等待短，才能拿到它自己的中断回执。</summary>
++        private const int kBatchTerraformMs = 20000;
++
++        private readonly Stopwatch m_BatchClock = Stopwatch.StartNew();
++        private readonly BuildBatchJobs m_Batches = new BuildBatchJobs(RequestHandlers.HasGamePreview);
++
++        internal bool BuildBatchActive => m_Batches.Active;
++
++        internal BridgeResponse HandleBuildBatch(BridgeRequest request)
++        {
++            switch (request.Path)
++            {
++                case BuildBatchRequest.StatusPath:
++                    return m_Batches.Status(request);
++                case BuildBatchRequest.CancelPath:
++                    return m_Batches.Cancel(request);
++                default:
++                    return m_Batches.Submit(request, request.Path == BuildBatchRequest.PreviewPath, this);
++            }
++        }
++
++        bool IBuildBatchHost.CityReady => m_Server != null && !IsLoading && m_Handlers.CityLoaded;
++        long IBuildBatchHost.CityGeneration => TerrainCityGeneration;
++        int IBuildBatchHost.LoadGeneration => LoadGeneration;
++        uint IBuildBatchHost.Frame => m_SimulationSystem.frameIndex;
++        bool IBuildBatchHost.Paused => m_SimulationSystem.selectedSpeed <= 0f;
++        string IBuildBatchHost.Busy => m_Handlers.BuildBatchBusy();
++        int IBuildBatchHost.RenderFrame => UnityEngine.Time.frameCount;
++        double IBuildBatchHost.Milliseconds => m_BatchClock.Elapsed.TotalMilliseconds;
++
++        void IBuildBatchHost.Send(BridgeRequest request)
++        {
++            if (request.Path == HttpBridgeServer.TerraformPath)
++            {
++                if (!m_Server.TerraformEnabled)
++                {
++                    request.Complete(BridgeResponse.Error(403, HttpBridgeServer.TerraformDisabled));
++                    return;
++                }
++                request.TerraformLifetime = new TerraformRequestLifetime(kBatchTerraformMs);
++            }
++            Execute(request);
++        }
++    }
++}
 diff --git a/CS2MCP.Bridge/BridgeSystem.cs b/CS2MCP.Bridge/BridgeSystem.cs
-index 2e9b006..7bc7905 100644
+index 2e9b006..1873e49 100644
 --- a/CS2MCP.Bridge/BridgeSystem.cs
 +++ b/CS2MCP.Bridge/BridgeSystem.cs
 @@ -1,5 +1,7 @@
@@ -97,15 +412,19 @@ index 2e9b006..7bc7905 100644
  using System.Threading;
  using Colossal.Serialization.Entities;
  using Game;
-@@ -22,6 +24,7 @@ namespace CS2MCP
+@@ -21,7 +23,11 @@ namespace CS2MCP
+ 
          public static BridgeSystem Instance { get; private set; }
  
++        internal static readonly BridgeSettingsFile Settings = new BridgeSettingsFile(
++            System.IO.Path.Combine(EnvPath.kUserDataPath, "ModsData", "CS2MCP", "settings.json"));
++
          private HttpBridgeServer m_Server;
 +        private int m_BridgePort;
          private RequestHandlers m_Handlers;
          private SimulationSystem m_SimulationSystem;
          private uint m_FrameIndexAtLoad;
-@@ -29,9 +32,60 @@ namespace CS2MCP
+@@ -29,9 +35,60 @@ namespace CS2MCP
          private long m_TerrainCityGeneration;
          internal long TerrainCityGeneration => Interlocked.Read(ref m_TerrainCityGeneration);
          internal bool BridgeIsRunning => m_Server != null;
@@ -166,7 +485,7 @@ index 2e9b006..7bc7905 100644
          private volatile bool m_PauseAfterLoad;
  
          /// <summary>本次游戏运行中完成过几次加载，回到主菜单也算一次。</summary>
-@@ -51,11 +105,21 @@ namespace CS2MCP
+@@ -51,11 +108,21 @@ namespace CS2MCP
          /// <summary>交给游戏工具的操作等有结果才计数，否则中途开始的存档会把它当成已存下。</summary>
          private void CountEdit(BridgeRequest request, BridgeResponse response)
          {
@@ -189,7 +508,7 @@ index 2e9b006..7bc7905 100644
                  DryRun = request.TryGetBool("dryRun", out bool dryRun) && dryRun,
                  Terraform = request.Path == HttpBridgeServer.TerraformPath,
                  HasRate = request.Query.ContainsKey("rate"),
-@@ -87,9 +151,10 @@ namespace CS2MCP
+@@ -87,9 +154,10 @@ namespace CS2MCP
              }
          }
  
@@ -201,7 +520,7 @@ index 2e9b006..7bc7905 100644
          }
  
          /// <summary>
-@@ -138,6 +203,7 @@ namespace CS2MCP
+@@ -138,6 +206,7 @@ namespace CS2MCP
                  port = parsed;
              }
  
@@ -209,7 +528,7 @@ index 2e9b006..7bc7905 100644
              m_Server = new HttpBridgeServer(port, EnqueueRequest);
              try
              {
-@@ -176,8 +242,11 @@ namespace CS2MCP
+@@ -176,8 +245,11 @@ namespace CS2MCP
              SimulationHasTickedSinceLoad = false;
              SetAutoPause(0);
              EditsSinceCheckpoint = 0;
@@ -222,7 +541,7 @@ index 2e9b006..7bc7905 100644
              Interlocked.Increment(ref m_LoadGeneration);
          }
  
-@@ -196,10 +265,16 @@ namespace CS2MCP
+@@ -196,10 +268,16 @@ namespace CS2MCP
              m_PauseAfterLoad = false;
          }
  
@@ -239,7 +558,7 @@ index 2e9b006..7bc7905 100644
              if (m_PauseAfterLoad && !GameManager.instance.isGameLoading)
              {
                  PauseLoadedCity();
-@@ -208,6 +283,8 @@ namespace CS2MCP
+@@ -208,6 +286,8 @@ namespace CS2MCP
              {
                  SimulationHasTickedSinceLoad = true;
              }
@@ -248,7 +567,7 @@ index 2e9b006..7bc7905 100644
              if (AutoPauseTargetFrame != 0 && m_SimulationSystem.frameIndex >= AutoPauseTargetFrame)
              {
                  m_SimulationSystem.selectedSpeed = 0f;
-@@ -215,7 +292,8 @@ namespace CS2MCP
+@@ -215,7 +295,8 @@ namespace CS2MCP
                  RunDismissesPopups = false;
                  Mod.Log.Info("timed run finished, simulation auto-paused");
              }
@@ -258,6 +577,758 @@ index 2e9b006..7bc7905 100644
              {
                  m_PopupCheckCountdown = 15;
                  try
+@@ -235,23 +316,30 @@ namespace CS2MCP
+             }
+             while (m_Pending.TryDequeue(out BridgeRequest request))
+             {
+-                BridgeResponse response;
+-                try
+-                {
+-                    // A null response means the handler completes the request
+-                    // asynchronously itself (e.g. screenshots at end-of-frame).
+-                    response = m_Handlers.Handle(request);
+-                }
+-                catch (Exception e)
+-                {
+-                    Mod.Log.Warn($"error handling {request.Method} {request.Path}: {e}");
+-                    response = BridgeResponse.Error(500, $"{e.GetType().Name}: {e.Message}");
+-                }
+-                CountEdit(request, response);
+-                if (response != null)
+-                {
+-                    request.Complete(response);
+-                }
++                Execute(request);
++            }
++            m_Batches.Pump(this);
++        }
++
++        /// <summary>HTTP 请求和整批作业里的每一件都走这里。</summary>
++        private void Execute(BridgeRequest request)
++        {
++            BridgeResponse response;
++            try
++            {
++                // A null response means the handler completes the request
++                // asynchronously itself (e.g. screenshots at end-of-frame).
++                response = m_Handlers.Handle(request);
++            }
++            catch (Exception e)
++            {
++                Mod.Log.Warn($"error handling {request.Method} {request.Path}: {e}");
++                response = BridgeResponse.Error(500, $"{e.GetType().Name}: {e.Message}");
++            }
++            CountEdit(request, response);
++            if (response != null)
++            {
++                request.Complete(response);
+             }
+         }
+ 
+diff --git a/CS2MCP.Bridge/BridgeToolSystem.cs b/CS2MCP.Bridge/BridgeToolSystem.cs
+index a8d213e..fbce508 100644
+--- a/CS2MCP.Bridge/BridgeToolSystem.cs
++++ b/CS2MCP.Bridge/BridgeToolSystem.cs
+@@ -75,6 +75,8 @@ namespace CS2MCP
+         private Quad3 m_PendingZoneQuad;
+         private ZoningFlags m_PendingZoningFlags;
+         private ZoneBlockChanges[] m_PendingZoneCells;
++        /// <summary>/build/zone/batch 的逐框统计，并进预演和正式回执；其他划区为 null。</summary>
++        private Dictionary<string, object> m_PendingZoneReport;
+ 
+         public sealed class ZoneBlockChanges
+         {
+@@ -259,13 +261,15 @@ namespace CS2MCP
+         }
+ 
+         /// <summary>Zones an exact cell mask through temporary blocks and ApplyZonesSystem.</summary>
+-        public bool TryQueueZoneCells(Entity prefabEntity, PrefabBase prefab, ZoneBlockChanges[] blocks, BridgeRequest request)
++        public bool TryQueueZoneCells(Entity prefabEntity, PrefabBase prefab, ZoneBlockChanges[] blocks, BridgeRequest request,
++            Dictionary<string, object> report = null)
+         {
+             if (m_Stage != Stage.Idle) return false;
+             m_PendingKind = OperationKind.Zone;
+             m_PendingPrefabEntity = prefabEntity;
+             m_PendingPrefab = prefab;
+             m_PendingZoneCells = blocks;
++            m_PendingZoneReport = report;
+             m_PendingRequest = request;
+             Activate();
+             return true;
+@@ -370,14 +374,16 @@ namespace CS2MCP
+                                 m_Preview.Subjects.UnionWith(m_PendingEdits.Select(e => e.Edge));
+                                 m_Preview.Subjects.Add(m_PendingTarget);
+                             }
+-                            m_Preview.Inspect(GetAllowApply(), BuildingWorkSubject());
++                            m_Preview.Inspect(GetAllowApply(), BuildingWorkSubject(), m_PendingZoneReport);
+                             m_Stage = Stage.PreviewVerify;
+                             break;
+                         }
+                         if (GetAllowApply())
+                         {
+                             BridgeResponse refusal = m_Preview.CheckBeforeApply(m_PendingRequest, m_PendingKind == OperationKind.Demolish)
+-                                ?? RefuseEmptyBuildingWork();
++                                ?? RefuseEmptyBuildingWork()
++                                ?? (m_PendingZoneReport != null && m_PendingRequest.Abandoned
++                                    ? BridgeResponse.Error(409, "the caller stopped waiting; nothing was zoned") : null);
+                             if (refusal != null)
+                             {
+                                 applyMode = ApplyMode.Clear;
+@@ -403,8 +409,7 @@ namespace CS2MCP
+                         {
+                             applyMode = ApplyMode.Clear;
+                             CompletePending(BridgeResponse.Error(409,
+-                                "operation blocked by game validation (overlap, water, steep terrain, protected entity...); " +
+-                                "try a different position or target"));
++                                "operation blocked by game validation (overlap, water, steep terrain, protected entity...); nothing was changed"));
+                         }
+                         m_Stage = Stage.Finish;
+                         break;
+@@ -460,6 +465,32 @@ namespace CS2MCP
+             return inputDeps;
+         }
+ 
++        internal const string ZoneBlockAssetMissingText = "a selected zone block belongs to a road whose asset is not installed";
++
++        /// <summary>
++        /// ZoneBlockData 是 IEmptySerializable，占位实体上组件可能还在，但里面的区块原型没有随存档恢复，
++        /// 所以要连资产缺失一起判断。
++        /// </summary>
++        internal static bool ZoneBlockAssetMissing(EntityManager entityManager, Entity block)
++        {
++            Entity prefab = entityManager.GetComponentData<PrefabRef>(block).m_Prefab;
++            return entityManager.IsMissingPrefab(prefab) || !entityManager.HasComponent<ZoneBlockData>(prefab);
++        }
++
++        internal static BridgeResponse ZoneBatchReceipt(Dictionary<string, object> report)
++        {
++            // 网格任务建完路会划两遍，这里只提交一遍：游戏随后重排重叠的区块，原来被挡住的格子可能露出来还没划。
++            var receipt = new Dictionary<string, object>(report)
++            {
++                ["zoned"] = true,
++                ["batch"] = true,
++                ["note"] = "submitted in one pass through ApplyZonesSystem; the game then re-checks overlapping blocks and may show or hide " +
++                           "a few cells, so read /city/zoning/cells back for every rectangle; sending the same rectangles again " +
++                           "only submits cells that still differ",
++            };
++            return BridgeResponse.Json(receipt);
++        }
++
+         private BridgeResponse BuildSuccessResponse()
+         {
+             if (IsBuildingWork)
+@@ -509,6 +540,10 @@ namespace CS2MCP
+                         note = "committed this frame; verify via /city/roads or /screenshot",
+                     });
+                 case OperationKind.Zone:
++                    if (m_PendingZoneReport != null)
++                    {
++                        return ZoneBatchReceipt(m_PendingZoneReport);
++                    }
+                     if (m_PendingZoneCells != null)
+                     {
+                         return BridgeResponse.Json(new { zoned = true, blocks = m_PendingZoneCells.Length,
+@@ -568,6 +603,7 @@ namespace CS2MCP
+             m_PendingOwner = Entity.Null;
+             m_PendingWorkReceipt = null;
+             m_PendingZoneCells = null;
++            m_PendingZoneReport = null;
+             m_PendingEdits = null;
+             m_PendingApproaches = null;
+             m_StampNodes = null;
+@@ -864,11 +900,8 @@ namespace CS2MCP
+                 Entity original = change.Block;
+                 if (!EntityManager.Exists(original) || EntityManager.HasComponent<Deleted>(original)) continue;
+                 PrefabRef prefab = EntityManager.GetComponentData<PrefabRef>(original);
+-                // 缺资产道路的区块明说原因，不静默漏划。ZoneBlockData 是 IEmptySerializable，占位实体上组件
+-                // 可能还在，但里面的区块原型没有随存档恢复，所以这里要连资产缺失一起判断。
+-                if (EntityManager.IsMissingPrefab(prefab.m_Prefab)
+-                    || !EntityManager.HasComponent<ZoneBlockData>(prefab.m_Prefab))
+-                    throw new InvalidOperationException("a selected zone block belongs to a road whose asset is not installed");
++                // 缺资产道路的区块明说原因，不静默漏划。
++                if (ZoneBlockAssetMissing(EntityManager, original)) throw new InvalidOperationException(ZoneBlockAssetMissingText);
+                 var data = EntityManager.GetComponentData<ZoneBlockData>(prefab.m_Prefab);
+                 Entity preview = commands.CreateEntity(data.m_Archetype);
+                 commands.SetComponent(preview, prefab);
+diff --git a/CS2MCP.Bridge/BridgeTransitToolSystem.cs b/CS2MCP.Bridge/BridgeTransitToolSystem.cs
+index 6a2a7ff..d695ede 100644
+--- a/CS2MCP.Bridge/BridgeTransitToolSystem.cs
++++ b/CS2MCP.Bridge/BridgeTransitToolSystem.cs
+@@ -420,7 +420,7 @@ namespace CS2MCP
+                         ? "the game generated no stop at that spot"
+                         : "overlap, unsuitable road, missing sidewalk, not enough money...";
+                 CompletePending(BridgeResponse.Error(409,
+-                    $"stop placement blocked by game validation ({detail}); try another spot or road segment"));
++                    $"stop placement blocked by game validation ({detail}); nothing was changed"));
+             }
+             m_Stage = Stage.Finish;
+         }
+diff --git a/CS2MCP.Bridge/BuildBatchJobs.cs b/CS2MCP.Bridge/BuildBatchJobs.cs
+new file mode 100644
+index 0000000..0a7ce0c
+--- /dev/null
++++ b/CS2MCP.Bridge/BuildBatchJobs.cs
+@@ -0,0 +1,330 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using System.Security.Cryptography;
++using System.Text;
++using Newtonsoft.Json.Linq;
++
++namespace CS2MCP
++{
++    /// <summary>整批作业要从游戏里读的状态和唯一的动作。单独成接口，离线测试用替身驱动。</summary>
++    internal interface IBuildBatchHost
++    {
++        /// <summary>已载入城市、没在载入、桥在运行。</summary>
++        bool CityReady { get; }
++        long CityGeneration { get; }
++        int LoadGeneration { get; }
++        uint Frame { get; }
++        bool Paused { get; }
++        /// <summary>还有工具或收尾在做时说明是哪一个，全部空闲为 null。</summary>
++        string Busy { get; }
++        int RenderFrame { get; }
++        double Milliseconds { get; }
++        /// <summary>与 HTTP 请求走同一条处理路径；做完或做不了时由它 Complete。</summary>
++        void Send(BridgeRequest request);
++    }
++
++    /// <summary>
++    /// 一次收一批，按次序逐件做，第一件没成就停。同一时间只有一批在做。
++    /// 逐件回执只留最近几批；编号和结局一直留到游戏退出，做过的批次不会被说成没收到，也不会再做一遍。
++    /// 全部方法只在模拟线程上调用。
++    /// </summary>
++    internal sealed class BuildBatchJobs
++    {
++        internal const double TimeoutMs = 30000;
++        private const int kKeptReports = 20;
++
++        private sealed class Row
++        {
++            internal BuildBatchItem Item;
++            internal string State = "pending";
++            internal string Code;
++            internal int? Status;
++            internal JRaw Body;
++            internal int? Frames;
++            internal double? Ms;
++            /// <summary>没等到回执或中途换城的请求留着，迟到的回执仍能查到。</summary>
++            internal BridgeRequest Late;
++        }
++
++        private sealed class Job
++        {
++            internal string Id, Fingerprint;
++            internal bool Preview, Cancelled;
++            internal uint ExpectFrame;
++            internal long City;
++            internal int LoadGeneration;
++            internal int Count;
++            /// <summary>逐件回执；被后来的批次挤掉后为 null。</summary>
++            internal Row[] Rows;
++            internal int Next;
++            internal string State = "queued";
++            internal Row Current;
++            internal BridgeRequest Request;
++            internal int SentFrame, StartFrame;
++            internal double SentMs, StartMs;
++            internal double? BusySince;
++            internal int? Frames;
++            internal double? Ms;
++            internal string StopId, StopCode, StopNote;
++            internal bool Stopped => StopCode != null;
++        }
++
++        private readonly Predicate<string> m_HasPreview;
++        private readonly Dictionary<string, Job> m_Jobs = new Dictionary<string, Job>();
++        private readonly Queue<Job> m_Reports = new Queue<Job>();
++        private readonly HashSet<string> m_CancelledFirst = new HashSet<string>();
++        private Job m_Active;
++
++        /// <summary>作业只在内存里，编号随本对象换新：对得上才说明“查不到”就是没收到。</summary>
++        internal string BootId { get; } = Guid.NewGuid().ToString("N");
++
++        internal bool Active => m_Active != null;
++
++        internal BuildBatchJobs(Predicate<string> hasPreview) => m_HasPreview = hasPreview;
++
++        internal BridgeResponse Submit(BridgeRequest request, bool preview, IBuildBatchHost host)
++        {
++            string body = request.Body;
++            BuildBatchRequest batch = BuildBatchRequest.Parse(body, preview, m_HasPreview, out string problem);
++            if (problem != null) return Refuse("BATCH_BAD_REQUEST", problem, 400);
++
++            string fingerprint = Fingerprint(body);
++            if (m_Jobs.TryGetValue(batch.Job, out Job known))
++            {
++                return known.Preview == preview && known.Fingerprint == fingerprint
++                    ? Accepted(known)
++                    : Refuse("BATCH_JOB_REUSED", "this job id already belongs to a different batch");
++            }
++            if (m_CancelledFirst.Contains(batch.Job)) return Refuse("BATCH_CANCELLED", "this job id was cancelled before the batch arrived");
++            if (m_Active != null) return Refuse("BATCH_ACTIVE", $"batch {m_Active.Id} is still running");
++            // 换城前排队的批次不能落到新城市；读回同一份档时帧号相同，光看 expectFrame 认不出。
++            if (request.TerrainCityGeneration != host.CityGeneration) return Refuse("BATCH_CITY_NOT_READY", "the city changed after this batch was queued");
++            if (!host.CityReady) return Refuse("BATCH_CITY_NOT_READY", "no city is loaded, or it is still loading");
++            if (!host.Paused) return Refuse("BATCH_NOT_PAUSED", "pause the simulation first");
++            if (host.Frame != batch.ExpectFrame) return Refuse("BATCH_FRAME_CHANGED", $"the city is at frame {host.Frame}, not at expectFrame");
++            string busy = host.Busy;
++            if (busy != null) return Refuse("BATCH_TOOLS_BUSY", busy);
++
++            m_Active = new Job
++            {
++                Id = batch.Job, Fingerprint = fingerprint, Preview = preview, ExpectFrame = batch.ExpectFrame,
++                City = host.CityGeneration, LoadGeneration = host.LoadGeneration,
++                Rows = batch.Items.Select(item => new Row { Item = item }).ToArray(), Count = batch.Items.Count,
++                StartFrame = host.RenderFrame, StartMs = host.Milliseconds,
++            };
++            m_Jobs.Add(m_Active.Id, m_Active);
++            m_Reports.Enqueue(m_Active);
++            if (m_Reports.Count > kKeptReports) m_Reports.Dequeue().Rows = null;
++            return Accepted(m_Active);
++        }
++
++        internal BridgeResponse Status(BridgeRequest request)
++        {
++            request.Query.TryGetValue("job", out string id);
++            if (!m_Jobs.TryGetValue(id ?? "", out Job job))
++            {
++                return BridgeResponse.Json(new { error = "BATCH_JOB_UNKNOWN", code = "BATCH_JOB_UNKNOWN", job = id,
++                    cancelled = m_CancelledFirst.Contains(id), bootId = BootId }, 404);
++            }
++            if (job.Rows == null)
++            {
++                return BridgeResponse.Json(new
++                {
++                    error = "BATCH_REPORT_DROPPED", code = "BATCH_REPORT_DROPPED", job = job.Id, preview = job.Preview, state = job.State,
++                    cancelled = job.Cancelled, count = job.Count, bootId = BootId, loadGeneration = job.LoadGeneration,
++                    note = $"this batch was received and ended as {job.State}, but only the latest {kKeptReports} batches keep their item results; read the city back before sending any of it again",
++                }, 410);
++            }
++            int from = 0, limit = 200;
++            if (request.Query.ContainsKey("from") && (!request.TryGetInt("from", out from) || from < 0)
++                || request.Query.ContainsKey("limit") && (!request.TryGetInt("limit", out limit) || limit < 1 || limit > BuildBatchRequest.MaxItems))
++            {
++                return BridgeResponse.Error(400, $"from must be at least 0 and limit 1 to {BuildBatchRequest.MaxItems}");
++            }
++            return BridgeResponse.Json(new
++            {
++                job = job.Id,
++                preview = job.Preview,
++                state = job.State,
++                cancelled = job.Cancelled,
++                count = job.Count,
++                finished = job.Rows.Count(row => row.State is BuildBatchRequest.Ok or BuildBatchRequest.Refused or BuildBatchRequest.Unknown),
++                bootId = BootId,
++                loadGeneration = job.LoadGeneration,
++                startFrame = job.ExpectFrame,
++                frames = job.Frames,
++                ms = job.Ms,
++                stop = job.Stopped ? new { id = job.StopId, code = job.StopCode, note = job.StopNote } : null,
++                items = job.Rows.Skip(from).Take(limit).Select(Describe).ToList(),
++            });
++        }
++
++        internal BridgeResponse Cancel(BridgeRequest request)
++        {
++            if (!request.Query.TryGetValue("job", out string id) || string.IsNullOrWhiteSpace(id)) return BridgeResponse.Error(400, "provide ?job=<id>");
++            if (!m_Jobs.TryGetValue(id, out Job job))
++            {
++                // 留下记号，之后迟到的同号提交一律拒绝；调用方由此确定这一批没有发出。
++                m_CancelledFirst.Add(id);
++                return BridgeResponse.Json(new { job = id, known = false, cancelled = true, state = "cancelled", bootId = BootId });
++            }
++            if (job == m_Active) job.Cancelled = true;
++            return BridgeResponse.Json(new { job = id, known = true, cancelled = job.Cancelled, state = job.State, reportKept = job.Rows != null, bootId = BootId });
++        }
++
++        /// <summary>每帧一次，在 HTTP 队列之后调用；每次最多发一件。</summary>
++        internal void Pump(IBuildBatchHost host)
++        {
++            Job job = m_Active;
++            if (job == null) return;
++            if (!host.CityReady || host.CityGeneration != job.City)
++            {
++                if (job.Current != null) GiveUp(job, host, "CITY_CHANGED");
++                Stop(job, NextId(job), "CITY_CHANGED", "the city was reloaded or left");
++                Finish(job, host);
++                return;
++            }
++            if (job.Current != null && !Collect(job, host)) return;
++
++            string busy = host.Busy;
++            if (busy != null)
++            {
++                double since = job.BusySince ??= host.Milliseconds;
++                if (host.Milliseconds - since < TimeoutMs) return;
++                if (!job.Stopped) Stop(job, NextId(job), "TOOLS_BUSY", busy);
++                Finish(job, host);
++                return;
++            }
++            job.BusySince = null;
++
++            if (!job.Stopped && !job.Cancelled && job.Next < job.Rows.Length)
++            {
++                if (!host.Paused) Stop(job, NextId(job), "NOT_PAUSED", "the simulation is no longer paused");
++                else if (host.Frame != job.ExpectFrame) Stop(job, NextId(job), "FRAME_CHANGED", $"the city is at frame {host.Frame}, not at expectFrame");
++                else
++                {
++                    SendNext(job, host);
++                    return;
++                }
++            }
++            Finish(job, host);
++        }
++
++        private void SendNext(Job job, IBuildBatchHost host)
++        {
++            Row row = job.Current = job.Rows[job.Next++];
++            row.State = job.State = "running";
++            job.SentFrame = host.RenderFrame;
++            job.SentMs = host.Milliseconds;
++            var request = job.Request = new BridgeRequest
++            {
++                Method = "POST",
++                Path = job.Preview && row.Item.Route != BuildBatchRequest.Terraform ? BuildBatchRequest.PreviewRoute(row.Item.Route) : row.Item.Route,
++                Body = row.Item.Body,
++                TerrainCityGeneration = job.City,
++                BatchItem = true,
++                ApprovedDemolition = row.Item.Demolish,
++            };
++            foreach (KeyValuePair<string, string> param in row.Item.Params) request.Query[param.Key] = param.Value;
++            if (row.Item.NoPreview) request.Complete(BridgeResponse.Error(400, $"{row.Item.Route} has no game-validated preview; nothing was changed"));
++            else host.Send(request);
++            Collect(job, host);
++        }
++
++        /// <summary>取在途那件的结果；还在等时返回 false。</summary>
++        private static bool Collect(Job job, IBuildBatchHost host)
++        {
++            Row row = job.Current;
++            BridgeResponse reply = job.Request.CompletedReply;
++            if (reply == null)
++            {
++                if (host.Milliseconds - job.SentMs < TimeoutMs) return false;
++                GiveUp(job, host, "NO_ANSWER");
++                Stop(job, row.Item.Id, "ITEM_UNKNOWN", $"no answer within {TimeoutMs / 1000} seconds; a late reply is kept as lateReply");
++                return true;
++            }
++            string text = Encoding.UTF8.GetString(reply.Body);
++            row.Status = reply.Status;
++            row.Body = new JRaw(text);
++            row.State = BuildBatchRequest.Judge(job.Preview, reply.Status, text);
++            Leave(job, host);
++            if (row.State != BuildBatchRequest.Ok)
++            {
++                Stop(job, row.Item.Id, row.State == BuildBatchRequest.Refused ? "ITEM_REFUSED" : "ITEM_UNKNOWN", null);
++            }
++            return true;
++        }
++
++        private static void GiveUp(Job job, IBuildBatchHost host, string code)
++        {
++            job.Current.State = BuildBatchRequest.Unknown;
++            job.Current.Code = code;
++            job.Current.Late = job.Request;
++            // 还没应用的批量路网和划区据此放弃。
++            job.Request.Abandoned = true;
++            Leave(job, host);
++        }
++
++        private static void Leave(Job job, IBuildBatchHost host)
++        {
++            job.Current.Frames = host.RenderFrame - job.SentFrame;
++            job.Current.Ms = Math.Round(host.Milliseconds - job.SentMs, 1);
++            job.Current = null;
++            job.Request = null;
++        }
++
++        private static string NextId(Job job) => job.Next < job.Rows.Length ? job.Rows[job.Next].Item.Id : null;
++
++        private static void Stop(Job job, string id, string code, string note)
++        {
++            job.StopId = id;
++            job.StopCode = code;
++            job.StopNote = note;
++        }
++
++        private void Finish(Job job, IBuildBatchHost host)
++        {
++            bool all = job.Next == job.Rows.Length;
++            for (int i = job.Next; i < job.Rows.Length; i++) job.Rows[i].State = "not_started";
++            job.State = job.Stopped ? "stopped" : all ? "done" : "cancelled";
++            job.Frames = host.RenderFrame - job.StartFrame;
++            job.Ms = Math.Round(host.Milliseconds - job.StartMs, 1);
++            m_Active = null;
++        }
++
++        private static object Describe(Row row)
++        {
++            var entry = new Dictionary<string, object> { ["id"] = row.Item.Id, ["state"] = row.State };
++            if (row.Code != null) entry["code"] = row.Code;
++            if (row.Status != null)
++            {
++                entry["status"] = row.Status;
++                entry["body"] = row.Body;
++            }
++            if (row.Frames != null)
++            {
++                entry["frames"] = row.Frames;
++                entry["ms"] = row.Ms;
++            }
++            BridgeResponse late = row.Late?.CompletedReply;
++            if (late != null) entry["lateReply"] = new { status = late.Status, body = new JRaw(Encoding.UTF8.GetString(late.Body)) };
++            return entry;
++        }
++
++        private BridgeResponse Accepted(Job job) => BridgeResponse.Json(new
++        {
++            job = job.Id, accepted = true, state = job.State, count = job.Count, reportKept = job.Rows != null, bootId = BootId, loadGeneration = job.LoadGeneration,
++        });
++
++        private static string Fingerprint(string body)
++        {
++            using SHA256 sha = SHA256.Create();
++            return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(body)));
++        }
++
++        /// <summary>accepted:false 表示这个作业没有登记，什么都没开始。</summary>
++        private BridgeResponse Refuse(string code, string note, int status = 409)
++            => BridgeResponse.Json(new { error = code, code, accepted = false, note = note + "; nothing was started", bootId = BootId }, status);
++    }
++}
+diff --git a/CS2MCP.Bridge/BuildBatchRequest.cs b/CS2MCP.Bridge/BuildBatchRequest.cs
+new file mode 100644
+index 0000000..3ab7ec6
+--- /dev/null
++++ b/CS2MCP.Bridge/BuildBatchRequest.cs
+@@ -0,0 +1,224 @@
++using System;
++using System.Collections.Generic;
++using System.IO;
++using System.Linq;
++using Newtonsoft.Json;
++using Newtonsoft.Json.Linq;
++
++namespace CS2MCP
++{
++    /// <summary>整批施工里的一件：route 一律是正式路由。</summary>
++    public sealed class BuildBatchItem
++    {
++        public string Id;
++        public string Route;
++        /// <summary>只给收正文的路由；地形件的 dry_run 已由桥按批次种类写好。</summary>
++        public string Body;
++        public readonly Dictionary<string, string> Params = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
++        /// <summary>预演认过的拆除清单，空清单表示什么都不许拆；null 表示没带。</summary>
++        public HashSet<(int index, int version)> Demolish;
++        /// <summary>预演批次里没有真预演的设置类路由，轮到时直接回 400。</summary>
++        public bool NoPreview;
++    }
++
++    /// <summary>
++    /// /build/batch 与 /build/preview/batch 的正文和单件判定。未知字段一律报错，理由同 ZoneBatchRequest。
++    /// 本文件只依赖 Newtonsoft，离线合同测试直接编译它。
++    /// </summary>
++    public sealed class BuildBatchRequest
++    {
++        public const string Path = "/build/batch";
++        public const string PreviewPath = "/build/preview/batch";
++        public const string StatusPath = "/build/batch/status";
++        public const string CancelPath = "/build/batch/cancel";
++        public const int MaxItems = 500;
++        internal const string Terraform = "/build/terraform";
++
++        public const string Ok = "ok", Refused = "refused", Unknown = "unknown";
++
++        // 没有真预演、但整批可以做的写路由。有真预演的由调用方的 hasPreview 给出，不在这里重抄一份。
++        private static readonly HashSet<string> kOtherRoutes = new HashSet<string>(StringComparer.Ordinal)
++        {
++            "/build/building-upgrade/remove", "/build/district/reshape", "/build/district/rename", "/build/district/delete",
++            "/transit/lines/delete", "/transit/work-routes/delete", "/city/tiles/buy",
++            "/district/policies/set", "/transit/lines/policies/set", "/transit/lines/vehicles/set",
++            "/buildings/policies/set", "/buildings/historical/set", "/buildings/service-districts/set",
++            "/city/policies/set", "/city/fees/set", "/city/taxes/set", "/city/taxes/detail/set", "/city/taxes/resource",
++            "/city/service-budgets/set", Terraform,
++        };
++
++        private static readonly HashSet<string> kBodyRoutes = new HashSet<string>(StringComparer.Ordinal)
++        {
++            "/build/network", ZoneBatchRequest.Path, Terraform,
++        };
++
++        public string Job;
++        public uint ExpectFrame;
++        public readonly List<BuildBatchItem> Items = new List<BuildBatchItem>();
++
++        /// <summary>problem 非空时整批作废，返回值不能使用。</summary>
++        public static BuildBatchRequest Parse(string body, bool preview, Predicate<string> hasPreview, out string problem)
++        {
++            var batch = new BuildBatchRequest();
++            JObject root;
++            try
++            {
++                using (var reader = new JsonTextReader(new StringReader(body ?? "")) { DateParseHandling = DateParseHandling.None })
++                {
++                    root = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
++                    if (reader.Read()) throw new JsonReaderException("unexpected text after the JSON object");
++                }
++            }
++            catch (JsonException e)
++            {
++                problem = "the body must be one JSON object {\"job\",\"expectFrame\",\"items\":[{id,route,params,body,demolish}]}: " + e.Message;
++                return batch;
++            }
++
++            problem = UnknownField(root, "job", "expectFrame", "items");
++            if (problem != null) return batch;
++            batch.Job = Text(root["job"]);
++            if (batch.Job == null || batch.Job.Length > 64) problem = "job must be a non-empty string of at most 64 characters";
++            else if (!Integer(root["expectFrame"], 0, uint.MaxValue, out long frame)) problem = "expectFrame must be the frameIndex from /state";
++            else
++            {
++                batch.ExpectFrame = (uint)frame;
++                if (!(root["items"] is JArray items) || items.Count == 0 || items.Count > MaxItems) problem = $"items must be an array of 1 to {MaxItems} operations";
++                else
++                {
++                    var ids = new HashSet<string>(StringComparer.Ordinal);
++                    for (int i = 0; i < items.Count; i++)
++                    {
++                        var item = new BuildBatchItem();
++                        problem = Read(items[i] as JObject, item, preview, hasPreview) ?? (ids.Add(item.Id) ? null : $"id '{item.Id}' is used more than once");
++                        if (problem != null)
++                        {
++                            problem = $"items[{i}]: {problem}";
++                            break;
++                        }
++                        batch.Items.Add(item);
++                    }
++                }
++            }
++            return batch;
++        }
++
++        private static string Read(JObject entry, BuildBatchItem item, bool preview, Predicate<string> hasPreview)
++        {
++            if (entry == null) return "must be an object";
++            string unknown = UnknownField(entry, "id", "route", "params", "body", "demolish");
++            if (unknown != null) return unknown;
++            item.Id = Text(entry["id"]);
++            item.Route = Text(entry["route"]);
++            if (item.Id == null) return "id must be a non-empty string";
++            if (item.Route == null) return "route must be a write route such as /build/place";
++            bool previewable = hasPreview(item.Route);
++            if (!previewable && !kOtherRoutes.Contains(item.Route)) return $"route '{item.Route}' cannot run in a batch";
++            item.NoPreview = preview && !previewable && item.Route != Terraform;
++
++            if (entry["params"] != null)
++            {
++                if (!(entry["params"] is JObject given)) return "params must be an object of strings";
++                foreach (JProperty field in given.Properties())
++                {
++                    if (field.Value.Type != JTokenType.String) return $"params.{field.Name} must be a string";
++                    if (item.Params.ContainsKey(field.Name)) return $"params.{field.Name} is given twice";
++                    item.Params[field.Name] = (string)field.Value;
++                }
++                // 正式批次里的 dryRun 会回 200 却什么都没做，被当成已建。
++                if (item.Params.ContainsKey("dryRun")) return "a batch does not take dryRun; send the whole batch to " + PreviewPath;
++            }
++
++            JToken body = entry["body"];
++            if (kBodyRoutes.Contains(item.Route) != (body != null)) return body != null ? $"{item.Route} takes no body" : $"{item.Route} needs a body";
++            if (body != null)
++            {
++                if (!(body is JObject content)) return "body must be an object";
++                if (item.Route == Terraform)
++                {
++                    if (content["dry_run"] != null) return "a batch sets dry_run itself";
++                    content["dry_run"] = preview;
++                }
++                item.Body = content.ToString(Formatting.None);
++            }
++
++            if (entry["demolish"] != null)
++            {
++                if (!(entry["demolish"] is JArray listed)) return "demolish must be an array of {index,version}";
++                item.Demolish = new HashSet<(int, int)>();
++                foreach (JToken row in listed)
++                {
++                    if (!(row is JObject entity) || UnknownField(entity, "index", "version") != null
++                        || !Integer(entity["index"], int.MinValue, int.MaxValue, out long index)
++                        || !Integer(entity["version"], int.MinValue, int.MaxValue, out long version))
++                    {
++                        return "demolish must be an array of {index,version}";
++                    }
++                    item.Demolish.Add(((int)index, (int)version));
++                }
++            }
++            // 排队后，预演和施工之间隔着别的件，不带清单就等于放行当时没看过的拆除。
++            if (!preview && item.Demolish == null && item.Params.TryGetValue("allowDemolish", out string allow)
++                && bool.TryParse(allow, out bool allowed) && allowed)
++            {
++                return "allowDemolish=true in a batch needs the demolish list its preview showed";
++            }
++            return null;
++        }
++
++        /// <summary>整批接口自己的四条路由，不进一般写请求的闸口。</summary>
++        public static bool IsRoute(string path) => path == Path || path == PreviewPath || path == StatusPath || path == CancelPath;
++
++        /// <summary>正式路由换成对应的预演路由，与 RequestHandlers.HandlePreview 的反向换算一致。</summary>
++        public static string PreviewRoute(string route)
++            => "/build/preview/" + route.Substring(route.StartsWith("/build/", StringComparison.Ordinal) ? "/build/".Length : 1);
++
++        /// <summary>
++        /// 一件的结果。ok 以外都停。只有桥写明什么都没动的才算 refused，与施工程序认明确拒绝的规则相同；说不清的一律 unknown。
++        /// </summary>
++        public static string Judge(bool preview, int status, string body)
++        {
++            JObject reply = ReadObject(body);
++            if (preview && status == 200)
++            {
++                string verdict = Text(reply?["verdict"]) ?? Text(reply?["status"]);
++                return verdict is "pass" or "needs_approval" or "dry_run" ? Ok : Refused;
++            }
++            if (status >= 200 && status < 300) return Ok;
++            if (status == 409) return NothingChanged(Text(reply?["error"]), Text(reply?["code"])) ? Refused : Unknown;
++            return status >= 400 && status < 500 && status is not (408 or 425 or 429 or 499) ? Refused : Unknown;
++        }
++
++        private static bool NothingChanged(string error, string code)
++            => error is "would_demolish" or "demolish_changed" || code is "ZONE_BATCH_OVERLAP" or "ZONE_BLOCK_ASSET_MISSING"
++                || error != null && error.Contains(" blocked by game validation (") && error.EndsWith("); nothing was changed", StringComparison.Ordinal);
++
++        private static JObject ReadObject(string body)
++        {
++            try
++            {
++                return JObject.Parse(body ?? "");
++            }
++            catch (JsonException)
++            {
++                return null;
++            }
++        }
++
++        private static string UnknownField(JObject entry, params string[] known)
++        {
++            JProperty extra = entry.Properties().FirstOrDefault(p => !known.Contains(p.Name));
++            return extra == null ? null : $"unknown field '{extra.Name}'";
++        }
++
++        private static string Text(JToken token)
++            => token?.Type == JTokenType.String && !string.IsNullOrWhiteSpace((string)token) ? (string)token : null;
++
++        private static bool Integer(JToken token, long min, long max, out long value)
++        {
++            value = 0;
++            // 超出 long 的整数是 BigInteger，直接转换会抛异常。
++            return token?.Type == JTokenType.Integer && long.TryParse(token.ToString(), out value) && value >= min && value <= max;
++        }
++    }
++}
 diff --git a/CS2MCP.Bridge/CS2MCP.Bridge.csproj b/CS2MCP.Bridge/CS2MCP.Bridge.csproj
 index b36eb2a..86fbb4f 100644
 --- a/CS2MCP.Bridge/CS2MCP.Bridge.csproj
@@ -297,8 +1368,165 @@ index b36eb2a..86fbb4f 100644
    <Target Name="ValidateGamePath" BeforeTargets="ResolveReferences">
      <Error Condition="!Exists('$(ManagedDLLPath)\Game.dll')"
             Text="Cities: Skylines II not found (looked in '$(GamePath)'). Set the CS2_PATH environment variable to your game install folder, or pass -p:GamePath=&quot;X:\...\Cities Skylines II&quot; to dotnet build." />
+diff --git a/CS2MCP.Bridge/HouseholdMoveOutSystem.cs b/CS2MCP.Bridge/HouseholdMoveOutSystem.cs
+new file mode 100644
+index 0000000..0080f2f
+--- /dev/null
++++ b/CS2MCP.Bridge/HouseholdMoveOutSystem.cs
+@@ -0,0 +1,65 @@
++using Game;
++using Game.Prefabs;
++using Game.Simulation;
++using Unity.Entities;
++using UnityEngine.Scripting;
++
++namespace CS2MCP
++{
++    /// <summary>
++    /// 离家空房门槛：LeaveHouseholdSystem 更新前把 EconomyParameterData.m_MinFreeResidentialProperties 换成设置里的值，
++    /// 更新完立刻换回。HouseholdFindPropertySystem 也读这个字段，用来决定没房的家庭是否迁走，所以不能一直改着。
++    /// LeaveHouseholdSystem 在主线程把整个组件拷进作业，换回不影响已经排出去的作业。没设置过时两个系统什么都不做。
++    /// </summary>
++    public sealed partial class HouseholdMoveOutSystem : GameSystemBase
++    {
++        private EntityQuery m_Parameters;
++        private int? m_GameValue;
++
++        /// <summary>与 LeaveHouseholdSystem 间隔相同、不指定偏移时，游戏让它和 LeaveHouseholdSystem 落在同一帧。</summary>
++        public override int GetUpdateInterval(SystemUpdatePhase phase)
++            => World.GetOrCreateSystemManaged<LeaveHouseholdSystem>().GetUpdateInterval(phase);
++
++        [Preserve]
++        protected override void OnCreate()
++        {
++            base.OnCreate();
++            m_Parameters = EntityManager.CreateEntityQuery(ComponentType.ReadWrite<EconomyParameterData>());
++        }
++
++        [Preserve]
++        protected override void OnUpdate()
++        {
++            int? wanted = BridgeSystem.Settings.Current.MoveOutMinFree;
++            if (wanted == null || m_GameValue != null || m_Parameters.CalculateEntityCount() != 1) return;
++            m_GameValue = Swap(wanted.Value);
++        }
++
++        internal void Restore()
++        {
++            if (m_GameValue == null) return;
++            Swap(m_GameValue.Value);
++            m_GameValue = null;
++        }
++
++        private int Swap(int value)
++        {
++            Entity entity = m_Parameters.GetSingletonEntity();
++            EconomyParameterData data = EntityManager.GetComponentData<EconomyParameterData>(entity);
++            int before = data.m_MinFreeResidentialProperties;
++            data.m_MinFreeResidentialProperties = value;
++            EntityManager.SetComponentData(entity, data);
++            return before;
++        }
++    }
++
++    /// <summary>紧跟在 LeaveHouseholdSystem 之后，把门槛换回游戏的值。</summary>
++    public sealed partial class HouseholdMoveOutRestoreSystem : GameSystemBase
++    {
++        public override int GetUpdateInterval(SystemUpdatePhase phase)
++            => World.GetOrCreateSystemManaged<LeaveHouseholdSystem>().GetUpdateInterval(phase);
++
++        [Preserve]
++        protected override void OnUpdate() => World.GetOrCreateSystemManaged<HouseholdMoveOutSystem>().Restore();
++    }
++}
+diff --git a/CS2MCP.Bridge/HttpBridgeServer.cs b/CS2MCP.Bridge/HttpBridgeServer.cs
+index c1a0a95..d2b588b 100644
+--- a/CS2MCP.Bridge/HttpBridgeServer.cs
++++ b/CS2MCP.Bridge/HttpBridgeServer.cs
+@@ -20,15 +20,16 @@ namespace CS2MCP
+         private const int MaxHeaderBytes = 16 * 1024;
+         private const int MaxBodyBytes = 1024 * 1024;
+         private const int MainThreadTimeoutMs = 10000;
+-        /// <summary>一批最多 120 段，切段和校验比单次建造久。</summary>
+-        private const int NetworkTimeoutMs = 30000;
+-        internal const string TerraformPath = "/build/terraform";
++        /// <summary>成批路网（最多 120 段）和成批划区（最多 2000 框）比单次建造久。</summary>
++        private const int BatchTimeoutMs = 30000;
++        internal const string TerraformPath = BuildBatchRequest.Terraform;
++        internal const string TerraformDisabled = "terrain endpoint disabled; requires explicit opt-in and bridge authentication";
+         private const string TokenHeader = "X-CS2MCP-Token";
+         private const string TokenEnvVar = "CS2MCP_TOKEN";
+ 
+         private readonly int m_Port;
+         private readonly string m_Token;
+-        private readonly bool m_TerraformEnabled;
++        private readonly bool m_TerraformFromEnvironment;
+         private readonly Action<BridgeRequest> m_EnqueueToMainThread;
+         private TcpListener m_Listener;
+         private Thread m_AcceptThread;
+@@ -40,10 +41,13 @@ namespace CS2MCP
+             m_EnqueueToMainThread = enqueueToMainThread;
+             string token = Environment.GetEnvironmentVariable(TokenEnvVar);
+             m_Token = string.IsNullOrEmpty(token) ? null : token.Trim();
+-            m_TerraformEnabled = Environment.GetEnvironmentVariable("CS2MCP_TERRAFORM_ENABLED") == "1"
++            m_TerraformFromEnvironment = Environment.GetEnvironmentVariable("CS2MCP_TERRAFORM_ENABLED") == "1"
+                 && !string.IsNullOrEmpty(m_Token);
+         }
+ 
++        /// <summary>默认关闭。环境变量加令牌，或设置文件里 terraformEnabled=true，任一项即打开。</summary>
++        internal bool TerraformEnabled => m_TerraformFromEnvironment || BridgeSystem.Settings.Current.TerraformEnabled;
++
+         public void Start()
+         {
+             if (m_Token == null)
+@@ -150,13 +154,14 @@ namespace CS2MCP
+ 
+             if (request.Path == TerraformPath)
+             {
+-                if (!m_TerraformEnabled)
+-                    return BridgeResponse.Error(403, "terrain endpoint disabled; requires explicit opt-in and bridge authentication");
++                if (!TerraformEnabled)
++                    return BridgeResponse.Error(403, TerraformDisabled);
+                 request.TerraformLifetime = new TerraformRequestLifetime(7000);
+             }
+ 
+             m_EnqueueToMainThread(request);
+-            int timeoutMs = request.Path == "/build/network" || request.Path == "/build/preview/network" ? NetworkTimeoutMs : MainThreadTimeoutMs;
++            int timeoutMs = request.Path is "/build/network" or "/build/preview/network"
++                or ZoneBatchRequest.Path or ZoneBatchRequest.PreviewPath ? BatchTimeoutMs : MainThreadTimeoutMs;
+             BridgeResponse response = request.WaitForResponse(timeoutMs);
+             if (response == null) request.Abandoned = true;
+             if (response == null && request.TerraformLifetime != null)
+@@ -207,7 +212,8 @@ namespace CS2MCP
+         /// </summary>
+         public static bool IsMutatingPath(string path)
+         {
+-            if (path == "/build/grid/status" || path == "/build/tools/status" || path == "/build/specialized-area/list") return false;
++            if (path == "/build/grid/status" || path == "/build/tools/status" || path == "/build/specialized-area/list"
++                || path == BuildBatchRequest.StatusPath) return false;
+             return path.StartsWith("/build/", StringComparison.Ordinal)
+                 || path.StartsWith("/sim/", StringComparison.Ordinal)
+                 || path.EndsWith("/set", StringComparison.Ordinal)
+@@ -226,7 +232,7 @@ namespace CS2MCP
+                 || path == "/transit/lines/delete";
+         }
+ 
+-        private static BridgeResponse HandlePing()
++        private BridgeResponse HandlePing()
+         {
+             string gameMode = "Unknown";
+             bool isLoading = false;
+@@ -253,6 +259,8 @@ namespace CS2MCP
+                 gameMode,
+                 isLoading,
+                 loadGeneration = system?.LoadGeneration,
++                terraformEnabled = TerraformEnabled,
++                settingsProblem = BridgeSystem.Settings.Current.Problem,
+             });
+         }
+ 
 diff --git a/CS2MCP.Bridge/Mod.cs b/CS2MCP.Bridge/Mod.cs
-index 4183783..7031755 100644
+index 4183783..5df6a51 100644
 --- a/CS2MCP.Bridge/Mod.cs
 +++ b/CS2MCP.Bridge/Mod.cs
 @@ -1,6 +1,8 @@
@@ -310,7 +1538,7 @@ index 4183783..7031755 100644
  
  namespace CS2MCP
  {
-@@ -36,16 +38,51 @@ namespace CS2MCP
+@@ -36,16 +38,54 @@ namespace CS2MCP
              "workAreas",                // /buildings/work-areas；/build/specialized-area 可重画填埋区
              "nextWatchedEntitiesV1",
              "nextDesignAssetReadsV1",
@@ -325,6 +1553,9 @@ index 4183783..7031755 100644
 +#if SEAROC_TRAFFIC_DIRECT_WRITE
 +            "nextTrafficDirectWriteV1", // 车道直写、读回后可撤销：/build/traffic/lanes(/undo|/refresh)、/build/traffic/signals/undo
 +#endif
++            "zoneBatch",                // /build/zone/batch、/build/preview/zone/batch：一批矩形一次划区
++            "buildBatchV1",             // /build/batch、/build/preview/batch（/status、/cancel）：一批已批工程在桥内逐件连着做
++            "householdMoveOut",         // /city/households/move-out(/set)：成年人离家单过的空房门槛
              "companies",                // /city/companies：逐公司库存、缺料成本、产量、资金与告警
          };
  
@@ -362,7 +1593,14 @@ index 4183783..7031755 100644
              updateSystem.UpdateAt<BridgeTransitToolSystem>(SystemUpdatePhase.ToolUpdate);
              updateSystem.UpdateAt<BridgeTransitRenameSystem>(SystemUpdatePhase.UIUpdate);
              updateSystem.UpdateAt<BridgeMapTileRefreshSystem>(SystemUpdatePhase.ToolUpdate);
-@@ -58,6 +95,7 @@ namespace CS2MCP
+@@ -53,11 +93,14 @@ namespace CS2MCP
+             updateSystem.UpdateAt<BridgeAreaToolSystem>(SystemUpdatePhase.ToolUpdate);
+             updateSystem.UpdateAt<BridgeGridBuilderSystem>(SystemUpdatePhase.ToolUpdate);
+             updateSystem.UpdateAt<BridgeToolWatchdogSystem>(SystemUpdatePhase.ToolUpdate);
++            updateSystem.UpdateBefore<HouseholdMoveOutSystem, Game.Simulation.LeaveHouseholdSystem>(SystemUpdatePhase.GameSimulation);
++            updateSystem.UpdateAfter<HouseholdMoveOutRestoreSystem, Game.Simulation.LeaveHouseholdSystem>(SystemUpdatePhase.GameSimulation);
+         }
+ 
          public void OnDispose()
          {
              Log.Info($"{Name} disposing");
@@ -3973,6 +5211,278 @@ index 0000000..6010c49
 +                + "reload the city to unlock, other construction is not affected";
 +    }
 +}
+diff --git a/CS2MCP.Bridge/PreviewVerdict.cs b/CS2MCP.Bridge/PreviewVerdict.cs
+index af9bdfa..836db25 100644
+--- a/CS2MCP.Bridge/PreviewVerdict.cs
++++ b/CS2MCP.Bridge/PreviewVerdict.cs
+@@ -122,12 +122,13 @@ namespace CS2MCP
+         /// <summary>游戏对划区没有校验，只能给出格子差异。</summary>
+         public static bool GameValidated(string operation)
+         {
+-            return operation != "zone_area";
++            return operation != "zone_area" && operation != "zone_batch";
+         }
+ 
+         public static string Scope(string operation)
+         {
+-            return operation == "build_network" ? "network_batch_against_current_city" : "single_operation_against_current_city";
++            return operation == "build_network" ? "network_batch_against_current_city"
++                : operation == "zone_batch" ? "zone_batch_against_current_city" : "single_operation_against_current_city";
+         }
+ 
+         public static string[] NotChecked(string operation)
+@@ -144,6 +145,8 @@ namespace CS2MCP
+                     return new[] { later, batch, "游戏几乎不校验拆除", "拆路后哪些建筑断路" };
+                 case "zone_area":
+                     return new[] { later, batch, "游戏不校验划区，这里只有格子差异", "建筑是否转为待拆" };
++                case "zone_batch":
++                    return new[] { later, "游戏不校验划区，这里只有格子差异", "提交后重叠区块重排，个别格子可能露出或收起，施工后仍要逐框回读" };
+                 case "build_network":
+                     return new[] { later, "施工后仍要回读" };
+                 case "place_transit_stop":
+diff --git a/CS2MCP.Bridge/RequestHandlers.CityActions.cs b/CS2MCP.Bridge/RequestHandlers.CityActions.cs
+index 38d94eb..4db47cc 100644
+--- a/CS2MCP.Bridge/RequestHandlers.CityActions.cs
++++ b/CS2MCP.Bridge/RequestHandlers.CityActions.cs
+@@ -2,7 +2,7 @@ namespace CS2MCP
+ {
+     public sealed partial class RequestHandlers
+     {
+-        /// <summary>分项税率、发展树、水体与电信读数、场地区域、公司诊断。</summary>
++        /// <summary>分项税率、发展树、水体与电信读数、场地区域、公司诊断、离家空房门槛。</summary>
+         private bool TryRouteCity(BridgeRequest request, out BridgeResponse response)
+         {
+             switch (request.Path)
+@@ -28,6 +28,12 @@ namespace CS2MCP
+                 case "/buildings/work-areas":
+                     response = GetWorkAreas(request);
+                     return true;
++                case "/city/households/move-out":
++                    response = GetHouseholdMoveOut();
++                    return true;
++                case "/city/households/move-out/set":
++                    response = SetHouseholdMoveOut(request);
++                    return true;
+                 case "/city/companies":
+                     response = GetCompanies(request);
+                     return true;
+diff --git a/CS2MCP.Bridge/RequestHandlers.Grid.cs b/CS2MCP.Bridge/RequestHandlers.Grid.cs
+index e331c98..87ef024 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Grid.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Grid.cs
+@@ -51,6 +51,18 @@ namespace CS2MCP
+                 || World.GetOrCreateSystemManaged<BridgeAreaToolSystem>().IsBusy;
+         }
+ 
++        /// <summary>整批作业发下一件之前要等的工具和收尾；全部空闲为 null。</summary>
++        internal string BuildBatchBusy()
++        {
++            return TerraformActive ? "a terrain operation is running"
++                : NextTrafficNativeBusy ? "a native traffic operation is running"
++                : GridToolsBusy() ? "a build tool is still working"
++                : World.GetOrCreateSystemManaged<BridgeGridBuilderSystem>().HasPendingWork ? "a grid job is running"
++                : World.GetOrCreateSystemManaged<BridgeTransitRenameSystem>().HasPendingWork ? "a line rename is pending"
++                : World.GetOrCreateSystemManaged<BridgeMapTileRefreshSystem>().HasPendingWork ? "a map tile refresh is pending"
++                : null;
++        }
++
+         private static bool TryParseFloatList(string raw, out List<float> values)
+         {
+             return GridPlanValidation.TryFloatList(raw, out values);
+@@ -613,65 +625,35 @@ namespace CS2MCP
+         {
+             var changes = new Dictionary<Entity, BridgeToolSystem.ZoneBlockChanges>();
+             var submitted = new Dictionary<GridZoneRect, int>();
+-            using (NativeArray<Entity> blocks = ZoneBlockQuery.ToEntityArray(Allocator.Temp))
++            VisitZoneCells(job.Zones, (blockEntity, index, cell, position, covering) =>
+             {
+-                foreach (Entity blockEntity in blocks)
++                foreach (GridZoneRect rect in covering)
+                 {
+-                    Block block = EntityManager.GetComponentData<Block>(blockEntity);
+-                    float blockExtent = kCellSize * (math.cmax(block.m_Size) + 1) * 0.71f;
+-                    DynamicBuffer<Cell> cells = EntityManager.GetBuffer<Cell>(blockEntity, true);
+-                    foreach (GridZoneRect rect in job.Zones)
++                    ZoneCellState state = ClassifyZoneCell(cell, rect.Zone);
++                    if (state == ZoneCellState.Unavailable || state == ZoneCellState.AlreadyZoned)
+                     {
+-                        float2 center = block.m_Position.xz;
+-                        if (center.x < rect.X0 - blockExtent || center.x > rect.X1 + blockExtent
+-                            || center.y < rect.Z0 - blockExtent || center.y > rect.Z1 + blockExtent)
+-                        {
+-                            continue;
+-                        }
+-                        for (int cellZ = 0; cellZ < block.m_Size.y; cellZ++)
+-                        {
+-                            for (int cellX = 0; cellX < block.m_Size.x; cellX++)
+-                            {
+-                                int index = cellZ * block.m_Size.x + cellX;
+-                                if (index >= cells.Length)
+-                                {
+-                                    continue;
+-                                }
+-                                Cell cell = cells[index];
+-                                if ((cell.m_State & CellFlags.Visible) == 0
+-                                    || (cell.m_State & (CellFlags.Blocked | CellFlags.Overridden)) != 0
+-                                    || cell.m_Zone.Equals(rect.Zone))
+-                                {
+-                                    continue;
+-                                }
+-                                float3 position = ZoneUtils.GetCellPosition(block, new int2(cellX, cellZ));
+-                                if (position.x < rect.X0 || position.x > rect.X1 || position.z < rect.Z0 || position.z > rect.Z1)
+-                                {
+-                                    continue;
+-                                }
+-                                if (InGridExclusion(job, position.xz))
+-                                {
+-                                    if (job.ZonePassesDone == 0) { rect.CellsSkippedExcluded++; }
+-                                    continue;
+-                                }
+-                                if ((cell.m_State & CellFlags.Occupied) != 0)
+-                                {
+-                                    if (job.ZonePassesDone == 0) { rect.CellsSkippedOccupied++; }
+-                                    continue;
+-                                }
+-                                if (!changes.TryGetValue(blockEntity, out var change))
+-                                {
+-                                    change = new BridgeToolSystem.ZoneBlockChanges { Block = blockEntity };
+-                                    changes.Add(blockEntity, change);
+-                                }
+-                                change.Cells[index] = rect.Zone;
+-                                submitted.TryGetValue(rect, out int count);
+-                                submitted[rect] = count + 1;
+-                            }
+-                        }
++                        continue;
+                     }
++                    if (InGridExclusion(job, position))
++                    {
++                        if (job.ZonePassesDone == 0) { rect.CellsSkippedExcluded++; }
++                        continue;
++                    }
++                    if (state == ZoneCellState.Occupied)
++                    {
++                        if (job.ZonePassesDone == 0) { rect.CellsSkippedOccupied++; }
++                        continue;
++                    }
++                    if (!changes.TryGetValue(blockEntity, out var change))
++                    {
++                        change = new BridgeToolSystem.ZoneBlockChanges { Block = blockEntity };
++                        changes.Add(blockEntity, change);
++                    }
++                    change.Cells[index] = rect.Zone;
++                    submitted.TryGetValue(rect, out int count);
++                    submitted[rect] = count + 1;
+                 }
+-            }
++            });
+             if (changes.Count == 0) return BridgeResponse.Json(new { zoned = true, cellsSubmitted = 0 });
+             if (!TryFindAnyZonePrefab(out Entity prefabEntity, out PrefabBase prefab))
+             {
+diff --git a/CS2MCP.Bridge/RequestHandlers.HouseholdMoveOut.cs b/CS2MCP.Bridge/RequestHandlers.HouseholdMoveOut.cs
+new file mode 100644
+index 0000000..be4993f
+--- /dev/null
++++ b/CS2MCP.Bridge/RequestHandlers.HouseholdMoveOut.cs
+@@ -0,0 +1,98 @@
++using System;
++using System.IO;
++using Game.Citizens;
++using Game.Common;
++using Game.Prefabs;
++using Game.Simulation;
++using Game.Tools;
++using Newtonsoft.Json;
++using Unity.Entities;
++
++namespace CS2MCP
++{
++    /// <summary>离家空房门槛的读写。生效办法和为什么不直接改游戏值，见 HouseholdMoveOutSystem。</summary>
++    public sealed partial class RequestHandlers
++    {
++        private EntityQuery m_EconomyParameterQuery, m_LeaveHouseholdQuery;
++        private bool m_MoveOutQueriesCreated;
++
++        private BridgeResponse GetHouseholdMoveOut()
++        {
++            if (!TryReadMoveOut(out int gameValue, out int? gameDefault, out BridgeResponse error)) return error;
++            BridgeSettings settings = BridgeSystem.Settings.Current;
++            int minFree = settings.MoveOutMinFree ?? gameValue;
++            CountResidentialPropertySystem.ResidentialPropertyData homes =
++                World.GetOrCreateSystemManaged<CountResidentialPropertySystem>().GetResidentialPropertyData();
++            int total = homes.m_FreeProperties.x + homes.m_FreeProperties.y + homes.m_FreeProperties.z;
++            return BridgeResponse.Json(new
++            {
++                minFree,
++                gameDefault,
++                settingsFileValue = settings.MoveOutKept ? null : settings.MoveOutMinFree,
++                settingsFile = BridgeSystem.Settings.FilePath,
++                settingsProblem = settings.Problem,
++                findHomeThreshold = gameValue,
++                freeHomes = new { low = homes.m_FreeProperties.x, medium = homes.m_FreeProperties.y, high = homes.m_FreeProperties.z, total },
++                minFreeAskingRent = homes.m_MinFreeAskingRent,
++                movesOutNow = homes.m_MinFreeAskingRent > 0 && total > minFree,
++                waitingToMoveOut = m_LeaveHouseholdQuery.CalculateEntityCount(),
++                note = "tagged adults move out only while freeHomes.total > minFree and some free home has a rent, and then only those with a job whose income " +
++                       "covers the lowest rent; the rest stay tagged. Each check, every 2048 frames, handles one sixteenth of the tagged adults and releases " +
++                       "all of them who qualify, however few homes are free. That happens whenever freeHomes.total rises above minFree, when minFree is lowered, " +
++                       "and when the bridge or its settings file is removed. " +
++                       "findHomeThreshold is the game's own value and is not touched: households without a home leave the city below it",
++            });
++        }
++
++        private BridgeResponse SetHouseholdMoveOut(BridgeRequest request)
++        {
++            if (!request.TryGetInt("minFree", out int minFree) || !BridgeSettings.ValidMoveOut(minFree))
++            {
++                return BridgeResponse.Error(400, $"provide ?minFree=<integer from {BridgeSettings.MinMoveOut} to {BridgeSettings.MaxMoveOut}>");
++            }
++            if (!TryReadMoveOut(out int gameValue, out _, out BridgeResponse error)) return error;
++            BridgeSettings settings = BridgeSystem.Settings.Current;
++            try
++            {
++                // 现有文件读不懂时，预演也照实回“写不了”。
++                BridgeSystem.Settings.WithMoveOut(minFree);
++                BridgeResponse result = SettingResult(request, null,
++                    new { minFree = settings.MoveOutMinFree ?? gameValue, settingsFileValue = settings.MoveOutKept ? null : settings.MoveOutMinFree },
++                    new { minFree, settingsFileValue = minFree },
++                    () => BridgeSystem.Settings.SaveMoveOut(minFree));
++                return request.TryGetBool("dryRun", out bool dryRun) && dryRun ? result
++                    : result.With("note", "saved to the settings file; used from the next move-out check on and after every load");
++            }
++            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
++            {
++                return BridgeResponse.Json(new { error = $"cannot write {BridgeSystem.Settings.FilePath}: {e.Message}", applied = false }, 409);
++            }
++        }
++
++        private bool TryReadMoveOut(out int gameValue, out int? gameDefault, out BridgeResponse error)
++        {
++            gameValue = 0;
++            gameDefault = null;
++            if (!TryGetCity(out _, out error)) return false;
++            if (!m_MoveOutQueriesCreated)
++            {
++                m_EconomyParameterQuery = EntityManager.CreateEntityQuery(ComponentType.ReadOnly<EconomyParameterData>());
++                m_LeaveHouseholdQuery = EntityManager.CreateEntityQuery(ComponentType.ReadOnly<LeaveHouseholdTag>(),
++                    ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
++                m_MoveOutQueriesCreated = true;
++            }
++            if (m_EconomyParameterQuery.CalculateEntityCount() != 1)
++            {
++                error = BridgeResponse.Error(409, "the loaded city has no single set of economy parameters; nothing was changed");
++                return false;
++            }
++            Entity entity = m_EconomyParameterQuery.GetSingletonEntity();
++            gameValue = EntityManager.GetComponentData<EconomyParameterData>(entity).m_MinFreeResidentialProperties;
++            if (World.GetOrCreateSystemManaged<PrefabSystem>().TryGetPrefab(entity, out EconomyPrefab prefab))
++            {
++                gameDefault = prefab.m_MinFreeResidentialProperties;
++            }
++            return true;
++        }
++    }
++}
 diff --git a/CS2MCP.Bridge/RequestHandlers.Meta.cs b/CS2MCP.Bridge/RequestHandlers.Meta.cs
 index b33b3fc..03958c1 100644
 --- a/CS2MCP.Bridge/RequestHandlers.Meta.cs
@@ -7171,6 +8681,36 @@ index 0000000..d3860df
 +        }
 +    }
 +}
+diff --git a/CS2MCP.Bridge/RequestHandlers.Preview.cs b/CS2MCP.Bridge/RequestHandlers.Preview.cs
+index 8d0bd7c..319bf43 100644
+--- a/CS2MCP.Bridge/RequestHandlers.Preview.cs
++++ b/CS2MCP.Bridge/RequestHandlers.Preview.cs
+@@ -29,6 +29,7 @@ namespace CS2MCP
+             ["/build/specialized-area"] = "place_specialized_area",
+             ["/build/demolish"] = "demolish",
+             ["/build/zone"] = "zone_area",
++            [ZoneBatchRequest.Path] = ZoneBatchRequest.PreviewOperation,
+             ["/build/district"] = "create_district",
+             ["/transit/stops/place"] = "place_transit_stop",
+             ["/transit/lines/create"] = "create_transit_line",
+@@ -38,6 +39,8 @@ namespace CS2MCP
+             ["/build/rebuild"] = "rebuild_building",
+         };
+ 
++        internal static bool HasGamePreview(string route) => kPreviewOperations.ContainsKey(route);
++
+         // 自己处理 dryRun 的旧路由，只计算位置或计划，不经游戏校验。
+         private static readonly HashSet<string> kPlanOnlyDryRunRoutes = new HashSet<string>(StringComparer.Ordinal)
+         {
+@@ -57,7 +60,7 @@ namespace CS2MCP
+         {
+             "/buildings/policies/set", "/buildings/historical/set", "/buildings/service-districts/set",
+             "/build/building-upgrade/remove", "/city/fees/set", "/transit/work-routes/delete",
+-            "/city/taxes/detail/set", "/city/dev-tree/buy",
++            "/city/taxes/detail/set", "/city/dev-tree/buy", "/city/households/move-out/set",
+         };
+ 
+         private BridgeResponse HandlePreview(BridgeRequest request)
 diff --git a/CS2MCP.Bridge/RequestHandlers.Roads.cs b/CS2MCP.Bridge/RequestHandlers.Roads.cs
 index b0022b1..5d7a912 100644
 --- a/CS2MCP.Bridge/RequestHandlers.Roads.cs
@@ -7483,11 +9023,199 @@ index ec1beb0..ec8778b 100644
                             "deadlocks = loops of vehicles blocking each other (gridlock that cannot clear by itself).",
                  });
              }
+diff --git a/CS2MCP.Bridge/RequestHandlers.ZoneBatch.cs b/CS2MCP.Bridge/RequestHandlers.ZoneBatch.cs
+new file mode 100644
+index 0000000..9306c24
+--- /dev/null
++++ b/CS2MCP.Bridge/RequestHandlers.ZoneBatch.cs
+@@ -0,0 +1,182 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using Game.Prefabs;
++using Game.Zones;
++using Unity.Collections;
++using Unity.Entities;
++using Unity.Mathematics;
++
++namespace CS2MCP
++{
++    /// <summary>
++    /// 划区选格只此一份规则：网格任务的划区（GridApplyZoning）和 /build/zone/batch 都从这里挑格子。
++    /// </summary>
++    public sealed partial class RequestHandlers
++    {
++        private enum ZoneCellState
++        {
++            Unavailable, // 不可见、被挡住或被覆盖
++            AlreadyZoned,
++            Occupied,    // 已有建筑占用
++            Changes,
++        }
++
++        private static ZoneCellState ClassifyZoneCell(Cell cell, ZoneType zone)
++        {
++            if ((cell.m_State & CellFlags.Visible) == 0 || (cell.m_State & (CellFlags.Blocked | CellFlags.Overridden)) != 0)
++            {
++                return ZoneCellState.Unavailable;
++            }
++            if (cell.m_Zone.Equals(zone)) return ZoneCellState.AlreadyZoned;
++            return (cell.m_State & CellFlags.Occupied) != 0 ? ZoneCellState.Occupied : ZoneCellState.Changes;
++        }
++
++        private delegate void ZoneCellVisitor(Entity block, int index, Cell cell, float2 position, List<GridZoneRect> covering);
++
++        /// <summary>逐个报出格心落在某框内（含边线）的格子；covering 是盖住它的全部框，按原来的先后，只在回调期间有效。</summary>
++        private void VisitZoneCells(List<GridZoneRect> rects, ZoneCellVisitor visit)
++        {
++            var index = new ZoneRectIndex(rects.Select(r => (r.X0, r.Z0, r.X1, r.Z1)).ToList());
++            var nearby = new List<int>();
++            var covering = new List<GridZoneRect>();
++            using (NativeArray<Entity> blocks = ZoneBlockQuery.ToEntityArray(Allocator.Temp))
++            {
++                foreach (Entity blockEntity in blocks)
++                {
++                    Block block = EntityManager.GetComponentData<Block>(blockEntity);
++                    float extent = kCellSize * (math.cmax(block.m_Size) + 1) * 0.71f;
++                    float2 center = block.m_Position.xz;
++                    index.Find(center.x - extent, center.y - extent, center.x + extent, center.y + extent, nearby);
++                    if (nearby.Count == 0) continue;
++
++                    DynamicBuffer<Cell> cells = EntityManager.GetBuffer<Cell>(blockEntity, true);
++                    int count = math.min(cells.Length, block.m_Size.x * block.m_Size.y);
++                    for (int i = 0; i < count; i++)
++                    {
++                        float2 position = ZoneUtils.GetCellPosition(block, new int2(i % block.m_Size.x, i / block.m_Size.x)).xz;
++                        covering.Clear();
++                        foreach (int r in nearby)
++                        {
++                            GridZoneRect rect = rects[r];
++                            if (position.x >= rect.X0 && position.x <= rect.X1 && position.y >= rect.Z0 && position.y <= rect.Z1)
++                            {
++                                covering.Add(rect);
++                            }
++                        }
++                        if (covering.Count > 0) visit(blockEntity, i, cells[i], position, covering);
++                    }
++                }
++            }
++        }
++
++        /// <summary>
++        /// POST /build/zone/batch（预演走 /build/preview/zone/batch）：一批矩形一次选格、一次提交。
++        /// 选格规则同网格划区；两框要把同一格划成不同分区时整批拒绝。
++        /// </summary>
++        private BridgeResponse ZoneAreaBatch(BridgeRequest request)
++        {
++            if (request.Abandoned) return BridgeResponse.Error(409, "the caller stopped waiting; nothing was zoned");
++            if (!TryGetCity(out _, out BridgeResponse error) || TransitToolsBusy(out error)) return error;
++
++            List<ZoneBatchItem> items = ZoneBatchRequest.Parse(request.Body, out string problem);
++            if (problem != null) return BridgeResponse.Error(400, problem);
++
++            var zones = new Dictionary<string, (Entity entity, PrefabBase prefab, ZoneType type)>(StringComparer.Ordinal);
++            var rects = new List<GridZoneRect>(items.Count);
++            foreach (ZoneBatchItem item in items)
++            {
++                if (!zones.TryGetValue(item.Zone, out var zone))
++                {
++                    if (!TryFindPrefabByName(ZonePrefabQuery, item.Zone, out Entity entity, out PrefabBase prefab))
++                    {
++                        return BridgeResponse.Error(404, $"unknown zone '{item.Zone}'; list via /zones");
++                    }
++                    if (IsLocked(entity) && !IsForced(request))
++                    {
++                        return BridgeResponse.Error(409, $"zone '{prefab.name}' is locked (milestone not reached); pass force=true to zone anyway");
++                    }
++                    zone = (entity, prefab, EntityManager.GetComponentData<ZoneData>(entity).m_ZoneType);
++                    if (zone.type.Equals(ZoneType.None)) return BridgeResponse.Error(400, ZoneBatchRequest.DezoneRefusal);
++                    zones.Add(item.Zone, zone);
++                }
++                rects.Add(new GridZoneRect
++                {
++                    Op = item.Op, ZoneName = zone.prefab.name, Zone = zone.type,
++                    X0 = item.X0, Z0 = item.Z0, X1 = item.X1, Z1 = item.Z1,
++                });
++            }
++
++            var changes = new Dictionary<Entity, BridgeToolSystem.ZoneBlockChanges>();
++            var missingAssets = new HashSet<Entity>();
++            var overlapping = new HashSet<GridZoneRect>();
++            var unusable = new HashSet<GridZoneRect>();
++            VisitZoneCells(rects, (blockEntity, index, cell, _, covering) =>
++            {
++                // 有建筑占用的格子谁也不改，不算冲突。
++                if (covering.Count > 1 && (cell.m_State & CellFlags.Occupied) == 0
++                    && ClassifyZoneCell(cell, covering[0].Zone) != ZoneCellState.Unavailable)
++                {
++                    ZoneBatchRequest.AddConflicts(covering, rect => rect.Zone, overlapping);
++                }
++                foreach (GridZoneRect rect in covering)
++                {
++                    ZoneCellState state = ClassifyZoneCell(cell, rect.Zone);
++                    if (state == ZoneCellState.Unavailable)
++                    {
++                        rect.CellsUnavailable++;
++                        continue;
++                    }
++                    if (state == ZoneCellState.AlreadyZoned) rect.CellsAlreadyZoned++;
++                    if (state == ZoneCellState.Occupied) rect.CellsSkippedOccupied++;
++                    if (state != ZoneCellState.Changes) continue;
++                    if (!changes.TryGetValue(blockEntity, out var change))
++                    {
++                        change = new BridgeToolSystem.ZoneBlockChanges { Block = blockEntity };
++                        changes.Add(blockEntity, change);
++                        if (BridgeToolSystem.ZoneBlockAssetMissing(EntityManager, blockEntity)) missingAssets.Add(blockEntity);
++                    }
++                    change.Cells[index] = rect.Zone;
++                    rect.CellsChanged++;
++                    if (missingAssets.Contains(blockEntity)) unusable.Add(rect);
++                }
++            });
++            if (overlapping.Count > 0)
++            {
++                return ZoneBatchRefusal("two rectangles want different zones on the same cell; nothing was zoned",
++                    "ZONE_BATCH_OVERLAP", rects.Where(overlapping.Contains));
++            }
++            // 工具里碰到这种区块会整批报错，这里先指出是哪几框。
++            if (unusable.Count > 0)
++            {
++                return ZoneBatchRefusal(BridgeToolSystem.ZoneBlockAssetMissingText + "; nothing was zoned",
++                    "ZONE_BLOCK_ASSET_MISSING", rects.Where(unusable.Contains));
++            }
++
++            var report = new Dictionary<string, object>
++            {
++                ["cellsSubmitted"] = changes.Values.Sum(change => change.Cells.Count),
++                ["rects"] = rects.Select(rect => new
++                {
++                    op = rect.Op,
++                    zone = rect.ZoneName,
++                    cellsSubmitted = rect.CellsChanged,
++                    alreadyZoned = rect.CellsAlreadyZoned,
++                    skippedOccupied = rect.CellsSkippedOccupied,
++                    skippedUnavailable = rect.CellsUnavailable,
++                }).ToList(),
++            };
++            // 预演没有要改的格子也交给工具走一遍，回执和 /build/preview/zone 才是同一套核对。
++            if (changes.Count == 0 && request.PreviewOperation == null) return BridgeToolSystem.ZoneBatchReceipt(report);
++
++            var firstZone = zones[items[0].Zone];
++            var tool = World.GetOrCreateSystemManaged<BridgeToolSystem>();
++            return tool.TryQueueZoneCells(firstZone.entity, firstZone.prefab, changes.Values.ToArray(), request, report)
++                ? null
++                : BridgeResponse.Error(409, "another build operation is in progress, retry shortly");
++        }
++
++        private static BridgeResponse ZoneBatchRefusal(string error, string code, IEnumerable<GridZoneRect> rects)
++            => BridgeResponse.Json(new { error, code, ops = rects.Select(rect => rect.Op).ToList() }, 409);
++    }
++}
 diff --git a/CS2MCP.Bridge/RequestHandlers.cs b/CS2MCP.Bridge/RequestHandlers.cs
-index ad1bc9b..a4b38cf 100644
+index ad1bc9b..86cb523 100644
 --- a/CS2MCP.Bridge/RequestHandlers.cs
 +++ b/CS2MCP.Bridge/RequestHandlers.cs
-@@ -59,11 +59,17 @@ namespace CS2MCP
+@@ -59,13 +59,23 @@ namespace CS2MCP
  
          private BridgeResponse Route(BridgeRequest request)
          {
@@ -7500,13 +9228,19 @@ index ad1bc9b..a4b38cf 100644
              bool mutating = HttpBridgeServer.IsMutatingPath(request.Path);
 +            if (!AllowsSameRootTrafficRequest(request, mutating))
 +                return BridgeResponse.Error(409, "TRAFFIC_SAME_ROOT_SCOPE_REQUIRED");
++            // 整批接口有自己的拒绝码，并且批次在做、地形在写时也要能查询和取消，所以排在各道写闸口之前。
++            if (BuildBatchRequest.IsRoute(request.Path)) return m_System.HandleBuildBatch(request);
 +            NextTrafficWriteGate trafficGate = ReadNextTrafficWriteGate();
 +            if (trafficGate.BlocksRoute(request.Path, mutating))
 +                return BridgeResponse.Error(409, trafficGate.Refusal);
              if (TerraformActive && mutating)
                  return BridgeResponse.Error(409, "a terrain operation owns the bridge write slot");
++            if (m_System.BuildBatchActive && mutating && !request.BatchItem)
++                return BridgeResponse.Json(new { error = "a build batch owns the bridge write slot; nothing was changed", code = "BATCH_ACTIVE", applied = false }, 409);
  
-@@ -86,6 +92,15 @@ namespace CS2MCP
+             string refusal = SessionRules.RefuseRequest(request.Path, request.Path == HttpBridgeServer.TerraformPath, mutating,
+                 m_System.IsLoading, request.TerrainCityGeneration, m_System.TerrainCityGeneration);
+@@ -86,6 +96,15 @@ namespace CS2MCP
                  request.Path = kPreviewPrefix + request.Path.Substring(
                      request.Path.StartsWith("/build/", StringComparison.Ordinal) ? "/build/".Length : 1);
              }
@@ -7522,7 +9256,16 @@ index ad1bc9b..a4b38cf 100644
              if (request.Path.StartsWith(kPreviewPrefix, StringComparison.Ordinal))
              {
                  return HandlePreview(request);
-@@ -180,6 +195,10 @@ namespace CS2MCP
+@@ -146,6 +165,8 @@ namespace CS2MCP
+                     return GetZoneTypes();
+                 case "/build/zone":
+                     return ZoneArea(request);
++                case ZoneBatchRequest.Path:
++                    return ZoneAreaBatch(request);
+                 case "/build/demolish":
+                     return Demolish(request);
+                 case "/city/buildings":
+@@ -180,6 +201,10 @@ namespace CS2MCP
                      return GetNextEntityBatch(request);
                  case "/next/changes":
                      return GetNextChanges(request);
@@ -7534,10 +9277,19 @@ index ad1bc9b..a4b38cf 100644
                      return GetNextDesignPrefabs(request);
                  case "/sim/control":
 diff --git a/CS2MCP.Bridge/SessionRules.cs b/CS2MCP.Bridge/SessionRules.cs
-index d3da6bb..c485154 100644
+index d3da6bb..659bc9f 100644
 --- a/CS2MCP.Bridge/SessionRules.cs
 +++ b/CS2MCP.Bridge/SessionRules.cs
-@@ -99,10 +99,10 @@ namespace CS2MCP
+@@ -62,6 +62,8 @@ namespace CS2MCP
+             if (f.Path.StartsWith("/camera/", StringComparison.Ordinal) || f.Path.StartsWith("/ui/", StringComparison.Ordinal)
+                 || f.Path.StartsWith("/sim/", StringComparison.Ordinal) || f.Path.StartsWith("/game/", StringComparison.Ordinal)
+                 || f.Path == "/build/grid/cancel") return false;
++            // 整批接口自己不改城市，里面每一件各自计数。
++            if (f.Path == "/build/batch" || f.Path == "/build/preview/batch" || f.Path == "/build/batch/cancel") return false;
+             // 不带 rate 时只是查询税率。
+             if (f.Path == "/city/taxes/resource" && !f.HasRate) return false;
+             if (f.HandedToGame) return true;
+@@ -99,10 +101,10 @@ namespace CS2MCP
          }
  
          /// <summary>返回 0 表示可以存，否则是 HTTP 状态码。exists 按游戏自己的规则判断，不区分大小写。</summary>
@@ -7550,7 +9302,7 @@ index d3da6bb..c485154 100644
              if (ManagedSlots.Contains(name, StringComparer.OrdinalIgnoreCase))
              {
                  error = $"'{name}' differs from a rollback slot only in letter case and would share its file; nothing was saved";
-@@ -114,17 +114,17 @@ namespace CS2MCP
+@@ -114,17 +116,17 @@ namespace CS2MCP
          }
  
          /// <summary>返回 0 表示可以读档，否则是 HTTP 状态码。</summary>
@@ -7572,3 +9324,245 @@ index d3da6bb..c485154 100644
              else if (string.IsNullOrEmpty(f.ExpectSavedAt) || string.IsNullOrEmpty(f.ExpectSession)) error = "expectSavedAt and expectSession are required (see /game/saves)";
              else if (f.CityLoaded && f.ExpectFrame == null) error = "expectFrame is required while a city is loaded (see /state)";
              else if (f.CityLoaded && f.ExpectEdits == null) error = "expectEdits is required while a city is loaded (see session.editsSinceCheckpoint in /state)";
+diff --git a/CS2MCP.Bridge/TerraformParameters.cs b/CS2MCP.Bridge/TerraformParameters.cs
+index 4317834..6d3294b 100644
+--- a/CS2MCP.Bridge/TerraformParameters.cs
++++ b/CS2MCP.Bridge/TerraformParameters.cs
+@@ -6,6 +6,8 @@ namespace CS2MCP
+ {
+     internal sealed class TerraformParameters
+     {
++        internal const int MaxPoints = 64;
++
+         internal readonly struct Point
+         {
+             public readonly float X;
+@@ -43,8 +45,8 @@ namespace CS2MCP
+             if ((input["type"] != null && !IsString(input["type"], "level"))
+                 || (input["target"] != null && !IsString(input["target"], "height")))
+                 throw new ArgumentException("supported terrain operation is type=level and target=height");
+-            if (!(input["points"] is JArray points) || points.Count < 1 || points.Count > 8)
+-                throw new ArgumentException("points must contain 1–8 entries [x,z] or [x,z,target_y]");
++            if (!(input["points"] is JArray points) || points.Count < 1 || points.Count > MaxPoints)
++                throw new ArgumentException($"points must contain 1–{MaxPoints} entries [x,z] or [x,z,target_y]");
+ 
+             JToken globalHeight = input["target_height"];
+             float? target = globalHeight == null ? (float?)null : Number(globalHeight, "target_height", -float.MaxValue, float.MaxValue);
+diff --git a/CS2MCP.Bridge/ZoneBatchRequest.cs b/CS2MCP.Bridge/ZoneBatchRequest.cs
+new file mode 100644
+index 0000000..357c8c5
+--- /dev/null
++++ b/CS2MCP.Bridge/ZoneBatchRequest.cs
+@@ -0,0 +1,183 @@
++using System;
++using System.Collections.Generic;
++using System.IO;
++using System.Linq;
++using Newtonsoft.Json;
++using Newtonsoft.Json.Linq;
++
++namespace CS2MCP
++{
++    /// <summary>/build/zone/batch 正文里的一框，坐标已按小到大排好。</summary>
++    public sealed class ZoneBatchItem
++    {
++        public string Op;
++        public string Zone;
++        public float X0, Z0, X1, Z1;
++    }
++
++    /// <summary>
++    /// /build/zone/batch 的正文。未知字段一律报错：静默忽略会让写错的参数（尤其是 dryRun）变成真划。
++    /// 本文件只依赖 Newtonsoft，离线合同测试直接编译它。
++    /// </summary>
++    public static class ZoneBatchRequest
++    {
++        public const string Path = "/build/zone/batch";
++        public const string PreviewPath = "/build/preview/zone/batch";
++        public const string PreviewOperation = "zone_batch";
++        public const int MaxZones = 2000;
++
++        /// <summary>problem 非空时整批作废，返回值不能使用。</summary>
++        public static List<ZoneBatchItem> Parse(string body, out string problem)
++        {
++            var items = new List<ZoneBatchItem>();
++            JObject root;
++            try
++            {
++                using (var reader = new JsonTextReader(new StringReader(body ?? "")) { DateParseHandling = DateParseHandling.None })
++                {
++                    root = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
++                    if (reader.Read()) throw new JsonReaderException("unexpected text after the JSON object");
++                }
++            }
++            catch (JsonException e)
++            {
++                problem = "the body must be one JSON object {\"zones\":[{op,zone,x0,z0,x1,z1}]}: " + e.Message;
++                return items;
++            }
++
++            problem = Unknown(root, "zones");
++            if (problem != null) return items;
++            if (!(root["zones"] is JArray zones) || zones.Count == 0 || zones.Count > MaxZones)
++            {
++                problem = $"zones must be an array of 1 to {MaxZones} rectangles";
++                return items;
++            }
++
++            var ops = new HashSet<string>(StringComparer.Ordinal);
++            for (int i = 0; i < zones.Count; i++)
++            {
++                var item = new ZoneBatchItem();
++                problem = Read(zones[i] as JObject, item) ?? (ops.Add(item.Op) ? null : $"op '{item.Op}' is used more than once");
++                if (problem != null)
++                {
++                    problem = $"zones[{i}]: {problem}";
++                    return items;
++                }
++                items.Add(item);
++            }
++            return items;
++        }
++
++        private static string Read(JObject entry, ZoneBatchItem item)
++        {
++            if (entry == null) return "must be an object";
++            string unknown = Unknown(entry, "op", "zone", "x0", "z0", "x1", "z1");
++            if (unknown != null) return unknown;
++            item.Op = Text(entry["op"]);
++            item.Zone = Text(entry["zone"]);
++            if (item.Op == null) return "op must be a non-empty string";
++            if (item.Zone == null) return "zone must be a name from /zones";
++            if (string.Equals(item.Zone, "None", StringComparison.OrdinalIgnoreCase)) return DezoneRefusal;
++            if (!Number(entry["x0"], out float x0) || !Number(entry["z0"], out float z0)
++                || !Number(entry["x1"], out float x1) || !Number(entry["z1"], out float z1))
++            {
++                return "x0, z0, x1 and z1 must be finite numbers";
++            }
++            item.X0 = Math.Min(x0, x1);
++            item.X1 = Math.Max(x0, x1);
++            item.Z0 = Math.Min(z0, z1);
++            item.Z1 = Math.Max(z0, z1);
++            return null;
++        }
++
++        /// <summary>
++        /// covering 是盖住同一格的全部框。只要出现两种分区就全部记入 conflicts：
++        /// 调用方按它把冲突的框改成逐框划，漏掉一框会改变先后，最后落上的分区就不对。
++        /// </summary>
++        public static void AddConflicts<TRect, TZone>(List<TRect> covering, Func<TRect, TZone> zoneOf, HashSet<TRect> conflicts)
++            where TZone : IEquatable<TZone>
++        {
++            for (int i = 1; i < covering.Count; i++)
++            {
++                if (zoneOf(covering[i]).Equals(zoneOf(covering[0]))) continue;
++                conflicts.UnionWith(covering);
++                return;
++            }
++        }
++
++        public const string DezoneRefusal = "a batch cannot dezone; use /build/zone with zone=None";
++
++        private static string Unknown(JObject entry, params string[] known)
++        {
++            JProperty extra = entry.Properties().FirstOrDefault(p => !known.Contains(p.Name));
++            return extra == null ? null : $"unknown field '{extra.Name}'";
++        }
++
++        private static string Text(JToken token)
++            => token?.Type == JTokenType.String && !string.IsNullOrWhiteSpace((string)token) ? (string)token : null;
++
++        private static bool Number(JToken token, out float value)
++        {
++            value = token != null && (token.Type == JTokenType.Integer || token.Type == JTokenType.Float) ? (float)token : float.NaN;
++            return !float.IsNaN(value) && !float.IsInfinity(value);
++        }
++    }
++
++    /// <summary>
++    /// 划区矩形的平面索引。几千框对几万个区块不能逐对比，按 512 m 方格分桶，区块只和附近的框比。
++    /// 地图以外的坐标归到最边上的桶，只影响快慢，不影响结果。
++    /// </summary>
++    public sealed class ZoneRectIndex
++    {
++        private const float kBucketSize = 512f;
++        private const int kHalf = 16;
++        private const int kSide = kHalf * 2;
++
++        private readonly IReadOnlyList<(float x0, float z0, float x1, float z1)> m_Rects;
++        private readonly List<int>[] m_Buckets = new List<int>[kSide * kSide];
++        private readonly int[] m_Seen;
++        private int m_Query;
++
++        public ZoneRectIndex(IReadOnlyList<(float x0, float z0, float x1, float z1)> rects)
++        {
++            m_Rects = rects;
++            m_Seen = new int[rects.Count];
++            for (int i = 0; i < rects.Count; i++)
++            {
++                for (int bz = Bucket(rects[i].z0); bz <= Bucket(rects[i].z1); bz++)
++                {
++                    for (int bx = Bucket(rects[i].x0); bx <= Bucket(rects[i].x1); bx++)
++                    {
++                        (m_Buckets[bz * kSide + bx] ??= new List<int>()).Add(i);
++                    }
++                }
++            }
++        }
++
++        /// <summary>与给定范围相交（含边线）的框，按原来的先后写进 hits。</summary>
++        public void Find(float x0, float z0, float x1, float z1, List<int> hits)
++        {
++            hits.Clear();
++            m_Query++;
++            for (int bz = Bucket(z0); bz <= Bucket(z1); bz++)
++            {
++                for (int bx = Bucket(x0); bx <= Bucket(x1); bx++)
++                {
++                    List<int> bucket = m_Buckets[bz * kSide + bx];
++                    if (bucket == null) continue;
++                    foreach (int i in bucket)
++                    {
++                        if (m_Seen[i] == m_Query) continue;
++                        m_Seen[i] = m_Query;
++                        var rect = m_Rects[i];
++                        if (x1 >= rect.x0 && x0 <= rect.x1 && z1 >= rect.z0 && z0 <= rect.z1) hits.Add(i);
++                    }
++                }
++            }
++            hits.Sort();
++        }
++
++        private static int Bucket(float value)
++            => (int)Math.Max(0, Math.Min(kSide - 1, Math.Floor(value / kBucketSize) + kHalf));
++    }
++}
+diff --git a/CS2MCP.Bridge/tests/Test-TerraformOffline.ps1 b/CS2MCP.Bridge/tests/Test-TerraformOffline.ps1
+index 0a13666..442d2c0 100644
+--- a/CS2MCP.Bridge/tests/Test-TerraformOffline.ps1
++++ b/CS2MCP.Bridge/tests/Test-TerraformOffline.ps1
+@@ -39,8 +39,10 @@ $invalid = [ordered]@{
+     'ambiguous duplicate key' = '{"points":[[0,0,10]],"dry_run":true,"dry_run":false}'
+     'unknown shape' = '{"points":[[0,0,10]],"line":[[0,0],[100,100]]}'
+     'empty work' = '{"points":[]}'
+-    'too many points' = '{"points":[[0,0,10],[1,0,10],[2,0,10],[3,0,10],[4,0,10],[5,0,10],[6,0,10],[7,0,10],[8,0,10]]}'
++    'too many points' = '{"points":[' + ((0..64 | ForEach-Object { "[$_,0,10]" }) -join ',') + ']}'
+ }
++$largest = Read-TerrainParameters ('{"points":[' + ((0..63 | ForEach-Object { "[$_,0,10]" }) -join ',') + ']}')
++Assert-That ($largest.Points.Count -eq 64) 'largest stroke count'
+ foreach ($item in $invalid.GetEnumerator()) {
+     $rejected = $false
+     try { $null = Read-TerrainParameters $item.Value }
+diff --git a/mcp-server/src/index.ts b/mcp-server/src/index.ts
+index 9232c3b..30ca996 100644
+--- a/mcp-server/src/index.ts
++++ b/mcp-server/src/index.ts
+@@ -31,7 +31,7 @@ class BridgeError extends Error {
+ 
+ /** Routes that change game state; must match IsMutatingPath in CS2MCP.Bridge/HttpBridgeServer.cs. */
+ function isMutatingPath(path: string): boolean {
+-  if (["/build/grid/status", "/build/tools/status", "/build/specialized-area/list"].includes(path)) return false;
++  if (["/build/grid/status", "/build/tools/status", "/build/specialized-area/list", "/build/batch/status"].includes(path)) return false;
+   return (
+     path.startsWith("/build/") ||
+     path.startsWith("/sim/") ||

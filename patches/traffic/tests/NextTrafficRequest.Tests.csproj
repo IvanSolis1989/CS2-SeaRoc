@@ -14,6 +14,10 @@
     <Compile Include="$(BridgeSourceDir)/NextTrafficOperations.cs" Link="NextTrafficOperations.cs" />
     <Compile Include="$(BridgeSourceDir)/BridgeRequest.cs" Link="BridgeRequest.cs" />
     <Compile Include="$(BridgeSourceDir)/TerraformRequestLifetime.cs" Link="TerraformRequestLifetime.cs" />
+    <Compile Include="$(BridgeSourceDir)/ZoneBatchRequest.cs" Link="ZoneBatchRequest.cs" />
+    <Compile Include="$(BridgeSourceDir)/BuildBatchRequest.cs" Link="BuildBatchRequest.cs" />
+    <Compile Include="$(BridgeSourceDir)/BuildBatchJobs.cs" Link="BuildBatchJobs.cs" />
+    <Compile Include="$(BridgeSourceDir)/BridgeSettings.cs" Link="BridgeSettings.cs" />
     <Reference Include="Newtonsoft.Json">
       <HintPath>$(GamePath)/Cities2_Data/Managed/Newtonsoft.Json.dll</HintPath>
     </Reference>

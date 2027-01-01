@@ -173,4 +173,7 @@ Check(!ordinary.BlocksRoute("/game/save", mutating: true) && !ordinary.BlocksRou
 NextTrafficSameRootCases.Run(Check);
 NextTrafficCityCases.Run(Check);
 NextTrafficOperationsCases.Run(Check);
+ZoneBatchCases.Run(Check);
+BuildBatchCases.Run(Check);
+BridgeSettingsCases.Run(Check);
 Console.WriteLine($"PASS {passed} traffic bridge contract assertions");

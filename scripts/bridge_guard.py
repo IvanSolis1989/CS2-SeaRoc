@@ -137,6 +137,7 @@ READ_ONLY_GET_PATHS = NEXT_READ_ONLY_GET_PATHS | frozenset({
     "/city/road-upgrades",
     "/city/service-vehicles",
     "/city/taxes/detail",
+    "/city/households/move-out",
     "/city/telecom",
     "/city/traffic-routes",
     "/city/water-samples",
