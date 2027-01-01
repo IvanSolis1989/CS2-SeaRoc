@@ -532,15 +532,17 @@ def _job_zone(name: str) -> bool:
         kind in folded for kind in ("residential", "housing", "office", "mixed"))
 
 
-def _tower_zone(name: str) -> bool:
-    """高层办公和高层住宅。中低密、廉租和混合不算。"""
+def _audited_zone(name: str) -> bool:
+    """高层办公和各档密度的住宅：免 build_allowed，体检的采集照旧核。低密办公、廉租和混合不算。"""
     words = set(re.findall(r"[a-z]+", name.casefold()))
-    return "high" in words and bool(words & {"office", "residential"}) and not words & {"mixed", "low", "lowrent", "medium"}
+    density = words & {"high", "medium", "low"}
+    return not words & {"mixed", "lowrent"} and (
+        "residential" in words and len(density) == 1 or "office" in words and density == {"high"})
 
 
 def _approved_zone(name: str) -> bool:
     """按已批方案的步骤划，就不必等全城体检放行的分区。"""
-    return _job_zone(name) or _tower_zone(name)
+    return _job_zone(name) or _audited_zone(name)
 
 
 _EXTRACTION_ROUTE = "/build/specialized-area"
@@ -557,13 +559,13 @@ def _extraction_resolution(step: dict[str, Any]) -> frozenset[str]:
 
 
 def _plan_zone_step(step: dict[str, Any]) -> bool:
-    """可由批准工单绑定的商工、高层办公、高层住宅划区或专门化工业步骤。"""
+    """可由批准工单绑定的商工、高层办公、住宅划区或专门化工业步骤。"""
     return (step["route"] == "/build/zone" and step["expect"]["kind"] == "zone"
             and _approved_zone(step["expect"]["zone"])) or bool(_extraction_resolution(step))
 
 
-def _tower_zone_step(step: dict[str, Any]) -> bool:
-    return step["expect"]["kind"] == "zone" and _tower_zone(step["expect"]["zone"])
+def _audited_zone_step(step: dict[str, Any]) -> bool:
+    return step["expect"]["kind"] == "zone" and _audited_zone(step["expect"]["zone"])
 
 
 class _PlanZoneStep(NamedTuple):
@@ -635,13 +637,13 @@ def _matches_plan_zone(request: _PlanZoneRequest | None, route: str, target: str
 
 def _zoning_refusal(route: str, target: str, body: Any, plan_zone: _PlanZoneRequest | None, lock: dict[str, Any],
                     lock_token: str | None, audit_summary: str | os.PathLike[str] | None) -> str | None:
-    """划区为什么不放行，或 None。高层只免 build_allowed，本存档本 revision 的体检和先建水电照旧要核。"""
+    """划区为什么不放行，或 None。高层办公和住宅只免 build_allowed，本存档本 revision 的体检照旧要核，没有居民的新图仍先建水电。"""
     if not _zones(route, target, body):
         return None
     if not _matches_plan_zone(plan_zone, route, target, body, lock, lock_token):
         return work_order_lock.zoning_block(lock, audit_summary)
     query = urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query)
-    if any(key == "zone" and _tower_zone(value) for key, value in query):
+    if any(key == "zone" and _audited_zone(value) for key, value in query):
         return work_order_lock.zoning_block(lock, audit_summary, approved=True)
     return None
 

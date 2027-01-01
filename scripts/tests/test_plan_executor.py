@@ -996,14 +996,15 @@ class ZoningTests(ExecutorCase):
         self.audit()
         self.assertEqual(self.run_order(tia_receipt=receipt)["code"], "PHASE_DONE")
 
-    def test_approved_towers_go_ahead_under_a_red_audit(self):
-        """高层办公直接划；高层住宅仍要 TIA；中低密照旧等体检；点名划也要核体检的采集。"""
+    def test_approved_towers_and_housing_go_ahead_under_a_red_audit(self):
+        """高层办公、中低密住宅直接划；高层住宅仍要 TIA；低密办公照旧等体检；点名划也要核体检的采集。"""
         def zone(name, density):
             return self.small_plan(zones=[{"id": "Z1", "phase": 1, "zone": name, "density": density, "rect": [0, 0, 160, 80]}])
         self.start(zone("Office High", "high"))
         self.assertEqual(self.run_order()["code"], "CHECKPOINT")
-        for name, density, code in (("Office Low", "low", "BRIDGE_BUILD_SCOPE"), ("Residential Medium", "medium", "BRIDGE_BUILD_SCOPE"),
-                                    ("Residential High", "high", "TIA_REQUIRED"), ("Office High", "high", "PHASE_DONE")):
+        for name, density, code in (("Office Low", "low", "BRIDGE_BUILD_SCOPE"), ("Residential High", "high", "TIA_REQUIRED"),
+                                    ("Office High", "high", "PHASE_DONE"), ("Residential Medium", "medium", "PHASE_DONE"),
+                                    ("Residential Low", "low", "PHASE_DONE")):
             with self.subTest(zone=name):
                 self.write_plan(zone(name, density))
                 self.next_revision(build_allowed=False, build_blockers=["NON_FORECAST_HEALTH_FAIL"])

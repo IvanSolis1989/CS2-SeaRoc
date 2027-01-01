@@ -771,16 +771,16 @@ class Campaign:
         cap, housing_cap = rules.get("batch_ha"), rules.get("housing_ha")
         zones: list[dict[str, Any]] = []
         zone_steps = [s for s in steps if _kind(s) == "zone"]
-        towers = {s["op_id"] for s in zone_steps if bridge_guard._tower_zone_step(s)}
+        audited = {s["op_id"] for s in zone_steps if bridge_guard._audited_zone_step(s)}
         needs_standard = {s["op_id"] for s in zone_steps if not bridge_guard._plan_zone_step(s)}
         standard_block = work_order_lock.zoning_block(order) if needs_standard else None
-        tower_block = work_order_lock.zoning_block(order, approved=True) if towers else None
+        audited_block = work_order_lock.zoning_block(order, approved=True) if audited else None
         isolated = self.isolated_zones(zone_steps, snapshot) if snapshot is not None else set()
         for step in zone_steps:
             if step["op_id"] in isolated:
                 self.state.setdefault("postponed", {})[step["op_id"]] = "已核可划临街仅来自未接通路网的孤岛"
                 continue
-            if blocked := (tower_block if step["op_id"] in towers else standard_block if step["op_id"] in needs_standard else None):
+            if blocked := (audited_block if step["op_id"] in audited else standard_block if step["op_id"] in needs_standard else None):
                 self.state.setdefault("postponed", {})[step["op_id"]] = blocked
                 continue
             limits = (cap, housing_cap) if _is_housing(step) else (cap,)

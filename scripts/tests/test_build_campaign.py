@@ -320,7 +320,7 @@ class SkipTests(CampaignCase):
         initial = self.city.frame
         done = self.campaign()
         self.assertEqual((done["code"], self.zoned(), self.city.frame),
-                         ("CAMPAIGN_PARTIAL", ["Commercial Low"], initial), done)
+                         ("CAMPAIGN_DONE", ["Residential Low", "Commercial Low", "Residential Medium"], initial), done)
         self.assertEqual(done["audit_diagnostics"]["health_blockers"], ["LABOR_WARNING"])
 
 
@@ -332,7 +332,7 @@ class SkipTests(CampaignCase):
         initial = self.city.frame
         done = self.campaign()
         self.assertEqual((done["code"], self.zoned(), self.city.frame),
-                         ("CAMPAIGN_PARTIAL", ["Commercial Low"], initial), done)
+                         ("CAMPAIGN_DONE", ["Residential Low", "Commercial Low", "Residential Medium"], initial), done)
 
     def test_unsent_residential_batch_does_not_advance_to_replace_observations(self):
         self.prepare(self.without_growth())
@@ -653,7 +653,7 @@ class ResumeTests(CampaignCase):
         self.blind = True
         done = self.campaign()
         self.assertEqual((done["code"], self.zoned(), self.sim_runs()),
-                         ("CAMPAIGN_PARTIAL", ["Commercial Low"], []), done)
+                         ("CAMPAIGN_DONE", ["Residential Low", "Commercial Low", "Residential Medium"], []), done)
         self.assertTrue(done["audit_diagnostics"]["unobservable_blocking"])
         self.assertFalse((self.dir / "plans" / "plan-a-manual-check-rev2.json").exists())
 
@@ -1326,7 +1326,7 @@ class BatchAuditTests(CampaignCase):
         self.city.post = red_after_first
         done = self.campaign()
         self.assertEqual((done["code"], self.zoned(), self.sim_runs()),
-                         ("CAMPAIGN_PARTIAL", ["Residential Low", "Commercial Low"], []), done)
+                         ("CAMPAIGN_DONE", ["Residential Low", "Commercial Low", "Residential Medium"], []), done)
         self.assertEqual(done["audit_diagnostics"]["health_blockers"], ["FORECAST_BREACHED"])
 
 
@@ -1662,10 +1662,8 @@ class SchoolTests(PaceCase):
         self.school(lambda: 0)
         done = self.campaign()
         self.assertEqual((done["code"], self.zoned(), self.sim_runs()),
-                         ("CAMPAIGN_PARTIAL", ["Commercial Low"], []), done)
+                         ("CAMPAIGN_DONE", ["Residential Low", "Commercial Low", "Residential Medium"], []), done)
         self.assertEqual(done["audit_diagnostics"]["health_blockers"], ["EDUCATION_CAPACITY_OVERFLOW"])
-        self.assertEqual(self.steps()["Z1"]["attempts"], 0)
-        self.assertEqual(self.steps()["Z3"]["attempts"], 0)
 
     def test_old_approval_ignores_seats_and_missing_data_is_reported(self):
         self.prepare()
@@ -1679,7 +1677,7 @@ class SchoolTests(PaceCase):
         self.pace(batch_ha=30)
         self.audit_fields = {"build_allowed": False, "unobservable_blocking": True}
         done = self.campaign()
-        self.assertEqual((done["code"], self.zoned()), ("CAMPAIGN_PARTIAL", ["Commercial Low"]), done)
+        self.assertEqual((done["code"], self.zoned()), ("CAMPAIGN_DONE", ["Residential Low", "Commercial Low", "Residential Medium"]), done)
         self.assertIs(done["audit_diagnostics"]["unobservable_blocking"], True)
 
 

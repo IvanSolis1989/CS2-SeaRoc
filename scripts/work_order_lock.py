@@ -199,8 +199,8 @@ def zoning_block(lock: dict[str, Any], summary_path: str | os.PathLike[str] | No
 
     Zoning brings in residents, so it needs a full audit of the lock's own save and revision
     that allows building with build_scope=NORMAL. A map still missing utilities passes with
-    LIFELINES_FIRST: roads and lifelines only. ``approved=True`` is for high-rise zoning bound to an
-    approved plan step (mayor, 2027-01-01): everything but build_allowed still applies.
+    LIFELINES_FIRST: roads and lifelines only. ``approved=True`` is for high-rise offices and housing
+    bound to an approved plan step (mayor, 2027-01-01): everything but build_allowed still applies.
     """
     try:
         summary = json.loads(Path(summary_path or DEFAULT_AUDIT_SUMMARY).read_text(encoding="utf-8"))

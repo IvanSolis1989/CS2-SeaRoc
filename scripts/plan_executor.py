@@ -3183,7 +3183,7 @@ class _Run:
             ("game_time", "bottlenecks", "deadlocks", "stopped_vehicles", "driving_vehicles",
              "population_with_move_in", "no_water", "no_power", "sewage_backup")}
         self.check_related_faults(step)
-        if bridge_guard._plan_zone_step(step) and not bridge_guard._tower_zone_step(step):  # 高层原来不查这一条，不新增
+        if bridge_guard._plan_zone_step(step) and not bridge_guard._audited_zone_step(step):  # 高层办公和住宅原来不查这一条，不新增
             dead, items = seen.get("deadlocks"), seen.get("deadlock_items")
             localized = isinstance(items, list) and type(dead) is int and len(items) == dead and all(
                 isinstance(item, dict) and item.get("locations") and all(
@@ -5417,9 +5417,9 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
         single_facility = (wanted is not None and not keep_going and max_ops == 1 and len(chosen) == 1
                            and chosen[0]["route"] in ("/build/place", "/build/place/shoreline")
                            and chosen[0]["expect"]["kind"] == "building")
-        # 高层只免 build_allowed，体检的采集和身份照旧核，不走点名划区的捷径。
+        # 高层办公和住宅只免 build_allowed，体检的采集和身份照旧核，不走点名划区的捷径。
         point_zone = (wanted is not None and not keep_going and bool(chosen) and len(zone_steps) == len(chosen)
-                      and not any(map(bridge_guard._tower_zone_step, chosen)))
+                      and not any(map(bridge_guard._audited_zone_step, chosen)))
         if wanted is not None:
             chosen_ids = frozenset(step["op_id"] for step in chosen)
             wanted = lambda step: step["op_id"] in chosen_ids
