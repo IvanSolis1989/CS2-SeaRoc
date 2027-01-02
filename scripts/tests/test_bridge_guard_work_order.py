@@ -21,6 +21,9 @@ PREVIEWED = ("/build/place", "/build/place/roadside", "/build/place/shoreline", 
 # 0.9.0-searoc.7/.8 增加的预演与读写路由，照桥源码的路由表抄录。
 PREVIEWED += ("/build/junction", "/build/specialized-area", "/build/building-upgrade", "/build/rebuild",
               "/transit/work-routes/create")
+VALID_AUDIT = {"audit_scope": "full", "coverage_scope": "full", "coverage_status": "OK",
+               "coverage_complete": True, "pipeline_ok": True, "identity_ok": True,
+               "mode": "unlimited", "needs_user_confirmation": False}
 NEW_READS = ("/buildings/net-ports", "/buildings/policies", "/buildings/service-districts", "/buildings/upgrades",
              "/buildings/work-areas", "/city/companies", "/city/dev-tree", "/city/road-condition",
              "/city/road-upgrades", "/city/service-vehicles", "/city/taxes/detail", "/city/telecom",
@@ -160,14 +163,11 @@ class WorkOrderGuardTests(unittest.TestCase):
             self.assertTrue(self.authorize("POST", "/build/preview/zone?zone=EU&x1=0", lock.token)["allowed"])
             self.denied("BRIDGE_BUILD_SCOPE", "POST", "/build/zone?zone=EU&x1=0", lock.token)
             self.denied("BRIDGE_BUILD_SCOPE", "POST", "/build/zone?Zone=EU", lock.token)
-            audit = {"save_id": "s", "revision": 2, "synthetic": False, "build_allowed": True, "build_scope": "NORMAL"}
+            audit = {**VALID_AUDIT, "save_id": "s", "revision": 2, "synthetic": False, "build_allowed": True, "build_scope": "NORMAL"}
             self.summary.write_text(json.dumps(audit), encoding="utf-8")
             self.assertTrue(self.authorize("POST", "/build/zone?zone=EU", lock.token)["allowed"])
 
-    def test_approved_extraction_binds_exact_road_and_owner_without_unlocking_bare_requests(self):
-        audit = {"save_id": "s", "revision": 2, "synthetic": False, "build_allowed": False,
-                 "build_blockers": ["FORECAST_BREACHED"]}
-        self.summary.write_text(json.dumps(audit), encoding="utf-8")
+    def test_extraction_needs_no_audit_but_a_bound_step_must_match_exactly(self):
         route = "/build/specialized-area"
         place = {"op_id": "mine", "route": route, "params": {"type": "ore", "variant": "Ore Placeholder"},
                  "expect": {"kind": "extractor"}, "resolve": {"kind": "lot_road"}}
@@ -186,7 +186,8 @@ class WorkOrderGuardTests(unittest.TestCase):
                 for path in (target, target + "&dryRun=true"):
                     self.assertTrue(self.authorize("POST", path, lock.token,
                                                    plan_zone=bg._PlanZoneRequest(scope, op, path))["allowed"])
-                    self.denied("BRIDGE_BUILD_SCOPE", "POST", path, lock.token)
+                    self.assertTrue(self.authorize("POST", path, lock.token)["allowed"])
+                    self.denied("BRIDGE_LOCK_TOKEN_MISMATCH", "POST", path, "wrong-token")
             for op, target in (("mine", placing.replace("3%3A2", "3%3A1")),
                                ("mine", placing + "&side=right"), ("mine", placing.replace("ore&", "oil&")),
                                ("mine#area", shaping.replace("5%3A3", "5%3A2")),
@@ -201,6 +202,9 @@ class WorkOrderGuardTests(unittest.TestCase):
         with self.lock() as lock:
             self.denied("BRIDGE_BUILD_SCOPE", "POST", shaping, lock.token,
                         plan_zone=bg._PlanZoneRequest(scope, "mine#area", shaping))
+        with WorkOrderLock(owner="builder-ops", save_id="s", run_id="r", wo_id="w", synthetic=True, revision=2,
+                           lock_path=self.lock_path) as drill:
+            self.denied("BRIDGE_BUILD_SCOPE", "POST", placing, drill.token)  # 演练锁不随这条放行
 
     def test_approved_commerce_does_not_admit_office_or_housing_without_an_audit(self):
         route = "/build/zone"
@@ -219,44 +223,35 @@ class WorkOrderGuardTests(unittest.TestCase):
                 self.denied("BRIDGE_BUILD_SCOPE", "POST", where, lock.token,
                             plan_zone=bg._PlanZoneRequest(scope, op, where))
 
-    def test_approved_towers_and_housing_need_only_build_allowed_waived(self):
-        """市长 2027-01-01「去掉限制」「不等体检」「直接划」（混合住宅）：已批方案里的高层办公和住宅不等 build_allowed，别的照旧。"""
+    def test_a_red_audit_stops_no_zoning_but_the_audit_itself_is_still_needed(self):
+        """市长 2027-01-02「都去掉」：体检红灯不拦任何划区；本存档本 revision 的体检和新图先建水电照旧。"""
         route = "/build/zone"
-        waived = ["Office High", "EU Residential High", "EU Residential Medium Row", "CN Residential Low 02",
-                  "EU Residential Mixed", "EU Residential Mixed Old Town"]
-        others = ["Office Low", "CN Residential LowRent"]
+        zones = ["Office High", "EU Residential High", "EU Residential Mixed", "Office Low", "CN Residential LowRent"]
         steps = [{"op_id": zone, "route": route, "params": {"zone": zone, "x1": 8},
-                  "expect": {"kind": "zone", "zone": zone}} for zone in waived + others]
-        red = {"save_id": "s", "revision": 2, "synthetic": False, "build_allowed": False, "build_scope": "NORMAL"}
+                  "expect": {"kind": "zone", "zone": zone}} for zone in zones]
+        red = {**VALID_AUDIT, "save_id": "s", "revision": 2, "synthetic": False, "build_allowed": False, "build_scope": "NORMAL"}
         with self.lock() as lock:
             record = bg.validate_work_order_lock(lock.token, lock_path=self.lock_path)
-            scope = bg._plan_zone_scope(record, steps, frozenset(waived + others), lock.token)
-
-            def ask(zone, x1=8):
-                path = f"{route}?zone={zone.replace(' ', '+')}&x1={x1}"
-                return path, bg._PlanZoneRequest(scope, zone, path)
-            self.summary.write_text(json.dumps(red), encoding="utf-8")
-            for zone in waived:
-                path, bound = ask(zone)
-                self.assertTrue(self.authorize("POST", path, lock.token, plan_zone=bound)["allowed"])
-                self.denied("BRIDGE_BUILD_SCOPE", "POST", path, lock.token)  # 没绑方案步骤的裸请求
-                path, bound = ask(zone, x1=0)
-                self.denied("BRIDGE_BUILD_SCOPE", "POST", path, lock.token, plan_zone=bound)
-            for zone in others:
-                path, bound = ask(zone)
-                self.denied("BRIDGE_BUILD_SCOPE", "POST", path, lock.token, plan_zone=bound)
-            for wrong in ({"build_scope": "LIFELINES_FIRST"}, {"revision": 1}, {"save_id": "other"}):
-                self.summary.write_text(json.dumps({**red, **wrong}), encoding="utf-8")
-                for zone in waived:
-                    path, bound = ask(zone)
-                    self.denied("BRIDGE_BUILD_SCOPE", "POST", path, lock.token, plan_zone=bound)
+            scope = bg._plan_zone_scope(record, steps, frozenset(zones), lock.token)
+            for change, free in (({}, True), ({"build_scope": "LIFELINES_FIRST"}, False), ({"revision": 1}, False), ({"save_id": "other"}, False),
+                                 ({"audit_scope": "probe", "coverage_scope": "probe"}, False), ({"coverage_complete": False}, False),
+                                 ({"identity_ok": False}, False), ({"mode": None}, False)):
+                self.summary.write_text(json.dumps({**red, **change}), encoding="utf-8")
+                for zone in zones:
+                    path = f"{route}?zone={zone.replace(' ', '+')}&x1=8"
+                    for bound in (bg._PlanZoneRequest(scope, zone, path), None):
+                        with self.subTest(change=change, zone=zone, bound=bound is not None):
+                            if free:
+                                self.assertTrue(self.authorize("POST", path, lock.token, plan_zone=bound)["allowed"])
+                            else:
+                                self.denied("BRIDGE_BUILD_SCOPE", "POST", path, lock.token, plan_zone=bound)
 
     def test_a_zone_batch_passes_only_when_every_row_is_an_approved_step(self):
         route, names = "/build/zone/batch", {"A": "EU Commercial Low", "B": "Industrial Manufacturing", "H": "EU Residential Low", "O": "Office Low"}
         steps = [{"op_id": op, "route": "/build/zone", "params": {"zone": zone, "x1": n * 8.0, "z1": 0.0, "x2": n * 8.0 + 8, "z2": 8.0},
                   "expect": {"kind": "zone", "zone": zone}} for n, (op, zone) in enumerate(names.items())]
         row = {op: {"op": op, "zone": zone, "x0": n * 8.0, "z0": 0.0, "x1": n * 8.0 + 8, "z1": 8.0} for n, (op, zone) in enumerate(names.items())}
-        red = {"save_id": "s", "revision": 2, "synthetic": False, "build_allowed": False, "build_scope": "NORMAL"}
+        red = {**VALID_AUDIT, "save_id": "s", "revision": 2, "synthetic": False, "build_allowed": False, "build_scope": "NORMAL"}
         with self.lock() as lock:
             record = bg.validate_work_order_lock(lock.token, lock_path=self.lock_path)
             scope = bg._plan_zone_scope(record, steps, frozenset(names), lock.token)
@@ -278,12 +273,10 @@ class WorkOrderGuardTests(unittest.TestCase):
                 with self.subTest(name):
                     self.denied("BRIDGE_BUILD_SCOPE", "POST", route, lock.token, **extra)
             self.denied("BRIDGE_BUILD_SCOPE", "POST", route + "?x=1", lock.token, **good)
-            # 含住宅的批次：体检的采集照旧核，只免 build_allowed。
+            # 含住宅的批次：体检的采集照旧核，红灯不拦。
             self.denied("BRIDGE_BUILD_SCOPE", "POST", route, lock.token, **ask(a, row["H"]))
             self.summary.write_text(json.dumps(red), encoding="utf-8")
             self.assertTrue(self.authorize("POST", route, lock.token, **ask(a, row["H"]))["allowed"])
-            self.denied("BRIDGE_BUILD_SCOPE", "POST", route, lock.token, body=good["body"])  # 裸请求仍要 build_allowed
-            self.summary.write_text(json.dumps({**red, "build_allowed": True}), encoding="utf-8")
             self.assertTrue(self.authorize("POST", route, lock.token, body=good["body"])["allowed"])
             self.summary.unlink()
             self.denied("BRIDGE_LOCK_TOKEN_MISMATCH", "POST", route, "other", **good)

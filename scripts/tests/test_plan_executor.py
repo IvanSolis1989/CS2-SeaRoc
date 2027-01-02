@@ -1019,12 +1019,12 @@ class ZoningTests(ExecutorCase):
         self.assertEqual(self.run_order(tia_receipt=receipt)["code"], "PHASE_DONE")
 
     def test_approved_towers_and_housing_go_ahead_under_a_red_audit(self):
-        """高层办公、中低密住宅直接划；高层住宅仍要 TIA；低密办公照旧等体检；点名划也要核体检的采集。"""
+        """办公、中低密住宅直接划；高层住宅仍要 TIA；点名划也要核体检的采集。"""
         def zone(name, density):
             return self.small_plan(zones=[{"id": "Z1", "phase": 1, "zone": name, "density": density, "rect": [0, 0, 160, 80]}])
         self.start(zone("Office High", "high"))
         self.assertEqual(self.run_order()["code"], "CHECKPOINT")
-        for name, density, code in (("Office Low", "low", "BRIDGE_BUILD_SCOPE"), ("Residential High", "high", "TIA_REQUIRED"),
+        for name, density, code in (("Office Low", "low", "PHASE_DONE"), ("Residential High", "high", "TIA_REQUIRED"),
                                     ("Office High", "high", "PHASE_DONE"), ("Residential Medium", "medium", "PHASE_DONE"),
                                     ("Residential Low", "low", "PHASE_DONE")):
             with self.subTest(zone=name):
@@ -6399,7 +6399,7 @@ class ChangeTests(ExecutorCase):
         result = self.run_order(without_preview=BASIS)
         self.assertEqual((self.results()["S"]["before"], result["interventions"]), (20, ["tax_fare:tax Office 20→7"]), result)
 
-    def test_valid_audit_does_not_block_approved_tiles_or_bypass_tax_scope(self):
+    def test_valid_audit_does_not_block_approved_tiles_or_taxes(self):
         tiles = [{"id": "M", "phase": 1, "tiles": [[0, -2000]]}]
         for fields, bought in (({"build_scope": "LIFELINES_FIRST"}, True), ({"build_allowed": False}, True),
                                ({"coverage_complete": False}, False)):
@@ -6409,7 +6409,7 @@ class ChangeTests(ExecutorCase):
                 self.audit(**fields)
                 result = self.run_order(without_preview=BASIS, keep_going=True)
                 self.assertEqual(bool(self.sent("/city/tiles/buy")), bought, result)
-                self.assertEqual(self.city.taxes["Office"], 10)
+                self.assertEqual(self.city.taxes["Office"], 7 if bought else 10)
 
 
 class WaveRoadCity(WaveBridge, RoadworkCity):

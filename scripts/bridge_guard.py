@@ -569,7 +569,7 @@ def _job_zone(name: str) -> bool:
 
 
 def _audited_zone(name: str) -> bool:
-    """高层办公、各档密度的住宅和混合住宅：免 build_allowed，体检的采集照旧核。低密办公和廉租不算。"""
+    """高层办公、各档密度的住宅和混合住宅：绑了已批步骤也仍核体检的采集。低密办公和廉租不算。"""
     words = set(re.findall(r"[a-z]+", name.casefold()))
     density = words & {"high", "medium", "low", "mixed"}
     return "lowrent" not in words and (
@@ -577,7 +577,7 @@ def _audited_zone(name: str) -> bool:
 
 
 def _approved_zone(name: str) -> bool:
-    """按已批方案的步骤划，就不必等全城体检放行的分区。"""
+    """能凭已批方案的步骤绑定的分区。"""
     return _job_zone(name) or _audited_zone(name)
 
 
@@ -737,16 +737,16 @@ def _matches_decor(request: _DecorRequest | None, route: str, target: str, body:
 
 def _zoning_refusal(route: str, target: str, body: Any, plan_zone: _PlanZoneRequest | None, lock: dict[str, Any],
                     lock_token: str | None, audit_summary: str | os.PathLike[str] | None) -> str | None:
-    """划区为什么不放行，或 None。高层办公和住宅只免 build_allowed，本存档本 revision 的体检照旧要核，没有居民的新图仍先建水电。"""
+    """划区为什么不放行，或 None。体检结论不拦；已批的商工和开采区步骤不看体检，其余仍要本存档本 revision 的体检，没有居民的新图仍先建水电。"""
     if not _zones(route, target, body):
+        return None
+    if route == _EXTRACTION_ROUTE and plan_zone is None and lock["synthetic"] is False:  # 市长 2027-01-02「没批过，去掉」：开采区不看全城体检
         return None
     if not _matches_plan_zone(plan_zone, route, target, body, lock, lock_token):
         return work_order_lock.zoning_block(lock, audit_summary)
     names = ([row["zone"] for row in body["zones"]] if route == ZONE_BATCH_PATH else
              [value for key, value in urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query) if key == "zone"])
-    if any(map(_audited_zone, names)):
-        return work_order_lock.zoning_block(lock, audit_summary, approved=True)
-    return None
+    return work_order_lock.zoning_block(lock, audit_summary) if any(map(_audited_zone, names)) else None
 
 
 # 整批作业收的步骤种类。划区和交通控制有各自的绑定和门禁，路网有成片接口，都不进这里；买地、立交和开采区仍逐件。

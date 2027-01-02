@@ -836,7 +836,8 @@ def evaluate_claude_hook(
                 return _hook_decision("deny", "pre_wo_slot_1..5 and pre_restore_hold or the isolated rollback files "
                                               "are written only by scripts/rollback_slots.py")
         zone = tool_input.get("zone")
-        zones = (raw_tool == "cs2_specialized_area" or raw_tool == "cs2_zone_area" and zone != "None"
+        # 开采区不看全城体检（市长 2027-01-02「没批过，去掉」），只管划区。
+        zones = (raw_tool == "cs2_zone_area" and zone != "None"
                  or raw_tool == "cs2_build_grid" and zone not in (None, "", "None"))
         blocked = work_order_lock.zoning_block(lock, audit_summary) if zones else None
         if blocked:
