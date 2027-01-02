@@ -251,12 +251,28 @@ class PlacemakerTests(unittest.TestCase):
         receipt = self.run_cmd("pm_preview", self.area(), shot)
         self.assertEqual((receipt["ok"], receipt["verdict"], receipt["willClear"]), (True, "pass", 0))
         self.assertEqual((self.city.speed, self.city.releases, self.pending().exists()), (0.0, 0, True))
-        self.assertEqual(shot.read_bytes(), PNG)
+        self.assertEqual((shot.read_bytes(), (self.home / "p-clean.png").read_bytes()), (PNG, PNG))
+        self.assertEqual((receipt["shot"]["file"], receipt["shot"]["clean"]),
+                         (str(shot.resolve()), str((self.home / "p-clean.png").resolve())))
         saved = json.loads((self.home / "logs" / "isle-park.pm.json").read_text(encoding="utf-8"))
         self.assertEqual((saved["fingerprint"], saved["design"]["counts"], saved["cost"]), ("f1", {"objects": 290}, 100))
         receipt = self.run_cmd("pm_cancel")
         self.assertEqual((receipt["code"], self.city.sent(CANCEL), self.city.releases), ("CANCELLED", 1, 1))
         self.assertEqual((self.city.speed, self.pending().exists()), (1.0, False))
+
+    def test_an_area_file_on_the_ledger_path_is_refused_before_anything_is_sent(self):
+        """2027-01-02 小样：区域文件放在账本路径上，预览停住后 pm-cancel 才报账本坏了。"""
+        (self.home / "logs").mkdir(exist_ok=True)
+        for name in ("isle-park.json", "isle-park.pm.json"):
+            with self.subTest(name=name):
+                path = self.home / "logs" / name
+                path.write_bytes(self.area().read_bytes())
+                self.assertEqual(self.run_cmd("pm_preview", path)["code"], "FILE_INVALID")
+                self.assertEqual((self.writes(), self.city.speed), (0, 1.0))
+                path.unlink()
+        path = self.home / "logs" / "isle-park.area.json"
+        path.write_bytes(self.area().read_bytes())
+        self.assertEqual(self.run_cmd("pm_preview", path)["code"], "PREVIEWED")
 
     def test_build_records_the_group_and_is_never_rebuilt(self):
         self.run_cmd("pm_preview", self.area())

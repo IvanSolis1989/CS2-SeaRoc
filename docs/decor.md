@@ -2,11 +2,11 @@
 
 ## 首选：让 Placemaker 自己设计（`pm-*`）
 
-整块的绿地、广场、前庭、岸线缓冲带优先走这条路：给多边形、类型和风格，Placemaker 模组自己排步道、铺面、树和家具。下面"圈范围 → 生成装饰文件"的 `layout`/`draw`/`place` 保留，用来补几件或在没装 Placemaker 时用。需要带能力 `placemakerV1` 的桥和已装的 Placemaker；未实机验证。
+整块的绿地、广场、前庭、岸线缓冲带优先走这条路：给多边形、类型和风格，Placemaker 模组自己排步道、铺面、树和家具。下面"圈范围 → 生成装饰文件"的 `layout`/`draw`/`place` 保留，用来补几件或在没装 Placemaker 时用。需要带能力 `placemakerV1` 的桥和已装的 Placemaker。2027-01-02 在空地小样走通；压树、读档后再撤还没实机验过，别先用在树丛上。
 
 ```
 decor.py pm-styles [--recipe park] --token T                 现场能用的类型、风格、参数（只读）
-decor.py pm-preview --area A.json --token T [--shot P.png]   设计并停在预览；--shot 先把镜头对准地块再截图
+decor.py pm-preview --area A.json --token T [--shot P.png]   设计并停在预览；--shot 先把镜头对准地块再截图，另存一张不带界面的 P-clean.png
 decor.py pm-build   --area A.json --token T                  重新设计一次，和上次预览一致才建
 decor.py pm-cancel  --token T                                丢弃停着的预览
 decor.py pm-remove  --area A.json --token T                  整组撤除本文件建的那一组
@@ -22,6 +22,7 @@ decor.py pm-status  --area A.json --adopt 组号|--forget --token T   结果长�
  "polygon":[[0,0],[90,0],[90,70],[0,70]]}
 ```
 
+- 文件名别用 `logs/decor/<id>.json`：那是账本的位置，会回 `FILE_INVALID`。放在同一目录就叫 `<id>.area.json`。装饰文件同理。
 - 边界 3–64 点、不自交、60–60000 m²。`recipe`、`preset` 必填，可调参数的 id 和范围以 `pm-styles` 回执为准。`approval` 规则同 `place`：`pm-build`、`pm-remove` 时必须非空。
 - 流程：`pm-preview --shot` → 看完截图立即 `pm-cancel`（游戏按原状态放开）→ 把截图、件数、造价、会清掉的和边界内现有的树和小品给市长看 → 批准后 `pm-build`。`pm-build` 会重新设计一次并核对一致，不需要预览一直停着。预览停着时其他施工、存档和调速都做不了，最长 10 分钟由桥自动取消；自动取消后游戏仍停着，跑一次 `pm-cancel` 放开。
 - 预览回执：`willClear` 是会清掉的件数，`willClearComplete`、`ghost` 任一为 false 时清单不完整，别当作不伤树；`existingInside` 是实际边界内现有的无主树和小品（不论开不开 `allowClear`），不为 0 就可能被压住或隐藏；`permanent` 是撤不回的事项。

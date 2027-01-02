@@ -554,6 +554,14 @@ class Decor:
         if formal and (self.lock["synthetic"] or self.lock.get("traffic_test")):
             raise Stop("LOCK_NOT_FORMAL", "要用主城的正式施工锁")
 
+    def read_input(self, load: Callable[[Path], tuple[Any, ...]], path: Path) -> tuple[Any, ...]:
+        """装饰文件、区域文件不能放在账本的路径上：会被当成坏账本，记账时还会盖掉它。"""
+        loaded = load(path)
+        if Path(path).resolve().parent == self.log_dir.resolve() and Path(path).name.lower() in {
+                f"{loaded[0]['id']}{end}" for end in (".json", ".json.bak", ".pm.json", ".last.json", ".pm.last.json", ".dropped.json")}:
+            raise Stop("FILE_INVALID", f"{path} 是账本的位置：换个文件名（如 {loaded[0]['id']}.area.json）再跑，什么都没发")
+        return loaded
+
     def load_book(self, ident: str) -> dict[str, Any] | None:
         """主账本读不了就用 .bak 并写明；两份都没有是新账本，有而都读不了就停。"""
         path = self.log_dir / f"{ident}.json"
@@ -885,7 +893,7 @@ class Decor:
 
     # ------------------------------------------------------------ 命令
     def preview(self, path: Path) -> dict[str, Any]:
-        doc, items, fingerprint = load_doc(path)
+        doc, items, fingerprint = self.read_input(load_doc, path)
         self.take_lock(formal=False)
         self.require_bridge()
         _, rows = self.ledger(doc["id"], fingerprint)  # 只读不写
@@ -915,7 +923,7 @@ class Decor:
             raise Stop("APPROVAL_MISSING", "装饰文件的 approval 是空的：写上市长批准原话或委托文件名")
 
     def place(self, path: Path) -> dict[str, Any]:
-        doc, items, fingerprint = load_doc(path)
+        doc, items, fingerprint = self.read_input(load_doc, path)
         self._approved(doc)
         self.take_lock(formal=True)
         self.require_bridge()
@@ -965,7 +973,7 @@ class Decor:
     def remove(self, path: Path, only: list[str] | None = None) -> dict[str, Any]:
         if only is not None and not only:
             raise Stop("OPS_EMPTY", "--ops 是空的，什么都没撤；要撤本文件全部件就不带 --ops")
-        doc, _, fingerprint = load_doc(path)
+        doc, _, fingerprint = self.read_input(load_doc, path)
         self._approved(doc)
         self.take_lock(formal=True)
         self.require_bridge()
@@ -1080,7 +1088,7 @@ class Decor:
         return None
 
     def status(self, path: Path) -> dict[str, Any]:
-        doc, items, fingerprint = load_doc(path)
+        doc, items, fingerprint = self.read_input(load_doc, path)
         if self.token:
             self.take_lock(formal=False)
         self.require_bridge()
@@ -1314,27 +1322,31 @@ class Decor:
         return result
 
     def shoot(self, polygon: list[Any], out: Path) -> dict[str, Any]:
-        """镜头对准地块再截图。截不到不影响预览，照实写。"""
+        """镜头对准地块，拍两张：带界面的和不带界面的（*-clean.png）。截不到不影响预览，照实写。"""
         xs, zs = [p[0] for p in polygon], [p[1] for p in polygon]
-        span = max(max(xs) - min(xs), max(zs) - min(zs))
+        # 面板占住画面下半截：镜头拉高，看向地块南边，让地块落在上半截
+        zoom = max(80.0, 1.2 * (max(xs) - min(xs)), 3.2 * (max(zs) - min(zs)))
+        files: dict[str, str] = {}
         try:
             status, _ = self.call("POST", "/camera/set", {"x": round((min(xs) + max(xs)) / 2, 1),
-                                                          "z": round((min(zs) + max(zs)) / 2, 1),
-                                                          "angleX": 0, "angleY": 70, "zoom": round(max(80.0, span * 1.8))})
+                                                          "z": round((min(zs) + max(zs)) / 2 - 0.17 * zoom, 1),
+                                                          "angleX": 0, "angleY": 70, "zoom": round(zoom)})
             if status != 200:
                 return {"ok": False, "why": f"镜头没有对准（HTTP {status}）"}
             time.sleep(CAMERA_SETTLE_S)
-            reply = bridge_guard.guarded_request(
-                "GET", "/screenshot?width=1600", role=bridge_guard.WRITER_ROLE, lock_token=self.token,
-                lock_path=self.lock_path, transport=self.transport, timeout=30.0, return_http_error=True, binary=True)
-            raw = reply.get("raw")
-            if reply["status"] != 200 or not isinstance(raw, bytes) or not raw.startswith(b"\x89PNG"):
-                return {"ok": False, "why": f"没有拿到 PNG（HTTP {reply['status']}）"}
             out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_bytes(raw)
+            for key, path, query in (("file", out, ""), ("clean", out.with_name(f"{out.stem}-clean{out.suffix}"), "&clean=true")):
+                reply = bridge_guard.guarded_request(
+                    "GET", f"/screenshot?width=1600{query}", role=bridge_guard.WRITER_ROLE, lock_token=self.token,
+                    lock_path=self.lock_path, transport=self.transport, timeout=30.0, return_http_error=True, binary=True)
+                raw = reply.get("raw")
+                if reply["status"] != 200 or not isinstance(raw, bytes) or not raw.startswith(b"\x89PNG"):
+                    return {"ok": bool(files), **files, "why": f"{path.name} 没有拿到 PNG（HTTP {reply['status']}）"}
+                path.write_bytes(raw)
+                files[key] = str(path.resolve())
         except (bridge_guard.BridgeGuardError, OSError) as exc:
-            return {"ok": False, "why": str(exc)}
-        return {"ok": True, "file": str(out.resolve())}
+            return {"ok": bool(files), **files, "why": str(exc)}
+        return {"ok": True, **files}
 
     # ------------------------------------------------------------ Placemaker：账本和结果
     def pm_book(self, ident: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1558,7 +1570,7 @@ class Decor:
         return {"ok": True, "code": "STYLES", "usable": usable, "blocked": len(rows) - len(usable), "file": str(path)}
 
     def pm_preview(self, path: Path, shot: Path | None = None) -> dict[str, Any]:
-        area, body, digest = load_area(path)
+        area, body, digest = self.read_input(load_area, path)
         ident = body["id"]
         self.pm_open(formal=False)
         self.pm_require_stopped()
@@ -1594,7 +1606,7 @@ class Decor:
         return receipt
 
     def pm_build(self, path: Path) -> dict[str, Any]:
-        area, body, digest = load_area(path)
+        area, body, digest = self.read_input(load_area, path)
         ident = body["id"]
         self._approved(area)
         self.pm_open(formal=True)
@@ -1644,7 +1656,7 @@ class Decor:
         return self.report(f"{ident}.pm", {**receipt, "game": self.game}, detail)
 
     def pm_remove(self, path: Path) -> dict[str, Any]:
-        area, body, _ = load_area(path)
+        area, body, _ = self.read_input(load_area, path)
         ident = body["id"]
         self._approved(area)
         self.pm_open(formal=True)
@@ -1775,7 +1787,7 @@ class Decor:
             dump_json({"at": now_iso(), "job": job.get("job"), **detail}, str(file))
             receipt.update(**counts, changes_file=str(file))
         if path:
-            _, area, digest = load_area(path)
+            _, area, digest = self.read_input(load_area, path)
             book = self.load_book(area["id"]) or {"saves": {}}
             rec = (book["saves"].get(self.lock["save_id"]) or {}).get("placemaker")
             if rec:
