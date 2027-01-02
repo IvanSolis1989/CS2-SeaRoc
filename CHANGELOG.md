@@ -4,6 +4,8 @@
 
 ## 2027-01-02
 
+- 新命令 `decor.py`：按多边形和风格整批放长椅、灯、花坛和铺装，离线出平面图给市长看，原生预演后放置，放不下的件剔除并列清单，逐件记账，可只撤本文件放过的。发出后没有回音的记结果未定，下次只读回、不重发。守卫放行四条装饰写路由，但只认该命令按正文绑定的请求，裸请求拒绝（`DECOR_NOT_BOUND`）；`GET /city/decor` 与其他只读路由同权限。需要带 `decorBatchV1` 的新桥，未实机验证。
+- `decor.py pm-styles/pm-preview/pm-build/pm-cancel/pm-remove/pm-status`：让桥驱动 Placemaker 自己设计绿地和广场，先预览（可截图）给市长看，设计和预览一致才建（预览后即可取消放开游戏，批了再建），按组名整组撤除。回执给出边界内现有树和小品数、被压住隐藏和已清掉的件数；市长在面板自己点了建造的只记账、不再建。守卫只认命令按正文绑定的四条写请求；桥回 `DECOR_NOT_APPLIED`，或别的写请求收到 `applied:false` 的 `PLACEMAKER_BUSY`，按没施工处理。桥报停不下来（`PLACEMAKER_NOT_STOPPED`、`guard`、`stillRunning`）时不发任何写请求、不放开游戏；结果长期未定可由市长确认后用 `pm-status --adopt/--forget` 只改账本。需要带 `placemakerV1` 的新桥和已装 Placemaker，未实机验证。
 - 体检摘要 `audit_summary.json` 新增 `power_bottlenecks`：列出全部电力瓶颈线段的编号、资产名、中点、两端坐标和长度，另给瓶颈图标总数供核对。数据来自快照里电力分区的全量清单，不受通知接口一次 500 条的限制。只作提醒，不影响施工，不用换桥。
 
 ## 2027-01-01

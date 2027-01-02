@@ -97,6 +97,11 @@ READ_ONLY_GET_PATHS = NEXT_READ_ONLY_GET_PATHS | frozenset({
     "/city/loan",
     "/city/fees",
     "/city/objects",
+    "/city/decor",
+    # Only the candidate bridge serves the Placemaker readbacks; others answer 404.
+    "/placemaker/status",
+    "/placemaker/recipes",
+    "/placemaker/groups",
     # Only the candidate bridge serves this read-only route; others answer 404.
     "/city/outside-connections",
     "/city/traffic",
@@ -183,8 +188,23 @@ BUILD_BATCH_CANCEL_PATH = "/build/batch/cancel"
 BUILD_BATCH_PATHS = frozenset({BUILD_BATCH_PATH, BUILD_BATCH_PREVIEW_PATH})
 HOUSEHOLD_MOVE_OUT_PATH = "/city/households/move-out/set"  # 离家空房门槛，只准 household_release.py 写
 
+# 小品和铺面的整批放置与撤除：预演和正式都只放行 scripts/decor.py 按正文绑定过的请求。
+DECOR_PLACE_PATH = "/build/decor/batch"
+DECOR_PLACE_PREVIEW_PATH = "/build/preview/decor/batch"
+DECOR_REMOVE_PATH = "/build/decor/remove"
+DECOR_REMOVE_PREVIEW_PATH = "/build/preview/decor/remove"
+# 桥直接驱动 Placemaker 的四条写路由走同一种正文绑定。
+PLACEMAKER_PREVIEW_PATH = "/build/preview/placemaker"
+PLACEMAKER_CONFIRM_PATH = "/build/placemaker/confirm"
+PLACEMAKER_CANCEL_PATH = "/build/placemaker/cancel"
+PLACEMAKER_REMOVE_PATH = "/build/placemaker/remove"
+PLACEMAKER_PATHS = frozenset({PLACEMAKER_PREVIEW_PATH, PLACEMAKER_CONFIRM_PATH, PLACEMAKER_CANCEL_PATH,
+                              PLACEMAKER_REMOVE_PATH})
+DECOR_PATHS = frozenset({DECOR_PLACE_PATH, DECOR_PLACE_PREVIEW_PATH, DECOR_REMOVE_PATH,
+                         DECOR_REMOVE_PREVIEW_PATH}) | PLACEMAKER_PATHS
+
 # Known mutating POST routes (must match IsMutatingPath / RequestHandlers.cs).
-MUTATING_POST_PATHS = PREVIEW_POST_PATHS | TRAFFIC_STEP_PATHS | BUILD_BATCH_PATHS | frozenset({
+MUTATING_POST_PATHS = PREVIEW_POST_PATHS | TRAFFIC_STEP_PATHS | BUILD_BATCH_PATHS | DECOR_PATHS | frozenset({
     BUILD_BATCH_CANCEL_PATH,
     HOUSEHOLD_MOVE_OUT_PATH,
     "/build/building-upgrade",
@@ -684,6 +704,37 @@ def _matches_plan_zone(request: _PlanZoneRequest | None, route: str, target: str
         key == "zone" and _approved_zone(value) for key, value in actual))
 
 
+class _DecorRequest(NamedTuple):
+    lock: tuple[tuple[str, Any], ...]
+    token_fingerprint: bytes
+    target: str
+    body_digest: bytes
+
+
+def _body_digest(body: Any) -> bytes:
+    text = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(text.encode("utf-8")).digest()
+
+
+def _decor_request(lock: dict[str, Any], lock_token: str | None, target: str, body: Any) -> _DecorRequest:
+    """只给 scripts/decor.py 用：正文由它从装饰文件或账本生成，绑定本次写锁、路由和正文全文。"""
+    return _DecorRequest(tuple(sorted(lock.items())), _token_fingerprint(lock_token), target, _body_digest(body))
+
+
+def _matches_decor(request: _DecorRequest | None, route: str, target: str, body: Any, lock: dict[str, Any],
+                   lock_token: str | None) -> bool:
+    # target 必须就是路由本身：桥认 force、ignoreErrors 这类查询参数，一律不放行。
+    if (type(request) is not _DecorRequest or route != target or request.target != target or not isinstance(body, dict)
+            or request.lock != tuple(sorted(lock.items()))
+            or not hmac.compare_digest(request.token_fingerprint, _token_fingerprint(lock_token))):
+        return False
+    try:
+        digest = _body_digest(body)
+    except (TypeError, ValueError):
+        return False
+    return hmac.compare_digest(request.body_digest, digest)
+
+
 def _zoning_refusal(route: str, target: str, body: Any, plan_zone: _PlanZoneRequest | None, lock: dict[str, Any],
                     lock_token: str | None, audit_summary: str | os.PathLike[str] | None) -> str | None:
     """划区为什么不放行，或 None。高层办公和住宅只免 build_allowed，本存档本 revision 的体检照旧要核，没有居民的新图仍先建水电。"""
@@ -1027,6 +1078,7 @@ def authorize_request(
     plan_traffic: _PlanTrafficRequest | None = None,
     plan_batch: _PlanBatchRequest | None = None,
     household_release: bool = False,
+    decor: _DecorRequest | None = None,
 ) -> dict[str, Any]:
     """Validate and authorize a bridge request without performing network I/O.
 
@@ -1095,6 +1147,8 @@ def authorize_request(
             if household_release is not True or body is not None or not re.fullmatch(
                     re.escape(HOUSEHOLD_MOVE_OUT_PATH) + r"\?minFree=[1-9][0-9]{0,6}", path):
                 raise BridgeLockError("BRIDGE_BUILD_SCOPE", "离家空房门槛只能由 scripts/household_release.py 改")
+        if route in DECOR_PATHS and not _matches_decor(decor, route, path, body, lock_summary, lock_token):
+            raise BridgeLockError("DECOR_NOT_BOUND", "小品、铺面和 Placemaker 地块只能由 scripts/decor.py 按装饰文件、区域文件或账本发送")
         blocked = _zoning_refusal(route, path, body, plan_zone, lock_summary, lock_token, audit_summary)
         if blocked:
             raise BridgeLockError("BRIDGE_BUILD_SCOPE", blocked)
@@ -1146,6 +1200,7 @@ def _urllib_transport(
     body: bytes | None,
     timeout: float,
     preserve_http_error: bool = False,
+    binary: bool = False,
 ) -> dict[str, Any]:
     request = urllib.request.Request(url, data=body, headers=dict(headers), method=method)
     # Disable environment proxies and redirects so loopback/token traffic never leaks.
@@ -1164,7 +1219,8 @@ def _urllib_transport(
                 # A cut-off body would look like a complete but malformed answer.
                 raise BridgeTransportError(
                     "BRIDGE_RESPONSE_TOO_LARGE", f"bridge response exceeds {MAX_RESPONSE_BYTES} bytes")
-            return {"status": int(response.status), "body": raw.decode("utf-8", "replace")}
+            return {"status": int(response.status), "body": raw.decode("utf-8", "replace"),
+                    **({"raw": raw} if binary else {})}
     except urllib.error.URLError as exc:
         raise BridgeTransportError("BRIDGE_UNREACHABLE", f"cannot reach bridge: {exc.reason}") from exc
     except TimeoutError as exc:
@@ -1193,6 +1249,8 @@ def guarded_request(
     plan_traffic: _PlanTrafficRequest | None = None,
     plan_batch: _PlanBatchRequest | None = None,
     household_release: bool = False,
+    decor: _DecorRequest | None = None,
+    binary: bool = False,
 ) -> dict[str, Any]:
     """Authorize and optionally execute a bridge request via the given transport.
 
@@ -1219,7 +1277,10 @@ def guarded_request(
         plan_traffic=plan_traffic,
         plan_batch=plan_batch,
         household_release=household_release,
+        decor=decor,
     )
+    if binary and (method != "GET" or auth["route"] != "/screenshot"):
+        raise BridgeRequestError("BRIDGE_BINARY_DENIED", "raw bytes are only returned for GET /screenshot")
     if transport is None and auth["route"] in ("/game/save", "/game/load") and auth["lock"]["synthetic"]:
         raise BridgeLockError("BRIDGE_LOCK_SYNTHETIC", "a synthetic work order must not save or load the real game")
     if method == "GET":
@@ -1241,7 +1302,8 @@ def guarded_request(
         headers["X-CS2MCP-Token"] = bridge_token.strip()
     request = dict(method=method, url=auth["url"], headers=headers, body=data, timeout=float(timeout))
     if transport is None:
-        response = _urllib_transport(**request, preserve_http_error=terraform_candidate or return_http_error)
+        response = _urllib_transport(**request, preserve_http_error=terraform_candidate or return_http_error,
+                                     binary=binary)
     else:
         response = transport(**request)
     result: dict[str, Any] = {"executed": True, "authorization": auth}

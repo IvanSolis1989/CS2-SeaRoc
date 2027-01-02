@@ -549,6 +549,171 @@
     },
     {
       "action": "shell",
+      "resource": "*python*/decor.py* place*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\decor.py* place*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* decor.py* place*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/decor.py* pm-build*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\decor.py* pm-build*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* decor.py* pm-build*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/decor.py* pm-cancel*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\decor.py* pm-cancel*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* decor.py* pm-cancel*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/decor.py* pm-preview*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\decor.py* pm-preview*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* decor.py* pm-preview*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/decor.py* pm-remove*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\decor.py* pm-remove*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* decor.py* pm-remove*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/decor.py* pm-status*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\decor.py* pm-status*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* decor.py* pm-status*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/decor.py* pm-styles*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\decor.py* pm-styles*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* decor.py* pm-styles*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/decor.py* preview*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\decor.py* preview*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* decor.py* preview*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/decor.py* remove*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\decor.py* remove*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* decor.py* remove*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/decor.py* scan*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\decor.py* scan*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* decor.py* scan*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*/decor.py* status*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python*\\decor.py* status*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*python* decor.py* status*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
       "resource": "*python*/bridge_guard.py* --execute*",
       "effect": "deny"
     },
@@ -1225,6 +1390,171 @@
         {
           "action": "shell",
           "resource": "*python* household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* status*",
           "effect": "deny"
         },
         {
@@ -1909,6 +2239,171 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/bridge_guard.py* --execute*",
           "effect": "deny"
         },
@@ -2588,6 +3083,171 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/bridge_guard.py* --execute*",
           "effect": "deny"
         },
@@ -3263,6 +3923,171 @@
         {
           "action": "shell",
           "resource": "*python* household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* status*",
           "effect": "deny"
         },
         {
@@ -3947,6 +4772,171 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/bridge_guard.py* --execute*",
           "effect": "deny"
         },
@@ -4623,6 +5613,171 @@
         {
           "action": "shell",
           "resource": "*python* household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* status*",
           "effect": "deny"
         },
         {
@@ -5307,6 +6462,171 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/bridge_guard.py* --execute*",
           "effect": "deny"
         },
@@ -5983,6 +7303,171 @@
         {
           "action": "shell",
           "resource": "*python* household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* status*",
           "effect": "deny"
         },
         {
@@ -6667,6 +8152,171 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/bridge_guard.py* --execute*",
           "effect": "deny"
         },
@@ -7343,6 +8993,171 @@
         {
           "action": "shell",
           "resource": "*python* household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* status*",
           "effect": "deny"
         },
         {
@@ -8027,6 +9842,171 @@
         },
         {
           "action": "shell",
+          "resource": "*python*/decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
           "resource": "*python*/bridge_guard.py* --execute*",
           "effect": "deny"
         },
@@ -8703,6 +10683,171 @@
         {
           "action": "shell",
           "resource": "*python* household_release.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* place*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-build*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-cancel*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* pm-styles*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* preview*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* remove*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* scan*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*/decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python*\\decor.py* status*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "*python* decor.py* status*",
           "effect": "deny"
         },
         {

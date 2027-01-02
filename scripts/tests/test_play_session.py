@@ -81,11 +81,15 @@ class PlaySessionTests(unittest.TestCase):
                         "PYTHONUTF8=1 python \\\n scripts/plan_executor.py observe", "python scripts/capture_snapshot.py; python x.py --help",
                         "python scripts/plan_executor.py preview --plan p --phase 1 --out f",
                         "python scripts/bridge_guard.py GET /state --execute",
-                        "python scripts/household_release.py release --count 3000 --lock-token T"):
+                        "python scripts/household_release.py release --count 3000 --lock-token T",
+                        "python scripts/decor.py scan --area a.json --out o.json",
+                        "python scripts/decor.py pm-preview --area a.json --token T",
+                        "python scripts/decor.py pm-cancel --token T"):
             self.assertTrue(play_session.runs_live_script(command), command)
         for command in ("python scripts/capture_snapshot.py --help", "python scripts/capture_snapshot.py -h",
                         "python scripts/plan_executor.py compile --plan p", "python scripts/rollback_slots.py status",
                         "python scripts/plan_executor.py preview --help",
+                        "python scripts/decor.py layout --area a.json --out f.json",
                         "python -m unittest scripts/tests/test_capture_snapshot.py", "python -m py_compile scripts/capture_snapshot.py",
                         "ruff check scripts/capture_snapshot.py", "grep -rn python scripts/capture_snapshot.py",
                         "git log --grep python -- scripts/capture_snapshot.py", "pytest scripts/tests/test_rollback_slots.py -k save"):

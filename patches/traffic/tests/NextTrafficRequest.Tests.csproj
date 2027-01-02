@@ -15,8 +15,16 @@
     <Compile Include="$(BridgeSourceDir)/BridgeRequest.cs" Link="BridgeRequest.cs" />
     <Compile Include="$(BridgeSourceDir)/TerraformRequestLifetime.cs" Link="TerraformRequestLifetime.cs" />
     <Compile Include="$(BridgeSourceDir)/ZoneBatchRequest.cs" Link="ZoneBatchRequest.cs" />
+    <Compile Include="$(BridgeSourceDir)/DecorBatchRequest.cs" Link="DecorBatchRequest.cs" />
+    <Compile Include="$(BridgeSourceDir)/DecorGeometry.cs" Link="DecorGeometry.cs" />
+    <Compile Include="$(BridgeSourceDir)/DecorOutcome.cs" Link="DecorOutcome.cs" />
+    <Compile Include="$(BridgeSourceDir)/PreviewVerdict.cs" Link="PreviewVerdict.cs" />
     <Compile Include="$(BridgeSourceDir)/BuildBatchRequest.cs" Link="BuildBatchRequest.cs" />
     <Compile Include="$(BridgeSourceDir)/BuildBatchJobs.cs" Link="BuildBatchJobs.cs" />
+    <Compile Include="$(BridgeSourceDir)/PlacemakerRequest.cs" Link="PlacemakerRequest.cs" />
+    <Compile Include="$(BridgeSourceDir)/PlacemakerRules.cs" Link="PlacemakerRules.cs" />
+    <Compile Include="$(BridgeSourceDir)/PlacemakerDriver.cs" Link="PlacemakerDriver.cs" />
+    <Compile Include="$(BridgeSourceDir)/SessionRules.cs" Link="SessionRules.cs" />
     <Compile Include="$(BridgeSourceDir)/BridgeSettings.cs" Link="BridgeSettings.cs" />
     <Reference Include="Newtonsoft.Json">
       <HintPath>$(GamePath)/Cities2_Data/Managed/Newtonsoft.Json.dll</HintPath>

@@ -44,6 +44,8 @@ LIVE = {
     "build_campaign.py": {"run"},
     "rollback_slots.py": {"save", "archive", "restore", "wait", "rebind", "resolve"},
     "household_release.py": {"release", "close", "status"},
+    "decor.py": {"scan", "preview", "place", "remove", "status",
+                 "pm-styles", "pm-preview", "pm-build", "pm-cancel", "pm-remove", "pm-status"},
     "bridge_guard.py": {"--execute"},
     "junction_review.py": {"sample", "turns", "queues"},
     "find_buildable_zone.py": {"--review-live"},

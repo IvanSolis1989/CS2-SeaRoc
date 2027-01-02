@@ -55,7 +55,10 @@ class WorkOrderGuardTests(unittest.TestCase):
         previews = {"/build/preview/" + route.removeprefix("/build/").removeprefix("/") for route in PREVIEWED}
         previews |= {"/build/preview/traffic/lanes", "/build/preview/traffic/signals", "/build/preview/zone/batch"}
         # 整批作业的预演另要绑定已批步骤，见 test_a_build_batch_…
-        self.assertEqual({p for p in bg.MUTATING_POST_PATHS if p.startswith("/build/preview")}, previews | {"/build/preview/batch"})
+        # 装饰和 Placemaker 的预演另要按正文绑定，见 test_decor_… 和 test_decor_placemaker
+        self.assertEqual({p for p in bg.MUTATING_POST_PATHS if p.startswith("/build/preview")},
+                         previews | {"/build/preview/batch", "/build/preview/decor/batch", "/build/preview/decor/remove",
+                                     "/build/preview/placemaker"})
         with self.lock() as lock:
             for path in previews:
                 self.assertTrue(self.authorize("POST", path + "?x=1", lock.token)["allowed"])
@@ -66,6 +69,60 @@ class WorkOrderGuardTests(unittest.TestCase):
                          "/build/preview", "/build/preview/zone/x", "/build/preview/terraform"):
                 self.denied("BRIDGE_PATH_DENIED", "POST", path, lock.token)
             self.denied("BRIDGE_PATH_INVALID", "POST", "/build/preview/../zone?zone=EU", lock.token)
+
+    DECOR_BODIES = {
+        "/build/decor/batch": {"props": [{"op": "B1", "prefab": "GardenBench01", "x": 1.0, "z": 2.0, "rotation": 90.0}],
+                               "surfaces": [{"op": "S1", "prefab": "Tiles Surface 01", "nodes": [[0, 0], [4, 0], [4, 4]]}]},
+        "/build/decor/remove": {"items": [{"op": "B1", "index": 7, "version": 1, "prefab": "GardenBench01", "x": 1.0, "z": 2.0}]},
+    }
+
+    def test_decor_writes_only_send_the_exact_body_bound_to_this_lock_and_route(self):
+        with self.lock() as lock:
+            record = bg.validate_work_order_lock(lock.token, lock_path=self.lock_path)
+            for apply_path, body in self.DECOR_BODIES.items():
+                for path in (apply_path, "/build/preview/" + apply_path.removeprefix("/build/")):
+                    bound = bg._decor_request(record, lock.token, path, body)
+                    self.assertTrue(self.authorize("POST", path, lock.token, body=body, decor=bound)["allowed"])
+                    self.denied("DECOR_NOT_BOUND", "POST", path, lock.token, body=body)  # 裸请求
+                    self.denied("DECOR_NOT_BOUND", "POST", path, lock.token, decor=bound)  # 没有正文
+                    self.denied("DECOR_NOT_BOUND", "POST", path, lock.token, body=json.dumps(body), decor=bound)
+                    for query in ("?force=true", "?ignoreErrors=true"):
+                        self.denied("DECOR_NOT_BOUND", "POST", path + query, lock.token, body=body, decor=bound)
+                        rebound = bg._decor_request(record, lock.token, path + query, body)
+                        self.denied("DECOR_NOT_BOUND", "POST", path + query, lock.token, body=body, decor=rebound)
+                    for changed in self.tampered(body):
+                        self.denied("DECOR_NOT_BOUND", "POST", path, lock.token, body=changed, decor=bound)
+                    for other in bg.DECOR_PATHS - {path}:
+                        self.denied("DECOR_NOT_BOUND", "POST", other, lock.token, body=body, decor=bound)
+                    for stale in (bg._decor_request({**record, "revision": 3}, lock.token, path, body),
+                                  bg._decor_request(record, "another-token", path, body), tuple(bound)):
+                        self.denied("DECOR_NOT_BOUND", "POST", path, lock.token, body=body, decor=stale)
+                    self.denied("BRIDGE_LOCK_TOKEN_MISMATCH", "POST", path, "another-token", body=body, decor=bound)
+                    self.denied("BRIDGE_LOCK_TOKEN_REQUIRED", "POST", path, body=body, decor=bound)
+                    self.denied("BRIDGE_ROLE_DENIED", "POST", path, lock.token, role="snapshot-analyst",
+                                body=body, decor=bound)
+                    self.denied("BRIDGE_METHOD_DENIED", "GET", path, lock.token)
+
+    @staticmethod
+    def tampered(body):
+        """每件的每个字段各改一次，再加上增删件、多一个键。"""
+        for key, rows in body.items():
+            for index, row in enumerate(rows):
+                for name, value in row.items():
+                    changed = value + "x" if isinstance(value, str) else value + [[9, 9]] if isinstance(value, list) else value + 1
+                    yield {**body, key: [*rows[:index], {**row, name: changed}, *rows[index + 1:]]}
+                yield {**body, key: [*rows[:index], {**row, "y": 1}, *rows[index + 1:]]}
+            yield {**body, key: [*rows, rows[0]]}
+            yield {**body, key: []}
+        yield {**body, "allowDemolish": True}
+
+    def test_decor_readback_follows_the_other_read_only_routes(self):
+        with self.lock() as lock:
+            for role in ("snapshot-analyst", "carto-visual-inspector"):
+                self.assertTrue(self.authorize("GET", "/city/decor?x0=0&z0=0&x1=8&z1=8", role=role)["allowed"])
+            self.assertTrue(self.authorize("GET", "/city/decor", lock.token)["allowed"])
+            self.denied("BRIDGE_ROLE_DENIED", "GET", "/city/decor")
+            self.denied("BRIDGE_PATH_DENIED", "POST", "/city/decor", lock.token)
 
     def test_only_the_release_command_may_write_the_move_out_threshold(self):
         """市长 2027-01-01「同意」：开放离家门槛的写入，只准施工席用固定命令分批放人。"""

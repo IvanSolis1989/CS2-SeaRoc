@@ -174,6 +174,8 @@ NextTrafficSameRootCases.Run(Check);
 NextTrafficCityCases.Run(Check);
 NextTrafficOperationsCases.Run(Check);
 ZoneBatchCases.Run(Check);
+DecorBatchCases.Run(Check);
+PlacemakerCases.Run(Check);
 BuildBatchCases.Run(Check);
 BridgeSettingsCases.Run(Check);
 Console.WriteLine($"PASS {passed} traffic bridge contract assertions");

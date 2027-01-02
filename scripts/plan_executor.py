@@ -993,6 +993,11 @@ def _definite_refusal(response: Any) -> bool:
     status = response.get("status") if isinstance(response, dict) else None
     if status == 409:  # 409 多半说不清；只有游戏校验没过、桥清掉预演、写明什么都没动的这一句算数
         body = response.get("body")
+        if isinstance(body, dict) and body.get("code") == "DECOR_NOT_APPLIED":  # 桥在应用前停下、临时对象已清
+            return True
+        # Placemaker 作业占着时桥整个不收别的写请求
+        if isinstance(body, dict) and body.get("code") == "PLACEMAKER_BUSY" and body.get("applied") is False:
+            return True
         error = body.get("error") if isinstance(body, dict) else None
         return isinstance(error, str) and " blocked by game validation (" in error and error.endswith("); nothing was changed")
     return type(status) is int and 400 <= status < 500 and status not in (408, 409, 425, 429, 499)
