@@ -77,13 +77,14 @@ class ClaudeWorkOrderTests(unittest.TestCase):
             return "allow"
 
         zoning = (("cs2_zone_area", {"zone": "EU Residential Low"}, "/build/zone?zone=EU+Residential+Low"),
-                  ("cs2_build_grid", {"zone": "EU Residential Low"}, "/build/grid?zone=EU+Residential+Low"),
-                  ("cs2_specialized_area", {}, "/build/specialized-area"))
+                  ("cs2_build_grid", {"zone": "EU Residential Low"}, "/build/grid?zone=EU+Residential+Low"))
         other = (("cs2_zone_area", {"zone": "None"}, "/build/zone?zone=None"), ("cs2_build_grid", {}, "/build/grid"),
-                 ("cs2_connect_road", {}, "/build/road/connect"), ("cs2_place_building", {}, "/build/place"))
+                 ("cs2_connect_road", {}, "/build/road/connect"), ("cs2_place_building", {}, "/build/place"),
+                 ("cs2_specialized_area", {}, "/build/specialized-area"), ("cs2_specialized_area", {"list": True}, "/build/specialized-area"))
         shut = ("deny", "BRIDGE_BUILD_SCOPE")
         with self.lock(synthetic=False) as lock:
             self.assertEqual((hook("cs2_zone_area", zone="EU"), guard("/build/zone?zone=EU")), shut, "没有体检摘要")
+            self.assertEqual((hook("cs2_specialized_area"), guard("/build/specialized-area")), ("allow", "allow"), "开采区不看体检")
             for scope, change, expected in (
                     ("LIFELINES_FIRST", {}, shut), ("NORMAL", {"revision": "2"}, shut), ("NORMAL", {"save_id": "other"}, shut),
                     ("NORMAL", {"build_allowed": False}, shut), ("NORMAL", {}, ("allow", "allow"))):

@@ -107,7 +107,7 @@ class WorkOrderGuardTests(unittest.TestCase):
             self.summary.write_text(json.dumps(audit), encoding="utf-8")
             self.assertTrue(self.authorize("POST", "/build/zone?zone=EU", lock.token)["allowed"])
 
-    def test_approved_extraction_binds_exact_road_and_owner_without_unlocking_bare_requests(self):
+    def test_extraction_needs_no_audit_but_a_bound_step_must_match_exactly(self):
         audit = {"save_id": "s", "revision": 2, "synthetic": False, "build_allowed": False,
                  "build_blockers": ["FORECAST_BREACHED"]}
         self.summary.write_text(json.dumps(audit), encoding="utf-8")
@@ -129,7 +129,8 @@ class WorkOrderGuardTests(unittest.TestCase):
                 for path in (target, target + "&dryRun=true"):
                     self.assertTrue(self.authorize("POST", path, lock.token,
                                                    plan_zone=bg._PlanZoneRequest(scope, op, path))["allowed"])
-                    self.denied("BRIDGE_BUILD_SCOPE", "POST", path, lock.token)
+                    self.assertTrue(self.authorize("POST", path, lock.token)["allowed"])
+                    self.denied("BRIDGE_LOCK_TOKEN_MISMATCH", "POST", path, "wrong-token")
             for op, target in (("mine", placing.replace("3%3A2", "3%3A1")),
                                ("mine", placing + "&side=right"), ("mine", placing.replace("ore&", "oil&")),
                                ("mine#area", shaping.replace("5%3A3", "5%3A2")),
@@ -144,6 +145,9 @@ class WorkOrderGuardTests(unittest.TestCase):
         with self.lock() as lock:
             self.denied("BRIDGE_BUILD_SCOPE", "POST", shaping, lock.token,
                         plan_zone=bg._PlanZoneRequest(scope, "mine#area", shaping))
+        with WorkOrderLock(owner="builder-ops", save_id="s", run_id="r", wo_id="w", synthetic=True, revision=2,
+                           lock_path=self.lock_path) as drill:
+            self.denied("BRIDGE_BUILD_SCOPE", "POST", placing, drill.token)  # 演练锁不随这条放行
 
     def test_approved_commerce_does_not_admit_office_or_housing_without_an_audit(self):
         route = "/build/zone"

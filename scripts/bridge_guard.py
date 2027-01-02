@@ -689,6 +689,8 @@ def _zoning_refusal(route: str, target: str, body: Any, plan_zone: _PlanZoneRequ
     """划区为什么不放行，或 None。高层办公和住宅只免 build_allowed，本存档本 revision 的体检照旧要核，没有居民的新图仍先建水电。"""
     if not _zones(route, target, body):
         return None
+    if route == _EXTRACTION_ROUTE and plan_zone is None and lock["synthetic"] is False:  # 市长 2027-01-02「没批过，去掉」：开采区不看全城体检
+        return None
     if not _matches_plan_zone(plan_zone, route, target, body, lock, lock_token):
         return work_order_lock.zoning_block(lock, audit_summary)
     names = ([row["zone"] for row in body["zones"]] if route == ZONE_BATCH_PATH else
