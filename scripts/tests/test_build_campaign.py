@@ -397,7 +397,7 @@ class SkipTests(CampaignCase):
         self.assertEqual((done["code"], done["skipped"], len(self.zoned()), self.sim_runs()),
                          ("CAMPAIGN_DONE", {}, 3, []), done)
 
-    def test_red_audit_postpones_low_offices_but_not_approved_towers(self):
+    def test_red_audit_postpones_no_offices(self):
         self.audit_fields = {"build_allowed": False, "health_blockers": ["EDUCATION_CAPACITY_OVERFLOW"]}
         plan = sample()
         first, second = plan["zones"][:2]
@@ -405,7 +405,7 @@ class SkipTests(CampaignCase):
                          {**second, "id": "ZL", "zone": "Office Low", "density": "low"}]
         self.prepare(plan)
         done = self.campaign()
-        self.assertEqual(self.zoned(), ["Office High"], done)
+        self.assertEqual(self.zoned(), ["Office High", "Office Low"], done)
 
     def test_unemployment_is_ignored_before_any_job_zone_is_built(self):
         self.prepare()

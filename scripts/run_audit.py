@@ -8,7 +8,7 @@
   python scripts/run_audit.py --manual-check-template check.json [--out audit_summary.json]
 参数：
   --profile 体检套餐（full / traffic / economy / utility / probe）
-  --manual-check-abnormal METRIC 人已看过面板、结论是异常的盲区指标（可重复）：不再算未确认，但仍拦正常施工
+  --manual-check-abnormal METRIC 人已看过面板、结论是异常的盲区指标（可重复）：不再算未确认，build_allowed 仍为 false
   --manual-check-file 逐项结论表（JSON），每条含指标、结论、依据、核对人、revision、是否代核
   --approval 批准文件：读它的 jam_tolerance（市长容许的堵点）；不给就看 logs/plans（演练 logs/demo/plans）
   --manual-check-template 从 --out 指向的本轮体检结果生成待填核对表（结论一律“未核”），不做体检；目标表里已有结论时不覆盖
@@ -31,7 +31,7 @@
   build_allowed   pipeline_ok + city_health_ok + 身份绑定 + 模式确认 + 无 UNOBSERVABLE 人工盲区阻断 + 无人工认定异常
   gap_fill_allowed 全城证据本身有效，且识别出可补的缺口（见 gap_fill.py）；
   traffic_fix_allowed 全城证据本身有效，且识别出可修的堵点；两项仍需市长批准和工单核验；
-                  只说明哪些设施补得上，不改上面几项，每单仍要市长批准，不放行划区
+                  只说明哪些设施补得上，不改上面几项，每单仍要市长批准
   ok              总门禁 = build_allowed（禁止把 T1/breached/盲区包装成绿灯）
 快照不完整或结构不合格时，city_health_ok 等健康结论为 null（未评估），只报采数类阻断。
 快照里有瓶颈、死锁或低流畅长排队时，交通盲区项直接记 MANUAL_ABNORMAL，不接受“已确认”。
@@ -1745,7 +1745,7 @@ def _run(*, history: dict[str, Any], data: dict[str, Any], suite: str = "full", 
         record = all_obs.get(TRAFFIC_METRIC) or {}
         flagged = record.get("status") == "MANUAL_ABNORMAL"
         by_snapshot = flagged and record.get("confirmed_by") == "snapshot_reading"
-        # 裸划区仍使用原全城结论。此处不把仅对已批工单有效的放宽转写成全城绿灯。
+        # 此处不把仅对已批工单有效的放宽转写成全城绿灯。
         city_jam_allowed = bool(tolerance and previous and source_contract._finite_num(previous.get("bottlenecks"))
                                 and not jam_tolerance.over(tolerance, jam, population_with_move_in, previous))
         tolerance_section = jam_tolerance.section(
@@ -1900,7 +1900,7 @@ def main(argv: list[str] | None = None) -> int:
                          "未列出的盲区仍阻断，禁止 all 通配")
     ap.add_argument("--manual-check-abnormal", action="append", default=[], metavar="METRIC[:类别]",
                     help="可重复：人已看过面板、结论是异常的盲区指标（标 MANUAL_ABNORMAL）；"
-                         "仍拦正常施工，能靠补建解决的进 gap_fill 清单。service_actual_coverage_capacity 须写明缺哪类服务，"
+                         "build_allowed 仍为 false，能靠补建解决的进 gap_fill 清单。service_actual_coverage_capacity 须写明缺哪类服务，"
                          f"可补的类别：{', '.join(gap_fill.COVERAGE_SERVICES)}")
     ap.add_argument("--manual-check-file", default=None, metavar="JSON",
                     help="逐项结论表：items[] 含 metric、conclusion(已确认|异常|未核)、basis、checked_by、revision、proxy")

@@ -194,13 +194,21 @@ def rollback_block(lock: dict[str, Any], path: str | os.PathLike[str] | None = N
     return _below_floor(ledger, lock["save_id"], lock["synthetic"], lock["revision"])
 
 
-def zoning_block(lock: dict[str, Any], summary_path: str | os.PathLike[str] | None = None, *, approved: bool = False) -> str | None:
+def audit_input_ok(summary: dict[str, Any]) -> bool:
+    """这份体检算不算数：跑的是 full、采集完整、身份一致、经济模式已确认。健康和核对表只用于记录。"""
+    return (summary.get("audit_scope") == summary.get("coverage_scope") == "full"
+            and summary.get("coverage_status") == "OK"  # source_contract.COVERAGE_OK
+            and all(summary.get(key) is True for key in ("coverage_complete", "pipeline_ok", "identity_ok"))
+            and summary.get("mode") in ("finite", "unlimited")
+            and summary.get("needs_user_confirmation") is False)
+
+
+def zoning_block(lock: dict[str, Any], summary_path: str | os.PathLike[str] | None = None) -> str | None:
     """Why this work order may not zone, or None.
 
-    Zoning brings in residents, so it needs a full audit of the lock's own save and revision
-    that allows building with build_scope=NORMAL. A map still missing utilities passes with
-    LIFELINES_FIRST: roads and lifelines only. ``approved=True`` is for high-rise offices and housing
-    bound to an approved plan step (mayor, 2027-01-01): everything but build_allowed still applies.
+    Zoning brings in residents, so it needs a complete full audit of the lock's own save and revision.
+    Its verdict (build_allowed) does not block (mayor, 2027-01-02). A map still missing utilities
+    is LIFELINES_FIRST: roads and lifelines only.
     """
     try:
         summary = json.loads(Path(summary_path or DEFAULT_AUDIT_SUMMARY).read_text(encoding="utf-8"))
@@ -208,14 +216,13 @@ def zoning_block(lock: dict[str, Any], summary_path: str | os.PathLike[str] | No
             lock["save_id"], str(lock["revision"]), lock["synthetic"])
     except (OSError, ValueError, KeyError, TypeError):
         same_city = False
-    if not same_city:
+    # 分项体检和采集不全的摘要也会写 build_scope=NORMAL，不能当成全城体检。
+    if not same_city or not audit_input_ok(summary):
         return "zoning needs a full audit of this save and revision in logs/snapshot/audit_summary.json; run it first"
     if summary.get("build_scope") == "LIFELINES_FIRST":
         missing = ", ".join(str(r) for r in summary.get("bootstrap_requirements") or [])
         return (f"build_scope=LIFELINES_FIRST: build roads and lifelines ({missing}) first; "
                 "zone after the next full audit reports NORMAL")
-    if not approved and summary.get("build_allowed") is not True:
-        return "the full audit of this revision does not allow building; clear its build_blockers before zoning"
     return None
 
 

@@ -16,6 +16,10 @@ import bridge_guard  # noqa: E402
 import sync_agents  # noqa: E402
 import work_order_lock  # noqa: E402
 
+VALID_AUDIT = {"audit_scope": "full", "coverage_scope": "full", "coverage_status": "OK",
+               "coverage_complete": True, "pipeline_ok": True, "identity_ok": True,
+               "mode": "unlimited", "needs_user_confirmation": False}
+
 
 class ClaudeWorkOrderTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -58,9 +62,9 @@ class ClaudeWorkOrderTests(unittest.TestCase):
         self.assertFalse(self.lock_path.exists())
         self.assertEqual(self.evaluate("mcp__cs2__cs2_build_road"), "deny")
 
-    def test_zoning_needs_a_passing_audit_of_this_revision_on_both_write_channels(self) -> None:
+    def test_zoning_needs_an_audit_of_this_revision_on_both_write_channels(self) -> None:
         summary = self.root / "audit_summary.json"
-        base = {"save_id": "offline-save", "revision": "1", "synthetic": False, "build_allowed": True}
+        base = {**VALID_AUDIT, "save_id": "offline-save", "revision": "1", "synthetic": False, "build_allowed": True}
 
         def hook(tool: str, **tool_input) -> str:
             result = sync_agents.evaluate_claude_hook(
@@ -87,7 +91,7 @@ class ClaudeWorkOrderTests(unittest.TestCase):
             self.assertEqual((hook("cs2_specialized_area"), guard("/build/specialized-area")), ("allow", "allow"), "开采区不看体检")
             for scope, change, expected in (
                     ("LIFELINES_FIRST", {}, shut), ("NORMAL", {"revision": "2"}, shut), ("NORMAL", {"save_id": "other"}, shut),
-                    ("NORMAL", {"build_allowed": False}, shut), ("NORMAL", {}, ("allow", "allow"))):
+                    ("NORMAL", {"audit_scope": "probe"}, shut), ("NORMAL", {"build_allowed": False}, ("allow", "allow")), ("NORMAL", {}, ("allow", "allow"))):
                 summary.write_text(json.dumps({**base, **change, "build_scope": scope,
                                                "bootstrap_requirements": ["water"]}), encoding="utf-8")
                 for tool, tool_input, path in zoning:

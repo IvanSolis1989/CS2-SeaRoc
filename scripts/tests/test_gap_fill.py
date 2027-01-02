@@ -111,7 +111,8 @@ class GapFillTests(CityFactsCase):
         summary = self.dir / "summary.json"
         summary.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
         self.assertEqual(work_order_lock.zoning_block(IDENTITY, summary) is None,
-                         result["build_allowed"] and result["build_scope"] == "NORMAL")
+                         result.get("build_scope") == "NORMAL" and result.get("audit_scope") == "full"
+                         and result.get("coverage_complete") is True and result.get("mode") in ("finite", "unlimited"))
         self.assertEqual(result["summary"]["gap_fill_allowed"], result["gap_fill_allowed"])
         return result
 
@@ -335,6 +336,16 @@ class GapFillTests(CityFactsCase):
                 result = self.audit_map(bridge)
                 self.assertEqual((result["build_blockers"], result["build_allowed"], result["build_scope"]), ([], True, scope))
                 self.assertEqual((result["population"], result["gap_fill"]), (0, []))
+
+    def test_a_partial_audit_does_not_open_zoning(self):
+        """分项体检和缺块的 full 也写 build_scope=NORMAL；红灯不拦以后，划区要自己认出它们不算全城体检。"""
+        for suite in ("full", "probe", "traffic"):
+            with self.subTest(suite=suite):
+                result = self.run_city(city(), suite=suite)
+                self.assertEqual((result["build_scope"], work_order_lock.audit_input_ok(result)), ("NORMAL", suite == "full"))
+        data = city()
+        data.pop("production")
+        self.assertFalse(work_order_lock.audit_input_ok(self.run_city(data)))
 
     def test_road_structure_failures_are_not_gap_filling(self):
         # 新建的支路直接接上高速；不知道是不是地图自带的，也照旧拦。

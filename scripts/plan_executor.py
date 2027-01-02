@@ -1076,13 +1076,7 @@ def _audit_summary(order: dict[str, Any], path: Path | None = None) -> dict[str,
     return jam_tolerance.narrow(summary, order) if "approval" in order else summary
 
 
-def _audit_input_ok(summary: dict[str, Any]) -> bool:
-    """继续使用现有 full 的采集、覆盖及身份结果。健康和核对表只用于记录。"""
-    return (summary.get("audit_scope") == summary.get("coverage_scope") == "full"
-            and summary.get("coverage_status") == sc.COVERAGE_OK
-            and all(summary.get(key) is True for key in ("coverage_complete", "pipeline_ok", "identity_ok"))
-            and summary.get("mode") in ("finite", "unlimited")
-            and summary.get("needs_user_confirmation") is False)
+_audit_input_ok = work_order_lock.audit_input_ok
 
 
 def _gap_items(summary: dict[str, Any], step: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1147,9 +1141,6 @@ def _scope_block(summary: dict[str, Any], step: dict[str, Any], approval: Any = 
     del approval
     if not _audit_input_ok(summary):
         return "AUDIT_BLOCKED", "本轮 full 体检没有确认采集完整、身份一致和经济模式"
-    if (step.get("expect") or {}).get("kind") in ("setting", "line_setting") and (
-            summary.get("build_allowed") is not True or summary.get("build_scope") != "NORMAL"):
-        return "AUDIT_BLOCKED", "全城设置沿用原城市级许可"
     return None
 
 
@@ -6300,7 +6291,7 @@ def run(wo_path: str | Path, lock_token: str, baseline: str, *, max_ops: int = 4
         zone_steps = frozenset(step["op_id"] for step in chosen if bridge_guard._plan_zone_step(step))
         single_facility = (wanted is not None and not keep_going and bool(chosen) and max_ops == len(chosen)
                            and all(map(plain_facility, chosen)))
-        # 高层办公和住宅只免 build_allowed，体检的采集和身份照旧核，不走点名划区的捷径。
+        # 高层办公和住宅仍核体检的采集和身份，不走点名划区的捷径。
         point_zone = (wanted is not None and not keep_going and bool(chosen) and len(zone_steps) == len(chosen)
                       and not any(map(bridge_guard._audited_zone_step, chosen)))
         if wanted is not None:
