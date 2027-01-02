@@ -577,6 +577,30 @@ class PortableReleaseToolsTests(ExecutorCase):
                                  [(f"Z{n}", int(f"Z{n}" != refused), "pending" if f"Z{n}" == refused else "ok") for n in range(3)])
                 self.assertEqual((receipt["sent"], receipt["refused"]), (len(done), [refused] if refused else []))
 
+    def test_a_tia_receipt_reaches_the_executor_for_one_zone_and_for_a_batch(self):
+        """附了回执才划得上；没附、或方案对不上，照旧由执行器拦下，一框也不发。"""
+        for names in (["Z0"], ["Z0", "Z1"]):
+            with self.subTest(names=names):
+                self.setUp()
+                self.audit()
+                self.start(self.small_plan(zones=[{"id": f"Z{n}", "phase": 1, "zone": "Residential High", "density": "high",
+                                                  "rect": [n * 160, 0, n * 160 + 80, 80]} for n in range(len(names))]))
+                self.run_order()
+                self.next_revision()
+                good = ExecutorCase.receipt(self, housing={"population": 5000, "population_increment": 500, "blocks":
+                                                           pe.city_plan.high_density_blocks(pe.city_plan.load_plan(self.plan_path), 1)})
+                path = self.dir / "tia.json"
+                for receipt, code in ((None, "TIA_REQUIRED"), ({**good, "plan_sha256": "0" * 64}, "TIA_PLAN_MISMATCH"), (good, None)):
+                    path.write_text(json.dumps(receipt), encoding="utf-8")
+                    self.city.posts.clear()
+                    with patch.object(self.runner.rollback_slots.Rollback, "archive", return_value={"ok": True, "code": "ARCHIVED"}):
+                        result, *_, output = self.invoke(args=["1", *names, *(["--tia-receipt", str(path)] if receipt else [])])
+                    sent = [q for route, q in self.city.posts if route == "/build/zone"]
+                    self.assertEqual((result, len(sent)), (1, 0) if code else (0, len(names)), output)
+                    if code:
+                        written = [item.read_text(encoding="utf-8") for item in (self.dir / "release-tools" / "z3").glob("r1_*.json")]
+                        self.assertTrue(any(code in text for text in written), (code, output))
+
     def test_zones_sent_in_one_request_leave_the_same_receipt_as_one_by_one(self):
         """同一批框在有、没有整批接口的桥上：回执行、合计、工单状态一致；要求一框没成就停时不用整批。"""
         def leave(city, n, build):

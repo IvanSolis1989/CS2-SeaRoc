@@ -612,6 +612,21 @@ class BriefCaptureTests(unittest.TestCase):
         self.assertIn("paused_seconds", receipt["simulation"])
         self.assertEqual(len(json.loads(self.out.read_text(encoding="utf-8"))["buildings"]["buildings"]), 900)
 
+    def test_a_pause_someone_lifted_midway_is_told_apart_from_a_pause_that_never_took(self):
+        fetch = self.bridge.fetch
+
+        def lifted(path, params):
+            if path == "/city/budget":
+                self.bridge.speed, self.bridge.frame = 4.0, self.bridge.frame + 700
+            return fetch(path, params)
+
+        with patch.object(self.bridge, "fetch", lifted):
+            code, receipt = self.brief()
+        self.assertEqual((code, receipt["status"]), (1, "CAPTURED_INCOMPLETE"), receipt)
+        self.assertIn("开始时游戏已停住，中途又被放开", receipt["problems"][0])
+        self.assertEqual(self.posts, [{"paused": "True"}])  # 别人放开的不再动它
+        self.assertEqual(self.bridge.speed, 4.0)
+
     def test_the_game_resumes_after_a_failed_or_interrupted_capture(self):
         self.bridge.fail["/city/budget"] = bridge_guard.BridgeTransportError("BRIDGE_UNREACHABLE", "down")
         code, receipt = self.brief()

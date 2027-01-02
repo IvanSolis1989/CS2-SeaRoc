@@ -57,7 +57,7 @@ python scripts/release-tools/z3/run.py <期次> <步骤1> <步骤2> --wo "<已�
 python scripts/release-tools/z3/run.py <期次> <步骤1>
 ```
 
-默认在 `logs/work-orders/` 中按期次和点名步骤查找唯一工单。同名时指定方案或工单。`--wo` 相对路径按命令运行目录解释。入口使用 [run.py](../scripts/release-tools/z3/run.py) 和 [drv.py](../scripts/release-tools/z2/drv.py)；脚本从项目根目录用完整仓库内路径调用。
+默认在 `logs/work-orders/` 中按期次和点名步骤查找唯一工单。同名时指定方案或工单。`--wo` 相对路径按命令运行目录解释。入口使用 [run.py](../scripts/release-tools/z3/run.py) 和 [drv.py](../scripts/release-tools/z2/drv.py)；脚本从项目根目录用完整仓库内路径调用。步骤要附 TIA 回执时（高密住宅、商业加密等）加 `--tia-receipt "<本工单的回执>"`，由执行器照原规则核对；预演和写回时不用。
 
 在隔离副本里做成的步骤，用同一入口写回主工单，不碰游戏：
 

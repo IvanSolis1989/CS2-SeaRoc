@@ -486,7 +486,11 @@ def capture(*, save_id: str, run_id: str, revision: str, fetch: Callable[..., di
     if end_state.get("cityName") != state.get("cityName"):
         problems.append("采集中途换了城市，请重新采集")
     elif first is None or first != last:
-        problems.append(f"采集期间模拟在推进（帧 {first} → {last}），请先在游戏里暂停再重采")
+        if (state.get("simulation") or {}).get("paused") is True:
+            problems.append(f"采集开始时游戏已停住，中途又被放开（帧 {first} → {last}）：多半有人在游戏里按了继续，"
+                            "请市长在采集的半分多钟里别动暂停和倍速，再重采")
+        else:
+            problems.append(f"采集期间模拟在推进（帧 {first} → {last}），请先在游戏里暂停再重采")
 
     snapshot["coverage"] = {
         "scope": "full", "complete": not problems, "method": "adaptive_tiles",

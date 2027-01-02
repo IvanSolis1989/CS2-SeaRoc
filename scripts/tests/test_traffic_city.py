@@ -168,7 +168,7 @@ class CityTrafficChain(chain.OfflineTrafficChain):
                 saved.append(("archive", scope))
                 return {"ok": True}
 
-        def step(path, token, slot, op):
+        def step(path, token, slot, op, tia_receipt=None):
             return pe.run(path, token, slot, max_ops=1, max_seconds=600, transport=self.city,
                           wanted=lambda item: item["op_id"] == op and item["state"] != "ok")
 
@@ -492,7 +492,7 @@ class CityTrafficChain(chain.OfflineTrafficChain):
             z3 = runpy.run_path(str(root / "scripts" / "release-tools" / "z3" / "run.py"))
         saver = type("Saver", (), {"__init__": lambda self, token, **scope: None, "archive": lambda self, **scope: {"ok": True}})
 
-        def step(path, token, slot, op):
+        def step(path, token, slot, op, tia_receipt=None):
             return pe.run(path, token, slot, max_ops=1, max_seconds=600, transport=self.city,
                           wanted=lambda item: item["op_id"] == op and item["state"] != "ok")
 

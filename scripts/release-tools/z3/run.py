@@ -116,8 +116,8 @@ def _save_baseline(token, traffic_order=None):
     return result
 
 
-def _run_step(path, token, slot, op_id):
-    return pe.run(path, token, slot, max_ops=1, max_seconds=10**9,
+def _run_step(path, token, slot, op_id, tia_receipt=None):
+    return pe.run(path, token, slot, max_ops=1, max_seconds=10**9, tia_receipt=tia_receipt,
                   wanted=lambda item: item["op_id"] == op_id and item["state"] != "ok", brief=False)
 
 
@@ -166,7 +166,7 @@ def _fit(group, kinds, room):
     return group
 
 
-def _attempts(path, token, slot, phase, order, pending, one_by_one=False, room=lambda: pe.FACILITIES_PER_SAVE):
+def _attempts(path, token, slot, phase, order, pending, one_by_one=False, room=lambda: pe.FACILITIES_PER_SAVE, tia_receipt=None):
     """逐步交回 (步骤, 这一步的结果, 后面还没交回、但已随同一次请求发出的各步)。一组在执行器里一次准备、连着做，
     先预演、发送后逐步读回；执行器停在哪一步，就从那一步之后还没发过的重新起一次，和逐步运行时一样。
     one_by_one：一步没成就要停住后面的，不用整批请求。room：还能放几座设施就该另存进度。"""
@@ -182,11 +182,11 @@ def _attempts(path, token, slot, phase, order, pending, one_by_one=False, room=l
                 whole = [op_id for op_id in whole if op_id not in settled]
                 continue
             if len(group) == 1:
-                yield group[0], _run_step(path, token, slot, group[0]), []
+                yield group[0], _run_step(path, token, slot, group[0], tia_receipt), []
                 whole = rest
                 continue
             names = frozenset(group)
-            result = pe.run(path, token, slot, max_ops=len(group), max_seconds=10**9,
+            result = pe.run(path, token, slot, max_ops=len(group), max_seconds=10**9, tia_receipt=tia_receipt,
                             wanted=lambda item: item["op_id"] in names and item["state"] != "ok", brief=False, no_batch=one_by_one)
             steps = {step["op_id"]: step for step in load_json(str(path))["steps"]}
             clean = result["code"] in ("PHASE_DONE", "PHASE_PARTIAL")
@@ -297,7 +297,7 @@ def _record_elsewhere(path, phase, op_ids, source_path, receipt_path, proposal=N
         drv.drop(token)
 
 
-def _run(path, phase, op_id, proposal=None):
+def _run(path, phase, op_id, proposal=None, tia_receipt=None):
     order = load_json(str(path))
     _check_proposal(order, proposal)
     selected = _target(order, phase, op_id)
@@ -319,7 +319,7 @@ def _run(path, phase, op_id, proposal=None):
             receipt = _receipt(phase, final, **receipt_scope)
             print(f"{phase} {final.get('code')} sent=0 op={op_id} 回执={receipt}")
             return 1
-        result = _run_step(path, token, baseline["slot"], op_id)
+        result = _run_step(path, token, baseline["slot"], op_id, tia_receipt)
         step = _target(load_json(str(path)), phase, op_id)
         final = {"work_order": str(path), "baseline_slot": baseline["slot"], **_step_record(path, phase, op_id, result)}
         receipt = _receipt(phase, final, **receipt_scope)
@@ -445,7 +445,7 @@ def _archive(saver, progress, traffic_order=None):
     return archive["ok"]
 
 
-def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
+def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False, tia_receipt=None):
     if len(set(op_ids)) != len(op_ids):
         raise ValueError("同一批点名步骤不可重复")
     order = load_json(str(path))
@@ -494,7 +494,7 @@ def _run_batch(path, phase, op_ids, proposal, *, stop_on_refusal=False):
                     progress["refused"].append(op_id)
 
         for op_id, result, late in _attempts(path, token, slot, phase, order, pending, one_by_one=stop_on_refusal,
-                                             room=lambda: pe.FACILITIES_PER_SAVE - facilities):
+                                             room=lambda: pe.FACILITIES_PER_SAVE - facilities, tia_receipt=tia_receipt):
             step = _target(load_json(str(path)), phase, op_id)
             progress["steps"].append(_step_record(path, phase, op_id, result))
             progress["sent"] += result["sent"]
@@ -540,20 +540,24 @@ def main(argv=None):
     parser.add_argument("--record-from", type=Path, metavar="工单",
                         help="只改账不施工：把这份工单（同一张工单的隔离副本）里已读回完成的点名步骤写回 --wo 或 --proposal 指定的主工单")
     parser.add_argument("--receipt", type=Path, help="配合 --record-from：那次执行的 z3 回执")
+    parser.add_argument("--tia-receipt", type=Path, help="本工单的 TIA 准入回执，原样交给执行器核对；高密住宅、商业加密等步骤要附")
     args = parser.parse_args(argv)
     if (args.record_from is None) != (args.receipt is None) or args.record_from and not (args.wo or args.proposal):
         parser.error("--record-from 和 --receipt 要一起给，并用 --wo 或 --proposal 指定主工单")
     if args.preview_only and (args.record_from or args.stop_on_refusal):
         parser.error("--preview-only 不和 --record-from、--stop-on-refusal 一起用")
+    if args.tia_receipt and (args.preview_only or args.record_from):
+        parser.error("--tia-receipt 只在施工时用，--preview-only 和 --record-from 不核对 TIA")
     try:
         path = _order_path(args.phase, args.op_id, args.proposal, args.wo)
         if args.preview_only:
             return _preview_only(path, args.phase, args.op_id, args.proposal)
         if args.record_from:
             return _record_elsewhere(path, args.phase, args.op_id, args.record_from.resolve(), args.receipt.resolve(), args.proposal)
+        tia_receipt = load_json(str(args.tia_receipt)) if args.tia_receipt else None
         if len(args.op_id) == 1 and not _read_back_only(_target(load_json(str(path)), args.phase, args.op_id[0])):
-            return _run(path, args.phase, args.op_id[0], args.proposal)
-        return _run_batch(path, args.phase, args.op_id, args.proposal, stop_on_refusal=args.stop_on_refusal)
+            return _run(path, args.phase, args.op_id[0], args.proposal, tia_receipt)
+        return _run_batch(path, args.phase, args.op_id, args.proposal, stop_on_refusal=args.stop_on_refusal, tia_receipt=tia_receipt)
     except (OSError, ValueError, KeyError, work_order_lock.LockError) as exc:
         print(f"工单未完成。{exc}", file=sys.stderr)
         return 1

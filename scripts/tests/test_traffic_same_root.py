@@ -185,7 +185,7 @@ class SameRootRollbackTests(base.RollbackCase):
             return rollback_slots.Rollback(lease, lock_path=self.lock_path, transport=self.game, traffic_test=True).save(
                 traffic_order=traffic_order)
 
-        def work(path, lease, slot, op):
+        def work(path, lease, slot, op, tia_receipt=None):
             delivered = json.loads(path.read_text(encoding="utf-8"))
             step = next(row for row in delivered["steps"] if row["op_id"] == op)
             step["state"] = "ok" if op == "TEST1" else "unknown"
